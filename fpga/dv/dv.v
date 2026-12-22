@@ -35,7 +35,8 @@ module dv #(
     parameter integer Q_AW       = 9,
     parameter integer EV_AW      = 9,
     parameter integer HAS_IR     = 1,          // phase 2: IR path (stream 1, region 3, descriptors)
-    parameter integer IR_AW      = 12,         // stream 1 record FIFO: 2^IR_AW bytes (12: 4 KB, 8 M4K)
+    parameter integer IR_AW      = 12,         // IR record FIFO: 2^IR_AW bytes; with IR_5K 12 = 5 KB (10 M4K)
+    parameter integer IR_5K      = 1,
     parameter integer ZLP        = 1,          // zero-length packet after idle (docs/reference/fpga-dv.md#zero-length-packet-after-idle; reg 55 b3 = off)
     parameter integer FLUSH_TICK = 1,          // pad flush after 1-2 periods of uptime bit TICK_TB (not FLUSH)
     parameter integer TICK_TB    = 13          // time base of both: uptime bit 13 (16384 IFCLK = 0.55 ms at 30 MHz)
@@ -65,7 +66,7 @@ module dv #(
     inout  wire        pci_par,
     input  wire        pci_inta_n             // 126: FW3226 INTA# (pin 6, open drain): input only, never driven
 );
-    localparam [7:0] HDL_REV = 8'h08;          // 8: fill quartile in the packet header (b3:2), register 9c (back-pressure run); 7: INTA# on pad 126 (monitor + notices, docs/reference/fpga-dv.md#inta-interrupts; LEAN parameter gone); 6: soft reset (register 09); 2: PCI-safety review fixes (docs/reference/fpga-dv.md#bus-safety); 3: IR (phase 2); 4: IR resync (hunt), 9b; 5: ZLP after idle
+    localparam [7:0] HDL_REV = 8'h09;          // 9: replies / events / notices over I2C (event drain 9d-9f, a0-ff; no reply copy 33-3a), IR FIFO 5 KB; 8: fill quartile in the packet header (b3:2), register 9c (back-pressure run); 7: INTA# on pad 126 (monitor + notices, docs/reference/fpga-dv.md#inta-interrupts; LEAN parameter gone); 6: soft reset (register 09); 2: PCI-safety review fixes (docs/reference/fpga-dv.md#bus-safety); 3: IR (phase 2); 4: IR resync (hunt), 9b; 5: ZLP after idle
     localparam [31:0] TGT_BASE = 32'h0100_0000;
 
     // power-on reset: registers power up 0 (ALLOW_POWER_UP_DONT_CARE OFF), rst high for 16 IFCLK
@@ -93,10 +94,10 @@ module dv #(
     // 0x000-0x0ff, a ring: k at 16 k: cmd 2, s 1, b 3, reqCount 4096 / dataAddress region 3 + 4 KB k /
     // branch to (k + 1) mod 16, Z = 1 / resCount 4096. Everything else in region 0 reads 0.
     // Register 98 b2 (raw, bring-up): every dataAddress is region 2 + 0xF000 (write-through: the
-    // FW3226's unparsed writes come back as events on stream 0).
+    // FW3226's unparsed writes come back as events).
     wire [3:0]  dk  = syn_addr[7:4];
     wire [3:0]  dk1 = dk + 4'd1;
-    wire        ir_raw;
+    wire        ir_raw, ir_on;
     reg  [31:0] syn_data;
     always @(*) begin
         if (HAS_IR == 0 || syn_addr[15:8] != 8'd0) syn_data = 32'd0;
@@ -116,11 +117,11 @@ module dv #(
     generate if (HAS_IR != 0) begin : g_ir
         dv_ir u_ir (
             .clk(ifclk), .rst(rst), .clr(x_clr), .ir_we(ir_we), .ad_i(pci_ad), .ir_ready(ir_ready),
-            .wb_drop(wb_drop), .raw(ir_raw), .p_start(x_start), .p_len(x_len), .p_ok(x_ok), .p_en(x_en), .p_data(x_data),
+            .wb_drop(wb_drop), .raw(ir_raw), .on(ir_on), .p_start(x_start), .p_len(x_len), .p_ok(x_ok), .p_en(x_en), .p_data(x_data),
             .p_commit(x_commit), .r_wr(x_wr), .r_addr(x_addr), .r_wdata(x_wdata), .r_ptr(x_ptr), .r_rd(x_rd),
             .r_stb(x_rd_stb), .tick(uptime[9]));
     end else begin : g_noir
-        assign ir_ready = 1'b0; assign wb_drop = 1'b0; assign x_start = 1'b0; assign x_len = 13'd0; assign ir_raw = 1'b0;
+        assign ir_ready = 1'b0; assign wb_drop = 1'b0; assign x_start = 1'b0; assign x_len = 13'd0; assign ir_raw = 1'b0; assign ir_on = 1'b0;
         assign x_en = 1'b0; assign x_data = 8'd0; assign x_commit = 1'b0; assign x_rd = 8'd0;
     end endgenerate
 
@@ -128,7 +129,7 @@ module dv #(
               .GNT_CLKS(GNT_CLKS), .FLUSH(FLUSH),
               .I2C_TIMEOUT(I2C_TIMEOUT), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST), .Q_AW(Q_AW), .EV_AW(EV_AW),
               .TGT_BASE(TGT_BASE), .NX((HAS_IR != 0) ? 1 : 0), .X_STYPES(24'h1), .X_AWS(IR_AW), .IR_SINK(HAS_IR),
-              .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK), .TICK_TB(TICK_TB)) u_core (
+              .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK), .TICK_TB(TICK_TB), .X_F5K((HAS_IR != 0) ? IR_5K : 0)) u_core (
         .soft_rst(soft_rst),
         .clk(ifclk), .rst(rst),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd), .inta_n(pci_inta_n),
@@ -143,6 +144,7 @@ module dv #(
         .par_i(pci_par), .par_o(par_o), .par_oe(par_oe),
         .gnt_i(pci_gnt_n), .gnt_o(gnt_o), .gnt_oe(gnt_oe),
         .syn_addr(syn_addr), .syn_data(syn_data), .ir_ready(ir_ready), .ir_we(ir_we), .wb_drop(wb_drop),
+        .syn_rgn(), .wb_fwd(1'b0), .wb_we(), .tgt_active(), .tgt_ad_oe(), .ev_lossy(ir_on),
         .x_start(x_start), .x_len(x_len), .x_ok(x_ok), .x_en(x_en), .x_data(x_data), .x_commit(x_commit), .x_abort(1'b0),
         .x_drop(), .x_clr(x_clr), .x_wr(x_wr), .x_addr(x_addr), .x_wdata(x_wdata), .x_ptr(x_ptr), .x_rd_data(x_rd), .x_rd_stb(x_rd_stb),
         .uptime(uptime), .layer_on(), .fault());

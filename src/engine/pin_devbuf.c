@@ -285,19 +285,20 @@ void pin_devbuf_feed_dv(pin_devbuf_t *b, uint64_t pos, uint64_t ir_overflows, co
         }
     }
 
-    /* the device buffer: both, 8 KB */
+    /* the device buffer: both, 9 KB */
+    const unsigned both = PIN_DEVBUF_DV_BYTES + PIN_DEVBUF_FIFO_BYTES;
     pin_devbuf_obs_t *t = &o[PIN_DEVBUF_TOTAL];
     if (q >= 0 || bp >= 0) {
         if (q >= 0) {                   /* the FPGA FIFO's samples, as a share of both */
-            t->sum = r->sum / 2;
+            t->sum = r->sum * PIN_DEVBUF_DV_BYTES / both;
             t->n = r->n;
-            t->est = pin_devbuf_quartile_pct((unsigned)q) / 2;
+            t->est = (int)((unsigned)pin_devbuf_quartile_pct((unsigned)q) * PIN_DEVBUF_DV_BYTES / both);
         }
         if (ov) {
             t->est = 100;
             t->full = u32sat(ov);
         } else if (bp > 0) {
-            int e = (int)((PIN_DEVBUF_FIFO_BYTES + fw_bytes) * 100u / (2u * PIN_DEVBUF_FIFO_BYTES));
+            int e = (int)((PIN_DEVBUF_DV_BYTES + fw_bytes) * 100u / both);
             if (e > t->est)
                 t->est = e;
         } else if (t->est < 0) {

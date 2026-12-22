@@ -22,12 +22,12 @@
  *   - a bound on the peak fill in that interval, lo <= peak <= hi (percent), from overflow events and
  *     the acap / araw CDC high-water register 34;
  *   - a peak estimate `est` (percent, -1 none) and samples for the average (sum / n, percent x
- *     samples), from the fill quartile every packet header carries (dv HDL rev 8, acap / araw rev 7:
+ *     samples), from the fill quartile every packet header carries (dv, acap / araw:
  *     each quartile counts as its middle, 12 / 37 / 62 / 87 %, a dropped record as 100 %) and, on dv,
  *     the longest PCI Retry run (register 9c) as the FW3226 IR FIFO's fill;
  *   - "full": overflows (data dropped there).
  * PIN_DEVBUF_TOTAL is the one "device buffer" figure: analog the record FIFO; dv the FPGA's stream
- * FIFO and the FW3226 IR FIFO together (8 KB), added up here on the host (device-buffers.md says why).
+ * FIFO and the FW3226 IR FIFO together (5 + 4 KB), added up here on the host (device-buffers.md says why).
  */
 #ifndef PIN_DEVBUF_H
 #define PIN_DEVBUF_H
@@ -41,14 +41,15 @@ extern "C" {
 
 enum {
     PIN_DEVBUF_FX2 = 0,     /* FX2 EP2 + EP6 quad buffers (not readable) */
-    PIN_DEVBUF_REC,         /* FPGA record / stream FIFO (acap 5.5 KB, araw 4 KB: register 33; dv stream 1, 4 KB) */
+    PIN_DEVBUF_REC,         /* FPGA record / stream FIFO (acap 5.5 KB, araw 4 KB: register 33; dv 5 KB) */
     PIN_DEVBUF_CDC,         /* FPGA LLC-to-IFCLK FIFO (acap / araw, 256 words) */
     PIN_DEVBUF_IR,          /* FW3226 IR FIFO (dv, 4 KB) */
     PIN_DEVBUF_TOTAL,       /* the device buffer: analog REC; dv REC + IR */
     PIN_DEVBUF_COUNT
 };
 
-#define PIN_DEVBUF_FIFO_BYTES     4096u     /* dv's two FIFOs, araw's */
+#define PIN_DEVBUF_FIFO_BYTES     4096u     /* araw's record FIFO, the FW3226's IR FIFO */
+#define PIN_DEVBUF_DV_BYTES       5120u     /* dv's IR record FIFO (rec_fifo5k) */
 /* the FW3226 IR FIFO's fill per 9c tick: 1024 IFCLK at 30 MHz (34.1 us) of DV / HDV at ~3.6 MB/s */
 #define PIN_DEVBUF_IR_BYTES_TICK  123u
 

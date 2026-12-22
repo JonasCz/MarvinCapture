@@ -1,37 +1,29 @@
-// dv_core: the shared PCI layer of the "dv" image (design id 1), without the pads. The top level
-// (fpga/dv/dv.v) makes the tri-state pads and the synthesized-region source; later phases (IR
-// capture, IT playout) plug in through the extension ports below. Spec: docs/reference/fpga-dv.md;
-// FX2 side: docs/reference/fx2-firmware.md.
+// dv_core: the shared PCI layer of the "dv" and "dvout" images, without the pads. The top levels (fpga/dv/dv.v,
+// fpga/dvout/dvout.v) make the tri-state pads and the synthesized-region source; IR capture (dv_ir.v) and IT
+// playout (dvout_it.v) plug in through the extension ports below. Spec: docs/reference/fpga-dv.md.
 //
-// What it is (own FX2 firmware): the 1394 modes run in **alt 3** (EP2 + EP6 quad
-// AUTOIN, the common packetizer `pkt_in`) with PRST# released by the firmware; there is no alt-1 FIFO
-// path. Commands reach the FPGA over I2C (slave 0xf0) only, forwarded by the FX2 from EP1:
-//   - tunnel entries (12 bytes, docs/reference/fpga-dv.md#tunnel-entries-and-replies) are written either to the staging registers
-//     24-2f + go (30), as in pciprobe, or as a byte stream to the queue port a0-ff (up to 8 entries
-//     per I2C write); both feed a queue (2^Q_AW bytes of M4K, 16-byte slots: whole entries only) that the
-//     feeder hands to pci_core one entry at a time. One I2C write per entry, no polling needed;
-//   - replies (record type 1), DMA-write events (types 2/3) and notices (type 4, from this block)
-//     go out as records on stream 0 (stream type 2 "1394 async/event") in the common packet format;
-//     the last reply is also readable over I2C (33-3a), so the image works with streams off.
-// pci_core with the target and GNT# parking (HAS_TARGET = 1, ALLOW_PARK = 1): GNT# is parked on the
-// FW3226 only when the host sets control b1 (op 3); the target ("host memory", control b2) has the
-// three regions of docs/reference/fpga-dv.md#target-host-memory at TGT_BASE.
+// The host reaches it over I2C only (slave 0xf0, forwarded by the FX2 firmware from EP1):
+//   - tunnel entries (12 bytes, docs/reference/fpga-dv.md#tunnel-entries-and-replies) are written to the entry port
+//     24-2f + go (30, ignored) or as a byte stream to the queue port a0-ff (whole entries, up to 8 per I2C write);
+//     both feed a queue (2^Q_AW bytes of M4K, 16-byte slots) that the feeder hands to pci_core one at a time;
+//   - replies (record type 1), DMA-write events (types 2/3) and notices (type 4, from this block) go into one event
+//     FIFO (2^EV_AW bytes) in bus order, which the host drains: 9d waiting, 9e-9f popped, a read at a0-ff pops.
+//     The FIFO is always on: it does not depend on the streams (04 b0) or on PA3.
+// Event FIFO full: replies always wait for room. Events wait too (the target answers Retry, nothing is lost), except
+// while isochronous DMA runs (ev_lossy): the FW3226 might not get past a refused write, so then events are dropped
+// (counted in 10-13) and one notice of kind 3 stands where they are missing.
 //
-// Streams: 0 = PCI records (type 2, 2^EV_AW bytes), 1..NX = extension streams (X_STYPES / X_AWS),
-// NX+1 = the common test source (type 7, when HAS_TEST; register 04 b1). Lower index = higher
-// priority. M4K use: target RAM (RAM_AW = 7: 1), stream 0 (EV_AW 9: 1, 10: 2), queue (Q_AW 9: 1),
-// test source (TEST_AW 9: 1), the extension streams, the trace (HAS_TRACE, TRACE_AW 9: 8).
+// pci_core with the target and GNT# parking (HAS_TARGET = 1, ALLOW_PARK = 1): GNT# is parked on the FW3226 only when
+// the host sets control b1 (op 3); the target ("host memory", control b2) has the regions of
+// docs/reference/fpga-dv.md#target-host-memory at TGT_BASE.
 //
-// Records on stream 0 while streams are off (register 04 b0 = 0 or the interlock): replies are
-// always passed (and discarded with the cleared FIFO; the I2C reply registers still see them).
-// DMA-write events are discarded and counted (90-91), or, with register 55 b0, held: the core
-// then stops at the event and the target answers Retry until streams run (nothing lost; but a
-// tunnel reply queued behind a held event waits too).
+// USB streams (pkt_in, alt 3, EP2 + EP6): 0..NX-1 = extension streams (X_STYPES / X_AWS; dv: the IR records), NX = the
+// common test source (type 7, when HAS_TEST; register 04 b1). None in dvout: no pkt_in, the FX2 pins are the image's.
+// M4K use: target RAM (RAM_AW = 7: 1), event FIFO (EV_AW 9: 1, 10: 2), queue (Q_AW 9: 1), test source (TEST_AW 9: 1),
+// the extension streams, the trace (HAS_TRACE, TRACE_AW 9: 8).
 //
-// Interlock (ILOCK): 1 = the vendor firmware's rule: streams and the PCI layer only while FX2 PA3
-// (pin 134) is low; 2 = the inverse (PA3 high = allowed); 0 = no interlock (our own firmware may
-// signal "streaming allowed" differently: decide with the firmware). The same signal switches the
-// PCI layer off (pci_core `off`), because an alt change may pulse PRST#.
+// Interlock (ILOCK): 1 = streams and the PCI layer only while FX2 PA3 (pin 134) is low; 2 = the inverse; 0 = none.
+// The same signal switches the PCI layer off (pci_core `off`), because an alt change may pulse PRST#.
 module dv_core #(
     parameter [7:0]   HDL_REV    = 8'h01,
     parameter integer ILOCK      = 1,
@@ -46,7 +38,7 @@ module dv_core #(
     parameter integer I2C_TIMEOUT = 1500000,   // 50 ms at 30 MHz
     parameter [31:0]  TGT_BASE   = 32'h0100_0000,
     parameter integer RAM_AW     = 7,          // target RAM: 2^RAM_AW quadlets (7: one M4K)
-    parameter integer EV_AW      = 9,          // stream 0 FIFO: 2^EV_AW bytes
+    parameter integer EV_AW      = 9,          // event FIFO: 2^EV_AW bytes
     parameter integer Q_AW       = 9,          // command queue: 2^Q_AW bytes (9: 32 entries of 16-byte slots)
     parameter integer HAS_TEST   = 1,
     parameter integer TEST_AW    = 9,
@@ -65,7 +57,13 @@ module dv_core #(
     // off. FLUSH_TICK = 1: the pad flush also waits 1-2 periods of that bit (FLUSH unused; saves LEs)
     parameter integer ZLP        = 0,
     parameter integer FLUSH_TICK = 0,
-    parameter integer TICK_TB    = 13
+    parameter integer TICK_TB    = 13,
+    parameter integer X_F5K      = 0,          // bit i: extension stream i has the 5 KB FIFO (pkt_in F5K)
+    parameter [7:0]   DESIGN_ID  = 8'h01,
+    parameter [15:0]  IDENT      = 16'h4456,   // registers 20-21: 'DV'
+    parameter [7:0]   X_LO       = 8'h98,      // extension register window (x_wr / x_rd_data)
+    parameter [7:0]   X_HI       = 8'h9c,
+    parameter integer IT_SRC     = 0           // 1 (dvout): pci_target serves the IT ring and takes its writebacks
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -105,6 +103,16 @@ module dv_core #(
     input  wire        ir_ready,
     output wire        ir_we,
     input  wire        wb_drop,
+    // IT_SRC = 1 (pci_target.v)
+    output wire [1:0]  syn_rgn,
+    input  wire        wb_fwd,
+    output wire        wb_we,
+    output wire        tgt_active,
+    output wire        tgt_ad_oe,
+    // isochronous DMA runs (dv: the IR parser is on, dvout: the IT engine): a full event FIFO then drops
+    // events (counted, notice kind 3) instead of answering Retry, which could hold up the FW3226's
+    // isochronous DMA behind the refused write
+    input  wire        ev_lossy,
     // extension streams (phases 2/3), flattened: stream i at [13i+12:13i], [8i+7:8i], [i]
     input  wire [((NX > 0) ? NX : 1)-1:0]      x_start,
     input  wire [13*((NX > 0) ? NX : 1)-1:0]   x_len,
@@ -127,12 +135,12 @@ module dv_core #(
     output wire        layer_on,
     output wire        fault
 );
-    localparam [7:0] DESIGN_ID = 8'h01;
     localparam integer XW = (NX > 0) ? NX : 1;
     localparam [2:0]  NX3 = NX;
-    localparam integer N  = 1 + NX + ((HAS_TEST != 0) ? 1 : 0);
-    localparam [31:0] ST_ALL = 32'h2 | ({8'd0, X_STYPES} << 4) | (((HAS_TEST != 0) ? 32'h7 : 32'h0) << (4 * (NX + 1)));
-    localparam [31:0] AW_ALL = EV_AW | ({8'd0, X_AWS} << 4) | (((HAS_TEST != 0) ? TEST_AW : 0) << (4 * (NX + 1)));
+    localparam integer NS = NX + ((HAS_TEST != 0) ? 1 : 0);    // USB streams: the extension streams, the test source
+    localparam integer N  = (NS > 0) ? NS : 1;
+    localparam [31:0] ST_ALL = {8'd0, X_STYPES} | (((HAS_TEST != 0) ? 32'h7 : 32'h0) << (4 * NX));
+    localparam [31:0] AW_ALL = {8'd0, X_AWS} | (((HAS_TEST != 0) ? TEST_AW : 0) << (4 * NX));
 
     // ------------------------------------------------------------------ interlock
     wire blk_raw = (ILOCK == 1) ? fx2_pa3 : (ILOCK == 2) ? !fx2_pa3 : 1'b0;
@@ -146,7 +154,8 @@ module dv_core #(
     reg  [7:0] img_rd;
     reg  [2:0] drop_n;
     integer di;
-    always @(*) begin drop_n = 3'd0; for (di = 0; di < N; di = di + 1) drop_n = drop_n + {2'd0, p_drop[di]}; end
+    wire       ev_drop;                       // an event or a notice that found the event FIFO full
+    always @(*) begin drop_n = {2'd0, ev_drop}; for (di = 0; di < N; di = di + 1) drop_n = drop_n + {2'd0, p_drop[di]}; end
 
     regs_common #(.DESIGN_ID(DESIGN_ID), .HDL_REV(HDL_REV), .I2C_TIMEOUT(I2C_TIMEOUT),
                   .LEAN((HAS_TEST != 0) ? 1 : 3)) u_regs (
@@ -156,12 +165,11 @@ module dv_core #(
         .pkt_pulse(pkt_sent), .pkt_ep6(pkt_ep), .drop_n(drop_n), .uptime(uptime),
         .img_wr(img_wr), .img_addr(img_addr), .img_wdata(img_wdata), .img_rd_data(img_rd),
         .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr), .soft_rst(soft_rst));
-    assign x_wr = img_wr && img_addr >= 8'h98 && img_addr <= 8'h9f;
+    assign x_wr = img_wr && img_addr >= X_LO && img_addr <= X_HI;
     assign x_addr = img_addr; assign x_wdata = img_wdata; assign x_ptr = ptr; assign x_rd_stb = rd_stb;
     assign x_clr = rst || !stream_en;
 
-    // image control register 55: b0 hold DMA events while streams are off (else discard + count),
-    // b1 notice on a fault / switch-off, b2 notice on an INTA# (pad 126) change, b3 no zero-length
+    // image control register 55: b0 reads 0, b1 notice on a fault / switch-off, b2 notice on an INTA# (pad 126) change, b3 no zero-length
     // packet after idle (ZLP builds; 0 = ZLPs on, the reset value)
     reg [3:0] dvc;
 
@@ -186,12 +194,14 @@ module dv_core #(
     // soft end drives (a mismatch there is caught by pci_core's own readback and becomes hard).
     wire bar_in;
     pci_core #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW), .WD_CLKS(WD_CLKS), .HAS_TARGET(1), .ALLOW_PARK(1),
-               .SOFT_OFF(1), .IDLE_MIN(IDLE_MIN), .GNT_CLKS(GNT_CLKS), .IR_SINK(IR_SINK)) u_pci (
+               .SOFT_OFF(1), .IDLE_MIN(IDLE_MIN), .GNT_CLKS(GNT_CLKS), .IR_SINK(IR_SINK),
+               .IT_SRC(IT_SRC)) u_pci (
         .clk(clk), .rst(rst), .off(off), .par_flip(par_flip),
         .c_start(c_start), .c_valid(c_valid), .c_data(c_data), .c_ready(c_ready),
         .p_start(k_start), .p_len(k_len), .p_ok(k_ok), .p_en(k_en), .p_data(k_data),
         .p_commit(k_commit), .p_abort(k_abort),
         .syn_addr(syn_addr), .syn_data(syn_data), .ir_ready(ir_ready), .ir_we(ir_we), .wb_drop(wb_drop),
+        .syn_rgn(syn_rgn), .wb_fwd(wb_fwd), .wb_we(wb_we), .tgt_active(tgt_active), .tgt_ad_oe(tgt_ad_oe),
         .stat_word(stat_word), .fault(fault), .ctl(ctl), .bar_in(bar_in), .dbg(dbg),
         .ad_i(ad_i), .ad_o(ad_o), .ad_oe(ad_oe), .cbe_i(cbe_i), .cbe_o(cbe_o), .cbe_oe(cbe_oe),
         .frame_i(frame_i), .frame_o(frame_o), .frame_oe(frame_oe),
@@ -329,27 +339,15 @@ module dv_core #(
         else q_ent <= q_ent + {7'd0, q_commit} - {7'd0, q_handed};
     end
 
-    // ------------------------------------------------------------------ reply snoop (I2C 31-3a)
-    // the reply bytes are written straight into the reply registers (a reply record is the only
-    // 10-byte record with header 10 08); donecnt counts it once complete
+    // ------------------------------------------------------------------ replies done (31)
+    // a reply is the only 10-byte record; it counts once it is in the event FIFO
     reg       k_rep;                          // the record being written is a reply
-    reg [3:0] ri;
-    wire [3:0] rim2 = ri - 4'd2;
-    reg [7:0] rep [0:7];
     reg       k_commit_d;
     always @(posedge clk) begin
         k_commit_d <= k_commit && !rst;
-        if (rst) begin
-            donecnt <= 8'd0; ri <= 4'd0; k_rep <= 1'b0;
-        end else begin
-            if (k_start) begin ri <= 4'd0; k_rep <= (k_len == 13'd10); end
-            if (k_en) begin
-                ri <= ri + 4'd1;
-                if (ri == 4'd0 && k_data != 8'h10) k_rep <= 1'b0;
-                if (k_rep && ri >= 4'd2 && ri <= 4'd9) rep[rim2[2:0]] <= k_data;
-            end
-            if (k_commit_d && k_rep) donecnt <= donecnt + 8'd1;
-        end
+        if (k_start) k_rep <= (k_len == 13'd10);
+        if (rst) donecnt <= 8'd0;
+        else if (k_commit_d && k_rep) donecnt <= donecnt + 8'd1;
     end
 
     // ------------------------------------------------------------------ INTA# (pad 126)
@@ -367,11 +365,11 @@ module dv_core #(
         end
     end
 
-    // ------------------------------------------------------------------ stream 0: core records + notices
-    // notice record (type 4, 6 bytes): kind (1 INTA# change, 2 fault), arg (1: new level; 2: off
-    // reasons b7:4, fault code b3:0), u32 LE uptime
+    // ------------------------------------------------------------------ event FIFO input: core records + notices
+    // notice record (type 4, 6 bytes): kind (1 INTA# change, 2 fault, 3 events lost here), arg (1: new level; 2: off
+    // reasons b7:4, fault code b3:0; 3: 0), u32 LE uptime
     reg        k_busy;                        // pci_core is writing a record
-    reg        n_pa, n_pf;                    // pending: INTA# change, fault
+    reg        n_pa, n_pf, n_pl;              // pending: INTA# change, fault, events lost
     reg  [7:0] n_arg_a, n_arg_f;
     reg        fault_q, fault_qq;
     localparam N_IDLE = 2'd0, N_START = 2'd1, N_WR = 2'd2;
@@ -381,34 +379,41 @@ module dv_core #(
     wire [31:0] ts_now = uptime;            // live (a carry may fall between the bytes)
     reg  [7:0] n_data;
     reg        n_en, n_commit;
-    wire       n_req = (n_pa || n_pf) && !k_busy && stream_en;
+    // Room: events and notices need EV_KEEP bytes more than their own, kept for replies: with ev_lossy the replies
+    // of up to 6 entries (the host writes at most 5 at a time and reads their replies first) never wait, so they
+    // never hold up the core's one record slot and with it the target. (Without ev_lossy an event may wait in that
+    // slot, and a reply behind it, until the host reads.)
+    localparam [12:0] EV_KEEP = 13'd64;
+    wire       k_is_ev = (k_len != 13'd10);   // replies are the only 10-byte records
+    // the loss notice (events or other notices dropped) waits until events fit again; until it is written every event is dropped (or waits,
+    // !ev_lossy), so the host sees the loss exactly where it happened
+    reg        ev_room;
+    always @(posedge clk) ev_room <= (ev_avail < (1 << EV_AW) - 128);
+    wire       n_lost = n_pl && ev_room;
+    wire       n_req = (n_pa || n_pf || n_lost) && !k_busy;
     wire       s0_ok;
-    wire       k_is_ev = (k_len != 13'd10);  // replies are the only 10-byte records
-    assign k_ok = (n_st == N_IDLE) && !n_req && !n_en &&
-                  (stream_en ? s0_ok : !(k_is_ev && dvc[0]));
-    reg  [7:0] ev_disc;
-    reg        sen_d;
+    wire [EV_AW:0] ev_avail;                  // committed bytes in the event FIFO (below)
+    // the FIFO full: a reply waits, an event waits (the target answers Retry) or is dropped (ev_lossy)
+    wire       k_drop = ev_lossy && k_is_ev;
+    wire       s0_start = k_start || (n_st == N_START);
+    assign k_ok = (n_st == N_IDLE) && !n_req && !n_en && (s0_ok || k_drop);
     always @(posedge clk) begin
-        n_en <= 1'b0; n_commit <= 1'b0; sen_d <= stream_en;
+        n_en <= 1'b0; n_commit <= 1'b0;
         fault_q <= fault; fault_qq <= fault_q;
         if (rst) begin
-            k_busy <= 1'b0; n_pa <= 1'b0; n_pf <= 1'b0; n_st <= N_IDLE; ev_disc <= 8'd0;
+            k_busy <= 1'b0; n_pa <= 1'b0; n_pf <= 1'b0; n_pl <= 1'b0; n_st <= N_IDLE;
         end else begin
             if (k_start) k_busy <= 1'b1;
             else if (k_commit) k_busy <= 1'b0;
-            // events lost: discarded while streams are off, or the one being written when streams go off
-            if (((k_start && !stream_en) || (k_busy && sen_d && !stream_en)) && k_is_ev &&
-                ev_disc != 8'hff)
-                ev_disc <= ev_disc + 8'd1;            // u8 (91 reads 0)
-            if (img_wr && img_addr == 8'h90) ev_disc <= 8'd0;
             // sources
             if (dvc[2] && ia_lvl != ia_lvl_d) begin n_pa <= 1'b1; n_arg_a <= {7'd0, ia_lvl}; end
             if (dvc[1] && fault_q && !fault_qq) begin n_pf <= 1'b1; n_arg_f <= {off_why, stat_word[3:0]}; end
-            if (!stream_en) begin n_pa <= 1'b0; n_pf <= 1'b0; end
+            if (s0_start && !s0_ok) n_pl <= 1'b1;           // an event or a notice dropped
             case (n_st)
             N_IDLE: if (n_req) begin
                 n_st <= N_START;
-                if (n_pf) begin n_kind <= 8'd2; n_arg <= n_arg_f; n_pf <= 1'b0; end
+                if (n_lost) begin n_kind <= 8'd3; n_arg <= 8'd0; n_pl <= 1'b0; end
+                else if (n_pf) begin n_kind <= 8'd2; n_arg <= n_arg_f; n_pf <= 1'b0; end
                 else begin n_kind <= 8'd1; n_arg <= n_arg_a; n_pa <= 1'b0; end
             end
             N_START: begin n_st <= s0_ok ? N_WR : N_IDLE; n_i <= 3'd0; end   // !s0_ok: dropped (counted)
@@ -428,8 +433,7 @@ module dv_core #(
             endcase
         end
     end
-    wire        s0_start  = k_start || (n_st == N_START);
-    wire [12:0] s0_len    = (n_st == N_START) ? 13'd8 : k_len;
+    wire [12:0] s0_len    = (n_st == N_START) ? 13'd8 + EV_KEEP : !k_is_ev ? k_len : n_pl ? 13'h1000 : k_len + EV_KEEP;   // only for the room check
     wire        s0_en     = k_en || n_en;
     wire [7:0]  s0_data   = n_en ? n_data : k_data;
     wire        s0_commit = k_commit || n_commit;
@@ -449,23 +453,37 @@ module dv_core #(
         assign t_len = 13'd0; assign t_data = 8'd0;
     end endgenerate
 
-    // ------------------------------------------------------------------ packetizer
+    // ------------------------------------------------------------------ event FIFO, drained over I2C
+    // replies, DMA-write events and notices in bus order; always on (streams and PA3 do not matter), empty only
+    // after a reset. 9d = committed bytes waiting (saturated at 255), 9e-9f = bytes popped so far, a read at
+    // a0-ff pops the next byte (0x00 when none is committed). The I2C slave loads a byte only after the master
+    // acknowledged the previous one (i2c_slave.v), so every pop is a byte the master gets.
+    wire [7:0]     ev_q;
+    reg  [15:0]    ev_pops;
+    wire           ev_rd = rd_stb && ptr >= 8'ha0 && ev_avail != 0;
+    rec_fifo #(.AW(EV_AW)) u_ev (
+        .clk(clk), .clr(rst),
+        .wr_start(s0_start), .wr_len(s0_len), .wr_ok(s0_ok), .wr_en(s0_en), .wr_data(s0_data),
+        .wr_off(13'd0), .wr_clen(13'd0), .wr_commit(s0_commit), .wr_abort(s0_abort),
+        .drop(ev_drop), .open(), .rd_avail(ev_avail), .rd_pop(ev_rd), .rd_q(ev_q));
+    always @(posedge clk)
+        if (rst) ev_pops <= 16'd0;
+        else if (ev_rd) ev_pops <= ev_pops + 16'd1;
+
+    // ------------------------------------------------------------------ packetizer (USB streams)
     wire [N-1:0]    p_start, p_ok, p_en, p_commit, p_abort;
     wire [13*N-1:0] p_len;
     wire [8*N-1:0]  p_data;
-    assign p_start[0] = s0_start; assign p_len[12:0] = s0_len; assign p_en[0] = s0_en;
-    assign p_data[7:0] = s0_data; assign p_commit[0] = s0_commit; assign p_abort[0] = s0_abort;
-    assign s0_ok = p_ok[0];
     genvar gx;
     generate for (gx = 0; gx < NX; gx = gx + 1) begin : g_x
-        assign p_start[1 + gx] = x_start[gx];
-        assign p_len[13*(1+gx) +: 13] = x_len[13*gx +: 13];
-        assign p_en[1 + gx] = x_en[gx];
-        assign p_data[8*(1+gx) +: 8] = x_data[8*gx +: 8];
-        assign p_commit[1 + gx] = x_commit[gx];
-        assign p_abort[1 + gx] = x_abort[gx];
-        assign x_ok[gx] = p_ok[1 + gx];
-        assign x_drop[gx] = p_drop[1 + gx];
+        assign p_start[gx] = x_start[gx];
+        assign p_len[13*gx +: 13] = x_len[13*gx +: 13];
+        assign p_en[gx] = x_en[gx];
+        assign p_data[8*gx +: 8] = x_data[8*gx +: 8];
+        assign p_commit[gx] = x_commit[gx];
+        assign p_abort[gx] = x_abort[gx];
+        assign x_ok[gx] = p_ok[gx];
+        assign x_drop[gx] = p_drop[gx];
     end endgenerate
     generate if (NX == 0) begin : g_nox
         assign x_ok = 1'b0; assign x_drop = 1'b0;
@@ -478,16 +496,23 @@ module dv_core #(
         assign t_ok = 1'b0;
     end endgenerate
 
-    pkt_in #(.N(N), .STYPES(ST_ALL[4*N-1:0]), .AWS(AW_ALL[4*N-1:0]), .DESIGN_ID(DESIGN_ID[3:0]),
-             .FLUSH(FLUSH), .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK), .FILLQ(2)) u_pkt (   // FILLQ 2: stream 1 (IR) only
-        .clk(clk), .rst(rst), .en(stream_en),
-        .flag_sel(fx2cfg[1:0]), .single_ep(fx2cfg[4]), .adr_force(1'b0), .adr_val(2'b00),
-        .flaga(flaga), .flagb(flagb), .flagc(flagc),
-        .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
-        .pktend(pktend), .zlp_en(!dvc[3]), .tick(uptime[TICK_TB]),
-        .p_start(p_start), .p_len(p_len), .p_ok(p_ok), .p_en(p_en), .p_data(p_data),
-        .p_commit(p_commit), .p_abort(p_abort),
-        .pkt_sent(pkt_sent), .pkt_ep(pkt_ep), .p_drop(p_drop), .ep_now());
+    generate if (NS != 0) begin : g_pk
+        pkt_in #(.N(N), .STYPES(ST_ALL[4*N-1:0]), .AWS(AW_ALL[4*N-1:0]), .DESIGN_ID(DESIGN_ID[3:0]),
+                 .FLUSH(FLUSH), .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK), .FILLQ((NX > 0) ? 1 : 0), .F5K(X_F5K)) u_pkt (
+            .clk(clk), .rst(rst), .en(stream_en),
+            .flag_sel(fx2cfg[1:0]), .single_ep(fx2cfg[4]), .adr_force(1'b0), .adr_val(2'b00),
+            .flaga(flaga), .flagb(flagb), .flagc(flagc),
+            .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
+            .pktend(pktend), .zlp_en(!dvc[3]), .tick(uptime[TICK_TB]),
+            .p_start(p_start), .p_len(p_len), .p_ok(p_ok), .p_en(p_en), .p_data(p_data),
+            .p_off({(13*N){1'b0}}), .p_clen({(13*N){1'b0}}), .p_commit(p_commit), .p_abort(p_abort),
+            .pkt_sent(pkt_sent), .pkt_ep(pkt_ep), .p_drop(p_drop), .ep_now());
+    end else begin : g_nopk                   // dvout: no USB stream; the FX2 pins are the image's
+        assign fd_out = 8'd0; assign fd_oe = 1'b0; assign slwr = 1'b0; assign slrd = 1'b0; assign sloe = 1'b0;
+        assign fifoadr = 2'b00; assign pktend = 1'b0; assign pkt_sent = 1'b0; assign pkt_ep = 1'b0;
+        assign p_drop = 1'b0; assign p_ok = 1'b0; assign p_start = 1'b0; assign p_en = 1'b0;
+        assign p_commit = 1'b0; assign p_abort = 1'b0; assign p_len = 13'd0; assign p_data = 8'd0;
+    end endgenerate
 
     // ------------------------------------------------------------------ live bus lines (sampled, not latched)
     reg [4:0]  lines;
@@ -496,7 +521,7 @@ module dv_core #(
         lines <= {stop_i, devsel_i, trdy_i, irdy_i, frame_i};
         gnt_s <= gnt_i;
         if (rst) dvc <= 4'd0;
-        else if (img_wr && img_addr == 8'h55) dvc <= {(ZLP != 0) && img_wdata[3], img_wdata[2:0]};
+        else if (img_wr && img_addr == 8'h55) dvc <= {(ZLP != 0) && img_wdata[3], img_wdata[2:1], 1'b0};
     end
 
     // ------------------------------------------------------------------ trace
@@ -517,17 +542,16 @@ module dv_core #(
     // ------------------------------------------------------------------ image register reads
     always @(*) begin
         if (tr_hit) img_rd = tr_rd;
-        else if (ptr >= 8'h98 && ptr <= 8'h9f) img_rd = x_rd_data;
+        else if (ptr >= X_LO && ptr <= X_HI) img_rd = x_rd_data;
+        else if (ptr >= 8'ha0) img_rd = (ev_avail != 0) ? ev_q : 8'h00;   // event drain
         else case (ptr)
-        8'h20: img_rd = 8'h44;                // 'D'
-        8'h21: img_rd = 8'h56;                // 'V'
+        8'h20: img_rd = IDENT[15:8];
+        8'h21: img_rd = IDENT[7:0];
         8'h22: img_rd = HDL_REV;
         8'h23: img_rd = {HAS_TRACE != 0, HAS_TEST != 0, 3'd0, NX3};   // build options
         8'h30: img_rd = acc;
         8'h31: img_rd = donecnt;
         8'h32: img_rd = {5'd0, q_ent != 8'd0, go_ign, (acc != donecnt) || (q_ent != 8'd0)};
-        8'h33: img_rd = rep[0]; 8'h34: img_rd = rep[1]; 8'h35: img_rd = rep[2]; 8'h36: img_rd = rep[3];
-        8'h37: img_rd = rep[4]; 8'h38: img_rd = rep[5]; 8'h39: img_rd = rep[6]; 8'h3a: img_rd = rep[7];
         8'h3b: img_rd = {4'd0, off_why};
         8'h3c: img_rd = stat_word[7:0];
         8'h3d: img_rd = stat_word[15:8];
@@ -541,8 +565,10 @@ module dv_core #(
         8'h57: img_rd = q_drops;
         8'h8e: img_rd = q_part;
         8'h8f: img_rd = {5'd0, blk_s, stream_en, ia_lvl};
-        8'h90: img_rd = ev_disc;
         8'h94: img_rd = q_cap;
+        8'h9d: img_rd = (ev_avail > 255) ? 8'hff : ev_avail[7:0];
+        8'h9e: img_rd = ev_pops[7:0];
+        8'h9f: img_rd = ev_pops[15:8];
         default: img_rd = 8'h00;
         endcase
     end

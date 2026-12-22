@@ -21,7 +21,7 @@
  * host. OHCI register cycles go through the image's PCI tunnel (tunnel entries, docs/reference/fpga-dv.md#tunnel-entries-and-replies),
  * "host memory" is the image's PCI target (§5: region 1 = a small RAM the host fills with entry op 4,
  * region 2 = write-through), and every DMA write of the FW3226 comes back as an event record of
- * stream type 2 (record types 2 and 3). The host does the whole OHCI 1.1 bring-up itself: soft
+ * event records (types 2 and 3). The host does the whole OHCI 1.1 bring-up itself: soft
  * reset, LPS, link enable, self-ID buffer, config ROM, AR and AT contexts.
  *
  * Two pluggable layers below it (docs/reference/host-1394.md):
@@ -62,15 +62,11 @@ typedef struct {
     /* Writes n image registers from reg on (dv: 98, the IR parser); 0 or -1. NULL = ir_start fails.
      * (Last, so an io filled field by field before this existed still compiles.) */
     int (*reg_write)(void *user, uint8_t reg, const uint8_t *buf, unsigned n);
-    /* Optional batch of local RAM writes (op 5; they cannot fail on the PCI bus): runs e[0..n-1] in
-     * order, several per transport write, and checks they all completed and the last reply is ok.
+    /* Optional batch of local RAM writes (op 4; they cannot fail on the PCI bus): runs e[0..n-1] in
+     * order, several per transport write, and checks every reply.
      * Returns n, 0 when batching is off / unsupported (the caller then runs them one by one), -1 on a
      * failure. NULL = never batch. */
     int (*entry_batch)(void *user, pin_pci_entry_t *e, unsigned n);
-    /* The user pointer poll gets; NULL = user. user belongs to entry / reg_read / reg_write (the I2C
-     * state of p1394_tunnel_io_i2c), so a caller with a poll of its own sets this, never user
-     * (round 13: pin_dvlink set user and every tunnel access read its link struct as the I2C state). */
-    void *poll_user;
 } p1394_tunnel_io_t;
 
 /* dv image registers the transport reads (docs/reference/fpga-dv.md#registers) */
@@ -108,8 +104,6 @@ typedef struct {
 #define P1394_DVOUT_IT_FREE_K2  0x08   /* 60 b3: free block k when block k + 2 is fetched (no status writebacks) */
 #define P1394_DVOUT_IT_FWD_WB   0x10   /* 60 b4: forward the IT status writebacks as events (debug) */
 #define P1394_DVOUT_IT_EP2_ONLY 0x20   /* 60 b5: OUT records on EP 0x02 only (no EP2 / EP6 alternation) */
-#define P1394_DVOUT_R_DRAIN     0x9d   /* R: 9d waiting (sat. 255), 9e-9f popped u16 LE, a0-ff pop the record stream */
-#define P1394_DVOUT_DRAIN_MAX   57     /* record bytes per drain read: 3 + 57 = 60 = P1394_FX2FW_I2C_MAX_IO (the firmware itself would take 61) */
 
 /* OHCI 1.1 isochronous transmit (chapter 9; FW322 data sheet 5.43, 5.44, 5.58, 5.59) */
 #define P1394_OHCI_ISO_XMIT_INT_EVENT_CLEAR 0x094
@@ -214,6 +208,9 @@ typedef struct {
     uint32_t at_status_pci;      /* PCI address of the xferStatus quadlet of the AT packet in flight, 0 none */
     int reset_pending;           /* a bus reset was seen; IntEvent busReset is cleared before the next AT packet */
     unsigned rearm;              /* AR descriptors to re-arm (bit 2 c + k), done in pump / at_send */
+    int ar_up, loss_check;       /* AR contexts set up; 1: events were lost. A full buffer's writeback, a bus reset or
+                                  * an INTA# notice may be among them: the resCounts (target RAM) and IntEvent are read
+                                  * back (pump / at_send) */
 
     /* AR packets, reassembled from the write-through quadlets in write order (0 req, 1 rsp) */
     struct {
@@ -232,6 +229,7 @@ typedef struct {
 
     /* notice records (type 4) */
     unsigned long notices, inta_changes, fault_notices;
+    unsigned long events_lost;   /* notices kind 3: the image dropped events (its event FIFO was full while iso ran) */
     unsigned inta_level, last_fault;   /* last INTA# level; last fault arg (off reasons b7:4, code b3:0) */
     uint32_t notice_uptime;
 
@@ -248,7 +246,6 @@ typedef struct {
 
     /* statistics */
     unsigned long entries, entry_failures, cycle_errors, events, events_type3_dropped, unknown_writes;
-    unsigned long replies_bad;   /* reply records (type 1, drain / stream) with a status other than ok */
     unsigned long batched;       /* RAM writes that went through io.entry_batch */
     unsigned last_status;        /* status of the last failed cycle (pin_pci reply status) */
     unsigned long gnt_timeouts;  /* replies with status 7 (retried; counted per reply) */
@@ -298,13 +295,13 @@ extern const p1394_transport_ops_t p1394_tunnel_ops;
 void p1394_tunnel_attach(pinnacle_1394_t *l, p1394_tunnel_t *t, const p1394_tunnel_io_t *io,
                          const p1394_tunnel_config_t *cfg);
 
-/* One record of stream type 2 (docs/reference/stream-format.md / docs/reference/fpga-dv.md#tunnel-entries-and-replies): rtype 2 event (9 bytes:
+/* One record of the event FIFO (docs/reference/fpga-dv.md#tunnel-entries-and-replies): rtype 2 event (9 bytes:
  * addr u32 LE, byte enables, data u32 LE), 3 event+ (4 bytes: data, at the previous address + 4).
  * Record type 1 (entry replies) is the io's business and ignored here; type 4 (notices) is counted
  * (notices, inta_level, last_fault); an INTA# notice with level 0 makes the next pump read IntEvent
  * (cfg.int_mask). */
 void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *payload, unsigned len);
-/* Records of stream type 2 were lost (or streams were just (re)started, events may have been
+/* Event records were lost (or may have been
  * discarded before): type-3 records are dropped until the next type 2, and the
  * AR reassembly waits for the next packet boundary. */
 void p1394_tunnel_stream_loss(pinnacle_1394_t *l);
@@ -412,36 +409,33 @@ typedef struct {
     void *user;
 } p1394_tunnel_i2c_t;
 
-/* Tunnel registers on that slave (those of the former PCI bring-up image, docs/reference/fpga-dv.md):
- * the dv image (fpga/dv/dv_core.v) keeps them and adds a queue port at 0xa0. */
-#define P1394_I2C_R_ENTRY 0x24    /* 12 entry bytes, then 0x30 */
-#define P1394_I2C_R_GO    0x30    /* W: start (dv: ignored); R: entries started (dv: handed to the core), 8 bit */
-#define P1394_I2C_R_DONE  0x31    /* R: entries completed (8 bit) */
-#define P1394_I2C_R_REPLY 0x33    /* 8 bytes: the last reply */
-#define P1394_I2C_R_PORT  0xa0    /* dv: queue port, whole 12-byte entries, no go */
+/* Tunnel registers on that slave (docs/reference/fpga-dv.md#registers; dv and dvout alike). */
+#define P1394_I2C_R_GO    0x30    /* R: entries handed to the core, u8, then 31: replies written, u8 */
+#define P1394_I2C_R_DRAIN 0x9d    /* R: 9d record bytes waiting (sat. 255), 9e-9f bytes popped u16 LE, a0-ff pop the record stream */
+#define P1394_I2C_R_PORT  0xa0    /* W: the queue port, whole 12-byte entries */
 #define P1394_I2C_BATCH_MAX 5     /* entries per queue-port write (61-byte I2C writes of our FX2 firmware) */
+#define P1394_I2C_DRAIN_MAX 57    /* record bytes per drain read: 3 + 57 = 60 = P1394_FX2FW_I2C_MAX_IO */
+#define P1394_I2C_PEND    4096u   /* event records read while waiting for a reply, kept for the next poll */
 
 typedef struct {
     p1394_tunnel_i2c_t bus;
-    uint8_t tag;
-    uint8_t reg_entry, reg_go, reg_reply;   /* the registers above, changeable (done = go + 1) */
-    uint8_t reg_port;
-    int split_go;            /* 1: write the 12 entry bytes, then go separately (dv: same single entry) */
-    int use_port;            /* 1: write the entry to reg_port (dv queue port) instead of entry + go */
+    uint8_t tag;             /* of the last entry written */
     unsigned long entries;
-    /* RAM-write batching through the queue port (io.entry_batch; docs/reference/host-1394.md#isochronous-transmit-host-side, review S2):
-     * 0 = off (default), else entries per I2C write (at most P1394_I2C_BATCH_MAX: our FX2 firmware
-     * takes 61 bytes per I2C write, i.e. 5 x 12). The replies are not read one by one: the done count
-     * (31) must advance by exactly the batch and the last reply (33-3a) must be ok with the last tag;
-     * each entry's own reply record still arrives on the drain (type 1, counted by the tunnel). */
+    /* RAM-write batching (io.entry_batch; docs/reference/host-1394.md#isochronous-transmit-host-side): 0 = off
+     * (default), else entries per I2C write (at most P1394_I2C_BATCH_MAX). Every entry's reply is checked. */
     unsigned batch_max;
     unsigned long batch_writes, batch_entries;
 
-    /* dvout event drain (p1394_tunnel_io_i2c_drain): io.poll reads 3 + n bytes from reg_drain on */
-    int drain;
-    uint8_t reg_drain;       /* P1394_DVOUT_R_DRAIN */
-    unsigned drain_max;      /* n at most (P1394_DVOUT_DRAIN_MAX, at most 64) */
-    unsigned drain_idle;     /* n when nothing was known to be waiting (default 11: one type-2 record) */
+    /* replies: the entries of the last write, answered in order */
+    int acc_known;           /* acc is register 30 as of the last entry (each entry must count exactly once) */
+    uint8_t acc;
+    uint8_t want_tag;        /* the tag the next reply must carry */
+    unsigned want, got;      /* replies expected / in rep[] */
+    pin_pci_reply_t rep[P1394_I2C_BATCH_MAX];
+    unsigned long stray_replies;   /* replies nobody waited for (an entry given up on, or run twice) */
+
+    /* the event drain: every read is 3 + n bytes from 9d on */
+    unsigned drain_idle;     /* n when nothing is known to be waiting (11: one type-2 record) */
     unsigned drain_left;     /* committed bytes known to be waiting after the last read (255: maybe more) */
     int drain_sync;          /* 0: the next byte position is unknown (first read, a gap, a bad header) */
     uint16_t drain_pops;     /* expected pop count (9e-9f) of the next read */
@@ -449,27 +443,35 @@ typedef struct {
     unsigned rec_hdr;        /* reassembly: header bytes seen (0-2) */
     uint8_t rec_type;
     unsigned rec_len, rec_have;
-    uint8_t rec[4096];
+    uint8_t rec[16];
+    unsigned long long drain_empty_ms, drain_busy_ms;   /* time of the last empty read / of the last record */
+    unsigned drain_fails;    /* failed reads in a row */
     unsigned long drain_reads, drain_bytes, drain_pads, drain_records, drain_gaps, drain_skipped, drain_errors;
+
+    /* records other than replies, in order, for the next poll (type 0 = a loss at this place) */
+    struct { uint8_t type, len; uint8_t d[16]; } pend[P1394_I2C_PEND];
+    unsigned pend_head, pend_n;
+    unsigned long pend_over;
 } p1394_tunnel_i2c_io_t;
 
-/* Fills io with the I2C entry protocol over bus (s keeps its state; no event path: io->poll is
- * NULL, set it when the image has one). */
+/* Fills io with the I2C protocol of the dv and dvout images over bus (s keeps its state).
+ * io->entry / entry_batch: the entries go to the queue port, the replies come back through the event drain (every
+ * reply's tag and status is checked, and register 30 must have advanced by exactly the entries written: an I2C
+ * write repeated after a lost acknowledge would run them twice). Other records met while waiting are kept for the
+ * next poll, so the transport's record callbacks never run inside an entry.
+ * io->poll = p1394_tunnel_i2c_drain_poll: hands the records (types 2 / 3 event, 4 notice) to p1394_tunnel_record().
+ * Drain (docs/reference/fpga-dv.md#event-drain-over-i2c): records split across reads are reassembled; 0x00 at a
+ * record boundary is an empty-FIFO pad. A pop count that does not continue (a read whose USB transfer failed
+ * popped bytes we never saw) is a gap: p1394_tunnel_stream_loss(), the partial record is dropped, and the parser
+ * resynchronises at the next record boundary the waiting count gives. */
 void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const p1394_tunnel_i2c_t *bus);
-
-/* The same plus the dvout event drain as io->poll (s->drain = 1; docs/reference/fpga-dv.md#event-drain-over-i2c): each
- * I2C read from 9d returns the waiting count, the pop count before the read and n bytes of the
- * stream-0 record stream (types 1 reply, 2 / 3 event, 4 notice, as the dv image's stream type 2).
- * Records split across reads are reassembled; 0x00 at a record boundary is an empty-FIFO pad; complete
- * records go to p1394_tunnel_record(). A pop count that does not continue (a read whose USB transfer
- * failed popped bytes we never saw) is a gap: p1394_tunnel_stream_loss(), the partial record is dropped,
- * and the parser resynchronises at the next record boundary the waiting count gives. */
-void p1394_tunnel_io_i2c_drain(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const p1394_tunnel_i2c_t *bus);
-/* The drain's poll (user = the p1394_tunnel_i2c_io_t): reads while records are waiting, up to
- * timeout_ms; the number of records handled, 0 on timeout, -1 when an I2C read failed. */
+/* k entries (1 .. P1394_I2C_BATCH_MAX; their tags are set here) in one queue-port write, their replies into r[0..k-1]
+ * whatever their status. 0, or -1: a failed transfer, a reply missing, an entry run twice (tools; the transport uses
+ * io->entry / entry_batch). */
+int p1394_tunnel_i2c_run(p1394_tunnel_i2c_io_t *s, pin_pci_entry_t *e, unsigned k, pin_pci_reply_t *r);
+/* The drain's poll (user = the p1394_tunnel_i2c_io_t): reads while records are waiting, up to timeout_ms; the
+ * number of records handled, 0 on timeout, -1 when an I2C read failed. An idle bus is read less often. */
 int p1394_tunnel_i2c_drain_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
-/* Forgets the stream position (after the drain FIFO was flushed, register 04 b0 off / on). */
-void p1394_tunnel_i2c_drain_reset(p1394_tunnel_i2c_io_t *s);
 
 /* The 12-byte entry and 8-byte reply encodings (docs/reference/fpga-dv.md#tunnel-entries-and-replies; the same as pin_pci.c's, here
  * so the core needs nothing from the engine library). */

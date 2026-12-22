@@ -12,7 +12,7 @@
 // 3 full + previous bad).
 // Covered: descriptor reads (the model checks INPUT_MORE / b = 3 / Z), a long DV run with empties,
 // a 1394-side DBC break, a bad xferStatus, DV -> HDV -> DV, AR-like writes into region 2 between the
-// packets (events on stream 0, in order), tunnel reads queued while the IR DMA runs, host stalls
+// packets (events through the drain, in order), tunnel reads queued while the IR DMA runs, host stalls
 // (fx2 stall_all) of 1 ms (no loss) and a long one (the time to the first packet lost in the model's
 // FIFO is measured: the whole buffering chain), a desync (bad tcode) and the host's restart, the
 // parser disabled while the context runs (writes discarded, no Retry), descriptor writebacks
@@ -96,46 +96,31 @@ module tb_dv_ir;
     `include "i2c_master.vh"
     task fail(input [8*80-1:0] msg); begin $display("ERROR tb: %0s at %0t", msg, $time); fails = fails + 1; end endtask
 
-    // ------------------------------------------------------------ producer log (streams 0 and 1)
+    `include "ev_drain.vh"
+
+    // ------------------------------------------------------------ producer log (the IR stream)
     integer pf, sf;
-    wire [1:0] ps = dut.u_core.p_start, pok = dut.u_core.p_ok, pen = dut.u_core.p_en;
-    wire [1:0] pcm = dut.u_core.p_commit, pab = dut.u_core.p_abort, pdr = dut.u_core.p_drop;
-    wire [15:0] pd = dut.u_core.p_data;
-    wire        sen = dut.u_core.stream_en;
-    reg [7:0] rb0 [0:5000]; reg [7:0] rb1 [0:5000];
-    integer n0 = 0, n1 = 0, k, recs1 = 0, drops = 0, n_ev = 0;
-    reg open0 = 0, open1 = 0;
-    reg [31:0] ev_addr [0:8191]; reg [31:0] ev_data [0:8191]; reg [31:0] ev_next;
-    reg [7:0] rep_status [0:255]; reg [31:0] rep_data [0:255]; reg rep_seen [0:255];
-    initial for (k = 0; k < 256; k = k + 1) rep_seen[k] = 0;
+    reg [7:0] rb1 [0:5000];
+    integer n1 = 0, k, recs1 = 0, drops = 0, irf_max = 0;
+    integer qn [0:3];
+    initial begin qn[0] = 0; qn[1] = 0; qn[2] = 0; qn[3] = 0; end
+    reg open1 = 0;
     always @(posedge clk) begin
-        if (!dut.rst && sen) begin
-            if (ps[0]) begin open0 = pok[0]; n0 = 0; end
-            if (pen[0] && open0) begin rb0[n0] = pd[7:0]; n0 = n0 + 1; end
-            if (pab[0]) open0 = 0;
-            if (pcm[0] && open0) begin
+        if (!dut.rst && dut.u_core.stream_en) begin
+            if (dut.u_core.p_start[0]) begin open1 = dut.u_core.p_ok[0]; n1 = 0; end
+            if (dut.u_core.p_en[0] && open1) begin rb1[n1] = dut.u_core.p_data[7:0]; n1 = n1 + 1; end
+            if (dut.u_core.p_commit[0] && open1) begin
                 $fwrite(pf, "R 0 %0d ", fx2.cycle);
-                for (k = 0; k < n0; k = k + 1) $fwrite(pf, "%02x", rb0[k]);
-                $fwrite(pf, "\n"); open0 = 0;
-                if (rb0[0] == 8'h20 && n0 == 11) begin
-                    ev_addr[n_ev % 8192] = {rb0[5], rb0[4], rb0[3], rb0[2]}; ev_data[n_ev % 8192] = {rb0[10], rb0[9], rb0[8], rb0[7]};
-                    ev_next = ev_addr[n_ev % 8192] + 4; n_ev = n_ev + 1;
-                end else if (rb0[0] == 8'h30 && n0 == 6) begin
-                    ev_addr[n_ev % 8192] = ev_next; ev_data[n_ev % 8192] = {rb0[5], rb0[4], rb0[3], rb0[2]};
-                    ev_next = ev_next + 4; n_ev = n_ev + 1;
-                end else if (rb0[0] == 8'h10 && n0 == 10) begin
-                    rep_status[rb0[2]] = rb0[3]; rep_data[rb0[2]] = {rb0[9], rb0[8], rb0[7], rb0[6]}; rep_seen[rb0[2]] = 1;
-                end
-            end
-            if (ps[1]) begin open1 = pok[1]; n1 = 0; end
-            if (pen[1] && open1) begin rb1[n1] = pd[15:8]; n1 = n1 + 1; end
-            if (pcm[1] && open1) begin
-                $fwrite(pf, "R 1 %0d ", fx2.cycle);
                 for (k = 0; k < n1; k = k + 1) $fwrite(pf, "%02x", rb1[k]);
                 $fwrite(pf, "\n"); open1 = 0; recs1 = recs1 + 1;
             end
-            if (pdr[0]) begin $fwrite(pf, "D 0 %0d\n", fx2.cycle); drops = drops + 1; end
-            if (pdr[1]) begin $fwrite(pf, "D 1 %0d\n", fx2.cycle); drops = drops + 1; fail("stream 1 record dropped (must be Retry)"); end
+            if (dut.u_core.p_drop[0]) begin $fwrite(pf, "D 0 %0d\n", fx2.cycle); drops = drops + 1; fail("IR record dropped (must be Retry)"); end
+            // the fill quartile a packet starts with: quarters of 5,120 bytes
+            if (dut.u_core.g_pk.u_pkt.start) begin
+                qn[dut.u_core.g_pk.u_pkt.s_fq] = qn[dut.u_core.g_pk.u_pkt.s_fq] + 1;
+                if (dut.u_core.g_pk.u_pkt.s_fq != dut.u_core.g_pk.u_pkt.avail_b / 1280) fail("fill quartile");
+            end
+            if (dut.u_core.g_pk.u_pkt.avail_b > irf_max) irf_max = dut.u_core.g_pk.u_pkt.avail_b;
         end
     end
 
@@ -163,21 +148,19 @@ module tb_dv_ir;
         end
     endtask
     task run(input [7:0] op, input [3:0] cmd, input [3:0] be, input [7:0] flags, input [31:0] addr, input [31:0] data);
-        integer w;
+        reg [7:0] rt;
         begin
             fill(0, op, cmd, be, flags, addr, data); wbuf[12] = 8'h01;
             i2c_write(8'h24, 13);
-            done_exp = done_exp + 1;
-            w = 0;
-            i2c_read(8'h30, 11);
-            while (rbuf[1] != done_exp && w < 50) begin i2c_read(8'h30, 11); w = w + 1; end
-            if (rbuf[1] != done_exp) begin
-                $display("  no reply: op %0d addr %08x: started %0d done %0d expected %0d, master state %0d, queue %0d, arb %0d, gnt %b, s0 avail %0d",
-                         op, addr, rbuf[0], rbuf[1], done_exp, dut.u_core.u_pci.u_m.st, dut.u_core.q_ent, dut.u_core.u_pci.arb_state, gnt_n,
-                         dut.u_core.u_pkt.avail_b[12:0]);
-                fail("no reply"); st = 8'hff; done_exp = rbuf[1];
+            done_exp = done_exp + 1; rt = tagc;
+            ev_reply(rt);
+            if (!rep_seen[rt]) begin
+                $display("  no reply: op %0d addr %08x: started %0d done %0d expected %0d, master state %0d, queue %0d, arb %0d, gnt %b, events %0d",
+                         op, addr, dut.u_core.acc, dut.u_core.donecnt, done_exp, dut.u_core.u_pci.u_m.st, dut.u_core.q_ent, dut.u_core.u_pci.arb_state, gnt_n,
+                         dut.u_core.ev_avail);
+                fail("no reply"); st = 8'hff; done_exp = dut.u_core.donecnt;
             end
-            else begin st = rbuf[4]; rd = {rbuf[10], rbuf[9], rbuf[8], rbuf[7]}; end
+            else begin st = rep_status[rt]; rd = rep_data[rt]; end
         end
     endtask
     task cfg_wr(input [7:0] r, input [31:0] v, input [3:0] be); run(1, 4'b1011, be, 8'h40, {24'd0, r}, v); endtask
@@ -324,7 +307,7 @@ module tb_dv_ir;
         fw.ir_refetch = REFETCH;
         repeat (40) @(posedge clk);
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h08 || rbuf[3][2:0] != 3'd1) fail("identity: dv rev 8 with one extension stream");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h09 || rbuf[3][2:0] != 3'd1) fail("identity: dv rev 9 with one extension stream");
         pa3 = 0; repeat (40) @(posedge clk);
         prst_n = 1; repeat (20) @(posedge clk);
         mask = 0;
@@ -333,7 +316,6 @@ module tb_dv_ir;
         cfg_wr(8'h10, BAR, 4'hf);
         cfg_wr(8'h04, 32'h0000_0006, 4'h3);               // memory + bus master
         mem_wr(BAR + 32'h08c, 32'hffffffff);              // IntMaskClear
-        wr1(8'h55, 8'h01);                                // hold events while streams are off
         wr1(8'h04, 8'h01);                                // streams on
         ctlw(32'h7);                                      // layer, GNT# parked, target
 
@@ -357,7 +339,7 @@ module tb_dv_ir;
         for (i = 0; i < 8; i = i + 1) fill(12 * i, 1, 4'b0110, 4'hf, 0, BAR, 0);
         i2c_write(8'ha0, 96); done_exp = done_exp + 8;
         cycles(30);
-        fw.ir_ar_every = 0;
+        fw.ir_ar_every = 0; ev_all;
         for (i = 1; i <= 8; i = i + 1)
             if (!rep_seen[r0 + i] || rep_status[r0 + i] != 0 || rep_data[r0 + i] != 32'h01010010) fail("tunnel read while IR runs");
         if (n_ev - ev0 < 18) fail("AR-like events between the packets");
@@ -365,6 +347,30 @@ module tb_dv_ir;
             if (ev_data[i % 8192][31:24] != 8'hab || ev_data[(i + 1) % 8192][31:24] != 8'hcd ||
                 ev_data[(i + 1) % 8192][23:0] != ev_data[i % 8192][23:0]) fail("AR-like event contents");
         $display("  AR-like writes between the packets: %0d events; 8 tunnel reads queued meanwhile: replies ok", n_ev - ev0);
+        // ---------------- the host does not read the drain for a while: the event FIFO fills up and drops events
+        // (one loss notice, the drops counted); the IR data runs on without a gap
+        ev_all; ev0 = n_ev; n_note = 0; lost0 = fw.ir_lost; ev_max = 0; ev_drops = 0; fw.ir_ar_every = 1;
+        cycles(100);
+        // a tunnel entry meanwhile: there is room for its reply, behind the events
+        r0 = tagc; fill(0, 1, 4'b0110, 4'hf, 0, BAR, 0); i2c_write(8'ha0, 12); done_exp = done_exp + 1;
+        cycles(2);
+        i2c_read(8'h31, 1); if (rbuf[0] != done_exp) fail("no reply while events are dropped");
+        $display("  drain not read for 100 cycles: event FIFO at most %0d of 512 bytes, %0d events dropped, %0d IR packets lost",
+                 ev_max, ev_drops, fw.ir_lost - lost0);
+        if (ev_drops == 0) fail("no event dropped at a full event FIFO");
+        if (fw.ir_lost != lost0) fail("IR packets lost because the event FIFO was full");
+        fw.ir_ar_every = 0; cycles(2); ev_all;
+        if (!rep_seen[r0 + 1] || rep_data[r0 + 1] != 32'h01010010) fail("the reply behind the events");
+        cycles(1); ev_all;
+        if (n_note != 1 || note_kind[0] != 3) begin $display("  notices %0d kind %0d", n_note, note_kind[0]); fail("one loss notice"); end
+        for (i = ev0; i + 1 < n_ev; i = i + 2)      // up to the loss: in order (an odd one at the cut)
+            if (ev_data[i % 8192][31:24] != 8'hab || ev_data[(i + 1) % 8192][31:24] != 8'hcd ||
+                ev_data[(i + 1) % 8192][23:0] != ev_data[i % 8192][23:0]) fail("AR-like event contents before the loss");
+        // after the loss: events again, whole
+        ev0 = n_ev; fw.ir_ar_every = 3; cycles(12); fw.ir_ar_every = 0; cycles(1); ev_all;
+        if (n_ev - ev0 < 6) fail("no events after the loss");
+        for (i = ev0; i + 1 < n_ev; i = i + 2)
+            if (ev_data[i % 8192][31:24] != 8'hab || ev_data[(i + 1) % 8192][31:24] != 8'hcd) fail("events after the loss");
         // ---------------- HDV, then back to DV
         gen_mode = 1; cycles(40);
         gen_mode = 0; cycles(20);
@@ -384,9 +390,13 @@ module tb_dv_ir;
         stall_all = 0;
         $display("  long host stall: FX2 buffers full after %0d us, image FIFO full (first IR Retry) after %0d us, first packet lost in the FW3226 model's 4 KB FIFO after %0d us; %0d lost in %0d us of stall",
                  (t_fx2 - t_stall) / 30, (t_rty - t_stall) / 30, (t_loss - t_stall) / 30, fw.ir_lost - lost0, (fx2.cycle - t_stall) / 30);
+        $display("  IR FIFO: at most %0d bytes used", irf_max);
+        if (irf_max < 4700) fail("the IR FIFO does not use its 5 KB");
         if (t_loss < 0) fail("no loss in a long stall");
         t_stall = -1;
         cycles(40);
+        $display("  packets started per fill quarter: %0d %0d %0d %0d", qn[0], qn[1], qn[2], qn[3]);
+        if (qn[1] == 0 || qn[2] == 0 || qn[3] == 0) fail("a fill quarter never seen");
         if (LONG) begin
             lost0 = fw.ir_lost; stall_all = 1; repeat (600000) @(posedge clk); stall_all = 0; cycles(40);
             $display("  host stall 20 ms: %0d packets lost", fw.ir_lost - lost0);
@@ -423,20 +433,20 @@ module tb_dv_ir;
         ir_stop;
         // ---------------- descriptor writebacks forwarded as events (98 b1)
         ir_start; wr1(8'h98, 8'h03);
-        ev0 = n_ev; gen_on = 1; cycles(6); gen_on = 0; repeat (2 * CYC) @(posedge clk);
+        ev_all; ev0 = n_ev; gen_on = 1; cycles(6); gen_on = 0; repeat (2 * CYC) @(posedge clk); ev_all;
         wb0 = 0;
         for (i = ev0; i < n_ev; i = i + 1) if (ev_addr[i % 8192][31:8] == TB[31:8] && ev_addr[i % 8192][3:0] == 4'hc) wb0 = wb0 + 1;
         if (wb0 < 5) fail("descriptor writebacks forwarded");
         $display("  98 b1: %0d descriptor writebacks forwarded as events", wb0);
         ir_stop;
-        // ---------------- raw mode (98 b2, bring-up): the unparsed writes as events on stream 0
+        // ---------------- raw mode (98 b2, bring-up): the unparsed writes as events
         $fwrite(sf, "Y\n");
         mem_wr(BAR + 32'h404, 32'hffffffff);
         wr1(8'h98, 8'h04);
         mem_wr(BAR + 32'h40c, TB | 32'h1);
         mem_wr(BAR + 32'h400, 32'hc000_0000);
         mem_wr(BAR + 32'h400, 32'h0000_8000);
-        ev0 = n_ev; q0 = ir_q; gen_on = 1; gen_mode = 0; cyc_n = 0; cycles(3); gen_on = 0; repeat (2 * CYC) @(posedge clk);
+        ev_all; ev0 = n_ev; q0 = ir_q; gen_on = 1; gen_mode = 0; cyc_n = 0; cycles(3); gen_on = 0; ev_all; repeat (2 * CYC) @(posedge clk); ev_all;
         wb0 = 0; j = -1;
         for (i = ev0; i < n_ev; i = i + 1)
             if (ev_addr[i % 8192][31:12] == {TB[31:20], 8'h2f}) begin
@@ -449,7 +459,7 @@ module tb_dv_ir;
         ir_stop;
         // ---------------- end
         repeat (20000) @(posedge clk);
-        while (dut.u_core.u_pkt.avail_b != 0 || fx2.nfull[0] != 0 || fx2.nfull[1] != 0 || dut.u_core.u_pkt.st != 0) @(posedge clk);
+        while (dut.u_core.g_pk.u_pkt.avail_b != 0 || fx2.nfull[0] != 0 || fx2.nfull[1] != 0 || dut.u_core.g_pk.u_pkt.st != 0) @(posedge clk);
         repeat (600) @(posedge clk);
         t0 = 0;
         while ((fx2.xn[0] != 0 || fx2.xn[1] != 0 || fx2.nfull[0] != 0 || fx2.nfull[1] != 0 || fx2.fill[0] != 0 ||
@@ -458,7 +468,7 @@ module tb_dv_ir;
         $display("  ZLPs EP2 %0d EP6 %0d (taken %0d, %0d ended no transfer), %0d host transfers of up to %0d packets",
                  fx2.zlps[0], fx2.zlps[1], fx2.zlp_taken, fx2.zlp_empty, fx2.xfers, XFER);
         if (fx2.zlps[0] + fx2.zlps[1] == 0) fail("no ZLP in the whole run");
-        $display("  totals: %0d packets sent (%0d lost in the model FIFO, %0d cut), %0d empty, %0d stream-1 records, %0d quadlets, %0d IR Retries, %0d pkt_in drops, dead %0d",
+        $display("  totals: %0d packets sent (%0d lost in the model FIFO, %0d cut), %0d empty, %0d IR records, %0d quadlets, %0d IR Retries, %0d pkt_in drops, dead %0d",
                  sent, lost, cuts, empties, recs1, ir_q, ir_rty, drops, fw.ir_dead_n);
         if (fw.ir_dead_n != 0) fail("IR context went dead");
         if (chk.errors != 0) fail("pci_check errors");

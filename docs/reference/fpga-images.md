@@ -12,8 +12,8 @@ register contract they share: [stream-format.md](stream-format.md). Board wiring
 
 | Image | Design id | Mode | Source, build | IFCLK | PRST# after the load | Models | HDL rev |
 |---|---|---|---|---|---|---|---|
-| **dv** | 1 (tag `DV` at 20-21) | DV / HDV capture, AV/C deck control: PCI host for the FW3226, isochronous receive | `fpga/dv`, `build.sh` | 30 MHz | released | all | 8 |
-| **dvout** | 5 (tag `DO`) | DV / HDV playout, virtual deck | `fpga/dvout`, `build.sh` | 30 MHz | released | all | 3 |
+| **dv** | 1 (tag `DV` at 20-21) | DV / HDV capture, AV/C deck control: PCI host for the FW3226, isochronous receive | `fpga/dv`, `build.sh` | 30 MHz | released | all | 9 |
+| **dvout** | 5 (tag `DO`) | DV / HDV playout, virtual deck | `fpga/dvout`, `build.sh` | 30 MHz | released | all | 4 |
 | **acap** | 2 | analog capture: SAA7113 BT.656, losslessly coded + AC'97 audio + test generator | `fpga/acap`, `build.sh` | 48 MHz | held | all | 8 |
 | **araw** | 4 | raw SAA7113 ADC samples + audio + the lossless line coder ([codec.md](codec.md)) | `fpga/acap`, `build.sh raw` | 48 MHz | held | all; desktop only (phones do not offer it) | 8 |
 | **aplay** | 3 | analog playout: BT.656 raster to the ADV717x encoder + AC'97 audio | `fpga/aplay`, `build.sh` | 48 MHz | held | 700, 710, Deluxe (the 500 / 510 have no encoder) | 3 |
@@ -121,7 +121,7 @@ embedded FX2 firmware images.
   bitstream compression, `.rbf` output, unused pins as tri-stated inputs, 3.3-V LVTTL, every board net's pin). The
   drive / slew assignments are generated from the [drive table](#drive-strength-and-slew) and appended as
   `out/<image>.drive.qsf`.
-- **Seeds are fixed per image** (dv 6, dvout 7, aplay 1, usbtest 1; acap 5, araw 4, acap_pll 1, araw_pll 4, acap_diag
+- **Seeds are fixed per image** (dv 4, dvout 7, aplay 1, usbtest 1; acap 5, araw 4, acap_pll 1, araw_pll 4, acap_diag
   2: in the .qsf or build.sh), so a rebuild from unchanged sources is byte-identical.
 - **Outputs:** `out/<image>.rbf`, `.rbf.lint` (on a lint pass), `.build.log`, the Quartus reports (`.fit.rpt`,
   `.sta.rpt`, ...), and a final line such as `fpga-build: PASS acap crc=... setup_slack=... les=... lint=PASS`.
@@ -284,14 +284,14 @@ setup / hold slack in ns):
 
 | Image | Logic elements | M4K | PLL | Setup slack | Hold |
 |---|---|---|---|---|---|
-| dv (revision 8, 2026-12-21) | 2,893 (99 %) | 11 / 13 | - | ifclk +9.00 | +0.82 |
-| dvout | 2,874 (99 %) | 13 / 13 | - | ifclk +6.90 | +0.82 |
+| dv (revision 9, 2026-12-22) | 2,757 (95 %) | 13 / 13 | - | ifclk +10.28 | +0.82 |
+| dvout (revision 4, 2026-12-22) | 2,801 (96 %) | 13 / 13 | - | ifclk +6.90 | +0.82 |
 | acap | 2,408 (83 %) | 9 / 13 | - | ifclk +4.03, llc +7.51 | +0.84 |
 | araw | 2,866 (98 %) | 13 / 13 | - | ifclk +3.32, llc +7.51 | +0.82 |
 | acap_pll / araw_pll | 2,399 / 2,856 | 9 / 13 | 1 | - | - |
 | aplay | 2,812 (97 %) | 13 / 13 | 1 (SLRD) | ifclk +0.19, llc +4.04 | +0.82 |
 
-dv, dvout, araw and aplay are full: anything new there needs a trim first. aplay's +0.19 ns is the SLRD output
+araw and aplay are full, dv and dvout have ~100-150 LEs but no M4K left: anything new there needs a trim first. aplay's +0.19 ns is the SLRD output
 launched from the PLL clock (its phase was chosen for it); the next ifclk path has +3.2 ns.
 
 ## Board pin map

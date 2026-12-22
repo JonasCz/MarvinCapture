@@ -7,8 +7,8 @@ by entry), the arbiter, and the "host memory" the FW3226 does DMA into. The host
 
 | Image | Design id, tag | HDL revision | Purpose | USB |
 |---|---|---|---|---|
-| `dv` | 1, `D` `V` | 8 | DV / HDV capture (isochronous receive, IR), deck control | alt 3, IN on EP2 + EP6 |
-| `dvout` | 5, `D` `O` | 3 | DV / HDV playout + virtual deck (isochronous transmit, IT) | alt 2, OUT on EP2 + EP6 |
+| `dv` | 1, `D` `V` | 9 | DV / HDV capture (isochronous receive, IR), deck control | alt 3, IN on EP2 + EP6 |
+| `dvout` | 5, `D` `O` | 4 | DV / HDV playout + virtual deck (isochronous transmit, IT) | alt 2, OUT on EP2 + EP6 |
 
 Both run at IFCLK = 30 MHz with PRST# released after the load (manifest entries `dv` and `dvout`;
 loading, manifest and build: [fpga-images.md](fpga-images.md)). The packet and record format and the common
@@ -21,12 +21,12 @@ registers 00-1f are in [stream-format.md](stream-format.md); the board wiring in
 |---|---|
 | `fpga/common/pci_core.v`, `pci_master.v`, `pci_arb.v`, `pci_target.v` | the shared PCI layer (tunnel master, arbiter, target) |
 | `fpga/dv/dv.v` | top level: pads, the synthesized IR descriptors |
-| `fpga/dv/dv_core.v` | everything else of the PCI image: entry port, queue, feeder, replies, events, notices, registers, extension ports |
-| `fpga/dv/dv_ir.v` | the IR parser (region-3 writes -> records on stream 1) |
+| `fpga/dv/dv_core.v` | shared by dv and dvout: entry port, queue, feeder, the event FIFO (replies, events, notices), registers, extension ports |
+| `fpga/dv/dv_ir.v` | the IR parser (region-3 writes -> records on stream type 1) |
 | `fpga/dv/dv_trace.v` | optional PCI trace (`build.sh dbg`; does not fit next to the IR path) |
 | `fpga/dvout/dvout.v`, `dvout_it.v` | dvout top level; the IT engine (OUT reader, ring, descriptors, block table) |
-| `fpga/dvout/dvout_core.v`, `dvout_pci_core.v`, `dvout_pci_target.v` | dvout's own copies of `dv_core.v`, `pci_core.v`, `pci_target.v` ([why](#why-dvout-has-copies)) |
-| `fpga/sim/tb_dv.v`, `tb_dv_ir.v`, `tb_dvout.v`, `tb_pci.v`, `pci_model.v` | benches; `pci_model.v` holds the FW3226 model (`fw3226_model`: target, master, IR and IT DMA) and the contention checker `pci_check` |
+| `fpga/common/rec_fifo5k.v` | the 5 KB IR record FIFO (dv) |
+| `fpga/sim/tb_dv.v`, `tb_dv_ir.v`, `tb_dvout.v`, `tb_rec_fifo5k.v`, `tb_pci.v`, `ev_drain.vh`, `pci_model.v` | benches; `ev_drain.vh` is the host side of the event drain; `pci_model.v` holds the FW3226 model (`fw3226_model`: target, master, IR and IT DMA) and the contention checker `pci_check` |
 | `fpga/sim/run_dv.sh`, `run_dvout.sh`, `check_dv_ir.py`, `check_dvout.py`, `dvout_gen.c` | runners and checkers |
 
 Host side: `src/core/p1394_transport_tunnel.{c,h}`, `src/engine/pin_pci.h` (entry / reply codes),
@@ -39,9 +39,9 @@ Host side: `src/core/p1394_transport_tunnel.{c,h}`, `src/engine/pin_pci.h` (entr
   after idle ([zero-length packet](#zero-length-packet-after-idle)).
 - **Commands over I2C only** (slave 0xf0; the FX2 forwards EP1 OUT): tunnel entries go into a command
   queue in M4K; the feeder hands them to `pci_core` one at a time.
-- **Replies, DMA-write events and notices** go out as records on stream 0 (stream type 2, "1394
-  async/event"). The last reply is also readable over I2C (33-3a), so the image works with streams off.
-- **IR data** goes out as records on stream 1 (stream type 1, "1394 isochronous"): see
+- **Replies, DMA-write events and notices** go into one 512-byte event FIFO that the host reads over I2C
+  ([event drain](#event-drain-over-i2c)). It is always on: it needs neither the streams nor PA3.
+- **IR data** is the only USB stream (stream type 1, "1394 isochronous"): see
   [Isochronous receive](#isochronous-receive).
 - **GNT# is parked on the FW3226 only when the host sets control b1**; the target answers only with b2.
 
@@ -58,22 +58,21 @@ An entry is 12 bytes; the host writes it over I2C ([Host interface](#host-interf
 | 4-7 | address, u32 LE (ops 4/5: byte offset in the target RAM) |
 | 8-11 | data, u32 LE |
 
-Records on stream 0, in entry / bus order:
+Records in the event FIFO, in entry / bus order:
 
 | Record | Payload |
 |---|---|
 | 1 reply (8 bytes) | tag, status, retries (saturating), lat (b2:0 DEVSEL# edge after the address phase: 1 fast, 2 medium, 3 slow, 4 later, 0 none; b7:3 edges to TRDY#/STOP#), data u32 LE (reads; ffffffff on master abort) |
 | 2 event (9 bytes) | one FW3226 DMA write quadlet: address u32 LE, byte enables, data u32 LE |
 | 3 event+ (4 bytes) | data u32 LE; address = previous event + 4, byte enables f |
-| 4 notice (6 bytes) | kind, arg, u32 uptime (live, not latched: a carry may fall between the bytes). Kind 1 = INTA# changed, arg = new level; kind 2 = fault, arg = off reasons b7:4 + fault code b3:0. Only with 55 b1 (fault) / b2 (INTA#) and streams on |
+| 4 notice (6 bytes) | kind, arg, u32 uptime (live, not latched: a carry may fall between the bytes). Kind 1 = INTA# changed, arg = new level; kind 2 = fault, arg = off reasons b7:4 + fault code b3:0 (only with 55 b1 fault / b2 INTA#). **Kind 3 = records were dropped here** ([FIFO full](#event-fifo-full)) |
 
 Reply status: 0 ok, 1 master abort, 2 target abort, 3 retry limit, 4 watchdog / switched off, 5 refused
 (layer off or faulted), 6 bad op, **7 no grant** (the bus was not granted within `GNT_CLKS` = 65535
 clocks, 2.2 ms; nothing was driven, no fault: the host repeats the entry).
 
-**After a lost USB packet** the serializer may continue with a type 3 record whose base the host never saw.
-The host drops type 3 records until the next type 2. The same applies after events were discarded with
-streams off.
+**After a loss** (notice kind 3, or an I2C read that failed after it had popped bytes) the next event may be a type 3
+record whose base the host never saw: the host drops type 3 records until the next type 2.
 
 **Control register** (op 3 data): b0 layer enabled, b1 GNT# parked on the FW3226, b2 target enabled, b3
 clear the fault (pulse), b4 readback check off (debug). Reset 0. **Status word** (op 6, also registers
@@ -89,7 +88,8 @@ off, 7 PAR readback.
 | Queue port a0-ff (write) | up to 8 entries (96 bytes) per I2C write; an I2C transaction that ends inside an entry drops it (counted in 8e). Our FX2 firmware takes at most 61 bytes per I2C write (5 entries) |
 | 30 / 31 | 30 = entries handed to the core, 31 = replies (8 bit each). A flush (write 56) never counts, so 30 = 31 whenever nothing is queued or running: the host's "started exactly once" check |
 | Queue | 32 slots of 16 bytes in one M4K (register 94 = 32) |
-| Events while streams are off | discarded and counted (90, u8) by default; register 55 b0 = hold them instead (the target answers Retry until streams run; nothing lost, but a tunnel reply queued behind a held event waits too). Before control b1 the FW3226 cannot master at all, so no event can exist before the host has streams on. The host sets 55 = 07 (hold, fault and INTA# notices) |
+| Replies | in the event FIFO, in entry order, whatever the streams and PA3 do. The host waits for them by reading the drain, so nothing it has not read can block it |
+| Entries at once | at most 5 per I2C write, and their replies read before the next write: the FIFO keeps 64 bytes free for replies ([FIFO full](#event-fifo-full)) |
 | BAR0 | the host's choice, outside the target's 256 KB window (0x0200_0000). A config write that puts BAR0 inside the window is flagged (41 b7, until the next BAR0 write), not refused |
 | Region 1 RAM | 512 bytes (128 quadlets); op 4 / 5 address = byte offset |
 
@@ -105,27 +105,55 @@ power-on reset with the bitstream kept (HDL revision 6).
 | 30 | W/R | W: ignored (the old "go"). R: entries handed to the core |
 | 31 | R | replies (entries completed) |
 | 32 | R | b0 busy (queue not empty or an entry running), b1 the last entry was dropped (queue full), b2 queue not empty |
-| 33-3a | R | the last reply: tag, status, retries, lat, data LE |
 | 3b | W/R | W any: switch the layer off. R: why (sticky since enable): b0 interlock, b1 keep-alive, b2 host, b3 GNT# readback |
 | 3c-3f | R | status word LE (live) |
 | 40 | R | control (op 3) |
 | 41 | R | b0 interlock blocking, b1 fault, b2 GNT# driven, b3 INTA# live (pad 126; 1 = not asserted), b5 keep-alive expired, b6 drives PAR (1), b7 BAR0 inside the target window |
 | 42 | R | live pins: FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#, GNT# (b5:0), sampled each clock |
-| 43-47, 54, 91, 92-93 | R | 0 (no AD / C/BE# samples, no PAR test, no INTA# edge counter) |
+| 33-3a, 43-47, 54, 90-93 | R | 0 (replies come through the event FIFO; no AD / C/BE# samples, no PAR test, no INTA# edge counter) |
 | 48-53, 58-8d | | the PCI trace (only `build.sh dbg`) |
-| 55 | RW | b0 hold events while streams are off, b1 fault notices, b2 INTA# notices, b3 no zero-length packet after idle (0 = ZLP on) |
+| 55 | RW | b0 reads 0, b1 fault notices, b2 INTA# notices, b3 no zero-length packet after idle (0 = ZLP on) |
 | 56 | W/R | W any: flush the queue. R: entries waiting |
 | 57 | W/R | W any: clear 57 and 8e. R: entries dropped (queue full, saturating) |
 | 8e | R | partial entries dropped (saturating) |
 | 8f | R | b0 INTA# (debounced 8 clocks), b1 streams running, b2 interlock blocking |
-| 90 | W/R | events lost to streams off (u8, saturating; W: clear): discarded while off, and the one being written when streams stop (either mode) |
 | 94 | R | queue capacity in entries (32) |
-| 98-9b | | IR registers ([IR registers](#ir-registers)) |
+| 98-9c | | IR registers ([IR registers](#ir-registers)) |
+| 9d-9f, a0-ff | R | the [event drain](#event-drain-over-i2c) |
 | a0-ff | W | queue port |
 
 Uptime (15-17) is read live. Registers 0e-0f / 12-13 (packets / drops, u16 only), 18-1b (no EP6 counter)
 and 07/08 (no test source) follow `regs_common`'s reduced form (its `LEAN` parameter 3; the analog images use
 the full form).
+
+## Event drain over I2C
+
+Both images put their records (types 1-4) into one FIFO (`dv_core.v`: dv 512 bytes, 1 M4K; dvout 1 KB, 2 M4K) that the
+host reads over I2C:
+
+| Reg | R | Meaning |
+|---|---|---|
+| 9d | R | committed bytes waiting, saturated at 255 |
+| 9e-9f | R | bytes popped so far, u16 LE (a gap = loss: the host calls `p1394_tunnel_stream_loss`) |
+| a0-ff | R | pop: each byte read is the next record byte; 0x00 (pad) when nothing is committed. Writes stay the queue port |
+
+One I2C read from 9d of 3 + n bytes (n <= 57; the host's I2C access takes 60 bytes) gets the fill level, the
+pop count before the read and n record bytes. Records are committed whole, so pad bytes never split a record.
+The I2C slave loads a byte only after the master acknowledged the previous one, so a read pops exactly what it
+returns. Only a reset empties the FIFO. Host side: [host-1394.md](host-1394.md#event-records-and-stream-loss).
+
+**Why not on the USB stream (dv until revision 8):** the FX2's two IN endpoints now carry the IR data alone, commands do
+not depend on it, and the logic of a second stream and of the reply copy (registers 33-3a) paid for the 5 KB IR FIFO.
+
+### Event FIFO full
+
+- An event or a notice is only written while 64 bytes stay free behind it: room for the replies of 6 entries.
+- **No isochronous DMA** (dv: 98 b0 = 0; dvout: 60 b0 = 0): an event waits, the target answers Retry, nothing is lost.
+- **While isochronous DMA runs** an event that does not fit is dropped, counted in 10-13, and one notice of kind 3 follows as
+  soon as there is room again, before any other event. Reason: whether the FW3226 gets on with its isochronous DMA while one
+  of its other writes is Retried is not known; its model in the bench does not, and lost 45 DV packets in 12.5 ms. So a host
+  that does not read costs async events, never video.
+- A dropped notice (INTA#, fault) is counted and marked the same way; the host then reads IntEvent.
 
 ## Master: the transaction tunnel
 
@@ -255,14 +283,14 @@ IntEventSet with masterIntEnable off left it high). Both images (dv revision 7, 
 1394 -> FW3226 IR FIFO (4 KB) -> IR DMA, buffer-fill + isochHeader -> PCI writes to region 3
      -> pci_target (single-quadlet disconnect; Retry while dv_ir's holding register is full)
      -> dv_ir (header / CIP / payload / trailer, checks, byte serializer)
-     -> stream 1 rec_fifo (stream type 1, 4 KB = 8 M4K) -> pkt_in (512-byte packets, EP2/EP6) -> FX2 -> host
+     -> rec_fifo5k (stream type 1, 5 KB = 10 M4K) -> pkt_in (512-byte packets, EP2/EP6) -> FX2 -> host
 ```
 
 Decisions: buffer-fill + isochHeader mode (one context, packets written in order); **back-pressure by PCI
 Retry, never by dropping in the FPGA** (the FW3226's own 4 KB IR FIFO becomes extra buffer, so loss happens
 only in the FW3226 and shows as a DBC break, or in the packetizer's whole-record drop, counted); strip the
 OHCI header / trailer and empty packets; check DBC and the static CIP fields in the FPGA and send the full CIP
-only on a change or a break. Async traffic (AV/C, deck control) stays on stream 0, so an iso backlog never
+only on a change or a break. Async traffic (AV/C, deck control) goes over I2C, so an iso backlog never
 blocks it.
 
 ### IR descriptors
@@ -296,7 +324,7 @@ Measured (2026-12-18, raw mode, PAL from a virtual deck), as OHCI 1.1 describes 
 
 ### IR records
 
-One record per non-empty packet on stream 1; the 2-byte record header (type + 12-bit length) is the
+One record per non-empty packet; the 2-byte record header (type + 12-bit length) is the
 per-packet tag.
 
 | Type | Payload | When |
@@ -332,7 +360,7 @@ Host order: the parser is started (98 = 0 then 1) before the context and stopped
 
 | Reg | R/W | Meaning |
 |---|---|---|
-| 98 | RW | b0 parser on (0: region-3 writes taken and discarded, parser reset), b1 forward the descriptor writebacks as events (debug), b2 raw (bring-up: the descriptors point at region 2 + 0xF000, so the FW3226's unparsed writes come back as events on stream 0, in order; parser off) |
+| 98 | RW | b0 parser on (0: region-3 writes taken and discarded, parser reset), b1 forward the descriptor writebacks as events (debug), b2 raw (bring-up: the descriptors point at region 2 + 0xF000, so the FW3226's unparsed writes come back as events, in order; parser off. The event drain is far slower than DV: only the first packets come through, then the FW3226 overflows) |
 | 99 | R | b0 hunting (desync), b1 inside a packet, b2 the next record is full (the reset state reads 04) |
 | 9a | R | packets seen (headers, empty ones included), u8 |
 | 9b | R | desync events (bad headers and trailers: FW3226 IR FIFO overflows), u8 |
@@ -343,7 +371,7 @@ Host order: the parser is started (98 = 0 then 1) before the context and stopped
 | Stage | Size | At DV 3.6 MB/s |
 |---|---|---|
 | FX2 EP2 + EP6 quad buffers | 4 KB | ~1.1 ms |
-| dv_ir holding register + stream-1 FIFO | 4 bytes + 4 KB | ~1.1 ms |
+| dv_ir holding register + IR record FIFO | 4 bytes + 5 KB | ~1.4 ms |
 | FW3226 IR FIFO | 4 KB (part of it its working set) | ~1.1 ms |
 
 Every packet header carries the stream FIFO's fill quartile (byte 0 b3:2, revision 8) and register 9c the
@@ -351,10 +379,10 @@ longest Retry run, the two halves of the core's "device buffer" figure ([device-
 A record opens only when the FIFO has room for all of it; until then the target answers Retry to every
 region-3 write and the FW3226's FIFO fills. While Retrying, the FW3226 releases the bus between attempts, so
 tunnel entries and AR events still get through. Simulated: FX2 full after 1.06 ms of host stall, the image's
-FIFO after 2.14 ms, the first packet lost in the FW3226 after 3.26 ms; afterwards a full CIP with the DBC
+FIFO after 2.37 ms, the first packet lost in the FW3226 after 3.50 ms (4 KB FIFO, revision 8: 3.26 ms); afterwards a full CIP with the DBC
 break, nothing misaligned. On hardware 1 ms read pauses were lossless and 5 / 20 ms pauses mostly lossless
 (more slack than simulated) with 1-2 overflows per run. A host that reads nothing for T ms loses DV when T
-exceeds what it has queued plus ~3.3 ms; the core keeps ~500 ms of reads queued.
+exceeds what it has queued plus ~3.5 ms; the core keeps ~500 ms of reads queued.
 
 ### IR overhead
 
@@ -365,8 +393,7 @@ DV uses 3.70 MB/s of the alt-3 stream.
 
 ## Zero-length packet after idle
 
-The host reads DV in 4 KiB transfers without an event record (an AV/C response, an FCP request of the camera)
-waiting in a half-filled read. Packets are fixed 512 bytes with the CRC at the end, so a short data packet is
+The host reads DV in 4 KiB transfers without the last records of a stream that stops waiting in a half-filled read. Packets are fixed 512 bytes with the CRC at the end, so a short data packet is
 not allowed; instead the image ends the host's transfer with a **zero-length IN packet** once the streams
 are idle (`pkt_in.v` parameters `ZLP` and `FLUSH_TICK`, 1 in dv only; HDL revision 5).
 
@@ -375,7 +402,7 @@ are idle (`pkt_in.v` parameters `ZLP` and `FLUSH_TICK`, 1 in dv only; HDL revisi
 - ZLP: once no packet has started for two tick edges, no stream is ready, and an endpoint got a data packet
   since its last ZLP, PKTEND (pad 130) is pulsed for one IFCLK with FIFOADR on that endpoint and its full flag
   clear; then FIFOADR switches (8 IFCLK settle) and the other endpoint gets its ZLP. One per endpoint per idle
-  period; none on an idle link. A lone event record reaches the host within ~2.2 ms.
+  period; none on an idle link. The last record of a stream reaches the host within ~2.2 ms.
 - **Both endpoints**: the host keeps reads queued on EP 0x82 and EP 0x86 and the packetizer alternates, so
   either can hold a partly filled read.
 - FX2 timing (CY7C68013A data sheet): PKTEND through the same IOE register stage as SLWR, setup tSPE 14.6 ns
@@ -385,7 +412,7 @@ are idle (`pkt_in.v` parameters `ZLP` and `FLUSH_TICK`, 1 in dv only; HDL revisi
 - The FX2 sends a ZLP for PKTEND on an empty buffer only with EPxFIFOCFG.ZEROLENIN: our firmware writes 0x4C
   (INFM1 | AUTOIN | ZEROLENIN) in alt 3 since 0.6 and advertises `FX2FW_FEAT_ZEROLENIN`; without it the core
   clamps DV reads to 512 B ([fx2-firmware.md](fx2-firmware.md), [core-runtime.md](core-runtime.md)).
-- **Not only at idle**: a trickle stream below ~0.9 MB/s (event records only, a stopped deck) can get ZLPs
+- **Not only at idle**: a trickle stream below ~0.9 MB/s can get ZLPs
   between its padded packets. Harmless: a ZLP carries nothing and only ends the host's read early. While DV /
   HDV flows (a packet every ~0.14 ms) no ZLP is sent.
 - With a stream ready and both endpoints full, FIFOADR toggles until one has room; harmless (no SLWR or
@@ -396,23 +423,12 @@ are idle (`pkt_in.v` parameters `ZLP` and `FLUSH_TICK`, 1 in dv only; HDL revisi
 
 ### Why a separate image
 
-The dv image has ~1 % of its LEs left, so playout is its own image: dv's PCI layer (tunnel, parked arbiter,
+The IT engine and its 4 KB ring do not fit next to dv's IR path and FIFO, so playout is its own image: dv's PCI layer (tunnel, parked arbiter,
 target, events) + an IT engine. dv stays capture-only; the core loads the image for the mode (capture <->
 playout). **Alt 2: EP2 + EP6 quad OUT (4 KB), no IN endpoint**: alt 2 is the only alt with 4 KB of OUT
 buffer. FD is never driven (input; SLWR and PKTEND held low). Events, replies and notices go out over I2C
 ([event drain](#event-drain-over-i2c)); a playout's event traffic is a few KB/s at most. No firmware change
 was needed.
-
-### Why dvout has copies
-
-`dvout_core.v`, `dvout_pci_core.v`, `dvout_pci_target.v` are copies of `dv_core.v`, `pci_core.v`,
-`pci_target.v` with the dvout additions (`IT_SRC`, `EV_I2C`, `DESIGN_ID`, `IDENT`, the extension window
-`X_LO`/`X_HI`; ports `syn_rgn`, `wb_fwd`, `wb_we`, `tgt_active`, `tgt_ad_oe`). Every new parameter defaults
-to dv's behaviour. Measured: with the additions in the shared files (defaults unchanged, all dv benches
-passing) a dv rebuild gave a different netlist that failed to route; at 98-99 % any edit of a file in the
-dv netlist moves the fit. Built again 2026-12-22: folded, dvout stays byte-identical, but dv works with 0 of 8 seeds
-(1 LE more, 292 of 291 LABs) unless a RAM block frees logic first: then 5-7 of 8
-([../handoff/dv-ram.md](../handoff/dv-ram.md)). Fold them the next time dv is rebuilt, together with that.
 
 ### dvout data path
 
@@ -506,7 +522,7 @@ place in the window.
 
 ### dvout registers
 
-00-1f common; 20-57 and 8e-94 as dv (20-21 = `D`,`O`, 22 = HDL revision 3). The host writes 60 only with the
+00-1f common; 20-57, 8e-94, 9d-9f and a0-ff as dv (20-21 = `D`,`O`, 22 = HDL revision 4). The host writes 60 only with the
 IT context stopped (`fw-dv-out` refuses otherwise; `p1394_tunnel_it_stop` leaves 60 alone if the context does
 not stop).
 
@@ -529,26 +545,8 @@ not stop).
 | 7e | R | odd fetches / writebacks and swallowed region-0 writes, u8 sat. |
 | 80 | R | rec_out's expected seq8 |
 | 81 | R | blocks assigned and not yet freed, b4:0 (saturates at 31) |
-| 9d-9f, a0-ff | R | the event drain |
 
 6a-6b, 6f, 72-75, 79, 7a-7d, 7f read 0 (dropped to fit; `pin_itrec_status_decode` reads them as 0).
-
-### Event drain over I2C
-
-dv_core's stream-0 records (types 1-4) go into a 1 KB FIFO (2 M4K; 512 bytes was too small: with event hold
-on, a full FIFO makes the target Retry AR writes, which could stall IT) that the host reads over I2C:
-
-| Reg | R | Meaning |
-|---|---|---|
-| 9d | R | committed bytes waiting, saturated at 255 |
-| 9e-9f | R | bytes popped so far, u16 LE (a gap = loss: the host calls `p1394_tunnel_stream_loss`) |
-| a0-ff | R | pop: each byte read is the next record byte; 0x00 (pad) when nothing is committed. Writes stay the queue port |
-
-One I2C read from 9d of 3 + n bytes (n <= 57; the host's I2C access takes 60 bytes) gets the fill level, the
-pop count before the read and n record bytes. Records are committed whole, so pad bytes never split a record.
-The I2C slave loads a byte only after the master acknowledged the previous one, so a read pops exactly what it
-returns. Register 04 b0 enables the FIFO (off = flushed; events while off discarded and counted in 90, or held
-with 55 b0).
 
 ## Build and resources
 
@@ -557,15 +555,15 @@ EP1C3T144C8: 2,910 LEs, 13 M4K. Quartus 11.0 on the Linux host (`fpga/dv/build.s
 
 | Image | LEs | M4K | Seed | Setup / hold slack at 30 MHz | Lint |
 |---|---|---|---|---|---|
-| `fpga/dv/out/dv.rbf` (rev 8) | 2,893 (99 %) | 11 (target RAM, stream 0, queue, IR FIFO 8) | 6 | +9.00 / +0.82 ns | PASS crc 1a6a9f55 |
-| `fpga/dvout/out/dvout.rbf` (rev 3) | 2,874 (99 %) | 13 (target RAM, queue, event FIFO 2, block table + template 1, ring 8) | 7 | +6.90 / +0.82 ns | PASS crc fcbf377e |
+| `fpga/dv/out/dv.rbf` (rev 9) | 2,757 (95 %) | 13 (target RAM, event FIFO, queue, IR FIFO 10) | 4 | +10.28 / +0.82 ns | PASS crc 12e812ea |
+| `fpga/dvout/out/dvout.rbf` (rev 4) | 2,801 (96 %) | 13 (target RAM, queue, event FIFO 2, block table + template 1, ring 8) | 7 | +6.90 / +0.82 ns | PASS crc 3d0860fd |
 
-- The dv image is seed-sensitive: at 98-99 % a seed may fail to route; seeds are searched when it is rebuilt
-  (revision 8: seeds 6 and 7 of 1-8 work, 6 kept; 3, 4, 5 and 8 need 292 of 291 LABs, 1 and 2 do not route). Revision 8 first needed
-  292 of 291 LABs: the fill quartile only on stream 1 (`FILLQ` 2) and 6-bit 9c counters made it fit.
-  The way out at the next rebuild is the 2 free M4K in place of logic (packet sequence numbers -77 LEs, reply copy
-  -26, both -109; 8 of 8 seeds; built, not shipped: [../handoff/dv-ram.md](../handoff/dv-ram.md)). Judge a trim by the fitter's LE
-  count: synthesis counts registers the fitter packs anyway.
+- Seeds: dv works with 4, 5, 6 of 3-6 (3 stopped at the 480 s CPU cap of the sweep); dvout with 1, 2, 3, 7 of 1-3, 7. dv
+  revision 8 was at 2,893 LEs and worked with 2 of 8. What freed the logic: one USB stream instead of two, no reply copy, no
+  event hold / discard logic. dv has no M4K left; `dv_dbg` (the trace, 8 M4K) does not fit.
+- Judge a trim by the fitter's LE count: synthesis counts registers the fitter packs anyway.
+- dvout's event FIFO would do with 512 bytes since events are dropped while IT runs (built: 1 M4K and 10 LEs less, before
+  the drop logic); it keeps 1 KB because nothing else uses the block (a larger ring needs positions that are no power of two).
 - The critical path of dv is an AD pad through the readback compare into the fault code (Fmax 42-45 MHz).
 - Every PCI output and output enable is an IOE register; inputs are not (the layer reacts at the sampling
   edge). AD has a 2:1 mux (master / target) after its registers, so its Tco must fit in 33 ns (easy).
@@ -573,9 +571,8 @@ EP1C3T144C8: 2,910 LEs, 13 M4K. Quartus 11.0 on the Linux host (`fpga/dv/build.s
   input.
 - Room was made for the IR path by: no INTA# edge counter, live notice uptime, no AD / C/BE# samples, no PAR
   test, `regs_common` u16 counters and no EP6 / test-source registers, the command queue as fixed 16-byte
-  slots, the target's window compare at the address phase, keep-alive in uptime ticks, u8 event-lost counter.
-  This reduced form is the only build (the `LEAN` parameter is gone from dv / dvout). Kept on purpose: the
-  I2C reply copy 33-3a (26 LEs more than in a RAM block; tools read replies there) and the 4 KB IR FIFO.
+  slots, the target's window compare at the address phase, keep-alive in uptime ticks.
+  This reduced form is the only build (the `LEAN` parameter is gone from dv / dvout).
 - dvout fitted with: the ring and the block table as explicit M4Ks with byte enables, the template in the
   block table's M4K, 11-bit ring positions with a wrap marker, some counters dropped (see its register list),
   `CYCLONE_OPTIMIZATION_TECHNIQUE AREA`. It has no free-on-fetch fallback (not needed: the FW3226 writes IT
@@ -584,14 +581,17 @@ EP1C3T144C8: 2,910 LEs, 13 M4K. Quartus 11.0 on the Linux host (`fpga/dv/build.s
 ## Simulation
 
 - `fpga/sim/run.sh`: the common benches (`tb_pci`, scrambled / fast / slow DEVSEL# variants).
-- `fpga/sim/run_dv.sh` (9 variants): `tb_dv` (the image as built: entries, queue, back-pressure with ~3,400
-  target Retries and every event in order, hold mode, every switch-off and readback fault injected, grant
-  timeout, IRDY# wait states, INTA# notices with a glitch filtered, ZLP delivery within the bound and
-  `nozlp`), `tb_dv_ir` (`ir`, `ir_refetch`, `ir_slow`: a 1394 source at real timing, DV / HDV mixes, DBC jumps,
-  bad status, AR writes in between, host stalls, overflow models: cut + fill + silence, extra fill, cut without
-  trailer), `full` (trace + test source). `check_dv_ir.py` rebuilds every packet from the records.
-- `fpga/sim/run_dvout.sh` (7 runs): pal, pal_stall, pal_stall_zl, ntsc_reset (a 6-cycle bus reset), hdv,
-  pal_blank (640 empties pre-filled), pal_badwb (bad writebacks counted, not freed); the host stream is
+- `fpga/sim/run_dv.sh` (`only TAG` runs one variant, so they can run side by side): `fifo5k` (`rec_fifo5k` against a model,
+  random traffic), `tb_dv` (the image as built: entries, queue, every drained byte compared with what the core
+  committed, the event FIFO full with ~7,200 target Retries and every event in order, drop mode with one loss notice,
+  every switch-off and readback fault injected, grant timeout, IRDY# wait states, INTA# notices with a glitch filtered),
+  `tb_dv_ir` (`ir`, `ir_refetch`, `ir_slow`: a 1394 source at real timing, DV / HDV mixes, DBC jumps, bad status, AR writes
+  in between, the drain not read for 100 cycles, host stalls, overflow models: cut + fill + silence, extra fill, cut without
+  trailer), `full` (trace + test source, ZLP delivery within the bound), `nozlp`. `check_dv_ir.py` rebuilds every packet
+  from the records.
+- `fpga/sim/run_dvout.sh` (8 runs): pal, pal_stall, pal_stall_zl, ntsc_reset (a 6-cycle bus reset), hdv,
+  pal_blank (640 empties pre-filled), pal_badwb (bad writebacks counted, not freed), pal_evfull (the drain not read for 350
+  cycles while events come: IT runs on, events dropped); the host stream is
   `dvout_gen`'s (the real `pout_cip` + `pin_itrec`).
 - The FW3226 model's target RAM starts as X in iverilog (M4K starts 0), so the benches read only quadlets
   they wrote.
@@ -600,7 +600,7 @@ EP1C3T144C8: 2,910 LEs, 13 M4K. Quartus 11.0 on the Linux host (`fpga/dv/build.s
 
 On the 500-USB, 700-USB, 510-USB and the MovieBox Deluxe, 2026-12-17 to 2026-12-20:
 
-- **PCI layer**: every entry reply in order (tags +1), replies on stream 0 equal to the I2C copy, 0 lost /
+- **PCI layer**: every entry reply in order (tags +1), 0 lost /
   CRC / framing errors; queue port with up to 5 entries per write. Two-node runs with real traffic: per box
   ~9,000 entries and ~6,000 FW3226 DMA writes per 30 s run, 0 entry failures, 0 grant timeouts, 0 events
   lost with hold mode, 0 faults; 18 bus resets during reads, no fault. Parking: 3c reads 20 (parked), the
@@ -608,8 +608,7 @@ On the 500-USB, 700-USB, 510-USB and the MovieBox Deluxe, 2026-12-17 to 2026-12-
 - **Bus mastering into the target**: self-ID DMA as events (e.g. `807f8052`, its inverse, header `00010000`
   written last), config ROM served from region 1 (38 / 38 quadlets read by the other node).
 - **IR** (dv revision 3, virtual deck as the source): PAL 717 frames bit-exact against the tape, NTSC 150 /
-  150 identical, framing overhead 0.417 %; our root node is cycle master. Revision 4's hunt has not been
-  seen on hardware yet (no overflow since).
+  150 identical, framing overhead 0.417 %; our root node is cycle master. Revision 4's hunt: next item.
 - **dvout -> dv** (dvout from the 700, 510; dv on the 500 / Deluxe; Linux and macOS hosts): PAL, NTSC, HDV
   byte-identical; virtual deck PLAY / STOP over AV/C (max 49 ms); forced underruns lose nothing; a bus reset
   mid-stream resumes; underruns only after the last data. dvout takes root so cycle starts come.
@@ -622,11 +621,19 @@ On the 500-USB, 700-USB, 510-USB and the MovieBox Deluxe, 2026-12-17 to 2026-12-
 - **Keep-alive**: an idle host (no I2C for > 2.2 s) had the layer switched off softly (3b = 02, notice kind 2
   arg 26); nothing else went wrong.
 
+- **dv revision 9 + dvout revision 4** (2026-12-22, Windows, 500 and 510, each in both roles): DV PAL 542 s = 13,550 frames,
+  the second half with CPU and disk load: 0 lost; every one of the 3.9 million packets started with the IR FIFO below a
+  quarter, 9c never above 1 tick. Bit-identical to the source: 422 and 298 DV frames (all but the one cut at the stop), 500
+  of 500 through the app, HDV 204,837 TS packets. AV/C commands answered in 91-95 ms (revision 8 on the same rig: 114 and
+  392 ms). dvout started 10 of 10 times (revision 3: 13 of 18, see [host-1394.md](host-1394.md#event-records-and-stream-loss)).
+  Reads paused 5 and 20 ms once a second with 1 ms queued: 26 FW3226 overflows, each resynced by the parser at the next header, 50
+  and 168 packets lost per pause.
+
 ## Not yet run on hardware
 
 - regAccessFail, postedWriteErr and cycleTooLong as real FW3226 events (only set by software): our link runs
   with postedWriteEnable off; HCControlClear LPS does not stop SCLK on the FW3226 (HCControl stays 008a0000);
   cycleTooLong needs a cycle over 115 µs with our node as cycle master.
-- The IR hunt (revision 4) on a real overflow; HDV capture from an HDV camcorder through the dv image.
+- HDV capture from an HDV camcorder through the dv image.
 - dvout: zero-length underrun packets (60 b2), S400, a camcorder recording from our stream (SYT).
 - The ZLP on a USB analyser / `usbmon`: ZLPs on both endpoints after idle only.

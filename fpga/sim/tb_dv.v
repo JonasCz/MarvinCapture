@@ -1,36 +1,28 @@
 // tb_dv: the whole dv image (fpga/dv) against fw3226_model (PCI, true AD order, IDSEL strapped as on
 // the board) and fx2_model (alt 3: EP2 + EP6 quad AUTOIN), with pci_check watching every edge.
-// The host side is I2C only (as the FX2 firmware forwarding EP1 commands): staged entries (24-2f +
-// go) and the queue port (a0-ff, several entries per write); replies, DMA-write events and notices
-// come back as records on stream 0 (type 2) in CRC-checked packets. Every record the producers
-// commit is logged to dv_producer.txt, every packet the host takes to dv_packets.txt;
-// check_stream.py compares them (CRC, sequence, offsets, record contents) and run_dv.sh also looks
-// for the write-through events in the packets.
-// Covered: identity; FX2 pads (SLRD/SLOE 0, PKTEND only as the ZLP rule below, FD only while streams run); nothing on PCI
-// while the layer is off; refusal; config cycles through both tunnel paths; IntMask clear (the
-// INTA# policy); target RAM via ops 4/5; GNT# parked only with control b1; DMA reads of the three
-// regions (RAM, the synthesized IR descriptors, write-through = 0, region 3 = the IR sink: reads 0);
-// DMA writes as events (first
-// quadlet partial byte enables, type 3 continuation), RAM written by DMA; arbitration under
-// concurrent DMA + queued tunnel entries; back-pressure (FX2 host stalled: target Retry, no event
-// lost); events while streams are off (discarded and counted / held with Retry); notices (INTA#
-// change, fault); the command queue (overflow, partial entry, flush); switch-off by PA3 during DMA
-// (pins released, GNT# high before release); keep-alive; watchdog fault and recovery; the test source.
-// Revision 2 (PCI-safety review): the contention checker stays on through every switch-off (PA3,
-// host, keep-alive); soft switch-off of the master aimed at S_STEP, S_ADDR and S_DATA (a write
-// held by a hanging target: IRDY# driven high before release, AD driven while IRDY# is ours);
-// readback faults injected by a third (stronger) driver: codes 2 AD, 3 C/BE#, 4 IRDY#, 5 DEVSEL#
-// (target), 7 PAR, and the GNT# readback (a switch-off, reason b3); only pci_check's s/t/s and PAR
-// rules are quiet while a fault is injected; master IRDY# wait states and model PAR (master,
-// parked) against our target; grant timeout (status 7); BAR0 inside the target window (41 b7);
-// the event lost when streams stop mid-record is counted (90-91).
-// Revision 5 (ZLP after idle, docs/reference/fpga-dv.md#zero-length-packet-after-idle): the host model reads in transfers of XFER
-// packets (8 = 4 KiB); after a tunnel reply in an idle stream the transfer holding it must end within
-// FLUSH + 2 ZLP periods (a zero-length packet per endpoint with a data packet since its last one);
-// register 55 b3 switches it off (the transfer then stays open) and on again; fx2_model checks every
-// PKTEND (never with SLWR, no partial packet, not into a full FIFO, FIFOADR setup/hold, at least
-// ZLP_GAP cycles after the last SLWR, i.e. never inside a packet or while a stream flows at rate; a
-// trickle stream can get a ZLP between its padded packets, docs/reference/fpga-dv.md#zero-length-packet-after-idle). ZLP = 0 (variant
+// The host side is I2C only (as the FX2 firmware forwarding EP1 commands): staged entries (24-2f + go) and the
+// queue port (a0-ff, several entries per write); replies, DMA-write events and notices come back through the
+// event drain (9d-9f, a0-ff; ev_drain.vh compares every byte with what the core committed). Extension streams
+// (the test source, variant full) go out as CRC-checked USB packets: check_stream.py compares dv_packets.txt
+// with dv_producer.txt.
+// Covered: identity; FX2 pads (SLRD/SLOE 0, PKTEND only as the ZLP rule, FD only while streams run); nothing on
+// PCI while the layer is off; refusal; replies with streams off and PA3 high; config cycles through both tunnel
+// paths; IntMask clear; target RAM via ops 4/5; GNT# parked only with control b1; DMA reads of the regions (RAM,
+// the synthesized IR descriptors, write-through = 0, region 3 = the IR sink: reads 0); DMA writes as events
+// (first quadlet partial byte enables, type 3 continuation), RAM written by DMA; arbitration under concurrent
+// DMA + queued tunnel entries; the event FIFO full (host not reading: target Retry, no event or reply lost,
+// notices dropped with a loss notice; drop mode while 98 b0 is set); events while streams are off; notices (INTA# change, fault); the command queue
+// (overflow, partial entry, flush); switch-off by PA3 during DMA (pins released, GNT# high before release);
+// keep-alive; watchdog fault and recovery; the test source.
+// PCI safety: the contention checker stays on through every switch-off (PA3, host, keep-alive); soft switch-off
+// of the master aimed at S_STEP, S_ADDR and S_DATA (a write held by a hanging target: IRDY# driven high before
+// release, AD driven while IRDY# is ours); readback faults injected by a third (stronger) driver: codes 2 AD,
+// 3 C/BE#, 4 IRDY#, 5 DEVSEL# (target), 7 PAR, and the GNT# readback (a switch-off, reason b3); only pci_check's
+// s/t/s and PAR rules are quiet while a fault is injected; master IRDY# wait states and model PAR against our
+// target; grant timeout (status 7); BAR0 inside the target window (41 b7).
+// ZLP after idle (docs/reference/fpga-dv.md#zero-length-packet-after-idle; variant full): the host model reads in
+// transfers of XFER packets (8 = 4 KiB); after a burst of test records the open transfers end within FLUSH + 2
+// ZLP periods; register 55 b3 switches it off and on again; fx2_model checks every PKTEND. ZLP = 0 (variant
 // nozlp): PKTEND constant 0.
 `timescale 1ns/1ps
 module tb_dv;
@@ -45,7 +37,7 @@ module tb_dv;
     parameter integer XFER = 8;                  // host transfer: 8 packets (4 KiB)
     localparam integer ZP = 2 << ZLP_TB;         // one tick period (IFCLK)
     localparam integer FL = (FLUSH_TICK != 0) ? 2 * ZP : 3000;   // the longest pad flush wait
-    localparam integer TI = (HAS_IR != 0) ? 2 : 1;   // the test source's stream index
+    localparam integer TI = (HAS_IR != 0) ? 1 : 0;   // the test source's stream index
     localparam T = 500;                          // quarter of a 500 kHz I2C bit
     localparam [31:0] TB  = 32'h0100_0000;       // target base
     localparam [31:0] BAR = 32'h8000_0000;
@@ -118,18 +110,17 @@ module tb_dv;
     // master state at the edge where a switch-off is first seen; AD released under our IRDY# on a write
     wire [3:0] mst = dut.u_core.u_pci.u_m.st;
     reg        off_d = 0;
-    integer    off_st = -1, bad_irdy_ad = 0, ev_cut = 0;
+    integer    off_st = -1, bad_irdy_ad = 0;
     always @(posedge clk) begin
         if (dut.u_core.off && !off_d) off_st = mst;
         off_d <= dut.u_core.off;
         if (dut.irdy_oe && dut.irdy_o == 1'b0 && dut.u_core.u_pci.u_m.cmd[0] && !dut.ad_oe) bad_irdy_ad = bad_irdy_ad + 1;
-        // streams stop while an event record is being written
-        if (!dut.rst && dut.u_core.sen_d && !dut.u_core.stream_en && dut.u_core.k_busy && dut.u_core.k_is_ev) ev_cut = ev_cut + 1;
     end
 
     reg [7:0] wbuf [0:127]; reg [7:0] rbuf [0:63];
     `include "i2c_master.vh"
     task fail(input [8*80-1:0] msg); begin $display("ERROR tb: %0s at %0t", msg, $time); fails = fails + 1; end endtask
+    `include "ev_drain.vh"
 
     // ------------------------------------------------------------ pad rules (every edge)
     wire        sen  = dut.u_core.stream_en;
@@ -153,63 +144,22 @@ module tb_dv;
         end
     end
 
-    // ------------------------------------------------------------ producer log + record sink
-    integer pf;
-    reg [7:0] rb0 [0:5000]; reg [7:0] rb1 [0:5000];
-    integer n0 = 0, n1 = 0, k;
-    reg open0 = 0, open1 = 0;
-    integer recs0 = 0, recs1 = 0, drops = 0;
-    // stream 0 contents
-    integer n_rep = 0, n_ev = 0, n_note = 0;
-    reg [7:0]  rep_status [0:255]; reg [31:0] rep_data [0:255]; reg rep_seen [0:255]; reg [7:0] rep_order [0:1023];
-    reg [31:0] ev_addr [0:4095]; reg [31:0] ev_data [0:4095]; reg [3:0] ev_be [0:4095];
-    reg [31:0] ev_next;
-    reg [7:0]  note_kind [0:63]; reg [7:0] note_arg [0:63];
-    initial for (k = 0; k < 256; k = k + 1) rep_seen[k] = 0;
-    wire [2:0] ps_a  = dut.u_core.p_start, pok_a = dut.u_core.p_ok, pen_a = dut.u_core.p_en;
-    wire [2:0] pcm_a = dut.u_core.p_commit, pab_a = dut.u_core.p_abort, pdr_a = dut.u_core.p_drop;
-    wire [23:0] pd_a = dut.u_core.p_data;
-    // stream 0 and the test source (stream TI) as [0] / [1]
-    wire [1:0] ps  = {ps_a[TI], ps_a[0]}, pok = {pok_a[TI], pok_a[0]}, pen = {pen_a[TI], pen_a[0]};
-    wire [1:0] pcm = {pcm_a[TI], pcm_a[0]}, pab = {pab_a[TI], pab_a[0]}, pdr = {pdr_a[TI], pdr_a[0]};
-    wire [15:0] pd = {pd_a[8*TI +: 8], pd_a[7:0]};
-    task sink0;
-        begin
-            if (rb0[0] == 8'h10 && rb0[1] == 8'd8 && n0 == 10) begin
-                rep_status[rb0[2]] = rb0[3]; rep_data[rb0[2]] = {rb0[9], rb0[8], rb0[7], rb0[6]};
-                rep_seen[rb0[2]] = 1; rep_order[n_rep % 1024] = rb0[2]; n_rep = n_rep + 1;
-            end else if (rb0[0] == 8'h20 && rb0[1] == 8'd9 && n0 == 11) begin
-                ev_addr[n_ev] = {rb0[5], rb0[4], rb0[3], rb0[2]}; ev_be[n_ev] = rb0[6][3:0];
-                ev_data[n_ev] = {rb0[10], rb0[9], rb0[8], rb0[7]}; ev_next = ev_addr[n_ev] + 4; n_ev = n_ev + 1;
-            end else if (rb0[0] == 8'h30 && rb0[1] == 8'd4 && n0 == 6) begin
-                ev_addr[n_ev] = ev_next; ev_be[n_ev] = 4'hf; ev_data[n_ev] = {rb0[5], rb0[4], rb0[3], rb0[2]};
-                ev_next = ev_next + 4; n_ev = n_ev + 1;
-            end else if (rb0[0] == 8'h40 && rb0[1] == 8'd6 && n0 == 8) begin
-                note_kind[n_note % 64] = rb0[2]; note_arg[n_note % 64] = rb0[3]; n_note = n_note + 1;
-            end else fail("stream 0: unknown record");
+    // ------------------------------------------------------------ producer log of the test source
+    integer pf, n1 = 0, k, recs1 = 0, drops = 0;
+    reg [7:0] rb1 [0:5000];
+    reg open1 = 0;
+    wire [1:0]  ps_a = dut.u_core.p_start, pok_a = dut.u_core.p_ok, pen_a = dut.u_core.p_en;
+    wire [1:0]  pcm_a = dut.u_core.p_commit, pdr_a = dut.u_core.p_drop;
+    wire [15:0] pd_a = dut.u_core.p_data;
+    always @(posedge clk) if (HAS_TEST != 0 && !dut.rst && sen) begin
+        if (ps_a[TI]) begin open1 = pok_a[TI]; n1 = 0; end
+        if (pen_a[TI] && open1) begin rb1[n1] = pd_a[8*TI +: 8]; n1 = n1 + 1; end
+        if (pcm_a[TI] && open1) begin
+            $fwrite(pf, "R %0d %0d ", TI, fx2.cycle);
+            for (k = 0; k < n1; k = k + 1) $fwrite(pf, "%02x", rb1[k]);
+            $fwrite(pf, "\n"); open1 = 0; recs1 = recs1 + 1;
         end
-    endtask
-    always @(posedge clk) begin
-        if (!dut.rst && sen) begin
-            if (ps[0]) begin open0 = pok[0]; n0 = 0; end
-            if (pen[0] && open0) begin rb0[n0] = pd[7:0]; n0 = n0 + 1; end
-            if (pab[0]) open0 = 0;
-            if (pcm[0] && open0) begin
-                $fwrite(pf, "R 0 %0d ", fx2.cycle);
-                for (k = 0; k < n0; k = k + 1) $fwrite(pf, "%02x", rb0[k]);
-                $fwrite(pf, "\n"); open0 = 0; recs0 = recs0 + 1;
-                sink0;
-            end
-            if (ps[1]) begin open1 = pok[1]; n1 = 0; end
-            if (pen[1] && open1) begin rb1[n1] = pd[15:8]; n1 = n1 + 1; end
-            if (pcm[1] && open1) begin
-                $fwrite(pf, "R %0d %0d ", TI, fx2.cycle);
-                for (k = 0; k < n1; k = k + 1) $fwrite(pf, "%02x", rb1[k]);
-                $fwrite(pf, "\n"); open1 = 0; recs1 = recs1 + 1;
-            end
-            if (pdr[0]) begin $fwrite(pf, "D 0 %0d\n", fx2.cycle); drops = drops + 1; end
-            if (pdr[1]) begin $fwrite(pf, "D %0d %0d\n", TI, fx2.cycle); drops = drops + 1; end
-        end
+        if (pdr_a[TI]) begin $fwrite(pf, "D %0d %0d\n", TI, fx2.cycle); drops = drops + 1; end
     end
 
     // ------------------------------------------------------------ host side
@@ -227,24 +177,24 @@ module tb_dv;
             wbuf[o+8] = data[7:0]; wbuf[o+9] = data[15:8]; wbuf[o+10] = data[23:16]; wbuf[o+11] = data[31:24];
         end
     endtask
-    // staged entry + go in one I2C write, reply from the I2C registers (works with streams off)
+    // staged entry + go in one I2C write, the reply from the event drain (streams and PA3 do not matter)
     task run(input [7:0] op, input [3:0] cmd, input [3:0] be, input [7:0] flags,
              input [31:0] addr, input [31:0] data);
-        integer w;
+        reg [7:0] t;
         begin
-            fill(0, op, cmd, be, flags, addr, data); wbuf[12] = 8'h01;
+            fill(0, op, cmd, be, flags, addr, data); wbuf[12] = 8'h01; t = tagc;
             i2c_write(8'h24, 13);
             done_exp = done_exp + 1;
-            w = 0;
-            i2c_read(8'h30, 11);
-            while (rbuf[1] != done_exp && w < 50) begin i2c_read(8'h30, 11); w = w + 1; end
-            if (rbuf[1] != done_exp) begin fail("no reply"); st = 8'hff; done_exp = rbuf[1]; end
+            ev_reply(t);
+            if (!rep_seen[t]) begin fail("no reply"); st = 8'hff; done_exp = dut.u_core.donecnt; end
             else begin
+                st = rep_status[t]; rd = rep_data[t]; rep_seen[t] = 0;
                 // the host's rule (p1394_transport_tunnel.c): exactly one start per entry + go write
-                if (rbuf[0] != done_exp) begin $display("  started %0d done %0d", rbuf[0], rbuf[1]); fail("entry + go started more than once"); end
-                if (rbuf[3] != tagc) fail("reply tag");
+                i2c_read(8'h30, 3);
+                if (rbuf[0] != done_exp || rbuf[1] != done_exp) begin
+                    $display("  started %0d done %0d expected %0d", rbuf[0], rbuf[1], done_exp); fail("entry + go started more than once");
+                end
                 if (rbuf[2][1]) fail("go ignored");
-                st = rbuf[4]; rd = {rbuf[10], rbuf[9], rbuf[8], rbuf[7]};
             end
         end
     endtask
@@ -254,12 +204,11 @@ module tb_dv;
     task mem_wr(input [31:0] a, input [31:0] v, input [3:0] be); run(1, 4'b0111, be, 0, a, v); endtask
     task ctlw(input [31:0] v); run(3, 0, 0, 0, 0, v); endtask
     task status(output [31:0] w); begin i2c_read(8'h3c, 4); w = {rbuf[3], rbuf[2], rbuf[1], rbuf[0]}; end endtask
-    // wait for the reply with tag t in the stream
+    // the reply with tag t from the drain
     task wait_rep(input [7:0] t);
-        integer w;
         begin
-            w = 0; while (!rep_seen[t] && w < 400000) begin @(posedge clk); w = w + 1; end
-            if (!rep_seen[t]) begin fail("no reply in the stream"); st = 8'hff; end
+            ev_reply(t);
+            if (!rep_seen[t]) begin fail("no reply in the drain"); st = 8'hff; end
             else begin st = rep_status[t]; rd = rep_data[t]; end
             rep_seen[t] = 0;
         end
@@ -273,7 +222,11 @@ module tb_dv;
     task dma_wait;
         integer w;
         begin
-            w = 0; while (!fw.dma_done && w < 2000000) begin @(posedge clk); w = w + 1; end
+            w = 0;                            // the host reads its events meanwhile
+            while (!fw.dma_done && w < 4000) begin
+                if (dut.u_core.ev_avail > 100) ev_poll; else repeat (100) @(posedge clk);
+                w = w + 1;
+            end
             if (!fw.dma_done) fail("DMA job did not finish");
         end
     endtask
@@ -283,16 +236,6 @@ module tb_dv;
         begin
             w = 0; while (fw.xs != 0 && w < 10000) begin @(posedge clk); w = w + 1; end
             fw.dma_go = 0; fw.dma_done = 1;
-        end
-    endtask
-    // the host has taken every packet
-    task drain;
-        integer w;
-        begin
-            w = 0;
-            while ((dut.u_core.u_pkt.avail_b != 0 || fx2.nfull[0] != 0 || fx2.nfull[1] != 0 ||
-                    dut.u_core.u_pkt.st != 0) && w < 400000) begin @(posedge clk); w = w + 1; end
-            repeat (600) @(posedge clk);
         end
     endtask
     // clear the fault and re-enable with control c after PA3 was raised by a test
@@ -338,7 +281,7 @@ module tb_dv;
 
     task wait_ev(input integer n);
         integer w;
-        begin w = 0; while (n_ev < n && w < 2000000) begin @(posedge clk); w = w + 1; end end
+        begin w = 0; while (n_ev < n && w < 1000) begin ev_poll; w = w + 1; end ev_all; end
     endtask
     // streams: on, and off only when drained (the host has taken every packet), with a session mark
     task streams(input on);
@@ -347,8 +290,8 @@ module tb_dv;
             if (on) wr1(8'h04, 8'h01);
             else begin
                 w = 0;
-                while ((dut.u_core.u_pkt.avail_b != 0 ||
-                        fx2.nfull[0] != 0 || fx2.nfull[1] != 0 || dut.u_core.u_pkt.st != 0) && w < 400000) begin
+                while ((dut.u_core.g_pk.u_pkt.avail_b != 0 ||
+                        fx2.nfull[0] != 0 || fx2.nfull[1] != 0 || dut.u_core.g_pk.u_pkt.st != 0) && w < 400000) begin
                     @(posedge clk); w = w + 1;
                 end
                 repeat (600) @(posedge clk);
@@ -358,48 +301,46 @@ module tb_dv;
             end
         end
     endtask
+    // a burst of test records on the USB stream (its own session: the test source's counter starts again)
+    task burst(input integer cycles);
+        begin streams(0); wr1(8'h04, 8'h03); repeat (cycles) @(posedge clk); wr1(8'h04, 8'h01); end
+    endtask
 
     // ZLP: every packet taken and no host transfer left open, within `lim` cycles; returns the time
     integer zw;
     task xfer_idle(input integer lim);
         begin
             zw = 0;
-            while ((dut.u_core.u_pkt.avail_b != 0 || dut.u_core.u_pkt.st != 0 || fx2.nfull[0] != 0 ||
-                    fx2.nfull[1] != 0 || fx2.fill[0] != 0 || fx2.fill[1] != 0 || dut.u_core.u_pkt.owe || slwr ||
+            while ((dut.u_core.g_pk.u_pkt.avail_b != 0 || dut.u_core.g_pk.u_pkt.st != 0 || fx2.nfull[0] != 0 ||
+                    fx2.nfull[1] != 0 || fx2.fill[0] != 0 || fx2.fill[1] != 0 || dut.u_core.g_pk.u_pkt.owe || slwr ||
                     fx2.xn[0] != 0 || fx2.xn[1] != 0) && zw < lim) begin @(posedge clk); zw = zw + 1; end
         end
     endtask
-    integer zr, z0, zt;
+    integer z0, zt;
     task zlp_test;
         begin
-            xfer_idle(FL + 4 * ZP + 20000);
-            if (zw >= FL + 4 * ZP + 20000) fail("ZLP: a host transfer still open after idle");
-            repeat (3 * ZP) @(posedge clk);            // quiet: nothing pending
+            wbuf[0] = 8'd10; wbuf[1] = 8'd2; i2c_write(8'h07, 2);
             for (j = 0; j < 3; j = j + 1) begin
-                z0 = fx2.zlps[0] + fx2.zlps[1];
-                zr = tagc;
-                fill(0, 1, 4'b1010, 4'hf, 8'h40, 32'h00, 0); i2c_write(8'ha0, 12); done_exp = done_exp + 1;
-                wait_rep(zr + 1);
-                if (st != 0 || rd != 32'h581111c1) fail("ZLP: reply");
-                zt = fx2.cycle;
+                burst(3000 + 700 * j);
+                zt = fx2.cycle; z0 = fx2.zlps[0] + fx2.zlps[1];
                 xfer_idle(FL + 3 * ZP + 2000);
-                $display("  ZLP: reply %0d delivered %0d cycles after its commit (flush <= %0d + idle %0d..%0d), ZLPs +%0d",
+                $display("  ZLP: burst %0d delivered %0d cycles after its end (flush <= %0d + idle %0d..%0d), ZLPs +%0d",
                          j, fx2.cycle - zt, FL, ZP, 2 * ZP, fx2.zlps[0] + fx2.zlps[1] - z0);
-                if (fx2.cycle - zt > FL + 2 * ZP + 1500) fail("ZLP: transfer with the reply not ended in time");
+                if (fx2.cycle - zt > FL + 2 * ZP + 1500) fail("ZLP: transfer not ended in time");
                 if (fx2.zlps[0] + fx2.zlps[1] - z0 < 1 || fx2.zlps[0] + fx2.zlps[1] - z0 > 2) fail("ZLP: 1 or 2 ZLPs per idle period");
-                repeat (j * 700 + 5) @(posedge clk);
+                repeat (3 * ZP) @(posedge clk);
             end
             // one idle period, one ZLP per endpoint: nothing more while quiet
             z0 = fx2.zlps[0] + fx2.zlps[1];
             repeat (4 * ZP) @(posedge clk);
             if (fx2.zlps[0] + fx2.zlps[1] != z0) fail("ZLP: repeated while idle");
-            // 55 b3: off. The transfer holding the next reply stays open; on again: it ends
+            // 55 b3: off. The transfer stays open; on again: it ends
             wr1(8'h55, 8'h08); rd1(8'h55, b); if (b != 8'h08) fail("ZLP: 55 b3 reads back");
-            zr = tagc;
-            fill(0, 1, 4'b1010, 4'hf, 8'h40, 32'h00, 0); i2c_write(8'ha0, 12); done_exp = done_exp + 1;
-            wait_rep(zr + 1);
             z0 = fx2.zlps[0] + fx2.zlps[1];
-            repeat (FL + 4 * ZP) @(posedge clk);
+            j = 0;
+            while (j < 4 && fx2.xn[0] + fx2.xn[1] == 0) begin
+                burst(2500 + 500 * j); repeat (FL + 4 * ZP) @(posedge clk); j = j + 1;
+            end
             if (fx2.zlps[0] + fx2.zlps[1] != z0 || fx2.xn[0] + fx2.xn[1] == 0) fail("ZLP: 55 b3 did not switch it off");
             else $display("  ZLP off (55 b3): the transfer stays open (%0d + %0d packets waiting)", fx2.xn[0], fx2.xn[1]);
             wr1(8'h55, 8'h00);
@@ -417,9 +358,9 @@ module tb_dv;
         repeat (40) @(posedge clk);
         // ---------------- identity
         i2c_read(8'h00, 4);
-        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h01 || rbuf[2] != 8'h01 || rbuf[3] != 8'h08) fail("common identity");
+        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h01 || rbuf[2] != 8'h01 || rbuf[3] != 8'h09) fail("common identity");
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h08 || rbuf[3] != {HAS_TRACE != 0, HAS_TEST != 0, 5'd0, HAS_IR != 0}) fail("image tag 'DV' / revision / options");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h09 || rbuf[3] != {HAS_TRACE != 0, HAS_TEST != 0, 5'd0, HAS_IR != 0}) fail("image tag 'DV' / revision / options");
         i2c_read(8'h94, 1); if (rbuf[0] != 8'd32) fail("queue capacity 32 entries");
         // streams can't start while PA3 is high (interlock)
         wr1(8'h04, 8'h01); repeat (10) @(posedge clk);
@@ -442,10 +383,11 @@ module tb_dv;
         cfg_rd(8'h00); if (st != 0 || rd != 32'h581111c1) fail("config read 00 (staged)");
         // entry and go as two writes (the host's non-contiguous mode): one start
         fill(0, 1, 4'b1010, 4'hf, 8'h40, 32'h08, 0); i2c_write(8'h24, 12); wr1(8'h30, 8'h01);
-        done_exp = done_exp + 1; repeat (2000) @(posedge clk);
-        i2c_read(8'h30, 11);
-        if (rbuf[0] != done_exp || rbuf[1] != done_exp || rbuf[3] != tagc || {rbuf[10], rbuf[9], rbuf[8], rbuf[7]} != 32'h0c001061)
-            fail("entry, then go in a second write");
+        done_exp = done_exp + 1; wait_rep(tagc);
+        i2c_read(8'h30, 2);
+        if (rbuf[0] != done_exp || rbuf[1] != done_exp || st != 0 || rd != 32'h0c001061) fail("entry, then go in a second write");
+        i2c_read(8'h33, 8);                      // no reply copy any more
+        for (i = 0; i < 8; i = i + 1) if (rbuf[i] != 0) fail("33-3a read 0");
         if (gnt_n !== 1'b1) fail("GNT# parked without control b1");
         // ---------------- config through the queue port: 3 entries in one I2C write, replies over I2C
         fill(0, 1, 4'b1010, 4'hf, 8'h40, 32'h08, 0);
@@ -453,10 +395,10 @@ module tb_dv;
         fill(24, 1, 4'b1010, 4'hf, 8'h40, 32'h10, 0);
         i2c_write(8'ha0, 36);
         done_exp = done_exp + 3;
-        repeat (3000) @(posedge clk);
-        i2c_read(8'h30, 11);
+        wait_rep(tagc);
+        i2c_read(8'h30, 2);
         if (rbuf[0] != done_exp || rbuf[1] != done_exp) begin $display("  acc %0d done %0d exp %0d", rbuf[0], rbuf[1], done_exp); fail("queue port: 3 entries"); end
-        if (rbuf[3] != tagc || rbuf[4] != 0 || {rbuf[10], rbuf[9], rbuf[8], rbuf[7]} != BAR) fail("queue port: BAR0 read back");
+        if (st != 0 || rd != BAR) fail("queue port: BAR0 read back");
         cfg_wr(8'h04, 32'h0000_0006, 4'h3);      // Command: memory + bus master
         // ---------------- INTA# policy: IntMask cleared first thing (host polls IntEvent)
         mem_wr(BAR + 32'h8c, 32'hffffffff, 4'hf);
@@ -534,25 +476,56 @@ module tb_dv;
         end
         fw.irdy_wait = 0;
         $display("  IRDY# wait states 1-3: 8 reads and 5 writes each, model PAR as master / parked checked");
-        // ---------------- back-pressure: the USB host stalls, the FX2 and the event FIFO fill up
-        e0 = n_ev; nb = dut.u_core.u_pci.g_tgt.u_t.n_retries;
-        stall_all = 1;
-        for (j = 0; j < 4; j = j + 1) begin
+        // ---------------- the host does not read the drain: the event FIFO fills up, the target answers Retry
+        e0 = n_ev; nb = dut.u_core.u_pci.g_tgt.u_t.n_retries; ev_max = 0;
+        for (i = 0; i < 200; i = i + 1) fw.dma_data[i] = 32'h44000000 + i;
+        dma(1, TB + 32'h21000, 200, 4'hf);
+        repeat (20000) @(posedge clk);
+        if (fw.dma_done) fail("event FIFO full: DMA finished without the host reading");
+        // a tunnel entry meanwhile: its reply waits for room (31 does not count it), then arrives behind the events
+        r0 = tagc; fill(0, 1, 4'b1010, 4'hf, 8'h40, 32'h00, 0); i2c_write(8'ha0, 12); done_exp = done_exp + 1;
+        repeat (5000) @(posedge clk);
+        rd1(8'h31, b); if (b == done_exp) fail("event FIFO full: a reply was counted without room for it");
+        // two notices meanwhile: dropped, counted (10), and one loss notice stands for them
+        n_note = 0; rd1(8'h10, b); i = b; wr1(8'h55, 8'h04);
+        inta_n = 0; repeat (400) @(posedge clk); inta_n = 1; repeat (400) @(posedge clk);
+        wr1(8'h55, 8'h00); rd1(8'h10, b);
+        $display("  event FIFO full (%0d bytes): %0d Retries, %0d notices dropped", ev_max, dut.u_core.u_pci.g_tgt.u_t.n_retries - nb, ev_drops);
+        if (ev_drops != 2 || b != ((i + 2) & 255)) fail("two notices dropped at a full event FIFO, counted");
+        if (dut.u_core.u_pci.g_tgt.u_t.n_retries == nb) fail("no target Retry at a full event FIFO");
+        dma_wait; wait_ev(e0 + 200);
+        wait_rep(r0 + 1); if (st != 0 || rd != 32'h581111c1) fail("the reply behind a full event FIFO");
+        for (j = 1; j < 4; j = j + 1) begin
             for (i = 0; i < 200; i = i + 1) fw.dma_data[i] = 32'h44000000 + 256 * j + i;
-            dma(1, TB + 32'h21000 + 1024 * j, 200, 4'hf);
-            if (j == 3) begin repeat (20000) @(posedge clk); stall_all = 0; end
-            dma_wait;
+            dma(1, TB + 32'h21000 + 1024 * j, 200, 4'hf); dma_wait;
         end
-        stall_all = 0;
         wait_ev(e0 + 800);
         if (n_ev - e0 != 800) fail("events lost under back-pressure");
         for (j = 0; j < 4; j = j + 1) for (i = 0; i < 200; i = i + 1)
             if (ev_data[e0 + 200*j + i] != 32'h44000000 + 256 * j + i || ev_addr[e0 + 200*j + i] != TB + 32'h21000 + 1024*j + 4*i)
                 fail("event content under back-pressure");
-        $display("  back-pressure: %0d target retries, 800/800 events", dut.u_core.u_pci.g_tgt.u_t.n_retries - nb);
-        if (dut.u_core.u_pci.g_tgt.u_t.n_retries == nb) fail("no target Retry under back-pressure");
+        if (n_note != 1 || note_kind[0] != 3) fail("one loss notice for the dropped notices");
+        // isochronous DMA starts (98 b0) while an event waits for room: from then on events are dropped, the DMA
+        // ends without the host reading; the host then sees the events up to the loss, one loss notice, and goes on
+        if (HAS_IR != 0) begin
+            ev_all; e0 = n_ev; n_note = 0; ev_drops = 0;
+            for (i = 0; i < 200; i = i + 1) fw.dma_data[i] = 32'h99000000 + i;
+            dma(1, TB + 32'h22000, 200, 4'hf);
+            repeat (20000) @(posedge clk);
+            if (fw.dma_done) fail("98 b0 = 0: the event should wait");
+            wr1(8'h98, 8'h01); repeat (20000) @(posedge clk);
+            if (!fw.dma_done) fail("98 b0 = 1: a full event FIFO holds up the FW3226");
+            wr1(8'h98, 8'h00);
+            i = ev_drops; ev_all;
+            $display("  98 b0 set with the event FIFO full: %0d events kept, %0d dropped, %0d loss notice", n_ev - e0, i, n_note);
+            if (i == 0 || n_ev - e0 + i != 200 || n_note != 1 || note_kind[0] != 3) fail("drop mode: events + drops, one loss notice");
+            for (i = e0; i < n_ev; i = i + 1) if (ev_data[i] != 32'h99000000 + i - e0) fail("drop mode: events before the loss");
+            e0 = n_ev; fw.dma_data[0] = 32'h99999999; dma(1, TB + 32'h23000, 1, 4'hf); dma_wait; wait_ev(e0 + 1);
+            if (n_ev != e0 + 1 || ev_data[e0] != 32'h99999999 || ev_addr[e0] != TB + 32'h23000) fail("drop mode: the next event");
+        end
+        n_note = 0;
         // ---------------- zero-length packets after idle: the transfer holding a reply ends
-        if (ZLP != 0) zlp_test;
+        if (ZLP != 0 && HAS_TEST != 0) zlp_test;
         // ---------------- notices: INTA# change, fault
         wr1(8'h55, 8'h06);
         inta_n = 0; repeat (30) @(posedge clk); inta_n = 1; repeat (30) @(posedge clk);
@@ -569,30 +542,21 @@ module tb_dv;
         // test source alongside (stream 1)
         if (HAS_TEST) begin
             wbuf[0] = 8'd10; wbuf[1] = 8'd2; i2c_write(8'h07, 2);
-            wr1(8'h04, 8'h03); repeat (20000) @(posedge clk); wr1(8'h04, 8'h01);
+            streams(0); wr1(8'h04, 8'h03); repeat (20000) @(posedge clk); wr1(8'h04, 8'h01);
             if (recs1 < 50) fail("test source records");
         end
-        // ---------------- events while streams are off: discarded and counted
+        // ---------------- events and replies while streams are off, and replies with PA3 high
         streams(0);
+        wr1(8'h55, 8'h06);
         e0 = n_ev;
         for (i = 0; i < 4; i = i + 1) fw.dma_data[i] = 32'h55550000 + i;
-        dma(1, TB + 32'h20800, 4, 4'hf); dma_wait;
-        i2c_read(8'h90, 2); if (rbuf[0] != 4 || rbuf[1] != 0) fail("events discarded while streams off: 4");
-        cfg_rd(8'h00); if (st != 0 || rd != 32'h581111c1) fail("tunnel over I2C with streams off");
-        // held: Retry until streams run
-        wr1(8'h55, 8'h07);
-        nb = dut.u_core.u_pci.g_tgt.u_t.n_retries;
-        for (i = 0; i < 3; i = i + 1) fw.dma_data[i] = 32'h66660000 + i;
-        dma(1, TB + 32'h20900, 3, 4'hf);
-        repeat (20000) @(posedge clk);
-        if (fw.dma_done) fail("held event: DMA finished while streams off");
-        if (dut.u_core.u_pci.g_tgt.u_t.n_retries - nb < 100) fail("held event: no Retry");
+        dma(1, TB + 32'h20800, 4, 4'hf); dma_wait; wait_ev(e0 + 4);
+        if (n_ev - e0 != 4 || ev_data[e0] != 32'h55550000 || ev_data[e0 + 3] != 32'h55550003) fail("events with streams off");
+        cfg_rd(8'h00); if (st != 0 || rd != 32'h581111c1) fail("tunnel with streams off");
+        i2c_read(8'h90, 1); if (rbuf[0] != 0) fail("90 reads 0");
         streams(1);
-        dma_wait; wait_ev(e0 + 3);
-        if (n_ev - e0 != 3 || ev_data[e0] != 32'h66660000 || ev_data[e0 + 2] != 32'h66660002) fail("held events after streams on");
-        $display("  held: %0d retries while streams were off, 3/3 events afterwards", dut.u_core.u_pci.g_tgt.u_t.n_retries - nb);
         // fault notice: host off (register 3b) -> fault code 6, reasons b2
-        wr1(8'h3b, 8'h00); repeat (300) @(posedge clk);
+        wr1(8'h3b, 8'h00); repeat (300) @(posedge clk); ev_all;
         status(sw); if (!sw[4] || sw[3:0] != 6) fail("host off: fault code 6");
         if (gnt_n !== 1'b1 || dut.gnt_oe) fail("host off: GNT# not released");
         if (n_note != 5) fail("notices: 5 expected (INTA# low, high, low, high, fault)");
@@ -745,25 +709,23 @@ module tb_dv;
         cfg_wr(8'h10, BAR, 4'hf);
         rd1(8'h41, b); if (b[7]) fail("BAR0 flag not cleared");
 
-        // ---------------- hold mode: the event being written when streams stop is counted
+        // ---------------- PA3 high in the middle of a DMA write: the events taken so far still arrive whole
         streams(1);
-        wr1(8'h55, 8'h01);
-        drain;
-        i2c_read(8'h90, 2); v = {16'd0, rbuf[1], rbuf[0]};
-        nb = ev_cut;
         for (i = 0; i < 20; i = i + 1) fw.dma_data[i] = 32'h88880000 + i;
+        e0 = n_ev;
         dma(1, TB + 32'h20a00, 20, 4'hf);
-        @(negedge clk); while (!(dut.u_core.k_start && dut.u_core.k_is_ev)) @(negedge clk);
+        @(negedge clk); while (!(dut.u_core.k_start && dut.u_core.k_len != 13'd10)) @(negedge clk);
         pa3 = 1;
         repeat (300) @(posedge clk);
         dma_abort;
         $fwrite(fx2.fh, "N\n"); $fwrite(pf, "N\n");
-        if (ev_cut - nb != 1) fail("streams did not stop inside an event record");
-        i2c_read(8'h90, 2);
-        if ({rbuf[1], rbuf[0]} != v[15:0] + 1) begin $display("  90-91 %0d -> %0d", v, {rbuf[1], rbuf[0]}); fail("event cut by the stream stop not counted"); end
-        else $display("  hold mode: the event cut by the stream stop counted (90-91 %0d -> %0d)", v, {rbuf[1], rbuf[0]});
+        ev_all;
+        if (n_ev == e0) fail("no event before PA3 went high");
+        for (i = e0; i < n_ev; i = i + 1) if (ev_data[i] != 32'h88880000 + i - e0) fail("events around PA3 high");
         recover(32'h0);
         wr1(8'h04, 8'h00);
+        ev_all;
+        if (gr != gw || rn != 0) fail("event drain: bytes left at the end");
 
         repeat (50) @(posedge clk);
         if (bad_fx2) fail("SLRD/SLOE not 0 (or PKTEND without ZLP)");
@@ -778,7 +740,7 @@ module tb_dv;
                  n_rep, n_ev, n_note, recs1, fx2.pkts2, fx2.pkts6, drops);
         $display("ZLPs EP2 %0d EP6 %0d (taken %0d, %0d ended no transfer), host transfers %0d of up to %0d packets",
                  fx2.zlps[0], fx2.zlps[1], fx2.zlp_taken, fx2.zlp_empty, fx2.xfers, XFER);
-        if (ZLP != 0 && fx2.zlps[0] + fx2.zlps[1] == 0) fail("no ZLP in the whole run");
+        if (ZLP != 0 && HAS_TEST != 0 && fx2.zlps[0] + fx2.zlps[1] == 0) fail("no ZLP in the whole run");
         $display("checker errors %0d, tb failures %0d", chk.errors, fails);
         $fclose(pf); $fclose(fx2.fh);
         if (chk.errors == 0 && fails == 0) $display("TB PASS"); else $display("TB FAIL");

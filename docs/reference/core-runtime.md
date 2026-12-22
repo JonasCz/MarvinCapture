@@ -158,8 +158,8 @@ the source (`p1394_find_camera`, its name, our connection to its oPCR[0], its ch
 watchdog (`pin_dvcap_wd`). Above it `dv_tick` (deck, rewind / PLAY / stop rules, retry, timecode, bus watch,
 frame-error stats) and `pin_deck` (async AV/C served every 10 ms loop turn) are the same as before.
 
-- **Records:** the reader splits them: stream 2 (DMA events) into a queue the tunnel drains (so synchronous
-  1394 calls see them), stream 1 (IR) into an 8 MB ring (~2 s of DV) the session's worker drains.
+- **Records:** the reader puts the IR records into an 8 MB ring (~2 s of DV) the session's worker drains. Replies and DMA
+  events come over I2C, read by the same worker ([host-1394.md](host-1394.md#event-records-and-stream-loss)).
 - **Units:** `pin_dvunits` turns IR records into the session's units: DV frames from `pin_dvrec` (the first
   partial frame after a start and a partial frame at the end are dropped); HDV pictures cut at the video
   PES starts (PAT / PMT first as a non-picture unit; the picture in progress dropped at the end or on

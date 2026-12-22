@@ -154,24 +154,22 @@ the background.
 
 - Cancelled USB reads that never come back after an IR restart: root cause unknown (counted as
   `stuck_transfers`, `cancel_failed`).
-- The IR parser's resync (dv revision 4) has not been seen on a real FW3226 IR FIFO overflow; redo the
-  forced-pause runs (5 / 20 ms).
 - regAccessFail, postedWriteErr and cycleTooLong were never raised by the FW3226 for real, only set by
   software.
 - dvout not tested on hardware: zero-length underrun packets (60 b2), S400, a camcorder recording our stream
   (the SYT test).
 - The zero-length packet after idle has not been checked on a USB analyser or `usbmon`; no record that the
   read-size A/B (512 B / 4 / 16 KiB) ran.
-- The next time dv is rebuilt anyway (owner's yes needed): the packet sequence numbers and the reply copy into the 2 free
-  M4K, and dvout's copies of dv_core / pci_core / pci_target folded back into the shared files (7 of 8 seeds work;
-  without the RAM change 0 of 8): [dv-ram.md](dv-ram.md).
-- Registers 9b and 9c over long DV and HDV captures under load: not measured; `fw-dv-capture` must print 9c and the
-  fill quartiles first ([dv-ram.md](dv-ram.md#the-missing-measurement)).
+- **Playout does not resume after a bus reset on Windows** (found 2026-12-22, 500 -> 510, `fw-dv-capture --bus-reset-at 8`;
+  dvout revision 3 and 4 alike, 3 of 3): after the reconnect the image reports a framing error (code 1, magic) in the OUT
+  records and sends nothing more. Suspect: OUT data left over from before the FIFO reset. It worked on Linux.
+- dv revision 9 and dvout revision 4 ([fpga-dv.md](../reference/fpga-dv.md)), still to do: a real camera or deck (only
+  dvout has been the source), an hour of DV and HDV with an analog capture on the same USB controller (9 minutes with CPU and
+  disk load: the IR FIFO never passed a quarter), macOS, Linux and Android hosts, the MovieBox Deluxe and the 700.
 
 ### acap and araw, codec ([fpga-acap.md](../reference/fpga-acap.md), [codec.md](../reference/codec.md))
 
-- **acap coder and audio through the FX2 (HDL revision 8, firmware 0.9), still to check** (dv's two free M4K:
-  [dv-ram.md](dv-ram.md)):
+- **acap coder and audio through the FX2 (HDL revision 8, firmware 0.9), still to check**:
   - The direct audio route on a real MovieBox Deluxe.
   - EP1 audio with commands running on macOS and Linux hosts, and on Android (line decode time on arm64, EP1
     completions, drops).

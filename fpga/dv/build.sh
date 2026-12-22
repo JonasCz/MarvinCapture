@@ -37,7 +37,7 @@ mkdir -p \$d
 cp \$H/dv.v \$H/dv_core.v \$H/dv_ir.v \$H/dv_trace.v \$H/dv.sdc \$d/
 cp \$H/dv.qsf \$d/$img.qsf
 printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > \$d/$img.qpf
-for f in pci_core pci_master pci_arb pci_target i2c_slave regs_common rec_fifo pkt_in crc32_8 testsrc; do cp \$H/../common/\$f.v \$d/; done
+for f in pci_core pci_master pci_arb pci_target i2c_slave regs_common rec_fifo rec_fifo5k pkt_in crc32_8 testsrc; do cp \$H/../common/\$f.v \$d/; done
 cd \$d
 cat \$H/out/$img.drive.qsf >> $img.qsf
 case $base in dv_dbg*) echo 'set_parameter -name HAS_TRACE 1' >> $img.qsf;; esac

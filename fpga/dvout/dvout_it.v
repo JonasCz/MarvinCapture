@@ -48,6 +48,7 @@ module dvout_it #(
     input  wire        wb_we,                   // an IT status writeback (region 0 >= 0x1000), data ad_i
     input  wire [31:0] ad_i,
     output wire        wb_fwd,                  // reg 60 b4: writebacks as events (debug)
+    output wire        it_on,                   // reg 60 b0 (dv_core ev_lossy)
     // registers 60-81 (dv_core x window)
     input  wire        x_wr,
     input  wire [7:0]  x_addr,
@@ -64,6 +65,7 @@ module dvout_it #(
     wire zl      = ctl[2];
     // ctl[3]: reserved (free on fetch of block k + 2: not built, LE budget)
     assign wb_fwd = ctl[4];
+    assign it_on = on;
     wire clr = rst || !on || pa3_blk;
     always @(posedge clk)
         if (rst) begin ctl <= 8'd0; chunk <= 8'h1f; ich <= 8'h7f; ispd <= 8'd0; end

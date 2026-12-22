@@ -7,7 +7,7 @@
 //   0 op, 1 b7:4 byte enables (active high) b3:0 PCI command, 2 tag, 3 flags, 4-7 addr LE, 8-11 data LE
 // c_start (with the record header) restarts the entry assembly, so a short record cannot shift
 // the next one.
-// Records out (stream type 2, "1394 async/event"; the p_* producer port of a rec_fifo):
+// Records out (replies and events; the p_* producer port of a rec_fifo):
 //   type 1 reply  (8 bytes): tag, status, retries, lat, data u32 LE
 //   type 2 event  (9 bytes): addr u32 LE, byte enables, data u32 LE      (one DMA write quadlet)
 //   type 3 event+ (4 bytes): data u32 LE: address = previous event's + 4, byte enables 0xf
@@ -47,7 +47,8 @@ module pci_core #(
     parameter integer SOFT_OFF   = 0,
     parameter integer IDLE_MIN   = 2,
     parameter integer GNT_CLKS   = 0,
-    parameter integer IR_SINK    = 0    // pci_target IR_SINK (dv phase 2): region 3 = the IR sink
+    parameter integer IR_SINK    = 0,   // pci_target IR_SINK (dv phase 2): region 3 = the IR sink
+    parameter integer IT_SRC     = 0    // pci_target IT_SRC (dvout phase 3): region-3 reads, IT writebacks
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -74,6 +75,14 @@ module pci_core #(
     input  wire        ir_ready,
     output wire        ir_we,
     input  wire        wb_drop,
+    // IT_SRC = 1 (pci_target.v): syn_rgn = the region of syn_addr, wb_we = an IT status writeback
+    // (region 0, >= 0x1000; data on ad_i, address in syn_addr) unless wb_fwd; tgt_active = the target
+    // is in a cycle (decode to end)
+    output wire [1:0]  syn_rgn,
+    input  wire        wb_fwd,
+    output wire        wb_we,
+    output wire        tgt_active,
+    output wire        tgt_ad_oe,       // the target drives AD (read data), rises at A+1 of a claimed read
     // status
     output wire [31:0] stat_word,
     output reg         fault,
@@ -173,16 +182,17 @@ module pci_core #(
         .state(m_state));
 
     generate if (HAS_TARGET != 0) begin : g_tgt
-    pci_target #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW), .IR_SINK(IR_SINK)) u_t (
+    pci_target #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW), .IR_SINK(IR_SINK), .IT_SRC(IT_SRC)) u_t (
         .clk(clk), .rst(rst), .kill(hard), .soft(soft), .en(tgt_en && fw_may && pci_en),
         .ad_i(ad_i), .cbe_i(cbe_i), .frame_n(frame_i), .irdy_n(irdy_i),
         .ad_o(t_ad_o), .ad_oe(t_ad_oe), .trdy_o(trdy_o), .trdy_oe(trdy_oe),
         .devsel_o(devsel_o), .devsel_oe(devsel_oe), .stop_o(stop_o), .stop_oe(stop_oe),
         .par_o(t_par_o), .par_oe(t_par_oe),
-        .syn_addr(syn_addr), .syn_data(syn_data),
+        .syn_addr(syn_addr), .syn_rgn(syn_rgn), .syn_data(syn_data),
         .loc_we(loc_we), .loc_re(loc_re), .loc_addr(loc_addr), .loc_wdata(loc_wdata), .loc_rdata(loc_rdata),
         .ev_valid(ev_valid), .ev_take(ev_take), .ev_addr(ev_addr), .ev_be(ev_be), .ev_data(ev_data),
         .ir_ready((IR_SINK != 0) ? ir_ready : 1'b0), .ir_we(ir_we), .wb_drop((IR_SINK != 0) ? wb_drop : 1'b0),
+        .wb_fwd((IT_SRC != 0) ? wb_fwd : 1'b0), .wb_we(wb_we),
         .n_reads(n_reads), .n_writes(n_writes), .n_retries(n_retries), .active(t_active));
     end else begin : g_notgt
         assign t_ad_o = 32'd0; assign t_ad_oe = 1'b0;
@@ -192,8 +202,10 @@ module pci_core #(
         assign syn_addr = 14'd0; assign loc_rdata = 32'd0;
         assign ev_valid = 1'b0; assign ev_addr = 32'd0; assign ev_be = 4'd0; assign ev_data = 32'd0;
         assign n_reads = 16'd0; assign n_writes = 16'd0; assign n_retries = 16'd0; assign t_active = 1'b0;
-        assign ir_we = 1'b0;
+        assign ir_we = 1'b0; assign syn_rgn = 2'd0; assign wb_we = 1'b0;
     end endgenerate
+    assign tgt_active = t_active;
+    assign tgt_ad_oe = t_ad_oe;
 
     // AD is the only pin with two possible drivers inside the FPGA; the arbiter keeps them apart
     // (without a target: the master's registers straight to the pads, so they fit the IOE registers)

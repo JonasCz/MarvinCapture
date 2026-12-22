@@ -342,6 +342,50 @@ static void test_event_loss(void)
     printf("ok: a lost event record costs one packet; type 3 skipped until a type 2; notices\n");
 }
 
+/* any one event record lost, the writeback of a full AR buffer included: one transaction fails, no buffer
+ * stays with the host for good (the resCounts are read back from the target RAM) */
+static void test_event_loss_rearm(void)
+{
+    static pinnacle_1394_t l;
+    p1394_tunnel_config_t cfg;
+    p1394_tunnel_config_default(&cfg);
+    cfg.ar_buf_size = 64;       /* 3 responses per buffer: a full-buffer writeback every few reads */
+    int bad = 0;
+    for (int n = 1; n <= 40; n++) {
+        setup(&l, &cfg);
+        CHECK(p1394_link_init(&l) == 0, "link init");
+        M.drop_event_at = n;
+        int failed = 0;
+        for (int i = 0; i < 20; i++) {
+            uint32_t v = 0;
+            if (p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM + 4u * (unsigned)(i % 5), &v) != 0 ||
+                v != M.cam_rom[i % 5])
+                failed++;
+        }
+        bad += failed > 1 || M.ar_overruns;
+    }
+    CHECK(!bad, "at most one read fails for any single lost record");
+    /* a bus reset whose records are all lost: IntEvent still has it */
+    setup(&l, NULL);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    while (p1394_pump(&l, 1) > 0)
+        ;
+    unsigned resets = l.bus_resets;
+    p1394_ohci_bus_reset(&M);
+    M.nev = 0;
+    p1394_tunnel_stream_loss(&l);
+    p1394_pump(&l, 1);
+    CHECK(l.bus_resets == resets + 1 && T.reset_pending, "a bus reset among the lost records is found in IntEvent");
+    /* the image's own notice (kind 3) does the same as a loss seen by the host */
+    uint8_t q[4] = { 0 }, n3[6] = { 3, 0, 0, 0, 0, 0 };
+    unsigned long d0 = T.events_type3_dropped;
+    p1394_tunnel_record(&l, 4, n3, 6);
+    CHECK(T.events_lost == 1 && T.loss_check, "notice kind 3: a loss");
+    p1394_tunnel_record(&l, 3, q, 4);
+    CHECK(T.events_type3_dropped == d0 + 1, "type 3 after it dropped");
+    printf("ok: any single lost record costs at most one transaction\n");
+}
+
 static void test_header_last(void)
 {
     static pinnacle_1394_t l;
@@ -359,49 +403,58 @@ static void test_header_last(void)
 
 static struct {
     uint8_t reg[256];
-    int double_start;
-    int dv;                  /* 1: the dv image (entry starts at the 12th byte, 24-2f; go ignored) */
+    int double_start;              /* knob: every write runs its entries twice */
+    int lose_reply;                /* knob: this many replies never come */
+    int fail_read;                 /* knob: the next drain read pops its bytes and fails */
+    int pop_twice;                 /* knob: the next drain read is done twice, the first one's bytes are lost */
+    int event_first;               /* knob: this many event records before the next reply */
     unsigned long writes, starts;
+    uint8_t fifo[65536];
+    unsigned head, tail;
 } I2C;
+
+static void i2c_commit(unsigned type, const uint8_t *p, unsigned len)
+{
+    I2C.fifo[I2C.tail++ % 65536] = (uint8_t)(type << 4);
+    I2C.fifo[I2C.tail++ % 65536] = (uint8_t)len;
+    for (unsigned i = 0; i < len; i++)
+        I2C.fifo[I2C.tail++ % 65536] = p[i];
+}
 
 static int i2c_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n)
 {
     (void)user;
     I2C.writes++;
-    for (unsigned i = 0; i < n; i++) {
-        unsigned a = (unsigned)reg + i;
-        if (a >= 256)
-            return -1;
-        int port_end = a == P1394_I2C_R_PORT + 11u;      /* the 12th byte of a port entry */
-        int ent_end = I2C.dv && a == P1394_I2C_R_ENTRY + 11u;   /* dv: 2f completes an entry */
-        if (a >= P1394_I2C_R_PORT && a < P1394_I2C_R_PORT + 12u)
-            I2C.reg[a] = buf[i];
-        if (ent_end)
-            I2C.reg[a] = buf[i];
-        if ((!I2C.dv && a == P1394_I2C_R_GO) || ent_end || port_end) {
-            I2C.starts++;
-            pin_pci_entry_t e;
-            pin_pci_reply_t r;
-            const uint8_t *b = I2C.reg + (port_end ? P1394_I2C_R_PORT : P1394_I2C_R_ENTRY);
-            e.op = b[0];
-            e.be = b[1] >> 4;
-            e.cmd = b[1] & 0xf;
-            e.tag = b[2];
-            e.flags = b[3];
-            e.addr = (uint32_t)b[4] | (uint32_t)b[5] << 8 | (uint32_t)b[6] << 16 | (uint32_t)b[7] << 24;
-            e.data = (uint32_t)b[8] | (uint32_t)b[9] << 8 | (uint32_t)b[10] << 16 | (uint32_t)b[11] << 24;
-            p1394_ohci_entry(&M, &e, &r);
-            uint8_t *o = I2C.reg + P1394_I2C_R_REPLY;
-            o[0] = r.tag; o[1] = r.status; o[2] = r.retries; o[3] = r.lat;
-            o[4] = (uint8_t)r.data; o[5] = (uint8_t)(r.data >> 8); o[6] = (uint8_t)(r.data >> 16);
-            o[7] = (uint8_t)(r.data >> 24);
-            I2C.reg[P1394_I2C_R_GO] += I2C.double_start ? 2 : 1;
-            I2C.reg[P1394_I2C_R_DONE]++;
+    if (reg != P1394_I2C_R_PORT) {
+        for (unsigned i = 0; i < n; i++)
+            I2C.reg[(reg + i) & 0xff] = buf[i];
+        return 0;
+    }
+    if (n % 12)
+        return -1;
+    for (unsigned k = 0; k < n / 12 * (I2C.double_start ? 2u : 1u); k++) {
+        const uint8_t *b = buf + 12 * (k % (n / 12));
+        pin_pci_entry_t e = { .op = b[0], .be = b[1] >> 4, .cmd = b[1] & 0xf, .tag = b[2], .flags = b[3] };
+        e.addr = (uint32_t)b[4] | (uint32_t)b[5] << 8 | (uint32_t)b[6] << 16 | (uint32_t)b[7] << 24;
+        e.data = (uint32_t)b[8] | (uint32_t)b[9] << 8 | (uint32_t)b[10] << 16 | (uint32_t)b[11] << 24;
+        pin_pci_reply_t r;
+        p1394_ohci_entry(&M, &e, &r);
+        I2C.starts++;
+        I2C.reg[P1394_I2C_R_GO]++;
+        I2C.reg[P1394_I2C_R_GO + 1]++;
+        for (; I2C.event_first; I2C.event_first--) {
+            /* region 2, no buffer of ours there: counted as an unknown write */
+            uint32_t a = T.cfg.tgt_base + 0x2e000u;
+            uint8_t ev[9] = { (uint8_t)a, (uint8_t)(a >> 8), (uint8_t)(a >> 16), (uint8_t)(a >> 24), 0xf, 1, 2, 3, 4 };
+            i2c_commit(2, ev, 9);
+        }
+        if (I2C.lose_reply) {
+            I2C.lose_reply--;
             continue;
         }
-        if (I2C.dv && (a == P1394_I2C_R_GO || a == P1394_I2C_R_DONE))
-            continue;                /* dv: 30 (go) ignored, 31 read only */
-        I2C.reg[a] = buf[i];
+        uint8_t o[8] = { r.tag, r.status, r.retries, r.lat, (uint8_t)r.data, (uint8_t)(r.data >> 8),
+                         (uint8_t)(r.data >> 16), (uint8_t)(r.data >> 24) };
+        i2c_commit(1, o, 8);
     }
     return 0;
 }
@@ -409,9 +462,27 @@ static int i2c_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n)
 static int i2c_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
 {
     (void)user;
-    if ((unsigned)reg + n > 256)
+    if (reg != P1394_I2C_R_DRAIN) {
+        if ((unsigned)reg + n > 256)
+            return -1;
+        memcpy(buf, I2C.reg + reg, n);
+        return 0;
+    }
+    if (I2C.pop_twice) {
+        I2C.pop_twice = 0;
+        for (unsigned i = 3; i < n && I2C.head != I2C.tail; i++)
+            I2C.head++;
+    }
+    unsigned waiting = I2C.tail - I2C.head;
+    buf[0] = (uint8_t)(waiting > 255 ? 255 : waiting);
+    buf[1] = (uint8_t)I2C.head;
+    buf[2] = (uint8_t)(I2C.head >> 8);
+    for (unsigned i = 3; i < n; i++)
+        buf[i] = I2C.head != I2C.tail ? I2C.fifo[I2C.head++ % 65536] : 0;
+    if (I2C.fail_read) {
+        I2C.fail_read = 0;
         return -1;
-    memcpy(buf, I2C.reg + reg, n);
+    }
     return 0;
 }
 
@@ -421,43 +492,67 @@ static void test_i2c(void)
     static p1394_tunnel_i2c_io_t s;
     p1394_ohci_model_init(&M, NULL);
     memset(&I2C, 0, sizeof(I2C));
-    I2C.reg[0x20] = 'D'; I2C.reg[0x21] = 'V'; I2C.reg[0x22] = 2;
+    I2C.reg[0x20] = 'D'; I2C.reg[0x21] = 'V'; I2C.reg[0x22] = 9;
+    I2C.reg[P1394_I2C_R_GO] = I2C.reg[P1394_I2C_R_GO + 1] = 250;                   /* entries of an earlier session, wraps below */
+    /* a reply of an earlier session still waits: skipped, not taken for ours */
+    uint8_t old[8] = { 1, 0, 0, 0, 0xde, 0xad, 0xbe, 0xef };
+    i2c_commit(1, old, 8);
     p1394_init(&l, &DEV);
     p1394_tunnel_i2c_t bus = { .write = i2c_write, .read = i2c_read, .user = NULL };
     p1394_tunnel_io_t io;
-    p1394_tunnel_io_i2c(&io, &s, &bus);   /* register access only: no event path (io.poll NULL) */
+    p1394_tunnel_io_i2c(&io, &s, &bus);
     p1394_tunnel_attach(&l, &T, &io, NULL);
     uint32_t v = 0;
-    CHECK(p1394_tunnel_ctl(&T, PIN_PCI_CTL_ENABLE) == 0, "control over I2C");
+    CHECK(p1394_tunnel_ctl(&T, PIN_PCI_CTL_ENABLE) == 0 && s.drain_skipped == 10, "control over I2C, old records skipped");
     CHECK(p1394_tunnel_cfg_read(&T, 0, &v) == 0 && v == 0x581111c1u, "a configuration read over I2C");
     CHECK(p1394_tunnel_cfg_write(&T, 0x10, T.cfg.bar0) == 0 && p1394_tunnel_cfg_write(&T, 0x04, 2) == 0, "BAR0");
     CHECK(p1394_reg_write(&l, P1394_OHCI_HC_CONTROL_SET, P1394_HC_LPS) == 0, "LPS");
     CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) == 0 && v == 0, "a link register answers");
     uint8_t phy = 0;
     CHECK(p1394_phy_read(&l, 4, &phy) == 0 && phy == 0x80, "PHY register 4 through PhyControl");
-    CHECK(s.entries >= 7 && s.tag == s.entries, "every entry went over I2C, tags in order");
+    CHECK(s.entries >= 7 && s.tag == s.entries && I2C.starts == s.entries, "every entry once, tags in order");
 
-    s.use_port = 1;                                  /* the dv image's queue port */
-    unsigned long before = s.entries;
-    CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) == 0 && s.entries == before + 1, "over the queue port");
-    s.use_port = 0;
+    /* events in front of a reply: kept, handed on by the next poll, never from inside the entry */
+    io.poll(io.user, &l, 0);                         /* the loss mark of the skipped record */
+    unsigned long ev = T.events;
+    I2C.event_first = 100;                           /* 1,100 bytes: many reads */
+    CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) == 0, "the reply behind 100 events");
+    CHECK(T.events == ev && s.pend_n == 100, "events kept while the entry waited");
+    CHECK(io.poll(io.user, &l, 0) == 100 && T.events == ev + 100 && s.pend_n == 0, "the next poll hands them on");
 
-    /* the dv image: 24-2f entry port, go at 30 ignored; 13 bytes in one write = one entry, and 12 bytes
-     * plus a separate go write = one entry (a go that started an entry would count twice here) */
-    I2C.dv = 1;
-    before = s.entries;
-    unsigned long st = I2C.starts;
-    CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) == 0 && s.entries == before + 1 && I2C.starts == st + 1,
-          "dv: 13-byte write, one entry");
-    s.split_go = 1;
-    st = I2C.starts;
-    CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) == 0 && I2C.starts == st + 1, "dv: 12 bytes + go, one entry");
-    s.split_go = 0;
-    I2C.dv = 0;
+    /* tags and the entry counter wrap */
+    int ok = 1;
+    for (int i = 0; i < 600; i++)
+        ok &= p1394_tunnel_cfg_read(&T, 0, &v) == 0 && v == 0x581111c1u;
+    CHECK(ok, "600 entries (8-bit tag and count wrap)");
 
+    /* a reply that never comes; the next entry works */
+    I2C.lose_reply = 1;
+    CHECK(p1394_tunnel_cfg_read(&T, 0, &v) != 0, "a missing reply is an error");
+    CHECK(p1394_tunnel_cfg_read(&T, 0, &v) == 0 && v == 0x581111c1u, "the next entry works");
+
+    /* the read that popped the reply failed on USB: an error, a loss for the transport, then in step again */
+    unsigned long gaps = s.drain_gaps;
+    T.ev_valid = 1;
+    I2C.fail_read = 1;
+    CHECK(p1394_tunnel_cfg_read(&T, 0, &v) != 0, "a failed drain read is an error");
+    CHECK(p1394_tunnel_cfg_read(&T, 0, &v) == 0 && v == 0x581111c1u, "the very next entry works");
+    io.poll(io.user, &l, 0);
+    CHECK(s.drain_gaps == gaps + 1 && !T.ev_valid, "the gap seen once, the event sequence restarted");
+
+    /* the same, but the binding repeats the read: a gap shows up while the entry waits, and it gives up at once */
+    I2C.pop_twice = 1;
+    unsigned long long t0 = p1394_now_ms();
+    CHECK(p1394_tunnel_cfg_read(&T, 0, &v) != 0 && p1394_now_ms() - t0 < 300, "a reply lost in a repeated read: failed at once");
+    CHECK(p1394_tunnel_cfg_read(&T, 0, &v) == 0 && v == 0x581111c1u, "and the next entry works");
+
+    /* an entry run twice (an I2C write repeated after a lost acknowledge) */
+    unsigned long stray = s.stray_replies;
     I2C.double_start = 1;
     CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) != 0, "an entry started twice is refused");
-    printf("ok: I2C entry protocol (%lu entries, %lu I2C writes)\n", s.entries, I2C.writes);
+    I2C.double_start = 0;
+    CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) == 0 && s.stray_replies == stray + 1, "its second reply is nobody's");
+    printf("ok: I2C entry protocol (%lu entries, %lu I2C writes, %lu drain reads)\n", s.entries, I2C.writes, s.drain_reads);
 }
 
 /* --- round 4 (docs/reference/host-1394.md#hardware-results) ------------------------------------------------ */
@@ -984,7 +1079,7 @@ static int mock_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
 static int mock_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
 {
     (void)user;
-    if (reg != P1394_DVOUT_R_DRAIN) {
+    if (reg != P1394_I2C_R_DRAIN) {
         for (unsigned i = 0; i < n; i++)
             buf[i] = K.reg[(reg + i) & 0xff];
         return 0;
@@ -1080,18 +1175,15 @@ static void test_drain(void)
     unsigned n;
 
     mock_attach(NULL);
-    p1394_tunnel_io_i2c_drain(&io, &s, &bus);
-    CHECK(io.poll == p1394_tunnel_i2c_drain_poll && io.user == &s && s.drain && s.reg_drain == 0x9d &&
-          s.drain_max == P1394_DVOUT_DRAIN_MAX && io.entry && io.reg_read && io.reg_write, "the drain io");
+    p1394_tunnel_io_i2c(&io, &s, &bus);
+    CHECK(io.poll == p1394_tunnel_i2c_drain_poll && io.user == &s && P1394_I2C_R_DRAIN == 0x9d && io.entry && io.reg_read && io.reg_write, "the drain io");
     uint32_t unk = TI.cfg.tgt_base + 0x20000u + 0xe000u;   /* region 2, no buffer of ours there */
 
     /* the first read finds the stream position (empty FIFO: a boundary) */
     CHECK(io.poll(io.user, &L, 0) == 0 && s.drain_sync && s.drain_reads == 1 && s.drain_skipped == 0, "sync");
 
-    /* records split across reads: type 2, type 3, notice, a 100-byte reply, another type 2 */
-    uint8_t big[100];
-    for (unsigned i = 0; i < sizeof(big); i++)
-        big[i] = (uint8_t)(i + 1);
+    /* records split across reads: type 2, type 3, notice, a stray reply, another type 2 */
+    uint8_t big[8] = { 77, 0, 0, 0, 1, 2, 3, 4 };       /* a reply nobody waits for */
     uint8_t notice[6] = { 1, 1, 0x10, 0x20, 0x30, 0x40 };
     n = ev2(b, unk, 0x11111111u);
     n += ev3(b + n, 0x22222222u);
@@ -1101,11 +1193,11 @@ static void test_drain(void)
     commit(b, n);
     unsigned long ev0 = TI.events, uw0 = TI.unknown_writes;
     int h = io.poll(io.user, &L, 50);
-    CHECK(h == 5 && s.drain_records == 5, "five records handled");
+    CHECK(h == 4 && s.drain_records == 5 && s.stray_replies == 1, "four records handled, the reply dropped");
     CHECK(TI.events == ev0 + 3 && TI.unknown_writes == uw0 + 3, "type 2, type 3 (address + 4), type 2 reached the transport");
     CHECK(TI.notices == 1 && TI.inta_changes == 1 && TI.inta_level == 1 && TI.notice_uptime == 0x40302010u, "the notice");
     CHECK(K.head == K.tail && s.drain_gaps == 0 && s.drain_left == 0, "all popped, no gap");
-    CHECK(K.max_read <= 3 + P1394_DVOUT_DRAIN_MAX && s.drain_reads >= 4, "reads of at most 60 bytes");
+    CHECK(K.max_read <= 3 + P1394_I2C_DRAIN_MAX && s.drain_reads >= 3, "reads of at most 60 bytes");
 
     /* empty reads are pads; a record committed in the middle of a read follows the pads */
     unsigned long pads0 = s.drain_pads;
@@ -1148,8 +1240,6 @@ static void test_drain(void)
     unsigned long ev2n = TI.events;
     CHECK(io.poll(io.user, &L, 50) == 1 && TI.events == ev2n + 1 && s.drain_gaps == 1, "back in step after the bad header");
 
-    p1394_tunnel_i2c_drain_reset(&s);
-    CHECK(!s.drain_sync && !s.drain_pops_valid, "reset forgets the position");
     printf("ok: event drain (split records, pads, commit during a read, pop-count gap, bad header)\n");
 }
 
@@ -1275,71 +1365,38 @@ static void test_it_start_stop(void)
 
 /* --- RAM-write batching through the queue port (review S2) ----------------------------------------- */
 
-static struct {
-    uint8_t started, done;
-    uint8_t reply[8];
-    uint32_t ram[128];
-    unsigned writes, max_write, reads;
-    int drop_one;                  /* knob: the next queue-port write runs one entry less */
-} B;
-
-static int bq_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n)
-{
-    (void)user;
-    if (reg != P1394_I2C_R_PORT || n % 12)
-        return -1;
-    B.writes++;
-    if (n > B.max_write)
-        B.max_write = n;
-    unsigned k = n / 12 - (B.drop_one ? 1u : 0u);
-    B.drop_one = 0;
-    for (unsigned i = 0; i < k; i++) {
-        const uint8_t *e = buf + 12 * i;
-        uint32_t addr = (uint32_t)e[4] | (uint32_t)e[5] << 8 | (uint32_t)e[6] << 16 | (uint32_t)e[7] << 24;
-        uint32_t data = (uint32_t)e[8] | (uint32_t)e[9] << 8 | (uint32_t)e[10] << 16 | (uint32_t)e[11] << 24;
-        if (e[0] == PIN_PCI_OP_RAM_WR && addr / 4 < 128)
-            B.ram[addr / 4] = data;
-        B.started++;
-        B.done++;
-        memset(B.reply, 0, 8);
-        B.reply[0] = e[2];
-    }
-    return 0;
-}
-
-static int bq_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
-{
-    (void)user;
-    B.reads++;
-    for (unsigned i = 0; i < n; i++) {
-        unsigned r = reg + i;
-        buf[i] = r == P1394_I2C_R_GO ? B.started : r == P1394_I2C_R_DONE ? B.done :
-                 r >= P1394_I2C_R_REPLY && r < P1394_I2C_R_REPLY + 8u ? B.reply[r - P1394_I2C_R_REPLY] : 0;
-    }
-    return 0;
-}
-
 static void test_batch(void)
 {
+    static pinnacle_1394_t l;
     static p1394_tunnel_i2c_io_t s;
     p1394_tunnel_io_t io;
-    p1394_tunnel_i2c_t bus = { .write = bq_write, .read = bq_read, .user = NULL };
+    p1394_tunnel_i2c_t bus = { .write = i2c_write, .read = i2c_read, .user = NULL };
     pin_pci_entry_t e[12];
-    memset(&B, 0, sizeof(B));
-    p1394_tunnel_io_i2c_drain(&io, &s, &bus);
+    p1394_ohci_model_init(&M, NULL);
+    memset(&I2C, 0, sizeof(I2C));
+    p1394_init(&l, &DEV);
+    p1394_tunnel_io_i2c(&io, &s, &bus);
+    p1394_tunnel_attach(&l, &T, &io, NULL);
     for (unsigned i = 0; i < 12; i++)
         e[i] = (pin_pci_entry_t){ .op = PIN_PCI_OP_RAM_WR, .be = 0xf, .addr = 4 * i, .data = 0x1000u + i };
     CHECK(io.entry_batch && s.batch_max == 0, "batching present, off by default");
-    CHECK(io.entry_batch(io.user, e, 12) == 0 && B.writes == 0, "off: nothing written (the caller goes one by one)");
+    CHECK(io.entry_batch(io.user, e, 12) == 0 && I2C.writes == 0, "off: nothing written (the caller goes one by one)");
     s.batch_max = 8;                  /* clamped to 5 (61-byte I2C writes) */
     CHECK(io.entry_batch(io.user, e, 12) == 12, "12 entries");
-    CHECK(B.writes == 3 && B.max_write == 60 && s.batch_writes == 3 && s.batch_entries == 12, "5 + 5 + 2 per write");
+    CHECK(I2C.writes == 3 && s.batch_writes == 3 && s.batch_entries == 12 && I2C.starts == 12, "5 + 5 + 2 per write, each once");
+    pin_pci_entry_t rd[5];
+    pin_pci_reply_t r[5];
+    for (unsigned i = 0; i < 5; i++)
+        rd[i] = (pin_pci_entry_t){ .op = PIN_PCI_OP_RAM_RD, .be = 0xf, .addr = 4 * (i + 7) };
+    CHECK(p1394_tunnel_i2c_run(&s, rd, 5, r) == 0, "five reads in one write");
     int ok = 1;
-    for (unsigned i = 0; i < 12; i++)
-        ok &= B.ram[i] == 0x1000u + i;
-    CHECK(ok && B.started == 12 && B.done == 12, "every entry ran once, in order");
-    B.drop_one = 1;
-    CHECK(io.entry_batch(io.user, e, 3) < 0, "an entry missing from a write is an error");
+    for (unsigned i = 0; i < 5; i++)
+        ok &= r[i].status == PIN_PCI_ST_OK && r[i].data == 0x1007u + i && r[i].tag == rd[i].tag;
+    CHECK(ok, "each entry's own reply, in order");
+    CHECK(p1394_tunnel_i2c_run(&s, rd, 6, r) < 0 && p1394_tunnel_i2c_run(&s, rd, 0, r) < 0, "1 to 5 entries");
+    I2C.lose_reply = 1;
+    CHECK(io.entry_batch(io.user, e, 3) < 0, "a reply missing from a write is an error");
+    CHECK(io.entry_batch(io.user, e, 3) == 3, "and the next write works");
     printf("ok: RAM-write batching through the queue port\n");
 }
 
@@ -1405,6 +1462,7 @@ int main(void)
     test_bus_reset_mid_transaction();
     test_ar_wrap();
     test_event_loss();
+    test_event_loss_rearm();
     test_header_last();
     test_i2c();
     test_dv_image();

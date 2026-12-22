@@ -187,6 +187,9 @@ def main():
     for w in want:
         if w not in ev:
             errs.append('drain: event %08x = %08x missing' % w)
+    if 'ARLIKE' in info:                            # AR-like pairs of the model: whole, except at a loss (counted by the bench)
+        ev = [e for e in ev if not (e[0] >> 12 == 0x01028 and e[1] >> 24 in (0xab, 0xcd) and
+                                    (e[0] & 4 != 0) == (e[1] >> 24 == 0xcd))]
     stray = [e for e in ev if e not in want]
     if stray:
         errs.append('drain: %d unexpected events, first %08x = %08x' % (len(stray), stray[0][0], stray[0][1]))

@@ -287,7 +287,7 @@ static int keepalive(p1394_tunnel_t *t)
     }
     t->status41 = st;
     if (t->cfg.int_mask && t->int_armed && !(st & P1394_DV_ST_INTA))
-        t->inta_pending = 1;      /* INTA# low: a notice may have been missed (streams off, stream 0 full) */
+        t->inta_pending = 1;      /* INTA# low: a notice may have been missed */
     if ((st & (P1394_DV_ST_KEEPALIVE | P1394_DV_ST_FAULT)) && !t->layer_off) {
         t->layer_off = 1;
         pin_logf(PIN_LOG_ERROR, "p1394 tunnel: the dv PCI layer is off (41 = %02x:%s%s); bring the link up again\n", st,
@@ -443,18 +443,16 @@ static void ar_quadlet(p1394_tunnel_t *t, int c, uint32_t addr, uint32_t data)
 }
 
 /* An AR descriptor's status/resCount writeback (quadlet 3): the buffer is filled up to
- * reqCount - resCount, which is a packet boundary. */
+ * reqCount - resCount. That is a packet boundary, except when the buffer is full: a packet may go on in the other
+ * buffer, so a resync waits for a writeback with room left. */
 static void ar_desc_status(p1394_tunnel_t *t, int c, int k, uint32_t q3)
 {
     unsigned res = q3 & 0xffff;
-    uint32_t at = ar_buf(t, c, k) + (t->cfg.ar_buf_size - res);
     if (res == 0) {
-        at = ar_buf(t, c, k ^ 1);
         t->rearm |= 1u << (2 * c + k);            /* full: give it back to the HC (pump / at_send) */
-    }
-    if (t->ar[c].resync == 1) {
+    } else if (t->ar[c].resync == 1) {
         t->ar[c].resync = 2;
-        t->ar[c].sync = at;
+        t->ar[c].sync = ar_buf(t, c, k) + (t->cfg.ar_buf_size - res);
         t->ar[c].len = 0;
     }
 }
@@ -529,15 +527,8 @@ void p1394_tunnel_dma_write(p1394_tunnel_t *t, uint32_t addr, unsigned be, uint3
 void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *p, unsigned len)
 {
     p1394_tunnel_t *t = T(l);
-    if (rtype == 1 && len >= 8) {
-        /* an entry's reply (tag, status, ...): the I2C copy is what the entry path checks; a bad one
-         * here is from a batched entry (io.entry_batch checks only the last of each write) */
-        if (p[1] != PIN_PCI_ST_OK) {
-            t->replies_bad++;
-            pin_logf(PIN_LOG_WARN, "p1394 tunnel: reply record tag %u status %u (%s)\n", p[0], p[1],
-                     status_name(p[1]));
-        }
-    } else if (rtype == 2 && len >= 9) {
+    /* type 1 (replies) never gets here: the entry path takes them (p1394_tunnel_io_i2c) */
+    if (rtype == 2 && len >= 9) {
         uint32_t addr = get32(p);
         t->ev_next = addr + 4;
         t->ev_valid = 1;
@@ -566,6 +557,11 @@ void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *p, u
         } else if (p[0] == 2) {
             t->fault_notices++;
             t->last_fault = p[1];
+        } else if (p[0] == 3) {
+            t->events_lost++;
+            pin_logf(PIN_LOG_WARN, "p1394 tunnel: the image dropped event records (not read in time; %lu so far)\n",
+                     t->events_lost);
+            p1394_tunnel_stream_loss(l);
         }
     }
 }
@@ -576,6 +572,8 @@ void p1394_tunnel_stream_loss(pinnacle_1394_t *l)
     t->ev_valid = 0;
     for (int c = 0; c < 2; c++)
         ar_reset(t, c, 1);
+    if (t->ar_up)
+        t->loss_check = 1;
 }
 
 /* --- pump, AT ------------------------------------------------------------------------------------- */
@@ -592,17 +590,49 @@ static int ar_desc_write(p1394_tunnel_t *t, int c, int k)
     return 0;
 }
 
+/* Events were lost: what they may have said is read back. The image stores the descriptor writebacks in its RAM
+ * whether or not the event record came through; IntEvent keeps a bus reset and the masked interrupts. */
+static void after_loss(p1394_tunnel_t *t)
+{
+    pinnacle_1394_t *l = t->l;
+    t->loss_check = 0;
+    for (int b = 0; b < 4; b++) {
+        uint32_t d = b / 2 ? t->cfg.arrsp_desc_off : t->cfg.arreq_desc_off;
+        pin_pci_entry_t e = { .op = PIN_PCI_OP_RAM_RD, .be = 0xf, .addr = d + 16u * (unsigned)(b % 2) + 12u };
+        pin_pci_reply_t r;
+        if (run(t, &e, &r, "RAM read") != 0) {
+            t->loss_check = 1;                    /* again at the next pump */
+            return;
+        }
+        if ((r.data & 0xffff) == 0)
+            t->rearm |= 1u << b;
+    }
+    uint32_t ev = 0, cnt = 0;
+    if (rd(l, P1394_OHCI_INT_EVENT_SET, &ev) != 0) {
+        t->loss_check = 1;
+        return;
+    }
+    if ((ev & P1394_INT_BUS_RESET) && !t->reset_pending && rd(l, P1394_OHCI_SELF_ID_COUNT, &cnt) == 0) {
+        t->reset_pending = 1;
+        p1394_rx_bus_reset(l, (int)((cnt >> 16) & 0xff));
+    }
+    if (t->cfg.int_mask && t->int_armed)
+        t->inta_pending = 1;
+}
+
 /* Gives full AR buffers back: resCount = reqCount again. (OHCI 8.4.2: software recycles a buffer
  * by restoring resCount; the HC reads it when it branches there.) */
 static void do_rearm(p1394_tunnel_t *t)
 {
+    if (t->loss_check)
+        after_loss(t);
     for (int b = 0; b < 4 && t->rearm; b++) {
         if (!(t->rearm & (1u << b)))
             continue;
-        t->rearm &= ~(1u << b);
         int c = b / 2, k = b % 2;
         uint32_t d = c ? t->cfg.arrsp_desc_off : t->cfg.arreq_desc_off;
-        p1394_tunnel_ram_write(t, d + 16u * (unsigned)k + 12u, t->cfg.ar_buf_size);
+        if (p1394_tunnel_ram_write(t, d + 16u * (unsigned)k + 12u, t->cfg.ar_buf_size) == 0)
+            t->rearm &= ~(1u << b);               /* else again at the next pump */
     }
 }
 
@@ -680,7 +710,7 @@ static int tun_pump(pinnacle_1394_t *l, unsigned timeout_ms)
         unsigned chunk = left;
         if (t->cfg.keepalive_ms && chunk > t->cfg.keepalive_ms)
             chunk = t->cfg.keepalive_ms;
-        n = t->io.poll(t->io.poll_user ? t->io.poll_user : t->io.user, l, chunk);
+        n = t->io.poll(t->io.user, l, chunk);
         do_rearm(t);
         keepalive(t);
         inta_service(t);
@@ -1016,6 +1046,7 @@ static int tun_link_init(pinnacle_1394_t *l)
     for (int k = 0; k < 2; k++)
         ar_reset(t, k, 0);
     t->rearm = 0;
+    t->ar_up = t->loss_check = 0;
     t->reset_pending = 0;
     t->at_status_pci = 0;
     t->ev_valid = 0;
@@ -1113,6 +1144,7 @@ static int tun_link_init(pinnacle_1394_t *l)
             return -1;
         t->ar[ctx].next = ar_buf(t, ctx, 0);
     }
+    t->ar_up = 1;
 
     step(l, "enabling the link");
     if (p1394_reg_write(l, P1394_OHCI_INT_EVENT_CLEAR, 0xffffffffu) != 0 ||
@@ -1493,120 +1525,287 @@ void p1394_tunnel_reply_decode(const uint8_t in[8], pin_pci_reply_t *r)
     r->data = get32(in + 4);
 }
 
-/* The tunnel entry protocol of the former PCI bring-up image over any I2C access (dv image: 24-2f is the entry port, one
- * entry per 12 bytes, the go byte at 30 is ignored, 30 counts entries handed to the core and 31
- * replies, so the protocol is the same): check nothing is running, write the entry and "go" in one
- * transfer, poll the done count, require exactly one start (an I2C write
- * repeated after a lost acknowledge would run the entry twice), read the reply, check its tag. */
-static int i2c_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
+/* --- the event drain (docs/reference/fpga-dv.md#event-drain-over-i2c) ---------------------------------------- */
+
+static void pend_put(p1394_tunnel_i2c_io_t *s, uint8_t type, const uint8_t *d, unsigned len)
+{
+    if (s->pend_n == P1394_I2C_PEND) {
+        /* nobody polled for a long time: the newest record becomes a loss marker */
+        s->pend_over++;
+        s->pend[(s->pend_head + s->pend_n - 1) % P1394_I2C_PEND].type = 0;
+        return;
+    }
+    unsigned i = (s->pend_head + s->pend_n++) % P1394_I2C_PEND;
+    s->pend[i].type = type;
+    s->pend[i].len = (uint8_t)len;
+    if (len)
+        memcpy(s->pend[i].d, d, len);
+}
+
+static void drain_lost(p1394_tunnel_i2c_io_t *s)
+{
+    s->drain_sync = 0;
+    s->rec_hdr = 0;
+    s->rec_have = 0;
+    pend_put(s, 0, NULL, 0);
+}
+
+static void drain_record(p1394_tunnel_i2c_io_t *s)
+{
+    s->drain_records++;
+    if (s->rec_type != 1) {
+        pend_put(s, s->rec_type, s->rec, s->rec_len);
+        return;
+    }
+    if (s->rec_len == 8 && s->got < s->want && s->rec[0] == s->want_tag) {
+        p1394_tunnel_reply_decode(s->rec, &s->rep[s->got++]);
+        s->want_tag++;
+        return;
+    }
+    s->stray_replies++;
+    pin_logf(PIN_LOG_WARN, "p1394 tunnel: a reply nobody waits for (tag %u status %u; %u of %u in)\n", s->rec[0],
+             s->rec[1], s->got, s->want);
+}
+
+/* One drain read: buf = waiting, pop count u16 LE, n stream bytes. As the HDL does it (dv_core.v, checked in the
+ * benches): the FIFO holds whole records and no pad bytes, so a 0x00 at a record boundary is an empty-FIFO read,
+ * which pops nothing; 9d and 9e-9f are sampled together at the start of the read, so pop count + waiting is a
+ * record boundary (commits are whole records). Returns the record bytes taken. */
+static unsigned drain_take(p1394_tunnel_i2c_io_t *s, const uint8_t *buf, unsigned n)
+{
+    unsigned waiting = buf[0], popped = 0, i = 0;
+    uint16_t pops = (uint16_t)(buf[1] | buf[2] << 8);
+    s->drain_reads++;
+    s->drain_bytes += n;
+    if (s->drain_pops_valid && pops != s->drain_pops) {
+        s->drain_gaps++;
+        pin_logf(PIN_LOG_WARN, "p1394 tunnel: event drain: pop count %u, expected %u (%u bytes lost)\n", pops,
+                 s->drain_pops, (unsigned)(uint16_t)(pops - s->drain_pops));
+        drain_lost(s);
+    }
+    if (!s->drain_sync) {
+        /* the next record boundary is at pop count + waiting (unless 9d is saturated) */
+        unsigned skip = waiting < 255 && waiting <= n ? waiting : n;
+        if (waiting < 255 && waiting <= n)
+            s->drain_sync = 1;
+        i = skip;
+        popped = skip;
+        s->drain_skipped += skip;
+        if (skip)
+            pend_put(s, 0, NULL, 0);       /* a type 3 next would continue a record we skipped */
+    }
+    for (; i < n; i++) {
+        uint8_t b = buf[3 + i];
+        if (s->rec_hdr == 0) {
+            if (b == 0) {
+                s->drain_pads++;
+                continue;
+            }
+            popped++;
+            s->rec_type = (uint8_t)(b >> 4);
+            s->rec_len = (unsigned)(b & 0xf) << 8;
+            s->rec_hdr = 1;
+            if (s->rec_type && !s->rec_len)
+                continue;
+        } else {
+            popped++;
+            if (s->rec_hdr == 1) {
+                s->rec_len |= b;
+                s->rec_hdr = 2;
+                s->rec_have = 0;
+            } else {
+                s->rec[s->rec_have++] = b;
+            }
+        }
+        if (!s->rec_type || s->rec_len > sizeof(s->rec)) {   /* no record is like that: lost the framing */
+            s->drain_errors++;
+            pin_logf(PIN_LOG_WARN, "p1394 tunnel: event drain: bad record header (type %u, %u bytes)\n", s->rec_type,
+                     s->rec_len);
+            drain_lost(s);
+            popped += n - i - 1;           /* unknown how many of the rest were pads: the next read's */
+            break;                         /* pop count may show a gap; harmless */
+        }
+        if (s->rec_hdr == 2 && s->rec_have == s->rec_len) {
+            s->rec_hdr = 0;
+            drain_record(s);
+        }
+    }
+    s->drain_pops = (uint16_t)(pops + popped);
+    s->drain_pops_valid = 1;
+    if (waiting >= 255)
+        s->drain_left = 255;
+    else
+        s->drain_left = waiting > popped ? waiting - popped : 0;
+    return popped;
+}
+
+/* Reads what is known to be waiting, at least min_n bytes. Returns the record bytes taken, -1 on a failed read (what
+ * it popped is lost: the next read's pop count shows the gap). */
+static int drain_read(p1394_tunnel_i2c_io_t *s, unsigned min_n)
+{
+    uint8_t buf[3 + P1394_I2C_DRAIN_MAX];
+    unsigned n = !s->drain_sync ? P1394_I2C_DRAIN_MAX : s->drain_left > min_n ? s->drain_left : min_n;
+    if (n > P1394_I2C_DRAIN_MAX)
+        n = P1394_I2C_DRAIN_MAX;
+    if (s->bus.read(s->bus.user, P1394_I2C_R_DRAIN, buf, 3 + n) != 0) {
+        s->drain_errors++;
+        s->drain_fails++;
+        s->drain_left = 0;
+        drain_lost(s);                 /* the position is unknown now: found again before the next entry */
+        return -1;
+    }
+    s->drain_fails = 0;
+    int got = (int)drain_take(s, buf, n);
+    if (got)
+        s->drain_busy_ms = p1394_now_ms();
+    else
+        s->drain_empty_ms = p1394_now_ms();
+    return got;
+}
+
+/* Hands the kept records to the transport, in order. A callback may run entries, which may add records. */
+static int pend_dispatch(p1394_tunnel_i2c_io_t *s, pinnacle_1394_t *l)
+{
+    int handled = 0;
+    while (s->pend_n) {
+        unsigned i = s->pend_head;
+        uint8_t type = s->pend[i].type, len = s->pend[i].len, d[16];
+        memcpy(d, s->pend[i].d, sizeof(d));
+        s->pend_head = (i + 1) % P1394_I2C_PEND;
+        s->pend_n--;
+        if (!type) {
+            p1394_tunnel_stream_loss(l);
+            continue;
+        }
+        p1394_tunnel_record(l, type, d, len);
+        handled++;
+    }
+    return handled;
+}
+
+/* A bus that has been quiet for a while is read every IDLE_GAP_MS instead of every millisecond: each read is an EP1
+ * round trip and an I2C transfer. */
+#define DRAIN_QUIET_MS 250u
+#define DRAIN_IDLE_GAP_MS 4u
+
+int p1394_tunnel_i2c_drain_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
 {
     p1394_tunnel_i2c_io_t *s = user;
-    uint8_t cnt[2], buf[13], rep[3], rb[8];
-    if (s->bus.read(s->bus.user, s->reg_go, cnt, 2) != 0)
-        return -1;
-    if (cnt[0] != cnt[1]) {
-        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: an entry is still running (started %u, done %u)\n", cnt[0], cnt[1]);
-        return -1;
-    }
-    e->tag = ++s->tag;
-    p1394_tunnel_entry_encode(e, buf);
-    buf[12] = 0x01;
-    if (s->use_port) {                             /* dv queue port: the entry alone starts it */
-        if (s->bus.write(s->bus.user, s->reg_port, buf, 12) != 0)
-            return -1;
-    } else if (s->split_go || s->reg_go != s->reg_entry + 12) {   /* entry, then go (dv: ignored) */
-        uint8_t go = 1;
-        if (s->bus.write(s->bus.user, s->reg_entry, buf, 12) != 0 ||
-            s->bus.write(s->bus.user, s->reg_go, &go, 1) != 0)
-            return -1;
-    } else if (s->bus.write(s->bus.user, s->reg_entry, buf, 13) != 0) {
-        return -1;
-    }
-    uint8_t want = (uint8_t)(cnt[1] + 1);
-    int done = 0;
-    for (int tries = 0; tries < 100; tries++) {
-        if (s->bus.read(s->bus.user, s->reg_go, rep, 2) != 0)
-            return -1;
-        if (rep[1] == want) {
-            done = 1;
-            break;
+    unsigned long long now = p1394_now_ms(), deadline = now + timeout_ms;
+    int handled = pend_dispatch(s, l);
+    for (;;) {
+        int quiet = s->drain_sync && !s->drain_left && now - s->drain_busy_ms >= DRAIN_QUIET_MS;
+        if (!quiet || now - s->drain_empty_ms >= DRAIN_IDLE_GAP_MS) {
+            if (drain_read(s, s->drain_idle) < 0) {
+                p1394_sleep_ms(10);
+                return -1;
+            }
+            handled += pend_dispatch(s, l);
         }
-        p1394_sleep_ms(tries < 10 ? 1 : 10);
+        now = p1394_now_ms();
+        if (now >= deadline)
+            break;
+        if (!s->drain_left) {
+            if (handled)
+                break;
+            p1394_sleep_ms(1);
+            now = p1394_now_ms();
+        }
     }
-    if (!done) {
-        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: no reply to entry %u (op %u)\n", e->tag, e->op);
+    return handled;
+}
+
+/* --- entries over I2C --------------------------------------------------------------------------- */
+
+/* k entries (at most P1394_I2C_BATCH_MAX) in one write to the queue port, their replies into r. */
+int p1394_tunnel_i2c_run(p1394_tunnel_i2c_io_t *s, pin_pci_entry_t *e, unsigned k, pin_pci_reply_t *r)
+{
+    uint8_t buf[12 * P1394_I2C_BATCH_MAX], cnt;
+    if (k < 1 || k > P1394_I2C_BATCH_MAX)
+        return -1;
+    if (!s->acc_known) {
+        if (s->bus.read(s->bus.user, P1394_I2C_R_GO, &s->acc, 1) != 0)
+            return -1;
+        s->acc_known = 1;
+    }
+    /* find the stream position first: the bytes skipped for that must not hold our replies */
+    for (int tries = 0; !s->drain_sync; tries++)
+        if (tries >= 100 || drain_read(s, P1394_I2C_DRAIN_MAX) < 0) {
+            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: no record boundary found in the event drain\n");
+            return -1;
+        }
+    s->want = k;
+    s->got = 0;
+    s->want_tag = (uint8_t)(s->tag + 1);
+    for (unsigned i = 0; i < k; i++) {
+        e[i].tag = ++s->tag;
+        p1394_tunnel_entry_encode(&e[i], buf + 12 * i);
+    }
+    int ok = s->bus.write(s->bus.user, P1394_I2C_R_PORT, buf, 12 * k) == 0;
+    /* only reads that bring nothing count as tries: events in front of a reply may be many */
+    unsigned long gaps = s->drain_gaps;
+    for (int tries = 0; ok && s->got < k;) {
+        int r = drain_read(s, 10u * (k - s->got));
+        if (r < 0)
+            ok = 0;
+        else if (r == 0) {
+            if (++tries >= 100)
+                break;
+            /* a gap while waiting (a read repeated below us after it had popped bytes): if every entry is answered
+             * (30 = 31) and still nothing comes, the reply was in it */
+            uint8_t c2[2];
+            if (s->drain_gaps != gaps && s->bus.read(s->bus.user, P1394_I2C_R_GO, c2, 2) == 0 && c2[0] == c2[1] &&
+                drain_read(s, 10u * (k - s->got)) == 0)
+                break;
+            p1394_sleep_ms(tries < 10 ? 1 : 10);
+        }
+    }
+    unsigned got = s->got;
+    s->want = s->got = 0;
+    if (!ok || got < k) {
+        s->acc_known = 0;
+        if (ok)
+            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: %u of %u replies (tags %u-%u, op %u)\n", got, k, e[0].tag,
+                     e[k - 1].tag, e[0].op);
         return -1;
     }
-    if (rep[0] != want) {
-        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: entry %u was started %u times\n", e->tag,
-                 (unsigned)(uint8_t)(rep[0] - cnt[0]));
+    if (s->bus.read(s->bus.user, P1394_I2C_R_GO, &cnt, 1) != 0) {
+        s->acc_known = 0;
         return -1;
     }
-    if (s->bus.read(s->bus.user, s->reg_reply, rb, 8) != 0)
-        return -1;
-    p1394_tunnel_reply_decode(rb, r);
-    if (r->tag != e->tag) {
-        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: reply tag %u, expected %u\n", r->tag, e->tag);
+    unsigned ran = (uint8_t)(cnt - s->acc);
+    s->acc = cnt;
+    if (ran != k) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: %u entries written (tags %u-%u), %u run\n", k, e[0].tag, e[k - 1].tag, ran);
         return -1;
     }
-    s->entries++;
+    s->entries += k;
+    memcpy(r, s->rep, k * sizeof(*r));
     return 0;
 }
 
-/* io.entry_batch over the dv queue port: up to batch_max entries per I2C write (whole entries only:
- * an I2C write that ends inside an entry drops it, 8e). Checks: nothing running before; afterwards
- * exactly n entries started (30) and completed (31); the last reply (33-3a) carries the last tag and
- * status ok. A failed entry in the middle shows as a bad type-1 reply record on the drain
- * (t->replies_bad). Only for RAM writes (op 5), which cannot fail on the PCI bus. */
+static int i2c_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
+{
+    return p1394_tunnel_i2c_run(user, e, 1, r);
+}
+
+/* io.entry_batch: only for RAM writes (op 4), which cannot fail on the PCI bus. */
 static int i2c_entry_batch(void *user, pin_pci_entry_t *e, unsigned n)
 {
     p1394_tunnel_i2c_io_t *s = user;
     unsigned max = s->batch_max > P1394_I2C_BATCH_MAX ? P1394_I2C_BATCH_MAX : s->batch_max;
-    uint8_t cnt[2], rep[2], rb[8], buf[12 * P1394_I2C_BATCH_MAX];
-    pin_pci_reply_t r;
-    unsigned done = 0;
     if (max < 2 || n == 0)
         return 0;
-    while (done < n) {
+    for (unsigned done = 0; done < n;) {
         unsigned k = n - done < max ? n - done : max;
-        if (s->bus.read(s->bus.user, s->reg_go, cnt, 2) != 0)
+        pin_pci_reply_t r[P1394_I2C_BATCH_MAX];
+        if (p1394_tunnel_i2c_run(s, e + done, k, r) != 0)
             return -1;
-        if (cnt[0] != cnt[1]) {
-            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: batch: an entry is still running (started %u, done %u)\n", cnt[0],
-                     cnt[1]);
-            return -1;
-        }
-        for (unsigned i = 0; i < k; i++) {
-            e[done + i].tag = ++s->tag;
-            p1394_tunnel_entry_encode(&e[done + i], buf + 12 * i);
-        }
-        if (s->bus.write(s->bus.user, s->reg_port, buf, 12 * k) != 0)
-            return -1;
-        uint8_t want = (uint8_t)(cnt[1] + k);
-        int ok = 0;
-        for (int tries = 0; tries < 100; tries++) {
-            if (s->bus.read(s->bus.user, s->reg_go, rep, 2) != 0)
+        for (unsigned i = 0; i < k; i++)
+            if (r[i].status != PIN_PCI_ST_OK) {
+                pin_logf(PIN_LOG_ERROR, "p1394 tunnel: batch: tag %u status %u\n", r[i].tag, r[i].status);
                 return -1;
-            if (rep[1] == want) {
-                ok = 1;
-                break;
             }
-            p1394_sleep_ms(tries < 10 ? 1 : 10);
-        }
-        if (!ok || rep[0] != want) {
-            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: batch of %u: started %u, done %u (expected %u each)\n", k,
-                     (unsigned)(uint8_t)(rep[0] - cnt[0]), (unsigned)(uint8_t)(rep[1] - cnt[1]), k);
-            return -1;
-        }
-        if (s->bus.read(s->bus.user, s->reg_reply, rb, 8) != 0)
-            return -1;
-        p1394_tunnel_reply_decode(rb, &r);
-        if (r.tag != e[done + k - 1].tag || r.status != PIN_PCI_ST_OK) {
-            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: batch: last reply tag %u status %u, expected tag %u ok\n", r.tag,
-                     r.status, e[done + k - 1].tag);
-            return -1;
-        }
-        s->entries += k;
         s->batch_writes++;
         s->batch_entries += k;
         done += k;
@@ -1630,145 +1829,12 @@ void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const 
 {
     memset(s, 0, sizeof(*s));
     s->bus = *bus;
-    s->reg_entry = P1394_I2C_R_ENTRY;
-    s->reg_go = P1394_I2C_R_GO;
-    s->reg_port = P1394_I2C_R_PORT;
-    s->reg_reply = P1394_I2C_R_REPLY;
+    s->drain_idle = 11;
     memset(io, 0, sizeof(*io));
     io->entry = i2c_entry;
-    io->poll = NULL;
+    io->poll = p1394_tunnel_i2c_drain_poll;
     io->reg_read = i2c_reg_read;
     io->reg_write = i2c_reg_write;
     io->entry_batch = i2c_entry_batch;   /* inert until s->batch_max is set */
     io->user = s;
-}
-
-/* --- the dvout event drain (docs/reference/fpga-dv.md#event-drain-over-i2c) ---------------------------------------- */
-
-void p1394_tunnel_i2c_drain_reset(p1394_tunnel_i2c_io_t *s)
-{
-    s->drain_sync = 0;
-    s->drain_pops_valid = 0;
-    s->drain_left = 0;
-    s->rec_hdr = 0;
-    s->rec_have = 0;
-}
-
-static void drain_lost(p1394_tunnel_i2c_io_t *s, pinnacle_1394_t *l)
-{
-    s->drain_sync = 0;
-    s->rec_hdr = 0;
-    s->rec_have = 0;
-    p1394_tunnel_stream_loss(l);
-}
-
-/* One drain read: buf = waiting, pop count u16 LE, n stream bytes. As the HDL does it (dvout_core.v
- * EV_I2C, checked in tb_dvout): the FIFO holds whole records and no pad bytes, so a 0x00 at a record
- * boundary is an empty-FIFO read, which pops nothing; 9d and 9e-9f are sampled together at the start
- * of the read, so pop count + waiting is a record boundary (commits are whole records). Returns the
- * records handled. */
-static int drain_take(p1394_tunnel_i2c_io_t *s, pinnacle_1394_t *l, const uint8_t *buf, unsigned n)
-{
-    unsigned waiting = buf[0], popped = 0, i = 0;
-    uint16_t pops = (uint16_t)(buf[1] | buf[2] << 8);
-    int handled = 0;
-    s->drain_reads++;
-    s->drain_bytes += n;
-    if (s->drain_pops_valid && pops != s->drain_pops) {
-        s->drain_gaps++;
-        pin_logf(PIN_LOG_WARN, "p1394 tunnel: event drain: pop count %u, expected %u (%u bytes lost)\n", pops,
-                 s->drain_pops, (unsigned)(uint16_t)(pops - s->drain_pops));
-        drain_lost(s, l);
-    }
-    if (!s->drain_sync) {
-        /* the next record boundary is at pop count + waiting (unless 9d is saturated) */
-        unsigned skip = waiting < 255 && waiting <= n ? waiting : n;
-        if (waiting < 255 && waiting <= n)
-            s->drain_sync = 1;
-        i = skip;
-        popped = skip;
-        s->drain_skipped += skip;
-        if (skip)
-            p1394_tunnel_stream_loss(l);   /* a type 3 next would continue a record we skipped */
-    }
-    for (; i < n; i++) {
-        uint8_t b = buf[3 + i];
-        if (s->rec_hdr == 0) {
-            if (b == 0) {
-                s->drain_pads++;
-                continue;
-            }
-            popped++;
-            if (!(b >> 4)) {                       /* record type 0 does not exist: lost the framing */
-                s->drain_errors++;
-                pin_logf(PIN_LOG_WARN, "p1394 tunnel: event drain: bad record header %02x\n", b);
-                drain_lost(s, l);
-                popped += n - i - 1;               /* unknown how many of the rest were pads: the next */
-                break;                             /* read's pop count may show a gap; harmless */
-            }
-            s->rec_type = (uint8_t)(b >> 4);
-            s->rec_len = (unsigned)(b & 0xf) << 8;
-            s->rec_hdr = 1;
-            continue;
-        }
-        popped++;
-        if (s->rec_hdr == 1) {
-            s->rec_len |= b;
-            s->rec_hdr = 2;
-            s->rec_have = 0;
-        } else {
-            s->rec[s->rec_have++] = b;
-        }
-        if (s->rec_hdr == 2 && s->rec_have == s->rec_len) {
-            s->rec_hdr = 0;
-            s->drain_records++;
-            handled++;
-            p1394_tunnel_record(l, s->rec_type, s->rec, s->rec_len);
-        }
-    }
-    s->drain_pops = (uint16_t)(pops + popped);
-    s->drain_pops_valid = 1;
-    if (waiting >= 255)
-        s->drain_left = 255;
-    else
-        s->drain_left = waiting > popped ? waiting - popped : 0;
-    return handled;
-}
-
-int p1394_tunnel_i2c_drain_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
-{
-    p1394_tunnel_i2c_io_t *s = user;
-    unsigned long long deadline = p1394_now_ms() + timeout_ms;
-    unsigned max = s->drain_max > 64 ? 64 : s->drain_max;
-    int handled = 0;
-    for (;;) {
-        uint8_t buf[3 + 64];
-        unsigned n = !s->drain_sync ? max : s->drain_left ? s->drain_left : s->drain_idle;
-        if (n > max)
-            n = max;
-        if (s->bus.read(s->bus.user, s->reg_drain, buf, 3 + n) != 0) {
-            s->drain_errors++;
-            s->drain_left = 0;
-            return -1;   /* what this read popped is lost: the next read's pop count shows the gap */
-        }
-        handled += drain_take(s, l, buf, n);
-        if (p1394_now_ms() >= deadline)
-            break;
-        if (!s->drain_left) {
-            if (handled)
-                break;
-            p1394_sleep_ms(1);
-        }
-    }
-    return handled;
-}
-
-void p1394_tunnel_io_i2c_drain(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const p1394_tunnel_i2c_t *bus)
-{
-    p1394_tunnel_io_i2c(io, s, bus);
-    s->drain = 1;
-    s->reg_drain = P1394_DVOUT_R_DRAIN;
-    s->drain_max = P1394_DVOUT_DRAIN_MAX;
-    s->drain_idle = 11;
-    io->poll = p1394_tunnel_i2c_drain_poll;
 }

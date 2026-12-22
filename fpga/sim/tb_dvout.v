@@ -22,6 +22,7 @@ module tb_dvout;
     parameter integer DEVSEL_CLK = 2;
     parameter integer TW = 1;
     parameter integer BADWB = 0;                 // every Nth IT status writeback with event 0x1b (review S3)
+    parameter integer EVFULL = 0;                // 1: AR-like writes all along, and the host does not read the drain for 350 cycles
     parameter integer LEAD = 40;                 // cycleMatch: start cycle = cycle timer + LEAD
     parameter integer TAIL = 40;                 // cycles run after the last host packet is due
     localparam T = 250;                          // quarter of a 1 MHz I2C bit
@@ -80,6 +81,7 @@ module tb_dvout;
     reg [7:0] wbuf [0:127]; reg [7:0] rbuf [0:63];
     `include "i2c_master.vh"
     task fail(input [8*80-1:0] msg); begin $display("ERROR tb: %0s at %0t", msg, $time); fails = fails + 1; end endtask
+    `include "ev_drain.vh"
 
     // ------------------------------------------------------------ safety watch
     integer fd_drv = 0, slrd_pa3 = 0, rd_retry = 0, wb_retry = 0;
@@ -95,46 +97,23 @@ module tb_dvout;
     // ------------------------------------------------------------ host side (tunnel over I2C)
     reg [7:0] tagc = 0, done_exp = 0;
     reg [7:0] st; reg [31:0] rd;
-    integer drains = 0, dlog, nent = 0;
+    integer dlog;
     task wr1(input [7:0] r, input [7:0] v); begin wbuf[0] = v; i2c_write(r, 1); end endtask
     task rd1(input [7:0] r, output [7:0] v); begin i2c_read(r, 1); v = rbuf[0]; end endtask
-    // the event drain: 9d (waiting), 9e (pops before this read), then up to 50 record bytes
-    task drain;
-        integer n, k;
-        begin
-            i2c_read(8'h9d, 2);
-            n = rbuf[0]; if (n > 50) n = 50;
-            i2c_read(8'h9d, 3 + n);
-            $fwrite(dlog, "D %0d %0d ", rbuf[1], rbuf[0]);
-            for (k = 0; k < n; k = k + 1) $fwrite(dlog, "%02x", rbuf[3 + k]);
-            $fwrite(dlog, "\n");
-            drains = drains + 1;
-        end
-    endtask
-    task drain_all;
-        integer w;
-        begin
-            w = 0; i2c_read(8'h9d, 1);
-            while (rbuf[0] != 0 && w < 100) begin drain; i2c_read(8'h9d, 1); w = w + 1; end
-        end
-    endtask
     task run(input [7:0] op, input [3:0] cmd, input [3:0] be, input [7:0] flags, input [31:0] addr, input [31:0] data);
-        integer w;
+        reg [7:0] rt;
         begin
-            tagc = tagc + 1;
+            tagc = tagc + 1; rt = tagc; rep_seen[rt] = 0;
             wbuf[0] = op; wbuf[1] = {be, cmd}; wbuf[2] = tagc; wbuf[3] = flags;
             wbuf[4] = addr[7:0]; wbuf[5] = addr[15:8]; wbuf[6] = addr[23:16]; wbuf[7] = addr[31:24];
             wbuf[8] = data[7:0]; wbuf[9] = data[15:8]; wbuf[10] = data[23:16]; wbuf[11] = data[31:24];
             wbuf[12] = 8'h01;
             i2c_write(8'h24, 13);
             done_exp = done_exp + 1;
-            w = 0;
-            i2c_read(8'h30, 11);
-            while (rbuf[1] != done_exp && w < 50) begin i2c_read(8'h30, 11); w = w + 1; end
-            if (rbuf[1] != done_exp) begin fail("no reply"); st = 8'hff; done_exp = rbuf[1]; end
-            else begin st = rbuf[4]; rd = {rbuf[10], rbuf[9], rbuf[8], rbuf[7]}; end
-            nent = nent + 1;
-            if (nent % 8 == 0) drain_all;              // the replies queue in the drain too
+            ev_reply(rt);
+            i2c_read(8'h30, 2);
+            if (!rep_seen[rt] || rbuf[0] != done_exp || rbuf[1] != done_exp) begin fail("no reply"); st = 8'hff; done_exp = dut.u_core.donecnt; end
+            else begin st = rep_status[rt]; rd = rep_data[rt]; end
         end
     endtask
     task cfg_wr(input [7:0] r, input [31:0] v, input [3:0] be); run(1, 4'b1011, be, 8'h40, {24'd0, r}, v); endtask
@@ -146,7 +125,7 @@ module tb_dvout;
     integer S, tlog, w, ndma;
     reg [7:0] v;
     initial begin
-        dlog = $fopen("drain.txt", "w");
+        dlog = $fopen("drain.txt", "w"); ev_log = dlog;
         tlog = $fopen("tb.txt", "w");
         repeat (2) @(posedge clk);
         fw.it_log = $fopen("it_tx.txt", "w");
@@ -158,29 +137,28 @@ module tb_dvout;
         i2c_read(8'h00, 4);
         if (rbuf[0] != 8'h4d || rbuf[1] != 8'h05) fail("identity: magic 4d, design 5");
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h4f || rbuf[2] != 8'h03) fail("identity: 'D' 'O' rev 3");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h4f || rbuf[2] != 8'h04) fail("identity: 'D' 'O' rev 4");
         i2c_read(8'h60, 1);
         if (rbuf[0] != 8'h00) fail("IT control power-up 00");
         if (slrd !== 1'b0 || sloe !== 1'b0) fail("SLRD / SLOE before the IT engine is on");
         pa3 = 0; repeat (40) @(posedge clk);
         prst_n = 1; repeat (20) @(posedge clk);
         mask = 0;
-        wr1(8'h55, 8'h03);                                // hold events while the drain is off; fault notices
-        wr1(8'h04, 8'h01);                                // the drain FIFO on
+        wr1(8'h55, 8'h02);                                // fault notices
         ctlw(32'h8); ctlw(32'h1);
         cfg_wr(8'h0c, 32'h0, 4'h2);                       // latency timer 0
         cfg_wr(8'h10, BAR, 4'hf);
         cfg_wr(8'h04, 32'h0000_0006, 4'h3);               // memory + bus master
         mem_wr(BAR + 32'h08c, 32'hffffffff);              // IntMaskClear
         ctlw(32'h7);                                      // layer, GNT# parked, target
-        drain_all;
+        ev_all;
 
         // ---------------- events through the drain: DMA writes into region 2 (AR-like) and region 1
         for (i = 0; i < 6; i = i + 1) fw.dma_data[i] = 32'h5a000000 + i;
         fw.ir_job(1, TB + 32'h0002_1000, 6);
         fw.dma_data[0] = 32'hc0ffee01; fw.ir_job(1, TB + 32'h0001_0040, 1);
         repeat (200) @(posedge clk);
-        drain_all;
+        ev_all;
         $fwrite(tlog, "EVENTS 01021000 6 5a000000 01010040 1 c0ffee01\n");
 
         // ---------------- IT reset and set-up
@@ -210,15 +188,22 @@ module tb_dvout;
         while (fw.it_cycle < S) @(posedge clk);
         t0 = 1;
         // ---------------- stream; host polls the registers and drains meanwhile; optional bus reset
-        j = 0;
+        j = 0; ev_drops = 0; ev_max = 0; n_note = 0;
+        if (EVFULL != 0) begin fw.it_ar_every = 4; $fwrite(tlog, "ARLIKE 1\n"); end
         while (fw.it_cycle < S + NPK + TAIL) begin
             if (RESET_AT > 0 && j == 0 && fw.it_cycle >= S + RESET_AT) begin
                 fw.it_pause = RESET_LEN; j = 1; $fwrite(tlog, "RESET %0d %0d\n", fw.it_cycle, RESET_LEN);
             end
             i2c_read(8'h64, 2);
             if (rbuf[0][1]) begin fail("framing error"); $display("  status %02x", rbuf[0]); end
-            drain_all;
+            if (EVFULL == 0 || fw.it_cycle < S + 100 || fw.it_cycle >= S + 450) ev_all;
             repeat (CYC) @(posedge clk);
+        end
+        if (EVFULL != 0) begin
+            fw.it_ar_every = 0; repeat (2 * CYC) @(posedge clk); ev_all;
+            $display("  event FIFO full: at most %0d bytes, %0d events dropped, %0d events read, %0d loss notices, %0d cycles missed",
+                     ev_max, ev_drops, n_ev, n_note, fw.it_miss);
+            if (ev_drops == 0 || n_note == 0 || note_kind[0] != 3) fail("a full event FIFO while IT runs: no drop / no loss notice");
         end
         // ---------------- stop
         mem_wr(BAR + 32'h204, 32'h0000_8000);
@@ -239,7 +224,7 @@ module tb_dvout;
         if (slrd !== 1'b0 || sloe !== 1'b0) fail("SLRD / SLOE while PA3 is high");
         // ---------------- end
         $display("  model: %0d packets sent, %0d cycles missed, %0d blocks fetched, %0d writebacks, dead %0d; drains %0d",
-                 fw.it_sent, fw.it_miss, fw.it_fetched, fw.it_wbs, fw.it_dead_n, drains);
+                 fw.it_sent, fw.it_miss, fw.it_fetched, fw.it_wbs, fw.it_dead_n, ev_reads);
         $display("  safety: SLWR/PKTEND driven %0d, SLRD while PA3 %0d, writeback Retries %0d, pci_check %0d, fx2 %0d",
                  fd_drv, slrd_pa3, wb_retry, chk.errors, fx2.errors);
         if (fw.it_dead_n != 0) fail("IT context dead");

@@ -6,7 +6,7 @@
 
 const pin_image_entry_t pin_images_manifest[] = {
     { "dv", PIN_IMAGE_FPGA, 0x1, "fpga/dv/out/dv.rbf", 78422u,
-      "7f56dcb354ee76a13de7a0a444a95bd923d44614ad2a4dc743fb8c2d4caaa00c", 30, 1 },
+      "6277794c07983faadb0882581da791ba43facd6699a2d6430dcf85f92a7c8491", 30, 1 },
     { "acap", PIN_IMAGE_FPGA, 0x2, "fpga/acap/out/acap.rbf", 78422u,
       "741bec8c86762a16a7c80863a8d9cb0897f6c5fa0023f866f2d301a9e1346d85", 48, 0 },
     { "araw", PIN_IMAGE_FPGA, 0x4, "fpga/acap/out/araw.rbf", 78422u,
@@ -18,7 +18,7 @@ const pin_image_entry_t pin_images_manifest[] = {
     { "aplay", PIN_IMAGE_FPGA, 0x3, "fpga/aplay/out/aplay.rbf", 78422u,
       "c0be93f82ada3f7c7d2229baa25e7a58bf1d81f8f031a210f5e22ad53ec1578b", 48, 0 },
     { "dvout", PIN_IMAGE_FPGA, 0x5, "fpga/dvout/out/dvout.rbf", 78422u,
-      "44b36c72a5b5414203f7445c640901e8f73d5f6238efaa428912fbd2732b2ff6", 30, 1 },
+      "531f2ce586d36483c34d49b20bba8137111e78920f9ae83eb1ce61b8468f6637", 30, 1 },
     { "usbtest", PIN_IMAGE_FPGA, 0x6, "fpga/usbtest/out/usbtest.rbf", 78422u,
       "ba2767c611fd6427e557a368c6718a9c2688e7d5627669cd5c746cd6143ddddc", 48, 0 },
     { "marvin56-minimal", PIN_IMAGE_FX2FW, 0x0, "src/core/fx2fw_images/fx2fw_marvin56_minimal.c", 3229u,

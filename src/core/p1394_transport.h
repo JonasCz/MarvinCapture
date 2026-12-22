@@ -23,7 +23,7 @@
  *
  *   tunnel  (p1394_transport_tunnel.h)  our own dv image: register cycles through the PCI tunnel,
  *                                       host memory = the image's PCI target, DMA writes as event
- *                                       records of stream type 2.
+ *                                       records of the image's event FIFO.
  *
  * The stack above (reads, locks, AV/C, topology, bus reset) only calls the ops below and the
  * p1394_* API; a transport reports what arrives with the p1394_rx_* calls.

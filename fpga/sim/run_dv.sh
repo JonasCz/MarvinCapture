@@ -3,6 +3,7 @@
 # for the other images. Exit status non-zero on any failure. Output files go to fpga/sim/out/dv/.
 #   fpga/sim/run_dv.sh            all dv benches
 #   fpga/sim/run_dv.sh quick      only the default variants (tb_dv default, tb_dv_ir ir)
+#   fpga/sim/run_dv.sh only TAG   one variant (each has its own output directory: several can run at once)
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 c="$here/../common"
@@ -15,6 +16,8 @@ mkdir -p "$here/out/dv"
 cd "$here/out/dv" || exit 2
 fail=0
 summary=""
+only=""
+[ "${1:-}" = "only" ] && only="${2:?variant}"
 
 result() {   # name, status
     if [ "$2" -eq 0 ]; then summary="$summary
@@ -31,10 +34,11 @@ check() {    # name, command...
 # tb_dv variant: tag, extra iverilog arguments
 dv_bench() {
     tag=$1; shift
+    [ -n "$only" ] && [ "$only" != "$tag" ] && return
     rm -rf "$tag"; mkdir -p "$tag"
     if ! "$IV" -g2001 -I"$here" "$@" -o "$tag/tb_dv.vvp" "$here/tb_dv.v" "$here/pci_model.v" \
             "$d/dv.v" "$d/dv_core.v" "$d/dv_ir.v" "$d/dv_trace.v" "$c/pci_core.v" "$c/pci_master.v" "$c/pci_arb.v" \
-            "$c/pci_target.v" "$c/i2c_slave.v" "$c/regs_common.v" "$c/rec_fifo.v" "$c/pkt_in.v" \
+            "$c/pci_target.v" "$c/i2c_slave.v" "$c/regs_common.v" "$c/rec_fifo.v" "$c/rec_fifo5k.v" "$c/pkt_in.v" \
             "$c/crc32_8.v" "$c/testsrc.v" "$c/fx2_model.v" > "$tag/build.txt" 2>&1; then
         cat "$tag/build.txt"; result "tb_dv $tag (compile)" 1; return
     fi
@@ -42,49 +46,19 @@ dv_bench() {
     if grep -q "TB PASS" "$tag/tb_dv.log" && ! grep -q "ERROR" "$tag/tb_dv.log"; then result "tb_dv $tag" 0
     else grep -E "ERROR|FAIL" "$tag/tb_dv.log" | head -20; result "tb_dv $tag" 1; fi
     grep -E "^  " "$tag/tb_dv.log" | sed 's/^/   /'
-    # every committed record (stream 0: replies, events, notices; stream 1: test records) in
-    # CRC-checked packets, design id 1
-    check "check_stream_$tag" python3 "$here/check_stream.py" "$tag/dv_packets.txt" "$tag/dv_producer.txt" 0x1 0:2,1:1,2:7
-    # the write-through events of the bench (TB + 0x20040.., 0x11110000..) are in the packets
-    check "check_events_$tag" python3 -I - "$tag/dv_packets.txt" <<'EOF'
-import sys, zlib
-sess = [[]]
-for line in open(sys.argv[1]):
-    p = line.split()
-    if not p:
-        continue
-    if p[0] == 'N':
-        sess.append([]); continue
-    d = bytes.fromhex(p[3])
-    assert zlib.crc32(d[:508]) & 0xffffffff == int.from_bytes(d[508:], 'little'), 'CRC'
-    if d[0] >> 4 == 2 and d[1] == 0x11:
-        sess[-1].append((int.from_bytes(d[2:6], 'little'), d[8:508]))
-# reassemble stream 0 of the first session by sequence
-pk = sorted(sess[0])
-data = b''.join(x[1] for x in pk)
-i, evs, nxt = 0, [], None
-while i + 2 <= len(data):
-    if data[i] == 0: i += 1; continue
-    t, n = data[i] >> 4, ((data[i] & 15) << 8) | data[i + 1]
-    r = data[i + 2:i + 2 + n]; i += 2 + n
-    if t == 2:
-        a = int.from_bytes(r[0:4], 'little'); evs.append((a, r[4], int.from_bytes(r[5:9], 'little'))); nxt = a + 4
-    elif t == 3:
-        evs.append((nxt, 15, int.from_bytes(r[0:4], 'little'))); nxt += 4
-want = [(0x01020040 + 4 * k, 3 if k == 0 else 15, 0x11110000 + k) for k in range(6)]
-s = [j for j in range(len(evs)) if evs[j:j + 6] == want]
-print('events in packets: %d, write-through block found at %s' % (len(evs), s))
-sys.exit(0 if s else 1)
-EOF
+    # every committed test record (variant full; the others send none) in CRC-checked packets, design id 1;
+    # replies, events and notices: the bench itself (ev_drain.vh)
+    check "check_stream_$tag" python3 "$here/check_stream.py" "$tag/dv_packets.txt" "$tag/dv_producer.txt" 0x1 0:1,1:7
 }
 
 # tb_dv_ir variant (phase 2, the IR path): tag, extra iverilog arguments
 ir_bench() {
     tag=$1; shift
+    [ -n "$only" ] && [ "$only" != "$tag" ] && return
     rm -rf "$tag"; mkdir -p "$tag"
     if ! "$IV" -g2001 -I"$here" "$@" -o "$tag/tb.vvp" "$here/tb_dv_ir.v" "$here/pci_model.v" \
             "$d/dv.v" "$d/dv_core.v" "$d/dv_ir.v" "$d/dv_trace.v" "$c/pci_core.v" "$c/pci_master.v" "$c/pci_arb.v" \
-            "$c/pci_target.v" "$c/i2c_slave.v" "$c/regs_common.v" "$c/rec_fifo.v" "$c/pkt_in.v" \
+            "$c/pci_target.v" "$c/i2c_slave.v" "$c/regs_common.v" "$c/rec_fifo.v" "$c/rec_fifo5k.v" "$c/pkt_in.v" \
             "$c/crc32_8.v" "$c/testsrc.v" "$c/fx2_model.v" > "$tag/build.txt" 2>&1; then
         cat "$tag/build.txt"; result "tb_dv_ir $tag (compile)" 1; return
     fi
@@ -92,10 +66,15 @@ ir_bench() {
     if grep -q "TB PASS" "$tag/tb_dv_ir.log" && ! grep -q "ERROR" "$tag/tb_dv_ir.log"; then result "tb_dv_ir $tag" 0
     else grep -E "ERROR|FAIL" "$tag/tb_dv_ir.log" | head -20; result "tb_dv_ir $tag" 1; fi
     grep -E "^  " "$tag/tb_dv_ir.log" | sed 's/^/   /'
-    check "check_stream_$tag" python3 "$here/check_stream.py" "$tag/dv_packets.txt" "$tag/dv_producer.txt" 0x1 0:2,1:1
+    check "check_stream_$tag" python3 "$here/check_stream.py" "$tag/dv_packets.txt" "$tag/dv_producer.txt" 0x1 0:1
     check "check_dv_ir_$tag" python3 -I "$here/check_dv_ir.py" "$tag/dv_packets.txt" "$tag/ir_sent.txt"
 }
 
+if [ -z "$only" ] || [ "$only" = fifo5k ]; then
+    echo "== the 5 KB record FIFO against a model"
+    "$IV" -g2001 -o fifo5k.vvp "$here/tb_rec_fifo5k.v" "$c/rec_fifo5k.v" && "$VVP" -n fifo5k.vvp > fifo5k.txt 2>&1
+    cat fifo5k.txt; grep -q "TB PASS" fifo5k.txt; result "tb_rec_fifo5k" $?
+fi
 echo "== dv image (tb_dv: fpga/dv over I2C, FW3226 model, FX2 model, contention checker)"
 dv_bench default
 echo "== dv image, IR path (tb_dv_ir: FW3226 IR DMA model, DV/HDV source, stalls, desync)"

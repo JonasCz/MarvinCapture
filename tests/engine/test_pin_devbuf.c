@@ -203,7 +203,7 @@ static void test_analog_quartiles(void)
     CHECK(t.est == -1 && pin_devbuf_avg(&t) == -1, "old image: not known");
 }
 
-/* dv HDL rev 8: the stream FIFO's quartiles and the Retry run (9c) add up to one 8 KB device buffer */
+/* dv HDL rev 8: the stream FIFO's quartiles and the Retry run (9c) add up to one 9 KB device buffer */
 static void test_dv_combined(void)
 {
     static pin_devbuf_t b;
@@ -213,7 +213,7 @@ static void test_dv_combined(void)
     q[0] += 7000;
     pin_devbuf_feed_dv(&b, pos += 25, 0, q, 1);    /* 1 tick: noise, no back-pressure */
     pin_devbuf_obs_t t = win(&b, PIN_DEVBUF_TOTAL, NULL), w = win(&b, PIN_DEVBUF_IR, NULL);
-    CHECK(t.est == 6 && pin_devbuf_avg(&t) == 6, "quiet: half of the FPGA FIFO's 12 %");
+    CHECK(t.est == 6 && pin_devbuf_avg(&t) == 7, "quiet: 5/9 of the FPGA FIFO's 12 %");
     CHECK(w.est == 0, "FW3226: nothing held");
     /* a host stall: the FPGA FIFO full, Retry for 20 ticks (20 x 123 = 2460 bytes in the FW3226) */
     q[3] += 5; q[0] += 6000;
@@ -223,7 +223,7 @@ static void test_dv_combined(void)
     pin_devbuf_obs_t r = win(&b, PIN_DEVBUF_REC, NULL);
     CHECK(r.est == 100, "the FPGA FIFO full while Retrying");
     CHECK(w.est == 60, "FW3226: 2460 of 4096 bytes");
-    CHECK(t.est == (4096 + 2460) * 100 / 8192, "device buffer: 4096 + 2460 of 8192 bytes");
+    CHECK(t.est == (5120 + 2460) * 100 / 9216, "device buffer: 5120 + 2460 of 9216 bytes");
     /* an overflow (9b) */
     pin_devbuf_feed_dv(&b, pos += 25, 1, q, 255);
     t = win(&b, PIN_DEVBUF_TOTAL, NULL);

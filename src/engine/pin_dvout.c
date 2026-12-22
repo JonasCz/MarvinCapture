@@ -22,7 +22,7 @@
  *   - the tape, deck, AV/C target and packetizer: pout_session (transport-free) with pout_tape / pout_deck /
  *     pout_avc / pout_cip;
  *   - the 1394 link: the tunnel transport over our FX2 firmware's I2C ops (p1394_tunnel_i2c_fx2fw) with
- *     the dvout event drain (p1394_tunnel_io_i2c_drain), the AV/C unit directory in the config ROM;
+ *     the dvout event drain (p1394_tunnel_io_i2c), the AV/C unit directory in the config ROM;
  *   - the virtual deck's 1394 target side: pout_tun_link (plugs, FCP, AV/C answers);
  *   - the OUT records: pin_itrec (packets, the underrun template, chunks alternating EP 0x02 / 0x06);
  *   - the IT engine control: p1394_tunnel_dvout_it_off / _setup, p1394_tunnel_it_start / _stop / _status.
@@ -596,8 +596,8 @@ static void fdo_progress(fdo_t *x, const pout_tun_link_stats_t *ls)
 }
 
 /* Once a second on the pump thread, link lock held: the deck line, the link side (the AV/C latency, the
- * event drain's fill (9d) and the PCI target retries (3d: the 512-byte event FIFO full with event hold
- * on, 55 = 03, which may stall IT)) and, while a context runs, the IT status. -1: fatal (x->pump_fail). */
+ * event drain's fill (9d) and the PCI target retries (3d: they count up while the event FIFO is full, which
+ * may stall IT)) and, while a context runs, the IT status. -1: fatal (x->pump_fail). */
 static int fdo_status_locked(fdo_t *x)
 {
     char deck[160];
@@ -1222,7 +1222,7 @@ static void hk_status_extra(void *u, char *buf, size_t cap)
         snprintf(buf, cap, "%s", x->local_ch >= 0 ? "local connection" : "no controller yet");
 }
 
-/* Step 1 after the load: PRST# released, alt 2, PA3 low, identity, 55 = 07, 04 = 01. */
+/* Step 1 after the load: PRST# released, alt 2, PA3 low, identity, 55 = 06, 04 = 01. */
 static int fdo_image_up(fdo_t *x)
 {
     pinnacle_fx2fw_t *c = x->c;
@@ -1262,11 +1262,11 @@ static int fdo_image_up(fdo_t *x)
                "'DO'\n", id[1], ident[0], ident[1]);
         return -1;
     }
-    if (fdo_wr(c, 0x55, 0x07) != 0 || fdo_wr(c, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS) != 0) {
+    if (fdo_wr(c, 0x55, 0x06) != 0 || fdo_wr(c, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS) != 0) {
         say(x, "fw-dv-out: step 1: register writes 55 / 04 FAILED\n");
         return -1;
     }
-    say(x, "fw-dv-out: step 1: 55 = 07 (hold events, fault and INTA# notices), 04 = 01 (streams / drain on)\n");
+    say(x, "fw-dv-out: step 1: 55 = 06 (fault and INTA# notices), 04 = 01\n");
     return 0;
 }
 
@@ -1281,11 +1281,7 @@ static int fdo_link_up(fdo_t *x)
     p1394_tunnel_i2c_t bus;
     p1394_tunnel_io_t io;
     p1394_tunnel_i2c_fx2fw(&bus, x->c);
-    p1394_tunnel_io_i2c_drain(&io, &x->s, &bus);
-    /* GUESS / open point: the drain reads 3 + drain_max bytes, but the fx2fw binding refuses reads over
-     * P1394_FX2FW_I2C_MAX_IO (60): keep a read within it */
-    if (3u + x->s.drain_max > P1394_FX2FW_I2C_MAX_IO)
-        x->s.drain_max = P1394_FX2FW_I2C_MAX_IO - 3u;
+    p1394_tunnel_io_i2c(&io, &x->s, &bus);
     /* FCP batching: up to 5 queue-port entries per I2C write (our firmware takes at most 61 bytes per
      * write). On by default (round 13 step 2ab: AV/C answers ~63 ms instead of ~92 ms, none over the
      * 100 ms budget); fcp_unbatched (--no-fcp-batch) for the developer A/B */
@@ -1301,7 +1297,6 @@ static int fdo_link_up(fdo_t *x)
     cfg.root_holdoff = 1;
     p1394_tunnel_attach(&x->l, &x->t, &io, &cfg);
     x->l.rom_avc_unit = 1;
-    p1394_tunnel_i2c_drain_reset(&x->s);
     uint64_t t0 = fdo_ms();
     int rc = p1394_link_init(&x->l);
     say(x, "fw-dv-out: step 2: link_init over the tunnel (ident 'DO', I2C event drain, AV/C unit directory, FCP batch "
@@ -1337,7 +1332,7 @@ static void fdo_link_down(fdo_t *x)
     int it_was_running = x->t.it_running;
     if (!it_was_running)
         fdo_wr(x->c, PIN_ITREC_REG_CTRL, 0);                   /* IT off */
-    fdo_wr(x->c, PIN_FPKT_REG_CTRL, 0);                        /* streams / drain off */
+    fdo_wr(x->c, PIN_FPKT_REG_CTRL, 0);
     say(x, "fw-dv-out: link off (linkEnable, LPS), PCI layer off (3b = 00), %s, 04 = 00\n",
            it_was_running ? "60 NOT written (the IT context was not stopped)" : "60 = 00");
 }

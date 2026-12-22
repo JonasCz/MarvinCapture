@@ -34,13 +34,10 @@
 #include <string.h>
 #include <time.h>
 
-#define REG_EVENTS   0x55   /* dv: event set-up (07: DMA events held, fault and INTA# notices) */
+#define REG_EVENTS   0x55   /* dv: notices (06: fault and INTA#) */
 #define REG_LAYER    0x3b   /* dv: the PCI layer (0 = off) */
 #define WD_POLL_MS   100u
-#define LOC_RECORDS  1024u  /* event records taken out of the queue per lock */
 #define ISO_BUF      (4096u + 8u)
-
-typedef struct { uint8_t rt, len; uint8_t d[16]; } arec_t;
 
 /* Links whose USB reader thread did not stop (streams_off gave up after 5 s): the thread may still
  * touch the link, so pin_dvlink_free leaks it (and its pin_fpkt, mutex, buffers) instead. */
@@ -62,11 +59,6 @@ struct pin_dvlink {
     volatile int reader_done;
     pinnacle_fpkt_loop_stats_t lstats;
     uint64_t usb_bytes;
-    /* stream 2: event records for the tunnel */
-    arec_t *aq;
-    unsigned aq_n, aq_head, aq_tail;
-    uint64_t aq_over, async_records;
-    uint64_t async_bad_seen;            /* stream-2 lost + framing + overflows already handed on */
     /* stream 1: byte ring of [rtype][len lo][len hi][payload]; rtype 0 = a USB loss marker */
     uint8_t *ring;
     size_t ring_cap, ring_head, ring_used;
@@ -75,7 +67,6 @@ struct pin_dvlink {
     int reader_abandoned;               /* the reader thread was left running: never freed, never up again */
 
     /* caller-thread buffers (per link: two sessions / boxes run at once) */
-    arec_t loc[LOC_RECORDS];            /* pin_dvlink_poll_async */
     uint8_t iso_buf[ISO_BUF];           /* pin_dvlink_take_iso */
 
     /* caller side */
@@ -144,33 +135,19 @@ static void ring_put(pin_dvlink_t *lk, unsigned rtype, const uint8_t *p, unsigne
 static void on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
 {
     pin_dvlink_t *lk = user;
-    if (stream == PIN_FPKT_ST_ISO) {
-        const pin_fpkt_stream_stats_t *s = &pin_fpkt_stats(lk->pk)->stream[PIN_FPKT_ST_ISO];
-        uint64_t bad = s->lost + s->dropped + s->framing_errors;
-        if (bad != lk->iso_bad_seen) {
-            lk->iso_bad_seen = bad;
-            lk->iso_loss_pending = 1;
-        }
-        if (rtype == 0)
-            return;                     /* 0 is the ring's loss marker; the image never sends it */
-        lk->iso_records++;
-        lk->iso_bytes += len;
-        ring_put(lk, rtype, p, len);
+    if (stream != PIN_FPKT_ST_ISO)
         return;
+    const pin_fpkt_stream_stats_t *s = &pin_fpkt_stats(lk->pk)->stream[PIN_FPKT_ST_ISO];
+    uint64_t bad = s->lost + s->dropped + s->framing_errors;
+    if (bad != lk->iso_bad_seen) {
+        lk->iso_bad_seen = bad;
+        lk->iso_loss_pending = 1;
     }
-    if (stream != PIN_FPKT_ST_ASYNC || len > sizeof(lk->aq[0].d))
-        return;
-    unsigned n = (lk->aq_head + 1) % lk->aq_n;
-    if (n == lk->aq_tail) {
-        lk->aq_over++;
-        return;
-    }
-    arec_t *r = &lk->aq[lk->aq_head];
-    r->rt = (uint8_t)rtype;
-    r->len = (uint8_t)len;
-    memcpy(r->d, p, len);
-    lk->aq_head = n;
-    lk->async_records++;
+    if (rtype == 0)
+        return;                         /* 0 is the ring's loss marker; the image never sends it */
+    lk->iso_records++;
+    lk->iso_bytes += len;
+    ring_put(lk, rtype, p, len);
 }
 
 void pin_dvlink_feed_usb(pin_dvlink_t *lk, unsigned ep, const uint8_t *data, size_t len, uint64_t now_ms)
@@ -242,11 +219,7 @@ pin_dvlink_t *pin_dvlink_new(const pin_dvlink_cfg_t *cfg)
     }
     if (!lk->cfg.iso_ring_bytes)
         lk->cfg.iso_ring_bytes = 8u << 20;
-    if (!lk->cfg.async_queue)
-        lk->cfg.async_queue = 65536;
     lk->l = cfg->link;
-    lk->aq_n = lk->cfg.async_queue;
-    lk->aq = calloc(lk->aq_n, sizeof(arec_t));
     lk->ring_cap = lk->cfg.iso_ring_bytes;
     lk->ring = malloc(lk->ring_cap);
     pin_fpkt_config_t pc;
@@ -258,7 +231,7 @@ pin_dvlink_t *pin_dvlink_new(const pin_dvlink_cfg_t *cfg)
     pc.user = lk;
     lk->pk = pin_fpkt_new(&pc);
     pthread_mutex_init(&lk->mu, NULL);
-    if (!lk->aq || !lk->ring || !lk->pk) {
+    if (!lk->ring || !lk->pk) {
         pin_dvlink_free(lk);
         return NULL;
     }
@@ -277,52 +250,9 @@ void pin_dvlink_free(pin_dvlink_t *lk)
         return;
     }
     pin_fpkt_free(lk->pk);
-    free(lk->aq);
     free(lk->ring);
     pthread_mutex_destroy(&lk->mu);
     free(lk);
-}
-
-int pin_dvlink_poll_async(pin_dvlink_t *lk, unsigned timeout_ms)
-{
-    arec_t *loc = lk->loc;            /* only the link's caller thread polls */
-    uint64_t t0 = mono_ms();
-    int handled = 0;
-    for (;;) {
-        unsigned n = 0;
-        uint64_t bad;
-        pthread_mutex_lock(&lk->mu);
-        while (lk->aq_tail != lk->aq_head && n < LOC_RECORDS) {
-            loc[n++] = lk->aq[lk->aq_tail];
-            lk->aq_tail = (lk->aq_tail + 1) % lk->aq_n;
-        }
-        const pin_fpkt_stream_stats_t *s = &pin_fpkt_stats(lk->pk)->stream[PIN_FPKT_ST_ASYNC];
-        bad = s->lost + s->framing_errors + lk->aq_over;
-        pthread_mutex_unlock(&lk->mu);
-        if (bad != lk->async_bad_seen) {
-            pin_logf(PIN_LOG_WARN, "dvlink: event records lost on USB (%llu so far): resynchronising\n",
-                     (unsigned long long)bad);
-            lk->async_bad_seen = bad;
-            if (lk->l)
-                p1394_tunnel_stream_loss(lk->l);
-        }
-        for (unsigned i = 0; i < n; i++)
-            if (lk->l)
-                p1394_tunnel_record(lk->l, loc[i].rt, loc[i].d, loc[i].len);
-        handled += (int)n;
-        if (handled || mono_ms() - t0 >= timeout_ms)
-            break;
-        if (lk->thread_running && lk->reader_done)
-            return -1;
-        sleep_ms(1);
-    }
-    return handled;
-}
-
-static int tunnel_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
-{
-    (void)l;
-    return pin_dvlink_poll_async(user, timeout_ms);
 }
 
 static int reg_wr(pin_dvlink_t *lk, uint8_t reg, uint8_t v)
@@ -359,11 +289,7 @@ static int streams_on(pin_dvlink_t *lk, char *why, size_t cap)
         say(why, cap, m);
         return -1;
     }
-    if (id[3] < 3) {
-        say(why, cap, "the running DV image has no receive path (HDL revision < 3)");
-        return -1;
-    }
-    if (reg_wr(lk, REG_EVENTS, 0x07) != 0 || reg_wr(lk, PIN_FPKT_REG_FX2, 0) != 0) {
+    if (reg_wr(lk, REG_EVENTS, 0x06) != 0 || reg_wr(lk, PIN_FPKT_REG_FX2, 0) != 0) {
         say(why, cap, "the DV image's set-up failed");
         return -1;
     }
@@ -445,7 +371,6 @@ int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap)
         return -1;
     }
     pthread_mutex_lock(&lk->mu);
-    lk->aq_head = lk->aq_tail = 0;
     lk->ring_head = lk->ring_used = 0;
     lk->iso_loss_pending = 0;
     pthread_mutex_unlock(&lk->mu);
@@ -458,13 +383,11 @@ int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap)
     p1394_tunnel_io_t io;
     p1394_tunnel_i2c_fx2fw(&bus, &lk->cfg.bu->fw);
     p1394_tunnel_io_i2c(&io, &lk->tio, &bus);
-    io.poll = tunnel_poll;
-    io.poll_user = lk;                 /* io.user stays the I2C state (lk->tio) */
+    lk->tio.batch_max = P1394_I2C_BATCH_MAX;   /* AT packets: up to 5 RAM writes per I2C write, as dvout */
     p1394_tunnel_config_t tc;
     p1394_tunnel_config_default(&tc);
     tc.phy_disable_ports = 0;          /* hardware round 4: no port disabled (the socket is on port 0) */
     p1394_tunnel_attach(lk->l, &lk->t, &io, &tc);
-    p1394_tunnel_stream_loss(lk->l);   /* events from before: resync at the first type 2 */
     pinnacle_progress(lk->cfg.dev, "Starting FireWire", -1);
     if (p1394_link_init(lk->l) != 0) {
         char m[160];
@@ -581,7 +504,7 @@ int pin_dvlink_ir_start(pin_dvlink_t *lk)
     lk->ir_running = 1;
     lk->ir_starts++;
     uint64_t now = mono_ms();
-    pin_dvcap_wd_init(&lk->wd, lk->fp.revision >= 4, now);
+    pin_dvcap_wd_init(&lk->wd, 1, now);
     lk->wd_init = 1;
     lk->wd_last = now;
     pin_dvcap_wd_in_t w0;
@@ -687,8 +610,14 @@ int pin_dvlink_service(pin_dvlink_t *lk, unsigned ms)
     if (!lk->up)
         return -1;
     int reset = 0;
-    if (p1394_pump(lk->l, ms) < 0 && lk->reader_done)
-        return -1;
+    if (p1394_pump(lk->l, ms) < 0) {
+        if (lk->reader_done)
+            return -1;
+        if (lk->tio.drain_fails >= 20) {
+            pin_logf(PIN_LOG_WARN, "dvlink: the image's event drain cannot be read any more\n");
+            return -1;
+        }
+    }
     p1394_async_service(lk->l);
     if (lk->l->bus_resets != lk->resets_seen) {
         bus_reset(lk);
@@ -716,7 +645,7 @@ int pin_dvlink_watchdog(pin_dvlink_t *lk)
     wi.now_ms = now;
     wi.regs_ok = p1394_tunnel_ir_status3(lk->l, &wi.s99, &wi.p9a, &wi.r9b) == 0;
     uint8_t bp = 0;
-    int bp_ok = lk->fp.revision >= 8 && now - lk->bp_last >= 1000 && p1394_tunnel_ir_backpressure(lk->l, &bp) == 0;
+    int bp_ok = now - lk->bp_last >= 1000 && p1394_tunnel_ir_backpressure(lk->l, &bp) == 0;
     if (bp_ok)
         lk->bp_last = now;
     pthread_mutex_lock(&lk->mu);
@@ -779,8 +708,6 @@ int pin_dvlink_is_up(const pin_dvlink_t *lk)
 int pin_dvlink_take_backpressure(pin_dvlink_t *lk, int *ticks)
 {
     *ticks = 0;
-    if (lk->fp.revision < 8)
-        return -1;
     pthread_mutex_lock(&lk->mu);
     *ticks = lk->bp_peak;
     lk->bp_peak = 0;
@@ -796,12 +723,11 @@ void pin_dvlink_get_stats(pin_dvlink_t *lk, pin_dvlink_stats_t *out)
     out->iso_records = lk->iso_records;
     out->iso_bytes = lk->iso_bytes;
     out->iso_ring_overflows = lk->iso_over;
-    out->async_records = lk->async_records;
-    out->async_queue_overflows = lk->aq_over;
     out->fpkt = *pin_fpkt_stats(lk->pk);
     pthread_mutex_unlock(&lk->mu);
     out->iso_usb_losses = lk->iso_losses;
-    out->async_losses = lk->async_bad_seen;
+    out->event_records = lk->tio.drain_records;
+    out->event_losses = lk->tio.drain_gaps + lk->tio.pend_over + lk->t.events_lost;
     out->bus_resets = lk->l ? lk->l->bus_resets : 0;
     out->connection_restores = lk->restores;
     out->connection_restore_failures = lk->restore_fails;

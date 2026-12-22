@@ -22,21 +22,20 @@
  * on hardware (docs/reference/fpga-dv.md#hardware-results, #ir-parser-and-resync), as the app's path:
  *
  *   up        alt 3, PA3 low (the image's I2C block running), the dv image's identity, event set-up
- *             (55 = 03, 05 = 0), a USB reader thread on EP 0x82 + 0x86 (pin_fpkt merge), streams
+ *             (55 = 06, 05 = 0), a USB reader thread on EP 0x82 + 0x86 (pin_fpkt merge), streams
  *             on, the tunnel attached, OHCI link_init (GUID into the FW3226).
  *   source    the first other node with an oMPR (p1394_find_camera), its name, our point-to-point
  *             connection on its oPCR[0], the receive channel (pin_dvcap_channel).
  *   ir        IR on that channel; the image's records of stream 1 queue up for the caller's thread
  *             (pin_dvlink_take_iso); the watchdog (pin_dvcap_wd) restarts a desynced / dead /
  *             silent context.
- *   service   pump (async records: AR packets, AT status, self-IDs; the keep-alive), owed write
+ *   service   pump (the event drain over I2C: AR packets, AT status, self-IDs; the keep-alive), owed write
  *             responses, AT queue (async AV/C of pin_deck), a bus reset: topology again, the source
  *             found again by its GUID and our connection re-established (IEC 61883-1: within 1 s).
  *   down      IR off, connection released, link off, the PCI layer off, streams off, PA3 high.
  *
- * The reader thread only runs pin_fpkt and splits the records: stream 2 (DMA events) to a queue the
- * tunnel's poll drains (so synchronous 1394 calls on the caller's thread see them), stream 1 (IR) to
- * a byte ring the caller drains. Everything else runs on the caller's thread.
+ * The reader thread only runs pin_fpkt and puts the IR records into a byte ring the caller drains. Replies and DMA
+ * events come over I2C (p1394_tunnel_io_i2c). Everything but the reader runs on the caller's thread.
  */
 
 #ifndef PIN_DVLINK_H
@@ -70,20 +69,19 @@ typedef struct {
                                     * transfers, same bytes queued) unless bu's firmware advertises
                                     * FX2FW_FEAT_ZEROLENIN (pinnacle_mode_usbq_fw) */
     unsigned iso_ring_bytes;       /* IR record ring (default 8 MB: ~2 s of DV) */
-    unsigned async_queue;          /* event records queued for the tunnel (default 65536) */
 } pin_dvlink_cfg_t;
 
 typedef struct {
     /* USB / stream side */
     uint64_t usb_bytes;
     uint64_t iso_records, iso_bytes, iso_ring_overflows, iso_usb_losses;
-    uint64_t async_records, async_queue_overflows, async_losses;
+    uint64_t event_records, event_losses;     /* the event drain (I2C): records, places where some were lost */
     pin_fpkt_stats_t fpkt;         /* pin_fpkt's counters (copied at each take) */
     /* link side */
     unsigned bus_resets;
     unsigned connection_restores, connection_restore_failures;
     unsigned ir_starts;
-    unsigned hdl_revision;         /* the running dv image's (register 03); 8+: fill quartiles, 9c */
+    unsigned hdl_revision;         /* the running dv image's (register 03) */
     pin_dvcap_wd_t wd;             /* the watchdog's counters */
     unsigned max_queue_empty_ms[2];
     uint64_t usb_zero_length[2];   /* reads ended by a zero-length packet with no data (EP 0x82 / 0x86) */
@@ -155,15 +153,12 @@ int pin_dvlink_is_up(const pin_dvlink_t *lk);
 unsigned pin_dvlink_abandoned(void);
 void pin_dvlink_get_stats(pin_dvlink_t *lk, pin_dvlink_stats_t *out);
 /* The longest PCI Retry run (register 9c, 34 us ticks) the watchdog read since the last call, and starts
- * over; -1 (ticks 0) when the image has no 9c (HDL revision < 8). */
+ * over. 0. */
 int pin_dvlink_take_backpressure(pin_dvlink_t *lk, int *ticks);
 
 /* The reader thread's entry (also for tests without a device): one completed bulk transfer of
  * endpoint ep (0 = EP 0x82, 1 = EP 0x86). Thread-safe. */
 void pin_dvlink_feed_usb(pin_dvlink_t *lk, unsigned ep, const uint8_t *data, size_t len, uint64_t now_ms);
-
-/* The tunnel's io.poll: drains the queued event records into the transport (exposed for tests). */
-int pin_dvlink_poll_async(pin_dvlink_t *lk, unsigned timeout_ms);
 
 #ifdef __cplusplus
 }

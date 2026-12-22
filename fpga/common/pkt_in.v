@@ -67,7 +67,8 @@ module pkt_in #(
     parameter integer      PATCH     = 0,           // rec_fifo PATCH variant (p_off / p_clen used)
     parameter integer      ZLP       = 0,           // 1: zero-length packet after idle (header comment)
     parameter integer      FLUSH_TICK = 0,          // 1: the flush wait in `tick` edges (header comment)
-    parameter integer      FILLQ     = 0            // bit i: stream i's fill quartile in header byte 0 b3:2 (header comment)
+    parameter integer      FILLQ     = 0,           // bit i: stream i's fill quartile in header byte 0 b3:2 (header comment)
+    parameter integer      F5K       = 0            // bit i: stream i's FIFO is rec_fifo5k (5,120 bytes, dv; AWS[i] must be 12, no PATCH)
 ) (
     input  wire            clk,
     input  wire            rst,
@@ -154,6 +155,12 @@ module pkt_in #(
         wire        pop = popping && (cur == i);
         wire        me_start = start && (sel == i);
 
+        if (F5K[i]) begin : g_5k
+        rec_fifo5k u_fifo (
+            .clk(clk), .clr(clr), .wr_start(p_start[i]), .wr_len(p_len[13*i+12:13*i]), .wr_ok(p_ok[i]),
+            .wr_en(p_en[i]), .wr_data(p_data[8*i+7:8*i]), .wr_commit(p_commit[i]), .drop(p_drop[i]),
+            .rd_avail(avail), .rd_pop(pop), .rd_q(q));
+        end else begin : g_p2
         rec_fifo #(.AW(AW), .PATCH(PATCH)) u_fifo (
             .clk(clk), .clr(clr),
             .wr_start(p_start[i]), .wr_len(p_len[13*i+12:13*i]), .wr_ok(p_ok[i]),
@@ -161,6 +168,7 @@ module pkt_in #(
             .wr_off(p_off[13*i+12:13*i]), .wr_clen(p_clen[13*i+12:13*i]),
             .wr_commit(p_commit[i]), .wr_abort(p_abort[i]), .drop(p_drop[i]), .open(),
             .rd_avail(avail), .rd_pop(pop), .rd_q(q));
+        end
 
         // flush timer: committed data waiting without a packet
         wire       expired;
@@ -217,7 +225,12 @@ module pkt_in #(
                             ((rem < 12'd500) ? rem[9:0] : 10'h3ff);
 
         assign avail_b[13*i+12:13*i] = avail;
-        assign fq_b[2*i+1:2*i]       = !FILLQ[i] ? 2'd0 : avail[AW] ? 2'd3 : avail[AW-1:AW-2];
+        if (F5K[i]) begin : g_q5                 // quarters of 5,120 bytes: 1,280 = 5 x 256
+            wire [4:0] ah = avail[AW:AW-4];
+            assign fq_b[2*i+1:2*i]   = !FILLQ[i] ? 2'd0 : {ah >= 5'd10, (ah >= 5'd15) || (ah >= 5'd5 && ah < 5'd10)};
+        end else begin : g_q2
+            assign fq_b[2*i+1:2*i]   = !FILLQ[i] ? 2'd0 : avail[AW] ? 2'd3 : avail[AW-1:AW-2];
+        end
         assign q_b[8*i+7:8*i]        = q;
         assign seq_b[32*i+31:32*i]   = seq;
         assign dcnt_b[6*i+5:6*i]     = dcnt;

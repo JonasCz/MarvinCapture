@@ -11,9 +11,8 @@
 #                                  from dvout; out/<name>.rbf)
 # Drive + slew: the image's entry of scripts/re/drive-table.txt (dvout : dv; appended to the .qsf as
 # out/<img>.drive.qsf; lint --drive): PCI 24 mA fast, FIFO strobes 24 mA slow (30 MHz), SDA 4 mA slow.
-# Shared sources are copied from fpga/dv (dv_trace.v) and fpga/common (unchanged); dvout_core / dvout_pci_core /
-# dvout_pci_target are this image's own copies of dv_core / pci_core / pci_target; the allow-list is
-# pads.sh (dv's minus FD); do not widen it.
+# Shared sources are copied from fpga/dv (dv_core.v, dv_trace.v) and fpga/common; the allow-list is pads.sh (dv's
+# minus FD); do not widen it.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -32,11 +31,11 @@ python3 -I "$repo/scripts/re/drive_table.py" qsf "$drv" > "$here/out/$img.drive.
 set -e
 d=\$W/dvout
 mkdir -p \$d
-cp \$H/dvout.v \$H/dvout_it.v \$H/dvout_core.v \$H/dvout_pci_core.v \$H/dvout_pci_target.v \$H/dvout.sdc \$d/
-cp \$H/../dv/dv_trace.v \$d/
+cp \$H/dvout.v \$H/dvout_it.v \$H/dvout.sdc \$d/
+cp \$H/../dv/dv_core.v \$H/../dv/dv_trace.v \$d/
 cp \$H/dvout.qsf \$d/$img.qsf
 printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > \$d/$img.qpf
-for f in pci_master pci_arb i2c_slave regs_common rec_fifo pkt_in crc32_8 testsrc fx2_out_rd rec_out; do cp \$H/../common/\$f.v \$d/; done
+for f in pci_core pci_target pci_master pci_arb i2c_slave regs_common rec_fifo pkt_in crc32_8 testsrc fx2_out_rd rec_out; do cp \$H/../common/\$f.v \$d/; done
 cd \$d
 cat \$H/out/$img.drive.qsf >> $img.qsf
 if [ -n '${SEED:-}' ]; then sed -i '/-name SEED /d' $img.qsf; echo 'set_global_assignment -name SEED ${SEED:-}' >> $img.qsf; fi

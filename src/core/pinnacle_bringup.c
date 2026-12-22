@@ -465,12 +465,14 @@ static int guid_check_hw(void *user, uint32_t *held_hi, uint32_t *held_lo)
     int r = -1;
     if (pinnacle_fx2fw_line(&b->fw, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) == PINNACLE_FX2FW_OK) {
         p1394_tunnel_i2c_t bus;
-        p1394_tunnel_i2c_io_t tio;
+        p1394_tunnel_i2c_io_t *tio = malloc(sizeof(*tio));   /* 75 KB: not on the stack */
         p1394_tunnel_io_t io;
-        memset(&tio, 0, sizeof(tio));
-        p1394_tunnel_i2c_fx2fw(&bus, &b->fw);
-        p1394_tunnel_io_i2c(&io, &tio, &bus);
-        r = p1394_tunnel_guid_check(&io, NULL, b->guid_want_hi, b->guid_want_lo, held_hi, held_lo);
+        if (tio) {
+            p1394_tunnel_i2c_fx2fw(&bus, &b->fw);
+            p1394_tunnel_io_i2c(&io, tio, &bus);
+            r = p1394_tunnel_guid_check(&io, NULL, b->guid_want_hi, b->guid_want_lo, held_hi, held_lo);
+            free(tio);
+        }
     }
     if (pinnacle_fx2fw_raise_pa3(&b->fw) < 0)
         r = -1;

@@ -4551,7 +4551,7 @@ static int dv_loop(pin_session_t *s, dv_ctx_t *ctx)
     while (!s->loop_stop) {
         /* the bus first: an FCP response the camera wrote waits for our write response (it retries
          * until it gets one), so owed responses go out before the records and the watchdog's I2C
-         * reads (pin_dvlink_service with 0 ms: the queued event records, then the AT queue) */
+         * reads (pin_dvlink_service with 0 ms: one read of the event drain, then the AT queue) */
         if (pin_dvlink_service(s->dvlink, 0) < 0)
             return -1;
         unsigned n = pin_dvlink_take_iso(s->dvlink, dv_units_record, dv_units_usb_loss, ctx->units, 2000);
@@ -4573,7 +4573,7 @@ static int dv_loop(pin_session_t *s, dv_ctx_t *ctx)
             pin_session_lock(s);
             uint64_t pos = devbuf_begin(s, 2, s->frames);
             pin_devbuf_feed_dv(&s->devbuf, pos, ls.wd.resyncs,
-                               ls.hdl_revision >= 8 ? ls.fpkt.stream[PIN_FPKT_ST_ISO].fillq : NULL, bp);
+                               ls.fpkt.stream[PIN_FPKT_ST_ISO].fillq, bp);
             pin_session_unlock(s);
         }
         if (wd > 0)

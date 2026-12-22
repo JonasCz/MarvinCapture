@@ -202,7 +202,7 @@ static void usage(void)
 "  fw-alt N       SET_INTERFACE N (lasts only until the next tool invocation opens the unit)\n"
 "  fw-1394 up | rom NODE [--len N] | avc NODE BYTE.. | idle SECS | reset | reg OFF [VAL]\n"
 "                 the host 1394 stack over the dv image, in this one process: alt 3, PA3 low, streams on\n"
-"                 (stream 2 = the FW3226's DMA writes), link_init (GUID into PCI config 70/74), self-IDs and\n"
+"                 (the IR data), link_init (GUID into PCI config 70/74), self-IDs and\n"
 "                 topology. rom: NODE's config ROM (default 38 quadlets) and identity; avc: one FCP command\n"
 "                 (hex bytes), the response or a timeout; idle: serve the bus SECS (owed write responses, bus\n"
 "                 resets, keep-alive); reset: a bus reset; reg: one OHCI register (hex offset; VAL: write it,\n"
@@ -229,7 +229,7 @@ static void usage(void)
 "            [--no-debt] [--no-cycle-match] [--no-fcp-batch] [--image PATH] [--dev-image]\n"
 "                 DV / HDV playout + virtual deck with the dvout image (phase 3, IT) in one process: loads\n"
 "                 PATH (default fpga/dvout/out/dvout.rbf; 30 MHz, PRST# released), alt 2 (EP 0x02 + 0x06 OUT),\n"
-"                 PA3 low, identity 01 = 5 / 'DO', 04 = 01, 55 = 07; link up over the tunnel with the I2C event\n"
+"                 PA3 low, identity 01 = 5 / 'DO', 04 = 01, 55 = 06; link up over the tunnel with the I2C event\n"
 "                 drain and the AV/C unit directory; the virtual deck (oMPR / oPCR[0], FCP, AV/C) plays the\n"
 "                 FILEs. Transmits once a controller connects oPCR[0], or at once on a local broadcast\n"
 "                 connection on --channel N (63: no IRM). Per start: IT reset, S = cycle timer + 2000, template,\n"
@@ -992,52 +992,35 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
  *   w REG B..            I2C write to 0xf0 from REG
  *   r REG N              I2C read, printed
  *   s MS                 sleep
- *   e OP B1 FL ADDR DATA one tunnel entry through the entry port 24 (tag automatic); waits for the
- *                        reply (31 = entries handed over), prints 33-3a; stops the script on a status != 0
- *                        unless the line ends with '!'
- *   q OP B1 FL ADDR DATA [; OP ...]  up to 8 entries in one write to the queue port a0; waits until 31 = 30
+ *   e OP B1 FL ADDR DATA one tunnel entry through the queue port a0 (tag automatic); waits for the
+ *                        reply in the event drain, prints it; stops the script on a status != 0 unless the
+ *                        line ends with '!'
+ *   q OP B1 FL ADDR DATA [; OP ...]  up to 5 entries in one write to the queue port; waits for their replies
  *   poll ADDR MASK VAL MS   memory read (op 1, BE f, cmd 6) of ADDR until (data & MASK) == VAL or MS passed
  * Hex everywhere. */
 static int g_script_done;
-static uint8_t g_tag;
+static p1394_tunnel_i2c_io_t g_sc;       /* the entry protocol's state (replies through the event drain) */
 
-static int sc_entry_wait(devctx_t *d, uint8_t want31, uint8_t *rep)
+/* One entry; the reply fields as bytes: tag, status, retries, lat, data LE. 0, -1. */
+static int sc_entry(uint8_t op, uint8_t b1, uint8_t fl, uint32_t addr, uint32_t data, pin_pci_reply_t *r, int quiet)
 {
-    for (int k = 0; k < 400; k++) {
-        uint8_t v[11];
-        if (rs_rd(d, 0x30, v, 11) != 0)
-            return -1;
-        if (v[1] == want31) {
-            memcpy(rep, v + 3, 8);
-            return 0;
-        }
-        sleep_ms(2);
-    }
-    return -2;
-}
-
-static int sc_entry(devctx_t *d, uint8_t op, uint8_t b1, uint8_t fl, uint32_t addr, uint32_t data, uint8_t *rep, int quiet)
-{
-    uint8_t c31;
-    if (rs_rd(d, 0x31, &c31, 1) != 0)
-        return -1;
-    uint8_t e[13] = { 0x24, op, b1, ++g_tag, fl, (uint8_t)addr, (uint8_t)(addr >> 8), (uint8_t)(addr >> 16),
-                      (uint8_t)(addr >> 24), (uint8_t)data, (uint8_t)(data >> 8), (uint8_t)(data >> 16), (uint8_t)(data >> 24) };
-    int acked = 0;
-    if (pinnacle_fx2fw_i2c_write(d->fw, PINNACLE_FPKT_I2C, e, 13, &acked) != PINNACLE_FX2FW_OK || acked != 13)
-        return -1;
-    int r = sc_entry_wait(d, (uint8_t)(c31 + 1), rep);
+    pin_pci_entry_t e = { .op = op, .be = b1 >> 4, .cmd = b1 & 0xf, .flags = fl, .addr = addr, .data = data };
+    memset(r, 0, sizeof(*r));
+    int rc = p1394_tunnel_i2c_run(&g_sc, &e, 1, r);
     if (!quiet)
         printf("  entry op %x %02x fl %02x addr %08x data %08x -> %s tag %02x status %u retries %u lat %02x data %08x\n",
-               op, b1, fl, addr, data, r ? "NO REPLY" : "", rep[0], rep[1], rep[2], rep[3],
-               rep[4] | rep[5] << 8 | (uint32_t)rep[6] << 16 | (uint32_t)rep[7] << 24);
-    return r;
+               op, b1, fl, addr, data, rc ? "NO REPLY" : "", r->tag, r->status, r->retries, r->lat, r->data);
+    return rc;
 }
 
 static int sc_run(devctx_t *d)
 {
     FILE *fp = fopen(g_script, "r");
     if (!fp) { perror(g_script); return -1; }
+    p1394_tunnel_i2c_t bus;
+    p1394_tunnel_io_t io;
+    p1394_tunnel_i2c_fx2fw(&bus, d->fw);
+    p1394_tunnel_io_i2c(&io, &g_sc, &bus);
     char line[512];
     int rc = 0;
     while (!rc && !g_stop && fgets(line, sizeof(line), fp)) {
@@ -1070,43 +1053,38 @@ static int sc_run(devctx_t *d)
         } else if (!strcmp(tok[0], "s") && n == 2) {
             sleep_ms((unsigned)v[1]);
         } else if (!strcmp(tok[0], "e") && n >= 6) {
-            uint8_t rep[8];
-            int r = sc_entry(d, (uint8_t)v[1], (uint8_t)v[2], (uint8_t)v[3], (uint32_t)v[4], (uint32_t)v[5], rep, 0);
-            if (r || (rep[1] && !force)) rc = -1;
+            pin_pci_reply_t rep;
+            int r = sc_entry((uint8_t)v[1], (uint8_t)v[2], (uint8_t)v[3], (uint32_t)v[4], (uint32_t)v[5], &rep, 0);
+            if (r || (rep.status && !force)) rc = -1;
         } else if (!strcmp(tok[0], "q")) {
-            uint8_t b[1 + 96];
-            int ne = 0, i = 1;
-            b[0] = 0xa0;
-            while (i + 4 < n && ne < 5) {
-                uint8_t *e = b + 1 + 12 * ne;
-                uint32_t a = (uint32_t)v[i + 3], dd = (uint32_t)v[i + 4];
-                e[0] = (uint8_t)v[i]; e[1] = (uint8_t)v[i + 1]; e[2] = ++g_tag; e[3] = (uint8_t)v[i + 2];
-                for (int k = 0; k < 4; k++) { e[4 + k] = (uint8_t)(a >> (8 * k)); e[8 + k] = (uint8_t)(dd >> (8 * k)); }
-                ne++;
+            pin_pci_entry_t e[P1394_I2C_BATCH_MAX];
+            pin_pci_reply_t rep[P1394_I2C_BATCH_MAX];
+            unsigned ne = 0;
+            int i = 1;
+            memset(rep, 0, sizeof(rep));
+            while (i + 4 < n && ne < P1394_I2C_BATCH_MAX) {
+                e[ne++] = (pin_pci_entry_t){ .op = (uint8_t)v[i], .be = (uint8_t)v[i + 1] >> 4, .cmd = v[i + 1] & 0xf,
+                                             .flags = (uint8_t)v[i + 2], .addr = (uint32_t)v[i + 3], .data = (uint32_t)v[i + 4] };
                 i += 5;
                 if (i < n && !strcmp(tok[i], ";")) i++;
             }
-            uint8_t c30;
-            rs_rd(d, 0x30, &c30, 1);
-            int acked = 0;
-            pinnacle_fx2fw_i2c_write(d->fw, PINNACLE_FPKT_I2C, b, 1 + 12 * ne, &acked);
-            uint8_t rep[8];
-            int r = sc_entry_wait(d, (uint8_t)(c30 + ne), rep);
-            uint8_t st[3];
+            int r = p1394_tunnel_i2c_run(&g_sc, e, ne, rep);
+            uint8_t st[3] = { 0, 0, 0 };
             rs_rd(d, 0x30, st, 3);
-            printf("q: %d entries in one write (%d of %d bytes acked): %s, 30 = %02x 31 = %02x 32 = %02x, last reply tag %02x status %u data %08x\n",
-                   ne, acked, 1 + 12 * ne, r ? "NOT all replied" : "all replied", st[0], st[1], st[2], rep[0], rep[1],
-                   rep[4] | rep[5] << 8 | (uint32_t)rep[6] << 16 | (uint32_t)rep[7] << 24);
+            printf("q: %u entries in one write: %s, 30 = %02x 31 = %02x 32 = %02x\n", ne, r ? "NOT all replied" : "all replied",
+                   st[0], st[1], st[2]);
+            for (unsigned k = 0; k < ne && !r; k++)
+                printf("  tag %02x status %u data %08x\n", rep[k].tag, rep[k].status, rep[k].data);
             if (r) rc = -1;
         } else if (!strcmp(tok[0], "poll") && n >= 5) {
             uint64_t t0 = mono_ms();
-            uint8_t rep[8];
+            pin_pci_reply_t rep;
             uint32_t dv = 0;
             int ok = 0, tries = 0;
             while (mono_ms() - t0 < v[4]) {
                 tries++;
-                if (sc_entry(d, 1, 0xf6, 0, (uint32_t)v[1], 0, rep, 1) || rep[1]) break;
-                dv = rep[4] | rep[5] << 8 | (uint32_t)rep[6] << 16 | (uint32_t)rep[7] << 24;
+                if (sc_entry(1, 0xf6, 0, (uint32_t)v[1], 0, &rep, 1) || rep.status) break;
+                dv = rep.data;
                 if ((dv & v[2]) == v[3]) { ok = 1; break; }
                 sleep_ms(5);
             }
@@ -1133,8 +1111,8 @@ static int sc_poll(devctx_t *d, sctx_t *c, double t, int second)
         return 0;
     int rc = sc_run(d);
     /* switch the layer off whatever happened (control 0 through the tunnel, then 3b) */
-    uint8_t rep[8];
-    sc_entry(d, 3, 0, 0, 0, 0, rep, 1);
+    pin_pci_reply_t rep;
+    sc_entry(3, 0, 0, 0, 0, &rep, 1);
     rs_wr(d, 0x3b, 0);
     printf("script end: layer off%s\n", rc ? " (after an error)" : "");
     g_script_done = (int)t + 1;
@@ -3394,16 +3372,10 @@ out:
 /* ------------------------------------------------------------------ fw-1394 (host 1394 stack over the dv image) */
 
 /* The tunnel transport (src/core/p1394_transport_tunnel.c) over our firmware: OHCI register cycles
- * are tunnel entries through EP1 I2C ops to the image's slave 0xf0 (p1394_tunnel_i2c_fx2fw), the
- * FW3226's DMA writes come back as stream-2 records (alt 3, PA3 low, streams on), read by a USB thread
- * into a queue that the stack's pump drains (f1394_poll). One process: every tool open raises PA3
+ * are tunnel entries through EP1 I2C ops to the image's slave 0xf0 (p1394_tunnel_i2c_fx2fw), replies
+ * and the FW3226's DMA writes come back through the image's event drain, read by the stack's pump (f1394_poll); the
+ * USB thread reads the IR stream only. One process: every tool open raises PA3
  * and resets the image state (docs/reference/fpga-tool.md "fw-1394"). */
-
-typedef struct { uint8_t rt, len; uint8_t d[16]; } f1394_rec_t;
-#define F1394_Q 65536
-static f1394_rec_t g_fq[F1394_Q];
-static unsigned g_fq_head, g_fq_tail;
-static unsigned long g_fq_over;
 
 static struct {
     devctx_t *d;
@@ -3421,7 +3393,7 @@ static struct {
     p1394_tunnel_i2c_io_t s;
     unsigned long incoming;
     unsigned resets_seen;
-    /* fw-dv-capture: stream-1 records (stream thread, sc.mu held), stream-2 loss notice (main thread),
+    /* fw-dv-capture: stream-1 records (stream thread, sc.mu held), event loss notice (main thread),
      * USB read set-up (0 = fw-1394's 64 x 512 bytes), the final pin_fpkt counters (kept at streams off) */
     pin_fpkt_record_fn iso_fn;
     void *iso_user;
@@ -3439,55 +3411,20 @@ static void f1394_on_record(void *ctx, unsigned stream, unsigned rtype, const ui
         F.iso_fn(F.iso_user, stream, rtype, p, len);
         return;
     }
-    if (stream != PIN_FPKT_ST_ASYNC || len > sizeof(g_fq[0].d))
-        return;
-    unsigned n = (g_fq_head + 1) % F1394_Q;
-    if (n == g_fq_tail) {
-        g_fq_over++;
-        return;
-    }
-    f1394_rec_t *r = &g_fq[g_fq_head];
-    r->rt = (uint8_t)rtype;
-    r->len = (uint8_t)len;
-    memcpy(r->d, p, len);
-    g_fq_head = n;
 }
 
-/* p1394_tunnel_io_t.poll: hands queued records to the transport; a stream loss (or a queue overflow)
- * makes it resynchronise */
+/* p1394_tunnel_io_t.poll: the event drain; lost events are also reported to fw-dv-capture --raw */
 static int f1394_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
 {
-    (void)user;
-    static f1394_rec_t loc[4096];
-    uint64_t t0 = mono_ms();
-    int handled = 0;
-    for (;;) {
-        unsigned n = 0;
-        uint64_t lost;
-        pthread_mutex_lock(&F.sc.mu);
-        while (g_fq_tail != g_fq_head && n < 4096) {
-            loc[n++] = g_fq[g_fq_tail];
-            g_fq_tail = (g_fq_tail + 1) % F1394_Q;
-        }
-        const pin_fpkt_stream_stats_t *s = &pin_fpkt_stats(F.sc.p)->stream[PIN_FPKT_ST_ASYNC];
-        lost = s->lost + s->framing_errors + g_fq_over;
-        pthread_mutex_unlock(&F.sc.mu);
-        if (lost != F.lost_seen) {
-            printf("fw-1394: stream 2 loss / framing error / queue overflow (%llu so far): resynchronising\n",
-                   (unsigned long long)lost);
-            F.lost_seen = lost;
-            p1394_tunnel_stream_loss(l);
-            if (F.on_async_loss)
-                F.on_async_loss();
-        }
-        for (unsigned i = 0; i < n; i++)
-            p1394_tunnel_record(l, loc[i].rt, loc[i].d, loc[i].len);
-        handled += (int)n;
-        if (handled || g_stop || mono_ms() - t0 >= timeout_ms)
-            break;
-        sleep_ms(1);
+    int n = p1394_tunnel_i2c_drain_poll(user, l, timeout_ms);
+    uint64_t lost = F.s.drain_gaps + F.s.pend_over + F.t.events_lost;
+    if (lost != F.lost_seen) {
+        printf("fw-1394: event records lost (%llu so far): resynchronising\n", (unsigned long long)lost);
+        F.lost_seen = lost;
+        if (F.on_async_loss)
+            F.on_async_loss();
     }
-    return handled ? handled : g_stop ? -1 : 0;
+    return n > 0 ? n : g_stop ? -1 : n;
 }
 
 static int f1394_request(void *user, const uint8_t *rec, unsigned len, unsigned ack)
@@ -3503,7 +3440,7 @@ static int f1394_request(void *user, const uint8_t *rec, unsigned len, unsigned 
     return 0;   /* the core's default: a write response is owed when acked pending */
 }
 
-/* alt 3, PA3 low, the dv image, events held while streams are off (55 = 07: + fault and INTA# notices), streams on */
+/* alt 3, PA3 low, the dv image, fault and INTA# notices (55 = 06), streams on */
 static int f1394_stream_on(void)
 {
     devctx_t *d = F.d;
@@ -3532,7 +3469,7 @@ static int f1394_stream_on(void)
     d->f.version = id[2];
     d->f.revision = id[3];
     d->fw = F.c;
-    if (rs_wr(d, 0x55, 0x07) != 0 || rs_wr(d, PIN_FPKT_REG_FX2, 0) != 0)
+    if (rs_wr(d, 0x55, 0x06) != 0 || rs_wr(d, PIN_FPKT_REG_FX2, 0) != 0)
         return -1;
 
     memset(&F.sc, 0, sizeof(F.sc));
@@ -3547,8 +3484,6 @@ static int f1394_stream_on(void)
     if (!(F.sc.p = pin_fpkt_new(&pc)))
         return -1;
     pthread_mutex_init(&F.sc.mu, NULL);
-    g_fq_head = g_fq_tail = 0;
-    g_fq_over = 0;
     F.lost_seen = 0;
     memset(&F.u, 0, sizeof(F.u));
     F.u.d = d;
@@ -3605,10 +3540,9 @@ static void f1394_stream_off(void)
     F.last_stats = *pin_fpkt_stats(F.sc.p);
     F.have_last_stats = 1;
     int bad = print_stats(pin_fpkt_stats(F.sc.p), stdout);
-    uint8_t ev[2] = { 0, 0 };
-    rs_rd(F.d, 0x90, ev, 2);
-    printf("fw-1394: streams off%s; events the image discarded (90) %u, queue overflows %lu\n",
-           bad ? " (stream errors above)" : "", ev[0] | ev[1] << 8, g_fq_over);
+    printf("fw-1394: streams off%s; event drain: %lu reads, %lu records, %lu gaps, %lu errors, %lu stray replies\n",
+           bad ? " (stream errors above)" : "", F.s.drain_reads, F.s.drain_records, F.s.drain_gaps, F.s.drain_errors,
+           F.s.stray_replies);
     pin_fpkt_free(F.sc.p);
     pthread_mutex_destroy(&F.sc.mu);
     F.sc.p = NULL;
@@ -3675,12 +3609,12 @@ static int f1394_up(void)
     p1394_tunnel_i2c_fx2fw(&bus, F.c);
     p1394_tunnel_io_i2c(&io, &F.s, &bus);
     io.poll = f1394_poll;
+    F.s.batch_max = P1394_I2C_BATCH_MAX;
     p1394_tunnel_config_t cfg;
     p1394_tunnel_config_default(&cfg);
     cfg.phy_disable_ports = 0;        /* round 4: no port disabled (the socket is on port 0) */
     p1394_tunnel_attach(&F.l, &F.t, &io, &cfg);
     p1394_set_request_handler(&F.l, f1394_request, NULL);
-    p1394_tunnel_stream_loss(&F.l);   /* events from before: resync at the first type 2 */
     p1394_tunnel_guid(&d->dev, &gh, &gl);
     uint64_t t0 = mono_ms();
     int rc = p1394_link_init(&F.l);
@@ -3942,7 +3876,7 @@ static int f1394_cmd(const opts_t *o, const char **pos, int npos)
  * The main thread serves the bus (pump, owed responses, bus resets, keep-alive) and once a second
  * reads the parser's status (99 desync, 9a) and the IR ContextControl (dead / not running: the
  * context is restarted, pin_dvrec reset). --raw: register 98 b2 instead; the FW3226's raw writes come
- * back as events (stream 0), p1394_tunnel_t.ir_raw_fn hands each quadlet to the dump file and the
+ * back as events (over I2C: far slower than DV, so the first packets, then gaps), p1394_tunnel_t.ir_raw_fn hands each quadlet to the dump file and the
  * decoder (pin_dvcap_raw). Ctrl-C ends the capture cleanly (its own flag: the bus stays served). */
 
 typedef struct {
@@ -4364,7 +4298,8 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     /* 6. receive: serve the bus; the parser's status every DVC_POLL_MS, a status line a second (parsed
      * mode). Revision 4 resyncs by itself after a FW3226 IR FIFO overflow (9b counts it); the restart
      * decision (a lasting desync, a dead or a silent context; bounded) is pin_dvcap_wd's. */
-    uint64_t tl = mono_ms(), tp = tl, rec_l = 0, data_l = 0;
+    uint64_t tl = mono_ms(), tp = tl, rec_l = 0, data_l = 0, fq_l[4] = { 0, 0, 0, 0 };
+    unsigned bp_max = 0;
     pin_dvcap_wd_init(&wd, d->f.revision >= 4, tl);
     {
         pin_dvcap_wd_in_t w0;
@@ -4419,15 +4354,25 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    "packet is flagged, the loss shows as a DBC break)\n", dvc_t(x), wd.last_resyncs, wi.r9b);
         if (second) {
             double dt = (double)(now - tl) / 1000.0;
+            uint8_t bp = 0;
+            p1394_tunnel_ir_backpressure(&F.l, &bp);
+            if (bp > bp_max)
+                bp_max = bp;
+            uint64_t q[4];
+            for (int k = 0; k < 4; k++) {
+                q[k] = s1.fillq[k] - fq_l[k];
+                fq_l[k] = s1.fillq[k];
+            }
             printf("%6.1f s  records %llu (%.0f / s), %.3f MB/s, frames %llu (partial %llu, lost %llu), TS %llu | DBC "
                    "breaks %llu (%llu blocks, %llu packets) | USB lost %llu, dropped %llu | 99 %02x 9a %02x 9b %02x, IR "
-                   "%08x\n", (double)(now - t_start) / 1000.0, (unsigned long long)rs.records,
+                   "%08x | FIFO quarters %llu/%llu/%llu/%llu, 9c %u (max %u)\n", (double)(now - t_start) / 1000.0, (unsigned long long)rs.records,
                    (double)(rs.records - rec_l) / dt, (double)(rs.data_bytes - data_l) / dt / 1e6,
                    (unsigned long long)rs.frames, (unsigned long long)rs.partial_frames,
                    (unsigned long long)rs.frames_lost, (unsigned long long)rs.ts_packets,
                    (unsigned long long)rs.dbc_breaks, (unsigned long long)rs.blocks_lost,
                    (unsigned long long)rs.packets_lost, (unsigned long long)s1.lost, (unsigned long long)s1.dropped,
-                   wi.s99, wi.p9a, wi.r9b, wi.ctl);
+                   wi.s99, wi.p9a, wi.r9b, wi.ctl, (unsigned long long)q[0], (unsigned long long)q[1],
+                   (unsigned long long)q[2], (unsigned long long)q[3], bp, bp_max);
             fflush(stdout);
             rec_l = rs.records;
             data_l = rs.data_bytes;

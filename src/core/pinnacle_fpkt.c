@@ -560,6 +560,7 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
             for (unsigned e = 0; e < PINNACLE_FPKT_EPS; e++)
                 if (want[e])
                     note_queue(lp, e, now);
+            queued = lp->queued[0] + lp->queued[1] + lp->queued[2];   /* what was just resubmitted counts */
         }
         if (!quitting && queued == 0 && !lp->stall_until) {
             /* nothing queued and nothing parked to come back: cannot happen unless every submit failed */

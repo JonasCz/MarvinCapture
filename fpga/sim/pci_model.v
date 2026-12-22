@@ -121,6 +121,7 @@ module fw3226_model #(
     reg [31:0] ir_ctl, ir_cmdptr, ir_match;
     reg [31:0] irq [0:1023];       // the 4 KB IR FIFO (quadlets: header + payload per packet)
     integer    irq_wp, irq_rp, irq_n, irq_pk, ir_lost, ir_done, ir_refetch, ir_ar_every, ir_ar_base;
+    integer    it_ar_every;                // IT: two AR-like writes at ir_ar_base after every Nth status writeback (0 = none)
     integer    ir_max_used, ir_dead_n;
     integer    ir_ovf_mode, ir_ovf_extra, ir_ovf_silence, ir_cuts, ir_mute;
     integer    irq_cut [0:1023];       // at a header's FIFO index: payload quadlets kept (-1 = whole)
@@ -145,7 +146,7 @@ module fw3226_model #(
         it_sent = 0; it_miss = 0; it_dead_n = 0; it_fetched = 0; it_wbs = 0; it_log = 0;
         it_bad_every = 0; it_bad_n = 0;
         ir_ctl = 0; ir_cmdptr = 0; ir_match = 0; irq_wp = 0; irq_rp = 0; irq_n = 0; irq_pk = 0;
-        ir_lost = 0; ir_done = 0; ir_refetch = 0; ir_ar_every = 0; ir_ar_base = 32'h0102_8000;
+        ir_lost = 0; ir_done = 0; ir_refetch = 0; ir_ar_every = 0; it_ar_every = 0; ir_ar_base = 32'h0102_8000;
         ir_bad_evt = 0; ir_max_used = 0; ir_dead_n = 0;
         ir_ovf_mode = 0; ir_ovf_extra = 0; ir_ovf_silence = 0; ir_cuts = 0; ir_mute = 0;
     end
@@ -469,6 +470,10 @@ module fw3226_model #(
                     dma_data[0] = itw_data[itw_rp % 64];
                     ir_job(1, itw_addr[itw_rp % 64], 1);
                     itw_rp = itw_rp + 1; it_wbs = it_wbs + 1;
+                    if (it_ar_every > 0 && it_wbs % it_ar_every == 0) begin
+                        dma_data[0] = 32'hab000000 + it_wbs; dma_data[1] = 32'hcd000000 + it_wbs;
+                        ir_job(1, ir_ar_base + 8 * (it_wbs % 64), 2);
+                    end
                 end else if (itp_n < it_ahead && itp_n < 60 && itq_n + 256 <= 1024) begin
                     ir_job(0, it_desc, 12);
                     for (it_k = 0; it_k < 12; it_k = it_k + 1) it_b[it_k] = dma_data[it_k];

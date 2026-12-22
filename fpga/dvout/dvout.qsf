@@ -13,9 +13,9 @@ set_global_assignment -name STRATIX_DEVICE_IO_STANDARD "3.3-V LVTTL"
 set_global_assignment -name TOP_LEVEL_ENTITY dvout
 set_global_assignment -name VERILOG_FILE dvout.v
 set_global_assignment -name VERILOG_FILE dvout_it.v
-set_global_assignment -name VERILOG_FILE dvout_core.v
-set_global_assignment -name VERILOG_FILE dvout_pci_core.v
-set_global_assignment -name VERILOG_FILE dvout_pci_target.v
+set_global_assignment -name VERILOG_FILE dv_core.v
+set_global_assignment -name VERILOG_FILE pci_core.v
+set_global_assignment -name VERILOG_FILE pci_target.v
 set_global_assignment -name VERILOG_FILE dv_trace.v
 set_global_assignment -name VERILOG_FILE fx2_out_rd.v
 set_global_assignment -name VERILOG_FILE rec_out.v

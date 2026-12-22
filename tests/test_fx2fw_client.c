@@ -1230,16 +1230,16 @@ static void test_tunnel_i2c(void)
     client(&c, &f);
     p1394_tunnel_i2c_fx2fw(&bus, &c);
     uint8_t entry[12] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }, back[12];
-    CHECK(bus.write(bus.user, P1394_I2C_R_ENTRY, entry, 12) == 0);
-    CHECK(!memcmp(f.regs[2] + P1394_I2C_R_ENTRY, entry, 12));
-    CHECK(bus.read(bus.user, P1394_I2C_R_ENTRY, back, 12) == 0 && !memcmp(back, entry, 12));
+    CHECK(bus.write(bus.user, P1394_I2C_R_PORT, entry, 12) == 0);
+    CHECK(!memcmp(f.regs[2] + P1394_I2C_R_PORT, entry, 12));
+    CHECK(bus.read(bus.user, P1394_I2C_R_PORT, back, 12) == 0 && !memcmp(back, entry, 12));
     static uint8_t big[61];
     CHECK(bus.write(bus.user, 0, big, 60) == 0);
     CHECK(bus.write(bus.user, 0, big, 61) == -1);
     CHECK(bus.read(bus.user, 0, big, 61) == -1);
     /* a NACK is retried */
     f.nack_next = 1;
-    CHECK(bus.read(bus.user, P1394_I2C_R_ENTRY, back, 4) == 0);
+    CHECK(bus.read(bus.user, P1394_I2C_R_PORT, back, 4) == 0);
     CHECK(f.violations == 0);
 }
 

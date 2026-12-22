@@ -1,12 +1,10 @@
 // dvout: the 1394 playout image (design id 5, tag 'DO', phase 3) for the Pinnacle 500/700/510/710-USB
 // and the MovieBox Deluxe (EP1C3T144C8, same FPGA wiring on every model). The dv image's PCI layer
 // (dv_core: tunnel master, parked arbiter, target, events) without the IR path and without the IN
-// stream, plus the isochronous transmit engine (dvout_it.v). dvout_core / dvout_pci_core / dvout_pci_target are
-// this image's copies of dv_core / pci_core / pci_target (the dv image must build exactly as promoted). Spec: docs/reference/fpga-dv.md#the-dvout-image.
+// stream, plus the isochronous transmit engine (dvout_it.v). Spec: docs/reference/fpga-dv.md#the-dvout-image.
 //
 // FX2: alt 2 of our firmware (EP2 + EP6 quad AUTOOUT, no IN endpoint), IFCLK 30 MHz (= the FW3226's
-// PCLK), PRST# released by the host. Events / tunnel replies / notices: read over I2C (dv_core EV_I2C:
-// 9d-9f, a0-ff). IT registers 60-81 (dvout_it.v). Everything else as the dv image (docs/reference/fpga-dv.md).
+// PCLK), PRST# released by the host. Events / tunnel replies / notices: read over I2C (dv_core: 9d-9f, a0-ff). IT registers 60-81 (dvout_it.v). Everything else as the dv image (docs/reference/fpga-dv.md).
 //
 // SAFETY: driven pads, and nothing else (lint allow-list, pads.sh):
 //   - FD 144, 1-7: NEVER (input only: the OUT reader). 128 SLWR and 130 PKTEND: constant 0.
@@ -25,7 +23,7 @@ module dvout #(
     parameter integer GNT_CLKS   = 65535,
     parameter integer I2C_TIMEOUT = 1500000,
     parameter integer Q_AW       = 9,
-    parameter integer EV_AW      = 10,         // event FIFO 1 KB (2 M4K; review S5: 512 B filled with event hold on)
+    parameter integer EV_AW      = 10,         // event FIFO 1 KB (2 M4K)
     parameter integer RING_AW    = 10,         // IT ring 4 KB (8 M4K)
     parameter [7:0]   DESIGN_ID  = 8'h05
 ) (
@@ -54,7 +52,7 @@ module dvout #(
     inout  wire        pci_par,
     input  wire        pci_inta_n             // 126: FW3226 INTA# (pin 6, open drain): input only, never driven
 );
-    localparam [7:0]  HDL_REV  = 8'h03;          // 3: INTA# on pad 126 (docs/reference/fpga-dv.md#inta-interrupts); 2: soft reset (register 09)
+    localparam [7:0]  HDL_REV  = 8'h04;          // 4: no reply copy 33-3a, event FIFO always on; 3: INTA# on pad 126 (docs/reference/fpga-dv.md#inta-interrupts); 2: soft reset (register 09)
     localparam [31:0] TGT_BASE = 32'h0100_0000;
 
     reg [4:0] por;
@@ -85,7 +83,7 @@ module dvout #(
     wire [15:2] syn_addr;
     wire [1:0]  syn_rgn;
     wire [31:0] syn_data;
-    wire        tgt_active, tgt_ad_oe, wb_we, wb_fwd;
+    wire        tgt_active, tgt_ad_oe, wb_we, wb_fwd, it_on;
     wire        x_wr;
     wire [7:0]  x_addr, x_wdata, x_ptr, x_rd;
 
@@ -97,13 +95,13 @@ module dvout #(
         .clk(ifclk), .rst(rst), .pa3_blk(pa3_blk),
         .fd_in(fd), .ef(flagc), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
         .syn_addr(syn_addr), .syn_rgn(syn_rgn), .tgt_active(tgt_active), .rd_start(rd_start),
-        .syn_data(syn_data), .wb_we(wb_we), .ad_i(pci_ad), .wb_fwd(wb_fwd),
+        .syn_data(syn_data), .wb_we(wb_we), .ad_i(pci_ad), .wb_fwd(wb_fwd), .it_on(it_on),
         .x_wr(x_wr), .x_addr(x_addr), .x_wdata(x_wdata), .x_ptr(x_ptr), .x_rd(x_rd));
 
-    dvout_core #(.HDL_REV(HDL_REV), .ILOCK(ILOCK), .LEASE_BITS(LEASE_BITS), .WD_CLKS(WD_CLKS), .IDLE_MIN(IDLE_MIN),
+    dv_core #(.HDL_REV(HDL_REV), .ILOCK(ILOCK), .LEASE_BITS(LEASE_BITS), .WD_CLKS(WD_CLKS), .IDLE_MIN(IDLE_MIN),
               .GNT_CLKS(GNT_CLKS), .FLUSH(30000), .I2C_TIMEOUT(I2C_TIMEOUT), .HAS_TRACE(0), .HAS_TEST(0),
               .Q_AW(Q_AW), .EV_AW(EV_AW), .TGT_BASE(TGT_BASE), .NX(0), .IR_SINK(0),
-              .DESIGN_ID(DESIGN_ID), .IDENT(16'h444f), .X_LO(8'h60), .X_HI(8'h81), .IT_SRC(1), .EV_I2C(1)) u_core (
+              .DESIGN_ID(DESIGN_ID), .IDENT(16'h444f), .X_LO(8'h60), .X_HI(8'h81), .IT_SRC(1)) u_core (
         .soft_rst(soft_rst),
         .clk(ifclk), .rst(rst),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd), .inta_n(pci_inta_n),
@@ -118,7 +116,7 @@ module dvout #(
         .par_i(pci_par), .par_o(par_o), .par_oe(par_oe),
         .gnt_i(pci_gnt_n), .gnt_o(gnt_o), .gnt_oe(gnt_oe),
         .syn_addr(syn_addr), .syn_data(syn_data), .ir_ready(1'b0), .ir_we(), .wb_drop(1'b0),
-        .syn_rgn(syn_rgn), .wb_fwd(wb_fwd), .wb_we(wb_we), .tgt_active(tgt_active), .tgt_ad_oe(tgt_ad_oe),
+        .syn_rgn(syn_rgn), .wb_fwd(wb_fwd), .wb_we(wb_we), .tgt_active(tgt_active), .tgt_ad_oe(tgt_ad_oe), .ev_lossy(it_on),
         .x_start(1'b0), .x_len(13'd0), .x_ok(), .x_en(1'b0), .x_data(8'd0), .x_commit(1'b0), .x_abort(1'b0),
         .x_drop(), .x_clr(), .x_wr(x_wr), .x_addr(x_addr), .x_wdata(x_wdata), .x_ptr(x_ptr), .x_rd_data(x_rd),
         .uptime(), .layer_on(), .fault());

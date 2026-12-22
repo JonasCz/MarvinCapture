@@ -33,7 +33,7 @@
 //         b1 forward the IR descriptor status writebacks (region 0 < 0x100) as events (debug),
 //         b2 raw (debug, bring-up): the synthesized descriptors point at region 2 + 0xF000 (one 4 KB
 //            write-through buffer) instead of region 3, so the FW3226's unparsed writes (header,
-//            payload, trailer) arrive as event records on stream 0, in order (set it only while the
+//            payload, trailer) arrive as event records, in order (set it only while the
 //            context is stopped; the host's transport takes them, p1394_tunnel_t.ir_raw)
 //   99 R  b0 hunting (desync, live), b1 inside a packet, b2 the next record is full (forced: frc)
 //   9a    R packets seen (header quadlets, empty ones included), u8, wraps
@@ -51,6 +51,7 @@ module dv_ir (
     input  wire [31:0] ad_i,
     output wire        ir_ready,
     output wire        wb_drop,
+    output wire        on,                // 98 b0: the parser runs (dv_core ev_lossy)
     output wire        raw,               // 98 b2: descriptors to the write-through region (dv.v)
     // record producer (rec_fifo of stream 1)
     output wire        p_start,
@@ -74,6 +75,7 @@ module dv_ir (
     wire        run = ctrl[0] && !clr;
     assign wb_drop = !ctrl[1];
     assign raw = ctrl[2];
+    assign on = ctrl[0];
 
     // holding register: one quadlet from the PCI target
     reg  [31:0] hold;

@@ -13,6 +13,12 @@
 //      while ir_ready (else Retry), independently of the event slot; reads return 0
 // IR_SINK = 1 also swallows writes to region 0 below offset 0x100 (the synthesized IR descriptors'
 // status writebacks) while wb_drop is high, instead of making them events.
+// IT_SRC = 1 (dvout, phase 3: docs/reference/fpga-dv.md#block-assignment-and-freeing): region 3 is claimed and its
+// reads return syn_data (the image decodes syn_rgn / syn_addr: the IT packet ring), like region 0; a
+// write to region 0 at offset >= 0x1000 (the IT descriptors' status writebacks) is taken at once
+// (TRDY#, never Retry) and goes out on the writeback port (wb_we with the data on ad_i, the address in
+// syn_addr) instead of becoming an event, unless wb_fwd (debug: then it is an event as before). Region-3
+// writes are events. IT_SRC = 0 (default): exactly the behaviour above.
 // Every data phase is the last one: TRDY# and STOP# are asserted together (disconnect with data),
 // so a burst becomes a series of single-quadlet transactions. A write is accepted only when the
 // event slot is free (else Retry: STOP# without TRDY#, nothing lost); the slot is emptied by the
@@ -29,7 +35,8 @@ module pci_target #(
     parameter [31:0]  TGT_BASE = 32'h0100_0000,
     parameter integer RAM_AW   = 7,
     parameter integer OFF_CLKS = 15,
-    parameter integer IR_SINK  = 0
+    parameter integer IR_SINK  = 0,
+    parameter integer IT_SRC   = 0
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -53,6 +60,7 @@ module pci_target #(
     output reg         par_oe,
     // synthesized region
     output reg  [15:2] syn_addr,          // valid from the edge after the address phase
+    output wire [1:0]  syn_rgn,           // the region of that address (IT_SRC: region 0 or 3 reads)
     input  wire [31:0] syn_data,          // needed one clock later
     // local RAM port (tunnel ops 4/5; only while the target is idle)
     input  wire        loc_we,
@@ -72,6 +80,9 @@ module pci_target #(
     input  wire        ir_ready,
     output wire        ir_we,
     input  wire        wb_drop,
+    // IT writebacks (IT_SRC = 1): wb_we pulses at the data transfer of a region-0 write at >= 0x1000
+    input  wire        wb_fwd,
+    output wire        wb_we,
     // counters
     output reg  [15:0] n_reads,
     output reg  [15:0] n_writes,
@@ -130,9 +141,12 @@ module pci_target #(
     wire mem_cmd = (cbe_i == 4'b0110) || (cbe_i == 4'b0111) || (cbe_i == 4'b1100) ||
                    (cbe_i == 4'b1110) || (cbe_i == 4'b1111);
     wire ir_reg = (IR_SINK != 0) && (addr[17:16] == 2'd3);
-    wire hit = hit_w && ((addr[17:16] != 2'd3) || (IR_SINK != 0));
+    wire hit = hit_w && ((addr[17:16] != 2'd3) || (IR_SINK != 0) || (IT_SRC != 0));
     assign ir_we = t_xfer && wr && ir_reg;
     wire wb_sw = (IR_SINK != 0) && wb_drop && (addr[17:16] == 2'd0) && (addr[15:8] == 8'd0);
+    wire it_wb = (IT_SRC != 0) && !wb_fwd && (addr[17:16] == 2'd0) && (addr[15:12] != 4'd0);
+    assign wb_we = t_xfer && wr && it_wb;
+    assign syn_rgn = addr[17:16];
 
     // synthesis translate_off
     initial begin
@@ -172,7 +186,7 @@ module pci_target #(
                 trdy_oe <= 1'b1; stop_oe <= 1'b1;
                 if (wr) begin
                     stop_o <= 1'b0;          // disconnect with data, or retry
-                    if (ir_reg ? ir_ready : (!ev_valid || ev_take)) trdy_o <= 1'b0;
+                    if (ir_reg ? ir_ready : (it_wb || !ev_valid || ev_take)) trdy_o <= 1'b0;
                     else n_retries <= n_retries + 16'd1;
                     st <= T_DATA;
                 end else begin
@@ -185,6 +199,7 @@ module pci_target #(
             case (addr[17:16])
             2'd0:    ad_o <= syn_data;
             2'd1:    ad_o <= ram_q;
+            2'd3:    ad_o <= (IT_SRC != 0) ? syn_data : 32'd0;
             default: ad_o <= 32'd0;
             endcase
             trdy_o <= 1'b0; stop_o <= 1'b0;
@@ -194,7 +209,7 @@ module pci_target #(
             if (t_xfer) begin
                 trdy_o <= 1'b1;              // one quadlet per transaction
                 if (wr) begin
-                    if (!ir_reg && !wb_sw) begin
+                    if (!ir_reg && !wb_sw && !it_wb) begin
                         ev_valid <= 1'b1; ev_addr <= addr; ev_be <= ~cbe_i; ev_data <= ad_i;
                     end
                     n_writes <= n_writes + 16'd1;
