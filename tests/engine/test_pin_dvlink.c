@@ -295,9 +295,25 @@ static void test_source_text(void)
     CHECK(strcmp(t, "node 0 (vendor 123456, model 000001; no name in its ROM)") == 0, t);
 }
 
+/* the bus watch: one change, one re-scan (a camera switched on used to re-scan for ever) */
+static void test_bus_watch(void)
+{
+    pin_dvlink_bus_watch_t w = { 0 };
+    /* SelfIDCount: generation in bits 23:16, size in 10:2 (0x0c: 1 node, 0x14: 2 nodes) */
+    CHECK(!pin_dvlink_bus_watch(&w, 0x0001000c, 0.5), "first reading is the baseline");
+    CHECK(!pin_dvlink_bus_watch(&w, 0x0001000c, 9.0), "unchanged");
+    CHECK(pin_dvlink_bus_watch(&w, 0x00020014, 10.0), "a camera appears: re-scan");
+    CHECK(!pin_dvlink_bus_watch(&w, 0x00020014, 0.5), "after the re-scan: settled");
+    CHECK(!pin_dvlink_bus_watch(&w, 0x00030014, 1.0), "same nodes right after the start: the camera's reset");
+    CHECK(!pin_dvlink_bus_watch(&w, 0x00030014, 9.0), "which is the new baseline");
+    CHECK(pin_dvlink_bus_watch(&w, 0x00040014, 10.0), "same nodes later: re-scan");
+    CHECK(pin_dvlink_bus_watch(&w, 0x0005000c, 0.5), "a node gone, however soon: re-scan");
+}
+
 int main(void)
 {
     test_source_text();
+    test_bus_watch();
     pin_dvlink_cfg_t lc;
     memset(&lc, 0, sizeof(lc));
     lc.iso_ring_bytes = 8u << 20;

@@ -114,6 +114,17 @@ void pin_dvlink_release_source(pin_dvlink_t *lk);
 void pin_dvlink_source_text(uint16_t node, const char *vendor, const char *model, uint32_t vendor_id,
                             uint32_t model_id, char *out, size_t cap);
 
+/* The bus watch: the SelfIDCount value the running pass was set up for. All zero before the first
+ * reading. */
+typedef struct {
+    uint32_t sig;
+    int valid;
+} pin_dvlink_bus_watch_t;
+/* A SelfIDCount reading, since_start_s after the current pass began. 1: the bus changed, look for
+ * the source again. The reading becomes the new baseline, so one change is one re-scan. A reset
+ * with the same node count in the first 3 s is the camera's answer to our own and no change. */
+int pin_dvlink_bus_watch(pin_dvlink_bus_watch_t *w, uint32_t selfid_count, double since_start_s);
+
 /* IR on dev->iso_channel / off. 0 or -1. */
 int pin_dvlink_ir_start(pin_dvlink_t *lk);
 int pin_dvlink_ir_stop(pin_dvlink_t *lk);

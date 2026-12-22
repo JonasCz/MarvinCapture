@@ -2215,8 +2215,7 @@ typedef struct {
      * field (10:2) follows the node count */
     int bus_pending;
     double bus_poll_s;
-    uint32_t bus_sig;
-    int bus_sig_valid;
+    pin_dvlink_bus_watch_t bus_watch;
     hdv_err_state_t hdv_err;       /* continuity / reference tracking for the error stats */
     unsigned units_out;            /* frames / pictures handed to dv_on_unit() (replay pacing) */
     pin_kind_t unit_kind;          /* the kind of the last unit (DV <-> HDV resets the above) */
@@ -4183,23 +4182,10 @@ static void dv_tick(void *user)
             uint32_t v;
             if (p1394_reg_read_poll(&s->link, P1394_OHCI_SELF_ID_COUNT, &v)) {
                 ctx->bus_pending = 0;
-                if (!ctx->bus_sig_valid) {
-                    ctx->bus_sig = v;
-                    ctx->bus_sig_valid = 1;
-                } else if (v != ctx->bus_sig) {
-                    /* Some cameras answer our own link-init bus reset with one
-                     * of their own about half a second later, same topology.
-                     * Re-scanning for that resets the bus again and loops
-                     * forever; take it as the new baseline instead. A change
-                     * in the self-ID size (node count) is always a re-scan. */
-                    int same_topology = ((v ^ ctx->bus_sig) & 0x7fcu) == 0;
-                    if (same_topology && tnow - s->stream_start_s < 3.0) {
-                        ctx->bus_sig = v;
-                    } else {
-                        s->dv_rescan_retries = 0;
-                        rescan = 1;
-                        bus_changed = 1;
-                    }
+                if (pin_dvlink_bus_watch(&ctx->bus_watch, v, tnow - s->stream_start_s)) {
+                    s->dv_rescan_retries = 0;
+                    rescan = 1;
+                    bus_changed = 1;
                 }
             } else if (tnow - ctx->bus_poll_s > 1.0) {
                 ctx->bus_pending = 0;

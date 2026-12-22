@@ -527,6 +527,19 @@ int pin_dvlink_find_source(pin_dvlink_t *lk)
     return found ? 0 : 1;
 }
 
+int pin_dvlink_bus_watch(pin_dvlink_bus_watch_t *w, uint32_t selfid_count, double since_start_s)
+{
+    uint32_t old = w->sig;
+    int first = !w->valid;
+    w->sig = selfid_count;
+    w->valid = 1;
+    if (first || selfid_count == old)
+        return 0;
+    /* bits 10:2: the self-ID size, so the node count */
+    int same_topology = ((selfid_count ^ old) & 0x7fcu) == 0;
+    return !(same_topology && since_start_s < 3.0);
+}
+
 void pin_dvlink_source_text(uint16_t node, const char *vendor, const char *model, uint32_t vendor_id,
                             uint32_t model_id, char *out, size_t cap)
 {
