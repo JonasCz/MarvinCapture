@@ -1,0 +1,6 @@
+2335cdec
+allow=1,2,3,4,5,6,7,127,128,130,131,132,133,144
+od=143
+pullup=
+drive=usbtest
+drive_table=f1f86743e115d37e

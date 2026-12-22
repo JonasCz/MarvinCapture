@@ -30,6 +30,7 @@ import sys
 # takes IFCLK as PCLK, <= 33 MHz) with PRST# released after the load; acap / araw / aplay -> 48 MHz with
 # PRST# held (the FW3226 never sees 48 MHz out of reset). acap / araw clock LLC straight from the pin; acap_pll /
 # araw_pll (build.sh LLC_PLL=1) through PLL1, kept for the VCR comparison (docs/reference/fpga-acap.md#hardware-results).
+# usbtest (MarvinUSBtest's generator, no analog part) -> 48 MHz with PRST# held; not an app image.
 FPGA = [
     ("dv", 0x1, "fpga/dv/out/dv.rbf", 30, 1),
     ("acap", 0x2, "fpga/acap/out/acap.rbf", 48, 0),
@@ -38,6 +39,7 @@ FPGA = [
     ("araw_pll", 0x4, "fpga/acap/out/araw_pll.rbf", 48, 0),
     ("aplay", 0x3, "fpga/aplay/out/aplay.rbf", 48, 0),
     ("dvout", 0x5, "fpga/dvout/out/dvout.rbf", 30, 1),
+    ("usbtest", 0x6, "fpga/usbtest/out/usbtest.rbf", 48, 0),
 ]
 # (name, file): the embedded FX2 firmware images (C arrays of the image bytes)
 FX2FW = [

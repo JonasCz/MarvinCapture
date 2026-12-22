@@ -196,8 +196,8 @@ static void usage(void)
 "                 lint_rbf.py) holds its CRC-32 (--force: a listed image without the .lint; --dev-image: an\n"
 "                 unlisted image, only with a passing .lint; dv / dvout: the .lint within their pads).\n"
 "                 PRST# asserted, the image's IFCLK (dv 30 MHz, acap / aplay 48 MHz), PS load, PRST# released only for dv. --design or the file name\n"
-"                 (dv*, dvout*, acap*, aplay*, araw*) gives the image (hex ids: 1 dv, 2 acap, 3 aplay,\n"
-"                 4 araw, 5 dvout)\n"
+"                 (dv*, dvout*, acap*, aplay*, araw*, usbtest*) gives the image (hex ids: 1 dv, 2 acap,\n"
+"                 3 aplay, 4 araw, 5 dvout, 6 usbtest)\n"
 "  fw-fpga-status / fw-fpga-abort\n"
 "  fw-alt N       SET_INTERFACE N (lasts only until the next tool invocation opens the unit)\n"
 "  fw-1394 up | rom NODE [--len N] | avc NODE BYTE.. | idle SECS | reset | reg OFF [VAL]\n"
@@ -1730,6 +1730,7 @@ static unsigned fw_design_by_name(const char *path)
     if (named_prefix(path, "araw")) return 0x4;
     if (named_prefix(path, "dvout")) return FW_DV_OUT_DESIGN;   /* before "dv" (round 13) */
     if (named_prefix(path, "dv")) return 0x1;
+    if (named_prefix(path, "usbtest")) return 0x6;
     return 0;
 }
 

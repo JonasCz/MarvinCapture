@@ -548,6 +548,22 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             VERBATIM)
     endif()
 
+    # MarvinUSBtest: developer tool, USB stress test with the usbtest FPGA image (src/engine/pin_usbtest*.h).
+    # Built and linked like MarvinFpgaTool; not packaged.
+    add_executable(MarvinUSBtest src/cli/marvin_usbtest.c src/engine/pin_usbtest_run.c)
+    target_link_libraries(MarvinUSBtest PRIVATE pinnacle_devsel pinnacle_core pinnacle_engine_pure Threads::Threads)
+    if(WIN32)
+        target_link_libraries(MarvinUSBtest PRIVATE shell32 cfgmgr32)
+        target_link_options(MarvinUSBtest PRIVATE -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+    endif()
+    if(APPLE AND DEFINED _pin_libusb_id AND DEFINED _pin_libusb_name)
+        add_custom_command(TARGET MarvinUSBtest POST_BUILD
+            COMMAND install_name_tool -change ${_pin_libusb_id}
+                @loader_path/${_pin_libusb_name} $<TARGET_FILE:MarvinUSBtest>
+            COMMAND codesign --force --sign - $<TARGET_FILE:MarvinUSBtest>
+            VERBATIM)
+    endif()
+
     # The hardware-free playout modules (AV/C responder, CIP packetizer, virtual deck, script; no
     # program yet): kept for DV playout on our dvout image (phase 3). See src/playout/CMakeLists.txt.
     add_subdirectory(src/playout)

@@ -79,6 +79,9 @@ fpga/acap/out/*
 fpga/aplay/out/*
 !fpga/aplay/out/aplay.rbf
 !fpga/aplay/out/aplay.rbf.lint
+fpga/usbtest/out/*
+!fpga/usbtest/out/usbtest.rbf
+!fpga/usbtest/out/usbtest.rbf.lint
 
 # --- Decoder test captures (decode/captures) ---------------------------------
 # Raw captures (GBs) stay local; only the folders' README.txt files are committed.

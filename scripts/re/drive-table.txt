@@ -34,6 +34,9 @@ image acap_diag   : acap
 image aplay       FIFO=24mA/fast VPO=4mA/slow ACLINK=4mA/slow SDA=4mA/slow
 image aplay_si    : aplay FD=24mA/fast
 
+# ---- USB stress test generator, fpga/usbtest (48 MHz; no analog part driven)
+image usbtest     FD=24mA/fast FIFO=24mA/fast SDA=4mA/slow
+
 # ---- DV / PCI, fpga/dv and fpga/dvout (IFCLK = PCI clock, 30 MHz)
 image dv          FD=24mA/slow FIFO=24mA/slow PCI=24mA/fast SDA=4mA/slow
 image dv_dbg      : dv

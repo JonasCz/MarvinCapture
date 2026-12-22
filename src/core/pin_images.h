@@ -41,8 +41,8 @@ enum { PIN_IMAGE_FPGA = 0, PIN_IMAGE_FX2FW = 1 };
 typedef struct {
     const char *name;     /* "dv", "acap_pll", "marvin56-minimal", ... */
     int kind;             /* PIN_IMAGE_FPGA / PIN_IMAGE_FX2FW */
-    unsigned design;      /* FPGA: design id (register 01; 1 dv, 2 acap, 3 aplay, 4 araw, 5 dvout);
-                           * FX2: 0 */
+    unsigned design;      /* FPGA: design id (register 01; 1 dv, 2 acap, 3 aplay, 4 araw, 5 dvout,
+                           * 6 usbtest); FX2: 0 */
     const char *file;     /* where it is built, relative to the source tree */
     uint32_t size;        /* bytes */
     const char *sha256;   /* 64 lowercase hex digits */
@@ -66,7 +66,7 @@ enum {
 };
 
 /* The design names, the one place (messages of the core, the CLI and MarvinFpgaTool): "dv", "acap",
- * "aplay", "araw", "dvout"; NULL for another id. */
+ * "aplay", "araw", "dvout", "usbtest"; NULL for another id. */
 const char *pin_image_design_name(unsigned design);
 /* "dvout (design 5)", or "design 7" for an id without a name. */
 void pin_image_design_text(unsigned design, char *out, size_t cap);

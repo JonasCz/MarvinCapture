@@ -293,7 +293,7 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_load(pinnacle_fx2fw_t *c, const uint8_t
 
 /* The IFCLK selector (FX2FW_IFCLK_*) for one of our images by its design id (pin_fpkt.h
  * PIN_FPKT_DESIGN_*; numbers here so the core needs no engine header): dv 1 drives the FW3226's
- * PCI bus, whose PCLK is IFCLK (<= 33 MHz) -> 30 MHz; acap 2 / aplay 3 / araw 4 -> 48 MHz;
+ * PCI bus, whose PCLK is IFCLK (<= 33 MHz) -> 30 MHz; acap 2 / aplay 3 / araw 4 / usbtest 6 -> 48 MHz;
  * everything else (unknown) -> 30 MHz, the safe value. A table, so a new image only adds
  * a row. */
 int pinnacle_fx2fw_ifclk_for_design(unsigned design);

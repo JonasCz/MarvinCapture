@@ -54,6 +54,7 @@ add_library(pinnacle_engine_pure STATIC
     pin_keepup.c
     pin_devbuf.c
     pin_usbtest.c
+    pin_usbtest_opts.c
     pin_playdir.c
     pin_tapeend.c
     pin_locate.c
@@ -124,6 +125,7 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_keepup)
     pinnacle_engine_test(test_pin_devbuf)
     pinnacle_engine_test(test_pin_usbtest)
+    pinnacle_engine_test(test_pin_usbtest_opts)
     pinnacle_engine_test(test_pin_playdir)
     pinnacle_engine_test(test_pin_tapeend)
     pinnacle_engine_test(test_pin_locate)
@@ -136,6 +138,9 @@ if(PIN_BUILD_TESTS)
     # not a ctest: the HDL benches' packet-file checker (fpga/sim/run_acap.sh)
     add_executable(acap_packets ${PINNACLE_ENGINE_TEST_DIR}/acap_packets.c)
     target_link_libraries(acap_packets PRIVATE pinnacle_engine_pure)
+    # not a ctest: the usbtest bench's checker (fpga/sim/run_usbtest.sh)
+    add_executable(usbtest_packets ${PINNACLE_ENGINE_TEST_DIR}/usbtest_packets.c)
+    target_link_libraries(usbtest_packets PRIVATE pinnacle_engine_pure)
     pinnacle_engine_test(test_pin_acapdiag)
     pinnacle_engine_test(test_pin_rawsamples)
     pinnacle_engine_test(test_pin_dvrec)

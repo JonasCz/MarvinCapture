@@ -165,7 +165,18 @@ typedef struct {
     pin_usbtest_diff_t head;    /* byte 0 */
     pin_usbtest_diff_t own;     /* data against its own counter */
     pin_usbtest_diff_t exp;     /* data against the expected counter */
+    uint16_t index;             /* bytes 5-6 */
 } pin_usbtest_pend_t;
+
+/* What the last accepted record said about the unit's clocks, and what has passed since the first. */
+typedef struct {
+    int valid;
+    int confirmed;          /* a later record agreed with the first */
+    uint32_t counter, time24;
+    uint16_t index;
+    uint64_t ticks;         /* device time since the first record, units of 256 clocks */
+    int64_t samples;        /* the sample index's advance since then */
+} pin_usbtest_clock_t;
 
 typedef struct {
     unsigned pattern;
@@ -177,20 +188,42 @@ typedef struct {
     uint32_t table[256];
     uint8_t scratch[PIN_USBTEST_DATA_MAX];
     pin_usbtest_stats_t stats;
+    /* pin_usbtest_expect() */
+    int expect;
+    int burst;
+    unsigned audio_period;
+    pin_usbtest_clock_t clock, clock_cand;
+    /* pin_usbtest_set_mark() */
+    int marked;
+    int past_mark;          /* more had arrived than the unit said it made */
+    uint32_t mark_records, mark_samples;
 } pin_usbtest_t;
 
 /* pattern, data_len: what registers 20 and 21-22 were set to (data_len 0: not known, any length). With it,
  * a record with another length, or a CUT one with data, is malformed; it still takes its place when its
  * counter is the expected one or proven by its data. */
 void pin_usbtest_init(pin_usbtest_t *ctx, unsigned pattern, unsigned data_len);
-/* A new run (generator restarted): everything back to zero, pattern and data_len kept. */
+/* The rest of the generator's settings, after init: with them the record header is checked too. burst 0:
+ * the phase bit must be 0; audio_period (clocks per sample, 0: audio off) and the record's device time:
+ * the time must not run backwards or jump; the sample index must have advanced since the first record as
+ * the time says (one clock drives both, so it never drifts; off: stay 0). A record that does not is
+ * corrupt. */
+void pin_usbtest_expect(pin_usbtest_t *ctx, int burst, unsigned audio_period);
+/* The end of the window that is judged, while the generator goes on: the unit's record and sample counters
+ * (registers 38-3b, 3c-3f) as read with nothing newer processed. From here on records and samples at or
+ * past the mark are not counted, and nothing past it is missing. pin_usbtest_finish with the same numbers
+ * once pin_usbtest_passed (or waiting is over). */
+void pin_usbtest_set_mark(pin_usbtest_t *ctx, uint32_t records, uint32_t samples);
+/* 1 when everything up to the mark has arrived or is counted missing (audio 0: only the records). */
+int pin_usbtest_passed(const pin_usbtest_t *ctx, int audio);
+/* A new run (generator restarted): everything back to zero, pattern, data_len and expect kept. */
 void pin_usbtest_reset(pin_usbtest_t *ctx);
 /* One record (pin_fpkt's callback arguments). The stream type is not checked. */
 void pin_usbtest_on_record(pin_usbtest_t *ctx, unsigned stream, unsigned rtype, const uint8_t *payload,
                            unsigned len, uint64_t now_ms);
 /* Any whole number of 64-byte packets. */
 void pin_usbtest_on_audio(pin_usbtest_t *ctx, const uint8_t *data, size_t len, uint64_t now_ms);
-/* After the last data, once: what the unit generated (registers 38-3b, 3c-3f; samples 0 with audio
+/* After the last data, once: what the unit generated up to the end or the mark (samples 0 with audio
  * off); what is not there is counted missing. */
 void pin_usbtest_finish(pin_usbtest_t *ctx, uint32_t records_generated, uint32_t samples_generated,
                         uint64_t now_ms);
@@ -255,6 +288,9 @@ typedef struct {
     unsigned duration_ms;
     unsigned stall_ms, stall_every_ms;  /* forced stall (0: none) */
     int i2c_load;
+    int cpu_route;              /* 1: the video comes on both endpoints (the audio through the FX2) */
+    int incomplete;             /* a device error, or no mark: the window was not judged */
+    char not_made[128];         /* "" or what the generator did not make as asked (a fail) */
     uint64_t start_ms;          /* now_ms at the step's start: fault times are shown from here */
     char start_wall[32];        /* wall-clock text of the start ("" unknown) */
     /* rate measured */
@@ -277,6 +313,7 @@ typedef struct {
     /* the host */
     int audio_ring_pct;         /* AUDIO STATUS high-water, percent, -1 not known */
     int host_ring_pct;          /* -1 not known */
+    uint64_t host_dropped;      /* transfers this computer threw away (its ring was full) */
     double read_gap_ms, queue_empty_ms, event_gap_ms;
     uint64_t ep_bytes[2];       /* EP 0x82, EP 0x86 */
     unsigned usb_errors;
@@ -286,19 +323,21 @@ typedef struct {
 /* Zeros, the percentages -1. */
 void pin_usbtest_result_init(pin_usbtest_result_t *r);
 
-enum { PIN_USBTEST_PASS = 0, PIN_USBTEST_MARGINAL, PIN_USBTEST_FAIL, PIN_USBTEST_NODATA };
+enum { PIN_USBTEST_PASS = 0, PIN_USBTEST_MARGINAL, PIN_USBTEST_FAIL, PIN_USBTEST_NODATA,
+       PIN_USBTEST_INCOMPLETE };
 
 typedef struct {
-    int verdict;                /* PIN_USBTEST_PASS .. _NODATA */
+    int verdict;                /* PIN_USBTEST_PASS .. _INCOMPLETE */
+    int exit_code;              /* of the verdict; the program puts its own exit code here (JSON) */
     int step;                   /* the step that decided, -1 none */
     double clean_up_to_mbs;     /* the highest paced rate clean with all below it, 0 none */
     char reason[200];
 } pin_usbtest_verdict_t;
 
 int pin_usbtest_verdict(const pin_usbtest_result_t *r, size_t n, pin_usbtest_verdict_t *out);
-/* 0 pass, 4 fail, 5 no data, 6 marginal (1 usage, 2 device, 130 Ctrl-C are the program's). */
+/* 0 pass, 4 fail, 5 no data or incomplete, 6 marginal (1 usage, 2 device, 130 Ctrl-C are the program's). */
 int pin_usbtest_exit_code(int verdict);
-const char *pin_usbtest_verdict_name(int verdict);  /* "pass", "marginal", "fail", "no data" */
+const char *pin_usbtest_verdict_name(int verdict);  /* "pass", "marginal", "fail", "no data", "incomplete" */
 
 /* ---- reports ----
  * As snprintf: at most cap bytes are written, always ended with 0 when cap > 0; returns the length

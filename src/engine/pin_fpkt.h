@@ -44,7 +44,7 @@ extern "C" {
 #define PIN_FPKT_HEADER      8
 #define PIN_FPKT_PAYLOAD     500
 #define PIN_FPKT_VERSION     1       /* format version (header byte 1 b3:0, register 02) of dv, dvout, aplay */
-#define PIN_FPKT_VERSION_ANALOG 2    /* ... of acap / araw: records without samples, audio on its own path */
+#define PIN_FPKT_VERSION_ANALOG 2    /* ... of acap / araw / usbtest: records without samples, audio on its own path */
 #define PIN_FPKT_NO_BOUNDARY 0x3ff
 #define PIN_FPKT_STREAMS     16      /* stream types 0..15 (8..15 reserved) */
 #define PIN_FPKT_EPS         2       /* 0 = EP 0x82 (FX2 EP2), 1 = EP 0x86 (FX2 EP6) */
@@ -69,6 +69,7 @@ enum {
     PIN_FPKT_DESIGN_APLAY = 0x3,
     PIN_FPKT_DESIGN_ARAW = 0x4,     /* raw analog capture + line coder (acap's records, raw mode) */
     PIN_FPKT_DESIGN_DVOUT = 0x5,    /* DV / HDV playout + virtual deck (docs/reference/fpga-dv.md#the-dvout-image) */
+    PIN_FPKT_DESIGN_USBTEST = 0x6,  /* USB stress test generator (MarvinUSBtest): acap's stream format */
 };
 
 /* common registers (I2C 0xf0) */

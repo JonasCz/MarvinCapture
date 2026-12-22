@@ -365,7 +365,7 @@ static void test_corrupt_audio(void)
     aud(15);
     pin_usbtest_audio_build(p, 7, 30);
     pin_usbtest_on_audio(&ctx, p, 64, 0);
-    CHECK(A()->duplicates == 1 && A()->good == 3 && !A()->corrupt && !A()->missing, "duplicate");
+    CHECK(A()->duplicates == 1 && A()->good == 2 && A()->corrupt == 1 && !A()->missing, "duplicate");
     CHECK(A()->flag_codec == 1 && A()->flag_slot == 1 && A()->flag_lost == 1, "status bits");
     pin_usbtest_on_audio(&ctx, p, 63, 0);
     CHECK(A()->malformed == 1, "a rest");
@@ -477,6 +477,264 @@ static pin_usbtest_verdict_t verdict_of(const pin_usbtest_result_t *r, size_t n)
     return v;
 }
 
+/* one audio packet with a status byte, after packets 0 and 15; at: its first sample */
+static void status_packet(unsigned status, uint32_t at)
+{
+    uint8_t p[64];
+    pin_usbtest_init(&ctx, 0, 0);
+    aud(0);
+    aud(15);
+    pin_usbtest_audio_build(p, status, at);
+    pin_usbtest_on_audio(&ctx, p, 64, 0);
+}
+
+static void test_status_bits(void)
+{
+    status_packet(0, 30);
+    CHECK(!A()->corrupt && A()->good == 3, "no bits");
+    status_packet(PIN_USBTEST_AUD_CODEC, 30);
+    CHECK(A()->corrupt == 1, "codec not ready: the image never says so");
+    status_packet(PIN_USBTEST_AUD_SLOT, 30);
+    CHECK(A()->corrupt == 1, "invalid slot");
+    status_packet(PIN_USBTEST_AUD_LOST, 30);
+    CHECK(A()->corrupt == 1 && !A()->missing, "lost without a gap");
+    status_packet(PIN_USBTEST_AUD_LOST, 90);
+    CHECK(!A()->corrupt && A()->missing == 60 && A()->good == 3, "lost with its gap");
+    status_packet(0, 90);
+    CHECK(!A()->corrupt && A()->missing == 60, "a gap without the bit: lost on the way");
+}
+
+/* A record whose time and sample index are given: 12 ticks of 256 clocks = 3 samples of 1024 clocks. */
+static void rec_clock(uint32_t counter, uint32_t time24, uint16_t index, unsigned flags)
+{
+    uint8_t r[PIN_USBTEST_RECORD_MAX];
+    size_t n = pin_usbtest_record_build(r, flags, 0, counter, index, time24, DLEN);
+    pin_usbtest_on_record(&ctx, 3, 1, r, (unsigned)n, counter);
+}
+
+static void clocks(uint32_t from, uint32_t n)
+{
+    for (uint32_t i = from; i < from + n; i++)
+        rec_clock(i, 0xFFFF00u + i * 12u, (uint16_t)(65500u + i * 3u), 0);
+}
+
+static void test_record_clock(void)
+{
+    pin_usbtest_init(&ctx, 0, DLEN);
+    pin_usbtest_expect(&ctx, 0, 1024);
+    clocks(0, 100);                 /* both wrap */
+    CHECK(!V()->corrupt && V()->good == 100, "as the unit's clocks run");
+    rec_clock(100, 0xFFFF00u + 1190u, (uint16_t)(65500u + 300u), 0);
+    clocks(101, 3);
+    CHECK(!V()->corrupt, "within the steps of the two clocks");
+    rec_clock(104, 0xFFFF00u + 100u, (uint16_t)(65500u + 312u), 0);
+    clocks(105, 3);
+    CHECK(V()->corrupt == 1 && V()->first_corrupt_pos == 104 && V()->first_corrupt_offset == 7, "backwards");
+    rec_clock(108, 0xFFFF00u + 108u * 12u + 4000000u, (uint16_t)(65500u + 324u), 0);
+    clocks(109, 3);
+    CHECK(V()->corrupt == 2, "a jump of 21 s");
+    rec_clock(112, 0xFFFF00u + 112u * 12u, (uint16_t)(65500u + 112u * 3u + 1000u), 0);
+    clocks(113, 3);
+    CHECK(V()->corrupt == 3, "the sample index jumps");
+    rec_clock(116, 0xFFFF00u + 116u * 12u, (uint16_t)(65500u + 116u * 3u), PIN_USBTEST_REC_PHASE_B);
+    clocks(117, 3);
+    CHECK(V()->corrupt == 4, "phase bit without burst");
+    CHECK(!V()->missing && !V()->duplicates, "nothing else");
+
+    /* the very first record's fields are the bad ones: two records say so, then the good ones count */
+    pin_usbtest_init(&ctx, 0, DLEN);
+    pin_usbtest_expect(&ctx, 0, 1024);
+    rec_clock(0, 5000000u, 1234, 0);
+    clocks(1, 10);
+    CHECK(V()->corrupt == 1 && V()->good == 10, "a bad first record");
+
+    pin_usbtest_init(&ctx, 0, DLEN);
+    pin_usbtest_expect(&ctx, 1, 0);
+    rec_clock(0, 0, 0, PIN_USBTEST_REC_PHASE_B);
+    rec_clock(1, 12, 0, 0);
+    CHECK(!V()->corrupt, "burst: either phase; audio off: index 0");
+    rec_clock(2, 24, 1, 0);
+    CHECK(V()->corrupt == 1 && V()->first_corrupt_offset == 5, "an index without audio");
+    pin_usbtest_reset(&ctx);
+    CHECK(ctx.expect && ctx.burst, "reset keeps what is expected");
+}
+
+/* n records, `step` ticks apart, the sample index at rate_ppm from what the time says (1024 clocks a
+ * sample: 4 ticks); stuck: the index stays. A loss of 70,000 samples in the middle. Returns the corrupt
+ * records. */
+static uint64_t clock_run(uint32_t n, uint32_t step, int rate_ppm, int stuck)
+{
+    pin_usbtest_init(&ctx, 0, DLEN);
+    pin_usbtest_expect(&ctx, 0, 1024);
+    uint64_t t = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t counter = i < n / 2 ? i : i + 100;
+        t += i == n / 2 ? 280000u : step;
+        uint64_t s = t / 4;
+        s = (uint64_t)((int64_t)s + (int64_t)s * rate_ppm / 1000000);
+        rec_clock(counter, (uint32_t)t & 0xFFFFFFu, stuck ? 77 : (uint16_t)s, 0);
+    }
+    return V()->corrupt;
+}
+
+static void test_record_index(void)
+{
+    /* 64 us records (12 ticks, 3 samples) and 16 ms ones, over many wraps of the index and of the time */
+    CHECK(clock_run(200000, 12, 0, 0) == 0 && V()->good == 200000, "correct, short records");
+    CHECK(clock_run(8000, 3001, 0, 0) == 0 && V()->good == 8000, "correct over 90 wraps");
+    CHECK(clock_run(200000, 12, 0, 1) > 199000, "stuck, short records");
+    CHECK(clock_run(8000, 3001, 0, 1) > 7800, "stuck, long records");
+    CHECK(clock_run(200000, 12, 1000, 0) > 190000, "0.1 % fast");
+    CHECK(clock_run(200000, 12, -1000, 0) > 190000, "0.1 % slow");
+    CHECK(clock_run(200000, 12, 100, 0) > 100000, "0.01 % fast adds up");
+}
+
+static void test_mark(void)
+{
+    /* the data is short of the mark, passes it, and what lies beyond does not count */
+    pin_usbtest_init(&ctx, 0, DLEN);
+    pin_usbtest_set_mark(&ctx, 10, 30);
+    recs(0, 9);
+    aud(0);
+    CHECK(!pin_usbtest_passed(&ctx, 1) && !pin_usbtest_passed(&ctx, 0), "short of it");
+    rec(9);
+    CHECK(pin_usbtest_passed(&ctx, 0) && !pin_usbtest_passed(&ctx, 1), "the audio is still to come");
+    aud(15);
+    CHECK(pin_usbtest_passed(&ctx, 1), "passed");
+    rec_damaged(10, 1, -1, 0);      /* a CUT record after the mark */
+    rec_damaged(11, 0, 20, 1);
+    recs(20, 3);                    /* and a loss after it */
+    aud(30);
+    aud(150);
+    pin_usbtest_finish(&ctx, 10, 30, 0);
+    CHECK(V()->good == 10 && !V()->cut && !V()->corrupt && !V()->missing && !V()->duplicates, "video: the window");
+    CHECK(A()->good == 2 && !A()->missing && !A()->corrupt && !ctx.past_mark, "audio: the window");
+
+    /* a gap across the mark: only what lies before it is missing */
+    pin_usbtest_init(&ctx, 0, DLEN);
+    pin_usbtest_set_mark(&ctx, 10, 45);
+    recs(0, 8);
+    recs(14, 2);
+    aud(0);
+    aud(90);
+    CHECK(pin_usbtest_passed(&ctx, 1), "passed over the gap");
+    pin_usbtest_finish(&ctx, 10, 45, 0);
+    CHECK(V()->missing == 2 && V()->good == 8 && A()->missing == 30, "up to the mark");
+
+    /* waiting is over short of it: what is missing up to the mark is lost */
+    pin_usbtest_init(&ctx, 0, DLEN);
+    pin_usbtest_set_mark(&ctx, 100, 1200);
+    recs(0, 60);
+    aud(0);
+    pin_usbtest_finish(&ctx, 100, 1200, 0);
+    CHECK(V()->missing == 40 && V()->tail_missing == 40 && A()->missing == 1185, "a real loss");
+
+    /* a record whose counter waits for the next one, beyond the mark */
+    pin_usbtest_init(&ctx, PIN_USBTEST_PAT_ZERO, DLEN);
+    recs(0, 10);
+    pin_usbtest_set_mark(&ctx, 10, 0);
+    rec(15);
+    pin_usbtest_finish(&ctx, 10, 0, 0);
+    CHECK(!V()->missing && !V()->corrupt && !V()->duplicates, "a pending one past the mark");
+
+    /* more arrived before the mark was read than the unit says it made */
+    pin_usbtest_init(&ctx, 0, DLEN);
+    recs(0, 10);
+    pin_usbtest_set_mark(&ctx, 5, 0);
+    CHECK(ctx.past_mark && pin_usbtest_passed(&ctx, 0), "counters below what arrived");
+
+    /* the counters' wrap */
+    pin_usbtest_init(&ctx, 0, DLEN);
+    ctx.next_record = 0xFFFFFFF0u;
+    pin_usbtest_set_mark(&ctx, 5, 0);
+    recs(0xFFFFFFF0u, 16);
+    CHECK(!pin_usbtest_passed(&ctx, 0), "not yet across the wrap");
+    recs(0, 8);
+    CHECK(pin_usbtest_passed(&ctx, 0) && V()->good == 21 && !V()->missing, "passed");
+
+    /* more than 2^31 never arrived */
+    pin_usbtest_init(&ctx, 0, 0);
+    pin_usbtest_finish(&ctx, 0x90000000u, 0, 0);
+    CHECK(V()->missing == 0x90000000u, "a tail above the int32 range");
+}
+
+static void test_new_grades(void)
+{
+    static char big[16384];
+    pin_usbtest_result_t r[3] = { step(9), step(23), step(0) };
+    pin_usbtest_verdict_t v;
+
+    /* flat out nothing may be cut: a loss there is marginal; above 28 it is "loss", not "ok" */
+    r[2].v.video.cut = 1;
+    v = verdict_of(r, 3);
+    CHECK(v.verdict == PIN_USBTEST_MARGINAL && v.step == 2 && v.exit_code == 6, "loss flat out");
+    r[2] = step(38);
+    r[2].v.video.missing = 5;
+    v = verdict_of(r, 3);
+    pin_usbtest_report_step(&r[2], big, sizeof(big));
+    CHECK(v.verdict == PIN_USBTEST_PASS && strstr(big, "loss: video loss") && !strstr(big, "  ok"), big);
+
+    /* incomplete: never a pass, not clean */
+    r[2] = step(38);
+    r[1].incomplete = 1;
+    v = verdict_of(r, 3);
+    CHECK(v.verdict == PIN_USBTEST_INCOMPLETE && v.step == 1 && v.exit_code == 5 && v.clean_up_to_mbs == 9, v.reason);
+    pin_usbtest_report_summary(r, 3, &v, big, sizeof(big));
+    CHECK(strstr(big, "Result: INCOMPLETE: ") && strstr(big, "incomplete: not judged"), big);
+    v.exit_code = 130;
+    pin_usbtest_json(NULL, r, 3, &v, big, sizeof(big));
+    CHECK(strstr(big, "\"result\":\"incomplete\",\"reason\"") && strstr(big, "\"exit_code\":130}") &&
+          strstr(big, "\"incomplete\":true"), "JSON");
+    r[0].v.video.missing = 1;
+    CHECK(verdict_of(r, 3).verdict == PIN_USBTEST_FAIL, "a fail outranks it");
+    r[0] = step(9);
+    r[1].v.video.received = r[1].v.audio.received = 0;
+    CHECK(verdict_of(&r[1], 1).verdict == PIN_USBTEST_INCOMPLETE, "incomplete and nothing received");
+    r[1] = step(23);
+    r[1].incomplete = 1;
+    r[1].v.video.corrupt = 1;
+    CHECK(verdict_of(&r[1], 1).verdict == PIN_USBTEST_FAIL, "corruption seen stays");
+
+    /* not made as asked, or a stream that never came: a fail */
+    r[1] = step(23);
+    snprintf(r[1].not_made, sizeof(r[1].not_made), "no records");
+    v = verdict_of(&r[1], 1);
+    pin_usbtest_report_step(&r[1], big, sizeof(big));
+    CHECK(v.verdict == PIN_USBTEST_FAIL && !strncmp(v.reason, "the generator did not make what was asked", 41) &&
+          strstr(big, "did not make what was asked: no records"), v.reason);
+    for (int k = 0; k < 2; k++) {
+        r[1] = step(k ? 0 : 38);
+        r[1].v.audio.received = r[1].v.audio.good = 0;
+        CHECK(verdict_of(&r[1], 1).verdict == PIN_USBTEST_FAIL, "no audio at all");
+        r[1] = step(k ? 0 : 38);
+        r[1].v.video.received = r[1].v.video.good = 0;
+        r[1].v.video.missing = 100;
+        CHECK(verdict_of(&r[1], 1).verdict == PIN_USBTEST_FAIL, "no video at all");
+    }
+    r[1].audio_period = 0;
+    r[1] = step(23);
+    r[1].audio_period = 0;
+    r[1].v.audio.received = 0;
+    CHECK(verdict_of(&r[1], 1).verdict == PIN_USBTEST_PASS, "audio off");
+
+    /* the endpoints' balance, the host's own loss, the saturated wait */
+    r[1] = step(23);
+    r[1].cpu_route = 1;
+    r[1].ep_bytes[0] = 9000000;
+    r[1].ep_bytes[1] = 1000000;
+    r[1].unit_wait_ms = 65535 * 16.0 * 1000.0 / 48000000;
+    pin_usbtest_report_step(&r[1], big, sizeof(big));
+    CHECK(strstr(big, "warning: EP 0x86 delivered only 10 % of the video") && strstr(big, "longest wait >= 21.84 ms"), big);
+    r[1].ep_bytes[1] = 8000000;
+    r[1].unit_wait_ms = 2;
+    r[1].host_dropped = 3;
+    r[1].v.video.missing = 50;
+    pin_usbtest_report_step(&r[1], big, sizeof(big));
+    CHECK(!strstr(big, "warning: EP") && !strstr(big, ">=") && !strstr(big, "on USB") &&
+          strstr(big, "3 transfer(s) thrown away here") && strstr(big, "loss on this computer"), big);
+    CHECK(verdict_of(&r[1], 1).verdict == PIN_USBTEST_FAIL, "still a loss");
+}
+
 static void test_verdict(void)
 {
     size_t n;
@@ -520,7 +778,6 @@ static void test_verdict(void)
 
     ALL();
     r[5].v.video.missing = 99;
-    r[8].v.video.missing = 99;
     v = verdict_of(r, n);
     CHECK(v.verdict == PIN_USBTEST_PASS && v.clean_up_to_mbs == 28, "loss above 28 only limits");
 
@@ -635,6 +892,8 @@ static void test_text(void)
     char b[64];
     CHECK(pin_usbtest_json_string("a\"b\\c\n\t\r\x01\xC3\xA9", b, sizeof(b)) == strlen(b), "length");
     CHECK(!strcmp(b, "\"a\\\"b\\\\c\\n\\t\\r\\u0001\xC3\xA9\""), b);
+    pin_usbtest_json_string("a\xE9 b\xC3", b, sizeof(b));
+    CHECK(!strcmp(b, "\"a? b?\""), "bytes that are no UTF-8");
     pin_usbtest_json_string(NULL, b, sizeof(b));
     CHECK(!strcmp(b, "null"), "no string");
     memset(b, 'x', sizeof(b));
@@ -690,6 +949,11 @@ int main(void)
     test_delay();
     test_rates();
     test_meter();
+    test_status_bits();
+    test_record_clock();
+    test_record_index();
+    test_mark();
+    test_new_grades();
     test_verdict();
     test_dropped();
     test_text();

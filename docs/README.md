@@ -50,7 +50,8 @@ earlier states are in the git history.
   [reference/analog.md](reference/analog.md) (SAA7113 / AC'97, clocks and A/V sync, the other Marvin
   models), [reference/analog-engine.md](reference/analog-engine.md) (analog capture assembly and playout
   feed), [reference/playout.md](reference/playout.md) (MarvinPlayoutDV and the virtual deck).
-- Tools: [reference/fpga-tool.md](reference/fpga-tool.md) (MarvinFpgaTool, the developer tool, not
+- Tools: [usbtest.md](usbtest.md) (MarvinUSBtest, the USB stress test, not shipped; its image:
+  [reference/fpga-usbtest.md](reference/fpga-usbtest.md)); [reference/fpga-tool.md](reference/fpga-tool.md) (MarvinFpgaTool, the developer tool, not
   shipped); [windows-driver.md](windows-driver.md#developers) (WinUSB by hand with Zadig, driver checks).
 
 **Open items** ([handoff/](handoff/))

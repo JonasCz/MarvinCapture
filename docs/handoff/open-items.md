@@ -20,7 +20,7 @@ reference pages).
 - **Release not built end to end:** the Windows installer (`scripts/package-windows.ps1` downloads libwdi
   and the WDK) was not built, its contents only checked by hand; the macOS GUI changes of 2026-12-19/20 were
   not compiled (no Mac); Android is unchanged in behaviour. The release is the GUIs, MarvinCaptureCLI,
-  MarvinPlayoutDV, MarvinPlayoutAnalog and the decoder library; MarvinFpgaTool, anacheck, anabench and the round-13 scripts are
+  MarvinPlayoutDV, MarvinPlayoutAnalog and the decoder library; MarvinFpgaTool, MarvinUSBtest, anacheck, anabench and the round-13 scripts are
   developer tools only (owner, 2026-12-20).
 - **Behaviour without external power** (owner, 2026-12-19): the Deluxe (self-powered, descriptor 0 mA)
   dropped off USB mid-run when its supply was cut by accident. Check per model what a box does on USB power
@@ -179,7 +179,8 @@ the background.
   - Coder A's ratios for an S-Video tape, worn tapes and tuner snow ([codec.md](../reference/codec.md#coder-a-ratios)).
   - Unplugging the unit while audio runs.
   - The "audio codec's clock stands still" warning on a unit whose BIT_CLK does not run.
-  - MarvinUSBtest is being built in its own session.
+- **MarvinUSBtest** ([usbtest.md](../usbtest.md)): not run on macOS or Linux with a unit, on other units than the 510, behind a
+  hub, or on another host controller; not built on macOS. Whether it ships later is the owner's decision.
 - VCR comparison: acap vs acap_pll and araw vs araw_pll on a tape with head-switch steps, pause / play and
   search (LONG / SHORT lines, CLK, register 35, SLIP); acap_diag on the VCR to separate the SAA7113's own
   irregular lines from ours. Decides direct LLC vs PLL1 ([fpga-acap.md](../reference/fpga-acap.md#llc-clock-direct-or-pll1)):

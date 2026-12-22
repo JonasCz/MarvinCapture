@@ -60,6 +60,7 @@ DESIGNS = {
                                                                       57, 59, 61}),
     'aplay': ('fpga/aplay/aplay.v', 'fpga/aplay/aplay.qsf', FX2 | I2C | {17, 93, 47, 48, 49, 50, 51, 52, 53,
                                                                           55, 57, 59, 61}),
+    'usbtest': ('fpga/usbtest/usbtest.v', 'fpga/usbtest/usbtest.qsf', FX2 | I2C),
 }
 
 PORT_RE = re.compile(r'^\s*(input|output|inout)\b\s*(?:wire|reg)?\s*(?:signed\s*)?(\[\s*(\d+)\s*:\s*(\d+)\s*\])?\s*'

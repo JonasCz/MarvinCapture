@@ -922,6 +922,7 @@ static const struct { unsigned design; int sel; int release_prst; } image_table[
     { 0x3, FX2FW_IFCLK_48MHZ, 0 },    /* aplay: 48 MHz, FW3226 held */
     { 0x4, FX2FW_IFCLK_48MHZ, 0 },    /* araw: 48 MHz (its coder needs it), FW3226 held; an unlisted
                                        * *30 build loads at 30 MHz by its name / .lint */
+    { 0x6, FX2FW_IFCLK_48MHZ, 0 },    /* usbtest: 48 MHz, FW3226 held */
 };
 
 int pinnacle_fx2fw_ifclk_for_design(unsigned design)

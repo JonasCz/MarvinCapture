@@ -22,6 +22,9 @@ These five ship with the app and are tracked in git with their lint (`fpga/<desi
 `.rbf.lint`). The mode table that picks them is `src/core/pinnacle_mode.c`; the same image runs on every model
 because the FPGA wiring is the same on all boards.
 
+**usbtest** (design 6, 48 MHz, PRST# held, all models) is the generator of the USB stress test
+[MarvinUSBtest](../usbtest.md): in the manifest and in git, but no app image ([fpga-usbtest.md](fpga-usbtest.md)).
+
 **Development images** (git-ignored, built on demand):
 
 - In the manifest, loadable by name: `acap_pll`, `araw_pll`
@@ -118,7 +121,7 @@ embedded FX2 firmware images.
   bitstream compression, `.rbf` output, unused pins as tri-stated inputs, 3.3-V LVTTL, every board net's pin). The
   drive / slew assignments are generated from the [drive table](#drive-strength-and-slew) and appended as
   `out/<image>.drive.qsf`.
-- **Seeds are fixed per image** (dv 6, dvout 7, aplay 1; acap 5, araw 4, acap_pll 1, araw_pll 4, acap_diag
+- **Seeds are fixed per image** (dv 6, dvout 7, aplay 1, usbtest 1; acap 5, araw 4, acap_pll 1, araw_pll 4, acap_diag
   2: in the .qsf or build.sh), so a rebuild from unchanged sources is byte-identical.
 - **Outputs:** `out/<image>.rbf`, `.rbf.lint` (on a lint pass), `.build.log`, the Quartus reports (`.fit.rpt`,
   `.sta.rpt`, ...), and a final line such as `fpga-build: PASS acap crc=... setup_slack=... les=... lint=PASS`.
@@ -166,7 +169,7 @@ lint checks Quartus applied exactly that.
 
 | Bus | Pads | Images |
 |---|---|---|
-| FD | 1-7, 144 | acap, araw, dv, dvout (aplay: input) |
+| FD | 1-7, 144 | acap, araw, usbtest, dv, dvout (aplay: input) |
 | FIFO strobes | 127 SLRD, 128 SLWR, 130 PKTEND, 131 / 132 FIFOADR, 133 SLOE | all |
 | PCI | 67-79, 82-85, 91, 94, 96-100, 103-114, 119-123, 125 GNT#, 129 PAR | dv, dvout |
 | VPO | 47-53, 55 | aplay (only while its pixel-bus enable is on) |
@@ -176,6 +179,7 @@ lint checks Quartus applied exactly that.
 | Image (IFCLK) | FD | FIFO | PCI | VPO | AC-link | SDA |
 |---|---|---|---|---|---|---|
 | acap, araw, acap_pll, araw_pll, acap_diag (48 MHz) | 24 mA fast | 24 mA fast | - | input | 4 mA slow | 4 mA slow |
+| usbtest (48 MHz) | 24 mA fast | 24 mA fast | - | - | - | 4 mA slow |
 | aplay (48 MHz) | input | 24 mA fast | - | 4 mA slow | 4 mA slow | 4 mA slow |
 | aplay_si (48 MHz) | 24 mA fast | 24 mA fast | - | 4 mA slow | 4 mA slow | 4 mA slow |
 | dv, dv_dbg, dvout (30 MHz) | 24 mA slow | 24 mA slow | 24 mA fast | - | - | 4 mA slow |

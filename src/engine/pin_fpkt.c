@@ -94,8 +94,8 @@ static void header_fields(const uint8_t *pkt, pin_fpkt_header_t *h)
 
 unsigned pin_fpkt_version_of(unsigned design)
 {
-    return design == PIN_FPKT_DESIGN_ACAP || design == PIN_FPKT_DESIGN_ARAW ? PIN_FPKT_VERSION_ANALOG
-                                                                            : PIN_FPKT_VERSION;
+    return design == PIN_FPKT_DESIGN_ACAP || design == PIN_FPKT_DESIGN_ARAW || design == PIN_FPKT_DESIGN_USBTEST
+               ? PIN_FPKT_VERSION_ANALOG : PIN_FPKT_VERSION;
 }
 
 int pin_fpkt_parse_header(const uint8_t *pkt, unsigned expect_design, pin_fpkt_header_t *h)

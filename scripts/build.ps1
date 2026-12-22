@@ -5,7 +5,7 @@
 
 .DESCRIPTION
   1. (first time only) builds the minimal static FFmpeg into third_party\.
-  2. Configures and builds the native core (marvin-core.dll, MarvinCaptureCLI, MarvinFpgaTool)
+  2. Configures and builds the native core (marvin-core.dll, MarvinCaptureCLI, MarvinFpgaTool, MarvinUSBtest)
      with MSYS2 (x64: UCRT64 gcc, arm64: CLANGARM64 clang) into
      build\windows-<arch>\core, and runs the ctest suite.
   3. Builds the WinUI 3 app against that core (intermediates in
@@ -23,7 +23,7 @@
        firmware\                  our FPGA images (scripts/app-images.sh; tracked in git)
 
   dist\ is what the installer packs (packaging\windows\MarvinCapture.nsi takes all of it), so it
-  holds only what ships: the developer tool MarvinFpgaTool.exe stays in build\windows-<arch>\core.
+  holds only what ships: the developer tools MarvinFpgaTool.exe and MarvinUSBtest.exe stay in build\windows-<arch>\core.
 
   Build output is per platform (build\<os>-<arch>\), so a macOS or Linux build
   (scripts/build.sh) can live in the same tree.

@@ -42,6 +42,7 @@ static void test_names(void)
     CHECK(pin_image_design_by_name("aplay") == 3, "aplay by name");
     CHECK(pin_image_design_by_name("dvout") == 5, "dvout by name (not dv)");
     CHECK(pin_image_design_by_name("dv") == 1, "dv by name");
+    CHECK(pin_image_design_by_name("usbtest") == 6, "usbtest by name");
     CHECK(pin_image_design_by_name("acap_pll") == 2, "an image name gives its design");
     CHECK(pin_image_design_by_name("araw_pll") == 4, "araw_pll -> araw");
     CHECK(pin_image_design_by_name("5") == 5 && pin_image_design_by_name("0x3") == 3 &&

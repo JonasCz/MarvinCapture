@@ -104,7 +104,7 @@ firmware\                                our FPGA images (see "FPGA images" belo
 ```
 
 The installer packs `dist\` whole, so it holds only what ships: the developer tools
-(`MarvinFpgaTool.exe`, docs/reference/fpga-tool.md; `anacheck`, `anabench`) stay in
+(`MarvinFpgaTool.exe`, docs/reference/fpga-tool.md; `MarvinUSBtest.exe`, docs/usbtest.md; `anacheck`, `anabench`) stay in
 `build\windows-x86_64\core`, and `package-windows.ps1` refuses a `dist\` that has one.
 
 `dist/` on macOS and Linux (`build/macos-arm64/dist`, `build/linux-x86_64/dist`, ...):
@@ -113,6 +113,7 @@ The installer packs `dist\` whole, so it holds only what ships: the developer to
 MarvinCapture.app/                       macOS only: the GUI (see below), ad-hoc signed
 MarvinCaptureCLI                         the command-line program
 MarvinFpgaTool                           developer tool for our FPGA images (docs/reference/fpga-tool.md; not packaged)
+MarvinUSBtest                            USB stress test, a developer tool (docs/usbtest.md; not packaged)
 libmarvindecode*.dylib                   the software video decoder (.so on Linux; when rustup was there)
 libmarvin-core.dylib                     the native core (libmarvin-core.so on Linux)
 libusb-1.0.0.dylib                       macOS only: libusb, bundled from Homebrew
@@ -151,7 +152,8 @@ the core refuses any other file.
 `fpga/aplay/out/aplay.rbf`, each with its `.rbf.lint`; `.gitignore` lets exactly these through).
 So a checkout, CI and every packager have them without Quartus, and there is one copy: a rebuild
 overwrites it in place, then `python3 -I scripts/images-manifest.py` updates the manifest and both
-are committed together. A rebuild from unchanged sources is byte-identical. Development images
+are committed together. `fpga/usbtest/out/usbtest.rbf` (MarvinUSBtest) is tracked the same way but not
+shipped. A rebuild from unchanged sources is byte-identical. Development images
 (`acap_pll`, `araw_pll`, `dv_dbg`, ...) stay untracked.
 
 `scripts/app-images.sh` names the images the app ships: `APP_IMAGES` (`dv dvout acap araw
@@ -373,7 +375,7 @@ src/core/      hardware layer: USB device, 1394 link, streams, DV/HDV reassembly
 src/engine/    session engine: state machine, deck, preview, scene split, settings
 src/sinks/     file writers (raw, AVI, MOV/MKV rewrap, FFV1)
 src/api/       pin_api.h / pin_api.c, the flat C API the GUI links
-src/cli/       MarvinCaptureCLI (and MarvinFpgaTool, marvin_fpga.c)
+src/cli/       MarvinCaptureCLI (and MarvinFpgaTool, marvin_fpga.c; MarvinUSBtest, marvin_usbtest.c)
 src/devtools/  developer-only hardware code (pinnacle_devtools: the boot-EEPROM dump, the vendor's C2
                EEPROM and Intel HEX files); linked by MarvinFpgaTool
                and the tests, not by the shipped core library

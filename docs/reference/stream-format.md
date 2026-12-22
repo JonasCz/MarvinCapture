@@ -3,7 +3,7 @@
 The contract between the common HDL (`fpga/common`: `pkt_in.v`, `rec_fifo.v`, `crc32_8.v`, `regs_common.v`,
 `rec_out.v`, `fx2_out_rd.v`; acap / araw: `fpga/acap/acap_fifo.v`, `acap_pkt.v`, `acap_aud.v`) and the host
 (`src/engine/pin_fpkt.*` parses, `src/engine/pin_ajoin.*` joins acap / araw audio and video,
-`src/core/pinnacle_fpkt.*` reads the USB). Format version 2 in acap / araw, 1 in dv, dvout and aplay. It
+`src/core/pinnacle_fpkt.*` reads the USB). Format version 2 in acap / araw / usbtest, 1 in dv, dvout and aplay. It
 applies to every image of ours: dv, dvout, acap, araw, aplay
 ([fpga-images.md](fpga-images.md)). Each image defines its own record types and image registers
 (0x20 and up): [fpga-dv.md](fpga-dv.md), [fpga-acap.md](fpga-acap.md), [fpga-aplay.md](fpga-aplay.md).
@@ -90,7 +90,7 @@ which our firmware sets in alt 3 and advertises as `FX2FW_FEAT_ZEROLENIN`) and t
 | Bytes | Field |
 |---|---|
 | 0 | b7:4 stream type; b3:0 flags: b0 records dropped since this stream's previous packet, b1 first packet after the stream was (re)started, b3:2 the stream FIFO's fill quartile when the packet started (0 below 1/4, 1 below 1/2, 2 below 3/4, 3 from 3/4 up to full, of the FIFO's real size: acap 5,632 bytes, araw 4,096; dv stream 1 from HDL revision 8 (`pkt_in` `FILLQ`), acap / araw from 7; 0 in the other images; [device-buffers.md](device-buffers.md)) |
-| 1 | b7:4 design id, b3:0 format version (2 in acap / araw, 1 in the others) |
+| 1 | b7:4 design id, b3:0 format version (2 in acap / araw / usbtest, 1 in the others) |
 | 2-5 | u32 LE sequence number of this stream, 0 at stream start; wraps |
 | 6-7 | u16 LE: b9:0 offset (0..499, relative to byte 8) of the first record boundary in this packet, 0x3ff = none (one record covers the whole payload); b15:10 records dropped since this stream's previous packet, saturating at 63 |
 | 8-507 | 500 bytes of the stream's record stream, continued across this stream's packets |
@@ -104,7 +104,7 @@ the FX2, the clock-domain FIFOs and the PCI path.
 **Stream types:** 0 status, 1 1394 isochronous, 2 1394 async / event, 3 video, 4 audio, 5 raw samples,
 6 monitor / trace, 7 test pattern; 8-15 reserved.
 
-**Design ids:** 1 dv, 2 acap, 3 aplay, 4 araw, 5 dvout (`pin_fpkt.h`, `pin_images.h`). 0 and 0xF are never used.
+**Design ids:** 1 dv, 2 acap, 3 aplay, 4 araw, 5 dvout, 6 usbtest ([fpga-usbtest.md](fpga-usbtest.md)) (`pin_fpkt.h`, `pin_images.h`). 0 and 0xF are never used.
 0xD and 0xE belonged to test images that were removed on 2026-12-20; they are free but not reused.
 
 ## Records
@@ -162,7 +162,7 @@ firmware's I2C ops (60 bytes per transfer). Image registers start at 0x20.
 |---|---|---|
 | 00 | R | magic 0x4D (`'M'`): an image of ours in this format |
 | 01 | R | design id (as in the packet header) |
-| 02 | R | format version (2 in acap / araw, 1 in the others) |
+| 02 | R | format version (2 in acap / araw / usbtest, 1 in the others) |
 | 03 | R | HDL revision of the image (informational; the host checks only the design id) |
 | 04 | RW | control: b0 streams enabled (0 = FD tri-stated, FIFOs flushed, sequence numbers reset), b1 test source on; image bits from b4. Streams run only while b0 = 1 and PA3 is low (interlock below); b0 keeps its value |
 | 05 | RW | FX2: b1:0 "full" flag (0 = FLAGB, 1 = FLAGA, 2 = FLAGC), b4 single endpoint (EP2 only; acap / araw: the [direct audio route](#audio-routes)). Other bits read 0: flags and strobes are fixed active high, SLOE is never asserted |

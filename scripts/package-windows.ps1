@@ -149,7 +149,7 @@ $expect = @('MarvinCaptureGUI.exe', 'MarvinCaptureCLI.exe', 'MarvinPlayoutDV.exe
 $missing = $expect | Where-Object { -not (Test-Path (Join-Path $dist $_)) }
 if ($missing) { throw "missing from $dist (run without -SkipBuild): $($missing -join ', ')" }
 # dist\ is packed whole (File /r): nothing but what ships. Developer tools stay in build\<platform>\core.
-$devTools = @('MarvinFpgaTool.exe', 'anacheck.exe', 'anabench.exe', 'ycdec.exe') | Where-Object { Test-Path (Join-Path $dist $_) }
+$devTools = @('MarvinFpgaTool.exe', 'MarvinUSBtest.exe', 'anacheck.exe', 'anabench.exe', 'ycdec.exe') | Where-Object { Test-Path (Join-Path $dist $_) }
 if ($devTools) { throw "developer tools in $dist (not shipped): $($devTools -join ', ')" }
 # firmware\: exactly the shipped FPGA images, each the one the manifest lists (cmake/app_images.cmake)
 $cmakeExe = @((Join-Path $Msys2 'ucrt64\bin\cmake.exe'), (Join-Path $Msys2 'clangarm64\bin\cmake.exe')) |
@@ -162,7 +162,7 @@ if ($LASTEXITCODE -ne 0) { throw "the FPGA images in $dist\firmware are not the 
 
 # The installer packs the staged copy: dist\ less the developer tools (build.ps1 puts them there for
 # development; they are not part of a release) and the debug symbols.
-$devOnly = @('MarvinFpgaTool.exe')
+$devOnly = @('MarvinFpgaTool.exe', 'MarvinUSBtest.exe')
 $stage = Join-Path $build 'package'
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
