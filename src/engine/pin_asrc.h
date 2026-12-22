@@ -127,6 +127,8 @@ typedef struct {
                                    * outputs while the source is open (settings [Analog] loop_through) */
     size_t ring_bytes;            /* the host buffer (USB thread -> run thread); 0 = sized for a host
                                    * stall of PIN_KEEPUP_STALL_S (pin_keepup_ring_bytes; tests: smaller) */
+    int audio_direct;             /* developer switch (also the environment: PIN_AUDIO_DIRECT=1): the direct
+                                   * audio route (EP 0x86) on a unit that has the CPU route too */
     /* araw: every run's raw samples (what the decoder gets) also into these files
      * (pin_rawsamples.h, --write-raw-samples); NULL = none. The caller owns it and closes it
      * after the source is closed. */
@@ -169,10 +171,10 @@ typedef struct pin_asrc_ops {
     int (*live_gain)(void *ctx, int *db10);
     /* The unit's own FIFOs (docs/reference/device-buffers.md), any thread: *cdc_max = image register 34
      * at the last poll (the LLC-to-IFCLK FIFO's highest fill this stream, words; 248 = full), -1 not
-     * read yet in this stream or a replay; *fillq_ok = 1 when the image puts the record FIFO's fill
+     * read yet in this stream or a replay; *fifo_bytes = the record FIFO's size (register 33); *fillq_ok = 1 when the image puts the record FIFO's fill
      * quartile in its packet headers (HDL rev 7; pin_anacap_stats_t fillq). 0, or -1 when the source
      * has none (may be NULL). */
-    int (*dev_fifo)(void *ctx, int *cdc_max, int *fillq_ok);
+    int (*dev_fifo)(void *ctx, int *cdc_max, int *fillq_ok, unsigned *fifo_bytes);
 } pin_asrc_ops_t;
 
 #ifdef __cplusplus

@@ -5148,11 +5148,12 @@ static int analog_tick(void *user)
         s->analog_hb = hb;
     if (have_c && pin_session_now() - s->devbuf_t >= 1.0) {
         int cdc = -1, fq = 0;
-        if (!s->asrc->dev_fifo || s->asrc->dev_fifo(s->asrc_ctx, &cdc, &fq) != 0)
+        unsigned fifo = pin_devbuf_fifo_bytes(0);
+        if (!s->asrc->dev_fifo || s->asrc->dev_fifo(s->asrc_ctx, &cdc, &fq, &fifo) != 0)
             cdc = -1, fq = 0;
         uint64_t pos = devbuf_begin(s, 1, ast_c.slots);
         pin_devbuf_feed_analog(&s->devbuf, pos, cdc, ast_c.lines_vdrop, ast_c.fpga_dropped_records,
-                               pin_devbuf_vdrop_pct(raw_c ? 864u : 1440u), fq ? ast_c.fillq : NULL);
+                               pin_devbuf_vdrop_pct(fifo), fq ? ast_c.fillq : NULL);
     }
     /* The host does not keep up (pin_keepup.h): the software decoder slower than real time, or a
      * stall longer than the host buffer holds. Stopped before (or as soon as) a frame is lost, the

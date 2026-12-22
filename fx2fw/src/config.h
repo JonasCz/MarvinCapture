@@ -6,7 +6,7 @@
 #define FX2FW_CONFIG_H
 
 #define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 8
+#define FW_VERSION_MINOR 9
 
 /* VARIANT_FULL = 1: ports, I2C, FPGA loader, IFCLK.  0 = "minimal"
  * (docs/reference/fx2-firmware.md#variants): descriptors + EP0 + EP1 PROBE/ECHO/INFO only, ports and

@@ -28,7 +28,11 @@
  *           shared pixel bus on LLC, so the input appears on composite and S-video out; otherwise
  *           (araw: the bus carries raw samples) the encoder is held in reset and the outputs stay dark.
  *           close holds it in reset again.
- *   run     pin_anacap per run (the standard's geometry and slot grid), a USB reader thread into a
+ *   run     the audio route: the CPU route (audio packets through the FX2 to EP 0x81: hw.audio) where the
+ *           unit has it, else, or forced (o->audio_direct), the direct one (register 05 b4: audio on EP
+ *           0x86, video on EP 0x82 alone; the MovieBox Deluxe). Order at the start: AUDIO on, the reads
+ *           queued on every endpoint, 04 b0; at the stop: AUDIO off, 04 b0 = 0, the reads cancelled.
+ *           pin_anacap per run (the standard's geometry and slot grid), a USB reader thread into a
  *           byte ring, the run thread drains it into pin_anacap; each slot goes to the session as
  *           a YUYV frame + its PCM; every ~20 ms pin_anacap_poll, the araw coder register (2a),
  *           the software decoder's gain request, the counters, the session's tick. Streams off at
@@ -70,9 +74,13 @@ typedef struct pin_asrc_hw {
     int (*enc_write)(void *user, uint8_t reg, uint8_t v);
     int (*line)(void *user, unsigned line, int high);
     int (*fifo_reset)(void *user);
-    /* completed bulk IN transfers (ep 0 = 0x82, 1 = 0x86) to data() on a thread of the hardware's
-     * own, until reader_stop */
-    int (*reader_start)(void *user, unsigned transfers, unsigned bytes, pin_asrc_data_fn data, void *cb);
+    /* The CPU audio route: on 1 / 0, or 2 = only *max; *max (may be NULL) = the most packets the FX2's ring
+     * held since the last call. 0 / -1. NULL: the unit has only the direct route (Deluxe, or a replay) */
+    int (*audio)(void *user, int on, unsigned *max);
+    /* completed bulk IN transfers (ep 0 = 0x82, 1 = 0x86, PIN_AJOIN_EP_AUDIO = audio packets of 0x81) to
+     * data() on a thread of the hardware's own, until reader_stop. direct: the audio route. While it runs
+     * the calls above must go on working (their replies share EP 0x81 with the audio) */
+    int (*reader_start)(void *user, unsigned transfers, unsigned bytes, int direct, pin_asrc_data_fn data, void *cb);
     void (*reader_stop)(void *user);
     /* 0 running, 1 the stream ended (replay: end of the dump), -1 failed (the device gone) */
     int (*reader_state)(void *user);
@@ -97,11 +105,13 @@ void pin_asrc_anacap_set_hw_factory(int (*make)(const pin_asrc_open_t *o, pin_as
 
 /* Our firmware on the unit (o->bu). 0, or -1 with why. */
 int pin_asrc_hw_device(pinnacle_bringup_t *bu, pin_asrc_hw_t *hw, char *why, size_t cap);
-/* A dump of MarvinFpgaTool fw-acap-capture --raw (per transfer: u8 endpoint 0x82 / 0x86, 3 zero
- * bytes, u32 LE length, the data), looped at its end. 0, or -1 with why. */
+/* A dump of MarvinFpgaTool fw-acap-capture --raw (per transfer: u8 endpoint 0x82 / 0x86 / 0x81 (its audio
+ * packets only), 3 zero bytes, u32 LE length, the data), looped at its end. 0, or -1 with why (also: a
+ * dump of another format version). */
 int pin_asrc_hw_replay(const char *path, pin_asrc_hw_t *hw, char *why, size_t cap);
 
-/* Whether a file is such a dump: the design id of its first good packet (2 acap, 4 araw), else 0. */
+/* Whether a file is such a dump: the design id of its first good packet (2 acap, 4 araw; of
+ * any format version: pin_asrc_hw_replay says why it refuses one), else 0. */
 int pin_asrc_dump_design(const char *path);
 
 /* Which image an analog capture uses (pure): araw only when the user chose the software decoder,

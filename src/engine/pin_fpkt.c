@@ -92,12 +92,18 @@ static void header_fields(const uint8_t *pkt, pin_fpkt_header_t *h)
     h->dropped = w >> 10;
 }
 
+unsigned pin_fpkt_version_of(unsigned design)
+{
+    return design == PIN_FPKT_DESIGN_ACAP || design == PIN_FPKT_DESIGN_ARAW ? PIN_FPKT_VERSION_ANALOG
+                                                                            : PIN_FPKT_VERSION;
+}
+
 int pin_fpkt_parse_header(const uint8_t *pkt, unsigned expect_design, pin_fpkt_header_t *h)
 {
     if (pin_fpkt_crc32(0, pkt, PIN_FPKT_SIZE - 4) != rd32(pkt + PIN_FPKT_SIZE - 4))
         return PIN_FPKT_BAD_CRC;
     header_fields(pkt, h);
-    if (h->version != PIN_FPKT_VERSION)
+    if (h->version != pin_fpkt_version_of(h->design))
         return PIN_FPKT_BAD_VERSION;
     if (h->design == 0 || h->design == 0xF || (expect_design && h->design != expect_design))
         return PIN_FPKT_BAD_DESIGN;
@@ -185,6 +191,11 @@ void pin_fpkt_free(pin_fpkt_t *f)
         }
     }
     free(f);
+}
+
+void pin_fpkt_one_endpoint(pin_fpkt_t *f)
+{
+    f->cfg.endpoints = 1;
 }
 
 const pin_fpkt_stats_t *pin_fpkt_stats(const pin_fpkt_t *f)

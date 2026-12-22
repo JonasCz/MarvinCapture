@@ -54,6 +54,7 @@ void ports_ioe(uint8_t v);
 /* ep1.c */
 void ep1_start(void);
 void ep1_poll(void);
+extern __data uint8_t rep_pending;
 
 #if VARIANT_FULL
 /* i2c.c */
@@ -80,6 +81,13 @@ uint8_t fpga_stamp_op(const __xdata uint8_t *d, uint8_t n, __xdata uint8_t *out)
 #else
 #define FPGA_STAMP_BUILT 0
 #define FPGA_STAMP_CLEAR() ((void)0)
+#endif
+
+/* audio.c: acap / araw audio, 500/510/700/710 (the Deluxe has no RAM for the ring: NOT_BUILT) */
+#if BOARD_HAS_AUDIO
+void audio_stop(void);
+uint8_t audio_op(uint8_t arg, __xdata uint8_t *out);
+uint8_t audio_poll(uint8_t ep1_free);
 #endif
 
 #if BOARD_HAS_PWR_EN

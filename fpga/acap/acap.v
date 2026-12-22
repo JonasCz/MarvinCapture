@@ -1,21 +1,24 @@
 // acap (design id 2) and araw (design id 4): the analog capture images for the Pinnacle
 // 500/700/510/710-USB (EP1C3T144C8), one source, two builds (owner, 2026-12-18: raw mode in its own
 // image to make room for the line coder's MED):
-//   acap  (defaults)              BT.656 lines + per-line audio + the BT.656 test generator
+//   acap  (defaults)              BT.656 lines + coder A (acap_rice.v) + audio + the BT.656 test generator
 //   araw  (build.sh raw: HAS_656=0 HAS_RAW=1 HAS_GEN=0 DESIGN=4 CODER_2D=1)
-//                                 raw mode (rawcap) + per-line audio + the lossless line coder
-// Format version 2: one record per line period carrying its video (optional) and its AC'97 audio.
+//                                 raw mode (rawcap) + the lossless line coder (acap_coder.v) + audio
+// Format version 2 (packets) since HDL rev 8: one record per line period with its video (optional) and the
+// index of its first audio sample; the samples travel beside it in 64-byte packets of 15, which the FX2's
+// CPU reads off FD between two video packets, or (register 05 b4) straight into EP6.
 // Spec: docs/reference/fpga-acap.md; packets and common registers: docs/reference/stream-format.md.
 //
-// SAFETY: the only outputs are FD (144, 1-7; driven only while streams are enabled), SLRD 127 (0),
-// SLWR 128, PKTEND 130 (0), FIFOADR 131/132, SLOE 133 (0), SDATA_OUT 57, SYNC 61 and SDA 143 (open
-// drain). SCL 142 is an input only. VPO, flags, PA3, SDATA_IN are inputs; every other pad (PCI
-// included) stays a tri-stated input (.qsf). Lint before loading (build.sh does).
+// SAFETY: the only outputs are FD (144, 1-7; driven only while streams are enabled), SLRD 127
+// ("an audio packet waits", acap_pkt.v), SLWR 128, PKTEND 130 (0), FIFOADR 131/132, SLOE 133 (0),
+// SDATA_OUT 57, SYNC 61 and SDA 143 (open drain). SCL 142 is an input only. VPO, flags (FLAGD = the FX2's
+// PA7), PA3, SDATA_IN are inputs; every other pad (PCI included) stays a tri-stated input (.qsf). Lint before
+// loading (build.sh does).
 //
 // Clock domains: ifclk (FX2 IFCLK: registers, producers, packetizer), lclk (LLC, the SAA7113's 27 MHz,
-// straight from pin 17 or through PLL1 (LLC_PLL): VPO, parser, generator), ac_bitclk (EMP202
-// 12.288 MHz: AC-link). Crossings: afifo (LLC words), toggle + holding registers (audio samples, AC'97 commands), 2-FF synchronisers
-// (quasi-static mode bits, status, PLL lock).
+// straight from pin 17 or through PLL1 (LLC_PLL): VPO, parser, generator). The AC-link's BIT_CLK (EMP202,
+// 12.288 MHz) is sampled as data on IFCLK (ac97_fe.v). Crossings: afifo (LLC words), 2-FF synchronisers
+// (quasi-static mode bits, status, PLL lock, PA7).
 //
 // LLC clock (round 11, 2026-12-18): on the 500 the LLC net carried an extra (rarely a missing) edge
 // while the AC'97 codec ran (docs/reference/fpga-acap.md#yc-order); clocked directly, the LLC side then took one
@@ -39,25 +42,22 @@
 // LLC edges (the step detector's input), the LLC side's L / S words per period, a 12-byte trailer per
 // record (byte 5 b6), registers 36-3c and the trace window 80-ff, and an IFCLK pin stage for FD / SLWR /
 // FIFOADR (one more register in front of the pads, all three delayed alike) whose FD input the
-// injector (register 3c) can toggle in cycles without SLWR. DIAG = 0 (every shipped image): none of it.
+// injector (register 3c) can toggle in cycles without SLWR (not while the CPU reads audio off FD).
+// DIAG = 0 (every shipped image): none of it.
 module acap #(
-    parameter integer AW_V     = 12,       // record FIFO: 2^AW_V bytes (12 = 4 KB = 8 M4K): whole lines + reserve
     parameter integer CDC_AW   = 8,        // LLC -> IFCLK FIFO: 2^CDC_AW x 18 (8 = 1 M4K)
     parameter integer DESIGN   = 2,        // design id (register 01, packet byte 1): 2 acap, 4 araw
     parameter integer HAS_656  = 1,        // BT.656 mode (0: raw mode always, register 20 b0 ignored)
     parameter integer HAS_GEN  = 1,        // BT.656 test generator
     parameter integer HAS_RAW  = 0,        // raw mode (rawcap) and with it the line coder
-    parameter integer RESERVE  = 128,      // FIFO bytes kept for audio stubs when admitting video
-    parameter integer IFCLK_HZ = 48000000, // our FX2 firmware (owner, 2026-12-18); 30000000 = vendor firmware
+    parameter integer CODER_A  = 1,        // acap: line coder A (0: raw lines, register 3e = 0: acap_diag, which has no room for it)
     parameter integer CODER_2D = 1,        // line coder: MED on Y (2 M4K ring buffer)
     parameter integer CODER_CSETS = 3,     // line coder: chroma LS4 sets, b0 PAL, b1 NTSC
     parameter integer CODER_DECI = 1,      // line coder: one-lane (decimated composite) records too (section 15)
     parameter integer LLC_PLL  = 0,        // LLC domain straight from pin 17 (1: through PLL1, the _pll images)
     parameter integer SLIP_GUARD = 1,      // raw slip guard in the LLC side (araw; acap_llc.v)
     parameter         LLC_PS   = "0",      // PLL output phase vs LLC at the VPO registers (ps; acap.sdc)
-    parameter integer DIAG     = 0,        // LONG-line diagnostics (acap_diag; BT.656 images only)
-    parameter integer ACDIAG   = 0         // AC-link diagnostics (acap_acd: the old BIT_CLK-clocked receiver
-                                           // + per-sample measurements, docs/reference/fpga-acap.md#ac-link-audio-on-ifclk; BT.656, DIAG = 0)
+    parameter integer DIAG     = 0         // LONG-line diagnostics (acap_diag; BT.656 images only)
 ) (
     input  wire       ifclk,
     input  wire       llc,
@@ -81,9 +81,10 @@ module acap #(
     inout  wire       i2c_sda
 );
     localparam [3:0] DESIGN_ID = DESIGN;
-    localparam [7:0] HDL_REV   = 8'h07;    // 7: fill quartile in the packet header (b3:2); 6: soft reset (register 09); format version 2; rev 3: AC-link gate (20 b6), register 34, raw STRAY / LONG;
-                                           // rev 4: LLC through PLL1, line flag b7 CLK, register 35, raw slip guard (SLIP b3);
-                                           // rev 5: the AC-link on IFCLK (BIT_CLK sampled + glitch filter), register 3f
+    localparam [7:0] HDL_REV   = 8'h08;    // 8: coder A, audio beside the records; the history: docs/reference/fpga-acap.md#registers
+    // record FIFO: acap 5.5 KB (11 M4K); 4 KB in araw (its coder needs 3 M4K) and acap_diag (trace ring: 2)
+    localparam integer FIFO_BIG  = (HAS_RAW != 0 || DIAG != 0) ? 0 : 1;
+    localparam integer FIFO_SIZE = FIFO_BIG != 0 ? 5632 : 4096;
 
     // ------------------------------------------------------------------ power-on reset
     reg [4:0] por;
@@ -97,7 +98,6 @@ module acap #(
     // ------------------------------------------------------------------ common registers
     wire       sda_low;
     localparam integer DG_ON = (DIAG != 0 && HAS_656 != 0 && HAS_RAW == 0) ? 1 : 0;
-    localparam integer ACD_ON = (ACDIAG != 0 && DG_ON == 0 && HAS_656 != 0 && HAS_RAW == 0) ? 1 : 0;
     wire [7:0] ctrl, fx2cfg, tlen, trate, img_addr, img_wdata, ptr;
     wire [31:0] uptime;
     wire       img_wr, rd_stb, ptr_wr, pkt_sent, stream_en, pkt_ep;
@@ -106,7 +106,7 @@ module acap #(
     assign i2c_sda = sda_low ? 1'b0 : 1'bz;
     assign pktend = 1'b0;
 
-    regs_common #(.DESIGN_ID({4'd0, DESIGN_ID}), .HDL_REV(HDL_REV)) u_regs (
+    regs_common #(.DESIGN_ID({4'd0, DESIGN_ID}), .HDL_REV(HDL_REV), .FMT_VER(8'h02)) u_regs (
         .clk(ifclk), .rst(rst), .scl_in(i2c_scl), .sda_in(i2c_sda), .sda_low(sda_low),
         .ctrl(ctrl), .pa3(fx2_pa3), .stream_en(stream_en), .fx2cfg(fx2cfg), .tlen(tlen), .trate(trate),
         .flags({flagd, flagc, flagb, flaga}),
@@ -119,7 +119,7 @@ module acap #(
     reg [10:0] r_line, r_lpairs, r_wfirst, r_wlast;
     reg [2:0]  r_wflags;
     reg [7:0]  r_rawp;
-    reg [3:0]  r_cod;                       // coder: b1:0 level, b2 chroma NTSC, b3 Y = 2nd byte
+    reg [3:0]  r_cod;                       // araw's coder: b1:0 level, b2 chroma NTSC, b3 Y = 2nd byte
     reg [6:0]  r_acidx;
     reg [15:0] r_acdat;
     reg        ac_req_tog, ac_rw;
@@ -228,28 +228,20 @@ module acap #(
 
     // ------------------------------------------------------------------ audio
     wire        ac_ack_tog, ac_ready, smp_tog, smp_ok, smp_rdy, bclk_alive;
-    wire [15:0] ac_rdata, smp_l, smp_r, smp_vt;
+    wire [15:0] ac_rdata, smp_l, smp_r;
     wire        ac_sync_r, ac_sdo_r, ac_glitch;
-    // the AC-link on IFCLK with BIT_CLK sampled and glitch-filtered (section 16.5); acap_acd: the old
-    // BIT_CLK-clocked receiver, with a second front end (ac97_fe) measuring BIT_CLK beside it
-    ac97_cap #(.SAMPLED(ACD_ON != 0 ? 0 : 1), .IFCLK_HZ(IFCLK_HZ)) u_ac97 (
-        .clk(ifclk), .bitclk(ac_bitclk), .sync(ac_sync_r), .sdo(ac_sdo_r), .sdi(ac_sdata_in), .vt_gray_in(16'd0),
+    // the AC-link on IFCLK with BIT_CLK sampled and glitch-filtered (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk)
+    ac97_cap u_ac97 (
+        .clk(ifclk), .bitclk(ac_bitclk), .sync(ac_sync_r), .sdo(ac_sdo_r), .sdi(ac_sdata_in),
         .cmd_tog_in(ac_req_tog), .cmd_rw(ac_rw), .cmd_idx(r_acidx), .cmd_data(r_acdat),
         .ack_tog(ac_ack_tog), .rd_data(ac_rdata), .codec_ready(ac_ready),
-        .smp_tog(smp_tog), .smp_l(smp_l), .smp_r(smp_r), .smp_ok(smp_ok), .smp_rdy(smp_rdy), .smp_vt(smp_vt),
+        .smp_tog(smp_tog), .smp_l(smp_l), .smp_r(smp_r), .smp_ok(smp_ok), .smp_rdy(smp_rdy),
         .alive(bclk_alive), .glitch(ac_glitch));
-    wire a_rise, a_glitch;
-    generate if (ACD_ON != 0) begin : g_acfe
-        ac97_fe #(.B(IFCLK_HZ > 40000000 ? 7 : 4), .D(IFCLK_HZ > 40000000 ? 4 : 2), .EVREG(0)) u_acfe (
-            .clk(ifclk), .bitclk(ac_bitclk), .sdi(ac_sdata_in), .rise(a_rise), .samp(), .din(), .glitch(a_glitch));
-    end else begin : g_noacfe
-        assign a_rise = 1'b0; assign a_glitch = ac_glitch;
-    end endgenerate
     // register 3f: extra BIT_CLK edges the sampled receiver ignored this stream (u8, saturating; cleared at the start)
     reg [7:0] n_glitch;
     always @(posedge ifclk)
         if (on && !on_d) n_glitch <= 8'd0;
-        else if (on && a_glitch && n_glitch != 8'hff) n_glitch <= n_glitch + 8'd1;
+        else if (on && ac_glitch && n_glitch != 8'hff) n_glitch <= n_glitch + 8'd1;
     // AC-link gate (register 20 b6, default 0 = closed), as aplay's reg 20 b4: SYNC and SDATA_OUT are
     // held low at the pads by an IFCLK-domain bit, so they are low while the host pulses the codec's
     // RESET# (PD3) even though BIT_CLK, and with it ac97_cap's registers, stops then (EMP202: SYNC or
@@ -258,62 +250,61 @@ module acap #(
     assign ac_sync      = ac_sync_r && r_mode[6];
     assign ac_sdata_out = ac_sdo_r  && r_mode[6];
 
-    // ------------------------------------------------------------------ record producer + coder
-    wire        u_start, u_ok, u_en, u_commit, s_open, s_pay, s_frz, u_smp, u_hdr, c_hold, c_hhold;
-    wire [12:0] u_len, u_off, u_clen;
-    wire [11:0] s_plen;
-    wire        c_cod;
-    wire [12:0] c_clen;
-    wire [7:0]  u_data, coder_id;
+    wire [15:0] sidx;                        // index of the next sample (each record carries it)
+    wire        a_rdy, a_pop;
+    wire [7:0]  a_q;
+    acap_aud u_aud (
+        .clk(ifclk), .clr(!on), .smp_tog(smp_tog), .smp_l(smp_l), .smp_r(smp_r), .smp_ok(smp_ok),
+        .smp_rdy(smp_rdy), .sidx(sidx), .a_rdy(a_rdy), .a_pop(a_pop), .a_q(a_q));
 
+    // ------------------------------------------------------------------ record producer + line coder + FIFO
+    wire        c_start, c_cod, c_v, c_rdy, c_flush, c_keep, co_v, co_done;
+    wire [7:0]  c_d, co_d;
+    wire [10:0] c_left;
+    wire        v_we, v_rew, v_commit, v_pop;
+    wire [7:0]  v_wd, v_q;
+    wire [11:0] v_clen;
+    wire [12:0] v_cnt, v_avail;
     wire        d_par, d_busy;
     wire [3:0]  d_idx;
     wire [7:0]  d_byte;
-    acap_vprod #(.RESERVE(RESERVE), .DIAG(DG_ON), .ACD(ACD_ON), .NOM(IFCLK_HZ / 48000)) u_vp (
+    wire        cod_en = r_cod[1:0] != 2'd0 && (!m_deci || CODER_DECI != 0);
+    acap_vprod #(.DEPTH(FIFO_SIZE), .DIAG(DG_ON), .CODING(HAS_RAW != 0 ? 2 : CODER_A)) u_vp (
         .clk(ifclk), .clr(!on),
-        .raw(m_raw), .deci(m_deci), .keep2(m_keep2), .vid_off(r_mode[5]),
+        .raw(m_raw), .deci(m_deci), .keep2(m_keep2), .vid_off(r_mode[5]), .cod_en(cod_en),
         .line_len(r_line), .raw_pairs(raw_pairs), .win_first(r_wfirst), .win_last(r_wlast), .win_flags(r_wflags),
-        .f_q(cdc_q), .f_empty(cdc_empty), .f_rd(cdc_rd),
-        .smp_tog(smp_tog), .smp_l(smp_l), .smp_r(smp_r), .smp_ok(smp_ok), .smp_rdy(smp_rdy),
-        .restart(llc_restart),
-        .p_start(u_start), .p_len(u_len), .p_ok(u_ok), .p_en(u_en), .p_off(u_off), .p_data(u_data),
-        .p_commit(u_commit), .p_clen(u_clen), .s_open(s_open), .s_pay(s_pay),
-        .s_plen(s_plen), .s_frz(s_frz), .p_smp(u_smp), .p_hdr(u_hdr), .hold(c_hold), .hhold(c_hhold),
-        .xtra16(m_raw && r_cod[1:0] != 2'd0), .c_cod(c_cod), .c_clen(c_clen),
-        .d_par(d_par), .d_idx(d_idx), .d_busy(d_busy), .d_byte(d_byte), .a_rise(a_rise), .a_glitch(a_glitch));
-
-    wire        v_start, v_en, v_commit, v_ok;
-    wire [12:0] v_len, v_off, v_clen;
-    wire [7:0]  v_data;
-    generate if (HAS_RAW != 0) begin : g_coder   // the coder codes raw records only
+        .f_q(cdc_q), .f_empty(cdc_empty), .f_rd(cdc_rd), .sidx(sidx), .restart(llc_restart),
+        .c_start(c_start), .c_cod(c_cod), .c_v(c_v), .c_d(c_d), .c_rdy(c_rdy), .left(c_left), .c_flush(c_flush),
+        .o_v(co_v), .o_d(co_d), .done(co_done), .c_keep(c_keep),
+        .we(v_we), .wd(v_wd), .rew(v_rew), .commit(v_commit), .clen(v_clen), .cnt(v_cnt), .drop(p_drop),
+        .d_par(d_par), .d_idx(d_idx), .d_busy(d_busy), .d_byte(d_byte));
+    generate if (HAS_RAW != 0) begin : g_coder
         acap_coder #(.HAS_2D(CODER_2D), .C_SETS(CODER_CSETS), .HAS_DECI(CODER_DECI)) u_coder (
-            .clk(ifclk), .clr(!on), .raw(m_raw), .deci(m_deci), .level(r_cod[1:0]), .c_ntsc_in(r_cod[2]),
-            .yswap_in(r_cod[3]), .lpairs(r_lpairs),
-            .u_start(u_start), .u_len(u_len), .u_ok(u_ok), .u_en(u_en), .u_off(u_off), .u_data(u_data),
-            .u_smp(u_smp), .u_hdr(u_hdr), .u_commit(u_commit), .u_clen(u_clen), .s_open(s_open), .s_pay(s_pay),
-            .s_plen(s_plen), .s_frz(s_frz), .hold(c_hold), .hhold(c_hhold), .c_cod(c_cod), .c_clen(c_clen),
-            .d_start(v_start), .d_len(v_len), .d_ok(v_ok), .d_en(v_en), .d_off(v_off), .d_data(v_data),
-            .d_commit(v_commit), .d_clen(v_clen), .id(coder_id));
-    end else begin : g_nocoder
-        assign v_start = u_start; assign v_len = u_len; assign u_ok = v_ok; assign v_en = u_en;
-        assign v_off = u_off; assign v_data = u_data; assign v_commit = u_commit; assign v_clen = u_clen;
-        assign c_hold = 1'b0; assign c_hhold = 1'b0; assign c_cod = 1'b0; assign c_clen = 13'd0;
-        assign coder_id = 8'd0;
+            .clk(ifclk), .clr(!on), .deci(m_deci), .level(r_cod[1:0]), .c_ntsc_in(r_cod[2]), .yswap_in(r_cod[3]),
+            .lpairs(r_lpairs), .raw_pairs(raw_pairs), .start(c_start), .cod(c_cod), .keep(c_keep),
+            .i_v(c_v), .i_d(c_d), .i_rdy(c_rdy), .left(c_left), .o_v(co_v), .o_d(co_d), .done(co_done));
+    end else if (CODER_A != 0) begin : g_coder
+        acap_rice u_coder (
+            .clk(ifclk), .start(c_start), .i_v(c_v), .i_d(c_d), .i_rdy(c_rdy), .flush(c_flush),
+            .o_v(co_v), .o_d(co_d), .done(co_done));
+    end else begin : g_coder
+        assign c_rdy = 1'b1; assign co_v = 1'b0; assign co_d = 8'h00; assign co_done = 1'b1;
     end endgenerate
+    acap_fifo #(.BIG(FIFO_BIG)) u_ff (
+        .clk(ifclk), .clr(!on), .we(v_we), .wd(v_wd), .rew(v_rew), .commit(v_commit), .clen(v_clen),
+        .cnt(v_cnt), .pop(v_pop), .q(v_q), .avail(v_avail));
 
-    // ------------------------------------------------------------------ packetizer: one stream
+    // ------------------------------------------------------------------ packetizer: video and audio
     wire [7:0] fd_out;
-    wire       fd_oe, slwr_pk;
+    wire       fd_oe, slwr_pk, a_bus;
     wire [1:0] fifoadr_pk;
-    pkt_in #(.N(1), .STYPES(4'h3), .AWS(AW_V[3:0]), .DESIGN_ID(DESIGN_ID), .PATCH(1),
-             .FLUSH(IFCLK_HZ / 1000), .FILLQ(1)) u_pkt (
-        .clk(ifclk), .rst(rst), .en(stream_en),
-        .flag_sel(fx2cfg[1:0]), .single_ep(fx2cfg[4]), .adr_force(1'b0), .adr_val(2'b00),
-        .flaga(flaga), .flagb(flagb), .flagc(flagc),
-        .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr_pk), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr_pk),
-        .p_start(v_start), .p_len(v_len), .p_ok(v_ok), .p_en(v_en), .p_data(v_data),
-        .p_off(v_off), .p_clen(v_clen), .p_commit(v_commit), .p_abort(1'b0),
-        .pkt_sent(pkt_sent), .pkt_ep(pkt_ep), .p_drop(p_drop), .ep_now());
+    assign sloe = 1'b0;
+    acap_pkt #(.DESIGN_ID(DESIGN_ID), .QUARTER(FIFO_SIZE / 512), .SETTLE(DG_ON != 0 ? 9 : 8)) u_pkt (
+        .clk(ifclk), .clr(!on), .en(stream_en), .flag_sel(fx2cfg[1:0]), .direct(fx2cfg[4]),
+        .flaga(flaga), .flagb(flagb), .flagc(flagc), .pa7(flagd), .tick(tick),
+        .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr_pk), .slrd(slrd), .fifoadr(fifoadr_pk),
+        .avail(v_avail), .q(v_q), .pop(v_pop), .drop(p_drop), .a_rdy(a_rdy), .a_q(a_q), .a_pop(a_pop),
+        .a_bus(a_bus), .pkt_sent(pkt_sent), .pkt_ep(pkt_ep));
 
     // ------------------------------------------------------------ DIAG: pin stage, Gray counter, diagnostics
     wire [7:0] dg_rd;
@@ -321,7 +312,7 @@ module acap #(
         // one more IFCLK register in front of FD / SLWR / FIFOADR / FD's enable (the IOE registers;
         // FAST_OUTPUT_REGISTER in acap.qsf): all four reach the pads one cycle later than in acap, in
         // the same relation to each other. FD may toggle (injector) only in cycles without SLWR: the FX2
-        // takes FD only with SLWR (and SLOE stays 0: the FX2 never drives FD).
+        // takes FD only with SLWR (and SLOE stays 0: the FX2 never drives FD), and not while the CPU reads FD.
         wire       inj_on;
         wire [7:0] inj_mask;
         reg  [7:0] fd_q;
@@ -329,7 +320,7 @@ module acap #(
         reg  [1:0] fa_q;
         always @(posedge ifclk) begin
             fd_oe_q <= fd_oe; slwr_q <= slwr_pk; fa_q <= fifoadr_pk;
-            fd_q    <= (inj_on && fd_oe && !slwr_pk) ? fd_q ^ inj_mask : fd_out;
+            fd_q    <= (inj_on && fd_oe && !slwr_pk && !a_bus) ? fd_q ^ inj_mask : fd_out;
         end
         assign fd = fd_oe_q ? fd_q : 8'bzzzzzzzz;
         assign slwr = slwr_q;
@@ -348,7 +339,7 @@ module acap #(
         // synthesis translate_off
         initial begin fd_q = 0; fd_oe_q = 0; slwr_q = 0; fa_q = 0; lgray = 0; end
         // synthesis translate_on
-        acap_diag #(.IFCLK_HZ(IFCLK_HZ)) u_diag (
+        acap_diag u_diag (
             .clk(ifclk), .rst(rst), .on(on), .llc_gray(lgray), .pst_tog(pst_tog),
             .par_we(d_par), .par_w(cdc_q[15:0]),
             .fd_pin(fd_q), .fd_oe_pin(fd_oe_q), .slwr_pin(slwr_q), .fa1_pin(fa_q[1]),
@@ -391,13 +382,13 @@ module acap #(
         8'h30: img_rd = {4'd0, LLC_PLL != 0 ? lk_ok : llc_to != 0, bclk_to != 0, ac_busy, s_rdy[2]};
         8'h31: img_rd = ac_rdata[7:0];
         8'h32: img_rd = ac_rdata[15:8];
-        8'h33: img_rd = {4'd0, AW_V[3:0]};
+        8'h33: img_rd = 8'h80 | FIFO_SIZE / 512;   // record FIFO size (b7 = 1: in 512-byte units)
         8'h34: img_rd = cdc_max;             // LLC-domain register, quasi-static (read after the stream)
         8'h35: img_rd = {n_rst, n_drop};     // this stream: b7:4 LLC-side restarts, b3:0 PLL lock drops (15 = 15+)
-        8'h3f: img_rd = n_glitch;            // AC-link: BIT_CLK runts rejected this stream (acap_acd: seen beside it)
-        8'h3d: img_rd = {1'b0, ACD_ON != 0, HAS_RAW != 0 && CODER_DECI != 0, DG_ON != 0, LLC_PLL != 0, HAS_656 != 0, HAS_RAW != 0,
+        8'h3f: img_rd = n_glitch;            // AC-link: BIT_CLK runts rejected this stream
+        8'h3d: img_rd = {2'b00, HAS_RAW != 0 && CODER_DECI != 0, DG_ON != 0, LLC_PLL != 0, HAS_656 != 0, HAS_RAW != 0,
                          HAS_GEN != 0};
-        8'h3e: img_rd = coder_id;
+        8'h3e: img_rd = HAS_RAW != 0 ? 8'd1 : CODER_A != 0 ? 8'd2 : 8'd0;   // coder id: 1 acap_coder.v, 2 acap_rice.v
         default: img_rd = 8'h00;
         endcase
     end

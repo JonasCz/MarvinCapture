@@ -174,9 +174,14 @@ static void to_record(void *user, const uint8_t *rec, unsigned len)
     pin_anacap_on_record(user, PIN_FPKT_ST_VIDEO, PIN_ACAP_REC_LINE, rec, len);
 }
 
-static void to_packet(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+static void to_audio(void *user, const uint8_t *pkts, unsigned len)
 {
-    pin_anacap_feed(user, ep, pkt, PIN_FPKT_SIZE, now_ms);
+    pin_anacap_on_audio(user, pkts, len);
+}
+
+static void to_packet(void *user, unsigned ep, const uint8_t *pkt, unsigned len, uint64_t now_ms)
+{
+    pin_anacap_feed(user, ep, pkt, len, now_ms);
 }
 
 static pin_anacap_t *mk(rec_t *r, pin_anacap_mode_t mode, int ntsc, void (*tweak)(pin_anacap_config_t *, void *),
@@ -220,6 +225,7 @@ static void test_acap_clean(int ntsc, int no_lock)
     asyn_t s;
     asyn_init(&s, ntsc, 0);
     s.on_record = to_record;
+    s.on_audio = to_audio;
     s.user = c;
     asyn_start(&s);
     unsigned frames = 30;
@@ -248,8 +254,7 @@ static void test_acap_clean(int ntsc, int no_lock)
     CHECKEQ(st->slots_repeated + st->slots_damaged, 0, "no repeats");
     CHECKEQ(pin_anacap_acap_stats(c)->malformed, 0, "no malformed records");
     /* the audio is complete: every sample generated up to the last whole slot */
-    CHECK(st->audio_lead + st->audio_samples + st->audio_tail == s.samples,
-          "audio lead-in + delivered + tail = generated");
+    CHECK(asyn_total_ok(&s, st->audio_lead + st->audio_samples + st->audio_tail), "audio lead-in + delivered + tail = generated");
     pin_anacap_free(c);
 }
 
@@ -261,6 +266,7 @@ static void test_acap_flags(void)
     asyn_t s;
     asyn_init(&s, 0, 0);
     s.on_record = to_record;
+    s.on_audio = to_audio;
     s.user = c;
     /* generator lines: frame f line L is g = 25 + 625 f + (L - 1); frame 5 rows 10 and 11 are
      * lines 23 + 5 = 28 (F = 0) and 336 + 5 = 341; row 100 is line 73 */
@@ -354,6 +360,7 @@ static void test_acap_policy(void)
         asyn_t s;
         asyn_init(&s, 0, 0);
         s.on_record = to_record;
+        s.on_audio = to_audio;
         s.user = c;
         s.fl[s.nfl++] = (asyn_ev_t){ f5 + 27, 0, PIN_ACAP_LINE_LONG };
         s.fl[s.nfl++] = (asyn_ev_t){ f7 + 27, 0, PIN_ACAP_LINE_LONG };
@@ -385,8 +392,11 @@ static void test_acap_policy(void)
     }
 }
 
-static void test_acap_losses(void)
+/* losses on both paths, on either audio route: video packets and records cost rows, never audio; audio
+ * packets cost exactly their samples, never rows */
+static void test_acap_losses(int direct)
 {
+    printf("acap: losses, %s route\n", direct ? "direct" : "CPU");
     rec_t r;
     rec_init(&r, 0);
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ACAP, 0, NULL, NULL);
@@ -394,8 +404,16 @@ static void test_acap_losses(void)
     asyn_init(&s, 0, 0);
     s.on_packet = to_packet;
     s.user = c;
-    /* lost packets (~2.9 KB of records each: rows and samples), FPGA drops of whole records */
+    s.direct = direct;
+    /* lost packets (a few rows each), FPGA drops of whole records */
     uint64_t lose[] = { 900, 901, 4000, 7777, 12000, 12001, 12002 };
+    /* audio: packets lost on the way (direct: 8 at once in a USB packet, as here 1000-1007), 45 samples
+     * dropped by the FPGA */
+    static const uint64_t la[] = { 300, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007 };
+    for (unsigned i = 0; i < sizeof(la) / sizeof(la[0]); i++)
+        s.lose_aud[s.nlose_aud++] = la[i];
+    s.drop_aud[s.ndrop_aud].pkt = 1500;
+    s.drop_aud[s.ndrop_aud++].n = 45;
     for (unsigned i = 0; i < sizeof(lose) / sizeof(lose[0]); i++)
         s.lose_pkt[s.nlose++] = lose[i];
     s.rd[s.nrd++] = 25 + 625 * 6 + 200;
@@ -410,9 +428,15 @@ static void test_acap_losses(void)
     CHECK(r.order_ok, "every slot, in order");
     CHECK(r.audio_ok, "slots keep their sample counts; unfilled audio as sent");
     CHECKEQ(st->packets_lost, s.packets_lost, "packets lost counted");
-    CHECK(st->audio_fill > 0 && st->audio_gaps > 0, "audio gaps filled");
-    CHECK(r.fill_slots > 0, "slots with fill flagged");
-    CHECKEQ(st->audio_lead + st->audio_samples + st->audio_tail, s.samples, "audio total exact (fill included)");
+    CHECKEQ(st->audio_fill, 9 * 15 + 45, "audio: exactly the lost samples filled");
+    CHECKEQ(st->audio_fill, s.aud_samples_lost, "... as generated");
+    CHECKEQ(st->audio_gaps, 3, "audio gaps");
+    CHECKEQ(st->audio_lost_max, 120, "the longest gap");
+    CHECKEQ(st->audio_jumps + st->audio_late, 0, "no jumps, nothing late");
+    CHECK(r.fill_slots >= 3 && r.fill_slots <= 4, "slots with fill flagged");
+    CHECKEQ(st->lines_badcode, 0, "all lines decodable");
+    CHECKEQ(pin_anacap_fpkt_stats(c)->bad_headers + st->crc_errors, 0, "audio packets kept apart from the video's");
+    CHECK(asyn_total_ok(&s, st->audio_lead + st->audio_samples + st->audio_tail), "audio total exact (fill included)");
     CHECK(st->lines_missing >= 2, "missing lines counted");
     CHECKEQ(st->lines_vdrop, 4, "VDROP lines");
     CHECKEQ(st->fpga_dropped_records, 2, "FPGA drops from the packet headers");
@@ -423,6 +447,47 @@ static void test_acap_losses(void)
     pin_anacap_free(c);
 }
 
+/* audio that comes late (the FX2's ring drains after a stall), and an audio path that is dead: the sample
+ * index in the records is the clock, so the picture goes on, its audio filled */
+static void test_acap_audio_path(void)
+{
+    for (int v = 0; v < 3; v++) {
+        printf("%s\n", v == 0 ? "acap: audio 40 ms late" : v == 1 ? "acap: no audio packets at all"
+                                                                 : "araw: no audio packets at all");
+        rec_t r;
+        rec_init(&r, 0);
+        asyn_t s;
+        asyn_init(&s, 0, v == 2);
+        pin_anacap_t *c = mk(&r, v == 2 ? PIN_ANACAP_ARAW : PIN_ANACAP_ACAP, 0, NULL, NULL);
+        s.on_packet = to_packet;
+        s.user = c;
+        s.decimated = v == 2;
+        s.aud_delay = v ? 0 : 540000;
+        s.no_audio = v > 0;
+        asyn_start(&s);
+        asyn_run(&s, pal_pairs(20.2));
+        asyn_pad(&s);
+        pin_anacap_finish(c);
+        const pin_anacap_stats_t *st = pin_anacap_stats(c);
+        CHECK(r.order_ok, "slots in order");
+        if (v == 0) {
+            CHECK(r.audio_ok && r.rows_ok == 1, "each slot has its samples and rows");
+            CHECKEQ(st->audio_fill + st->audio_late, 0, "nothing filled");
+            CHECKEQ(st->slots_good, st->slots, "every slot good");
+            CHECK(st->slots >= 20 && st->join_held_max > 600, "records waited for their audio");
+        } else {
+            CHECK(st->slots >= 13, "the picture goes on (the end, 200 ms, is given up)");
+            CHECKEQ(st->audio_gaps, 1, "one gap");
+            CHECKEQ(r.fill_slots, st->slots, "every slot's audio filled");
+            if (v == 1)
+                CHECKEQ(st->slots_good, st->slots, "every frame whole, in its slot");
+            for (unsigned k = 0; v == 1 && k < r.n; k++)
+                CHECKEQ(r.frame_no[k], k, "slot k = frame k");
+        }
+        pin_anacap_free(c);
+    }
+}
+
 static void test_acap_sync_loss(void)
 {
     rec_t r;
@@ -431,6 +496,7 @@ static void test_acap_sync_loss(void)
     asyn_t s;
     asyn_init(&s, 0, 0);
     s.on_record = to_record;
+    s.on_audio = to_audio;
     s.user = c;
     /* VCR stop: no EAV for 3.5 frames from frame 6 line 100 */
     s.sl[s.nsl++] = (asyn_ev_t){ 25 + 625 * 6 + 100, 625 * 7 / 2, 0 };
@@ -471,6 +537,7 @@ static void test_acap_vcr_fields(void)
     asyn_t s;
     asyn_init(&s, 0, 0);
     s.on_record = to_record;
+    s.on_audio = to_audio;
     s.user = c;
     /* trick-play-like fields: +200 lines in frame 4's first field, then -1 line in a few fields,
      * +300 in frame 10: frames move against the slot grid (the events are at field starts: frame
@@ -561,7 +628,7 @@ static void test_acap_edges(int ntsc, int align, unsigned start_line, double sto
     CHECKEQ(as->frames_cut, 1, "the stop cut one frame");
     CHECKEQ(st->frames_edge, as->frames_lead + 1, "edge frames: the start's part frame(s) + the cut one");
     CHECK(as->frames_lead <= 1, "at most one part frame before slot 0");
-    CHECKEQ(st->audio_lead + st->audio_samples + st->audio_tail, s.samples, "lead-in + delivered + tail = generated");
+    CHECK(asyn_total_ok(&s, st->audio_lead + st->audio_samples + st->audio_tail), "lead-in + delivered + tail = generated");
     CHECKEQ(st->aligned, align, "aligned");
     if (align) {
         /* slot 0 starts at frame 0's start, and so does every slot's audio (NTSC 1601.6 per slot: +-1) */
@@ -592,6 +659,7 @@ static void test_acap_edges_novideo_start(void)
     asyn_t s;
     asyn_init(&s, 0, 0);
     s.on_record = to_record;
+    s.on_audio = to_audio;
     s.user = c;
     s.phase = -600;
     s.sl[s.nsl++] = (asyn_ev_t){ 0, 625 * 3, 0 };
@@ -606,7 +674,7 @@ static void test_acap_edges_novideo_start(void)
     CHECKEQ(r.first_sample0, 0, "slot 0 at sample 0");
     CHECKEQ(st->audio_lead, 0, "no audio dropped");
     CHECKEQ(st->audio_fill + st->audio_gaps, 0, "no fill");
-    CHECKEQ(st->audio_samples + st->audio_tail, s.samples, "delivered + tail = generated");
+    CHECK(asyn_total_ok(&s, st->audio_samples + st->audio_tail), "delivered + tail = generated");
     CHECK(st->slots_novideo >= 2, "no-video slots at the start");
     CHECKEQ(as->frames_cut, 1, "the stop cut one frame");
     CHECK(r.n > 0 && r.n <= MAXSLOTS && r.flags[r.n - 1] == 0, "the last slot is a whole frame (no repeat at the stop)");
@@ -882,6 +950,7 @@ static void run_raw(const char *name, const raw_case_t *rc)
         s.on_packet = to_packet;
     } else {
         s.on_record = to_record;
+        s.on_audio = to_audio;
     }
     s.user = c;
     asyn_start(&s);
@@ -891,7 +960,7 @@ static void run_raw(const char *name, const raw_case_t *rc)
     const pin_anacap_stats_t *st = pin_anacap_stats(c);
     CHECK(r.order_ok && r.audio_ok, "slots in order with their samples");
     CHECKEQ(st->slots, r.n, "slots");
-    CHECKEQ(st->audio_lead + st->audio_samples + st->audio_tail, s.samples, "audio total");
+    CHECK(asyn_total_ok(&s, st->audio_lead + st->audio_samples + st->audio_tail), "audio total");
     CHECKEQ(st->aligned, !rc->nodec, "araw grid aligned to the decoder's frames (none without one)");
     uint64_t total_pairs = (uint64_t)s.rec_ctr * s.raw_pairs;
     CHECKEQ(r.raw_bytes, total_pairs * (rc->decimated ? 1 : 2), "raw bytes = every pair (lost records filled)");
@@ -1015,10 +1084,11 @@ static void test_araw(void)
 typedef struct {
     uint8_t *pk, *ep;
     uint64_t *ms;
+    unsigned *len;
     size_t n, cap;
 } pkbuf_t;
 
-static void pk_collect(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+static void pk_collect(void *user, unsigned ep, const uint8_t *pkt, unsigned len, uint64_t now_ms)
 {
     pkbuf_t *b = user;
     if (b->n == b->cap) {
@@ -1026,8 +1096,10 @@ static void pk_collect(void *user, unsigned ep, const uint8_t *pkt, uint64_t now
         b->pk = realloc(b->pk, b->cap * PIN_FPKT_SIZE);
         b->ep = realloc(b->ep, b->cap);
         b->ms = realloc(b->ms, b->cap * sizeof(uint64_t));
+        b->len = realloc(b->len, b->cap * sizeof(unsigned));
     }
-    memcpy(b->pk + b->n * PIN_FPKT_SIZE, pkt, PIN_FPKT_SIZE);
+    memcpy(b->pk + b->n * PIN_FPKT_SIZE, pkt, len);
+    b->len[b->n] = len;
     b->ep[b->n] = (uint8_t)ep;
     b->ms[b->n++] = now_ms;
 }
@@ -1064,7 +1136,7 @@ static void run_stop_cut(pin_anacap_mode_t mode, unsigned cut_span)
             cut++;
             continue;
         }
-        pin_anacap_feed(c, b.ep[k], b.pk + k * PIN_FPKT_SIZE, PIN_FPKT_SIZE, b.ms[k]);
+        pin_anacap_feed(c, b.ep[k], b.pk + k * PIN_FPKT_SIZE, b.len[k], b.ms[k]);
     }
     pin_anacap_finish(c);
     const pin_anacap_stats_t *st = pin_anacap_stats(c);
@@ -1086,6 +1158,7 @@ static void run_stop_cut(pin_anacap_mode_t mode, unsigned cut_span)
     free(b.pk);
     free(b.ep);
     free(b.ms);
+    free(b.len);
 }
 
 /* ------------------------------------------------------------------ araw: the slot grid */
@@ -1151,6 +1224,7 @@ static void run_align(const align_case_t *ac, align_res_t *res)
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, ac->ntsc, align_tweak, u);
     CHECK(c != NULL, "new");
     s.on_record = to_record;
+    s.on_audio = to_audio;
     s.user = c;
     asyn_start(&s);
     r.audio_from = s.k;
@@ -1159,7 +1233,7 @@ static void run_align(const align_case_t *ac, align_res_t *res)
     pin_anacap_finish(c);
     const pin_anacap_stats_t *st = pin_anacap_stats(c);
     CHECK(r.order_ok && r.audio_ok, "slots in order, each with exactly its samples (the grid never jumps)");
-    CHECKEQ(st->audio_lead + st->audio_samples + st->audio_tail, s.samples, "lead-in + delivered + tail = generated");
+    CHECK(asyn_total_ok(&s, st->audio_lead + st->audio_samples + st->audio_tail), "lead-in + delivered + tail = generated");
     memset(res, 0, sizeof(*res));
     res->aligned = st->aligned;
     res->off_min = INT64_MAX;
@@ -1407,6 +1481,7 @@ static void test_acap_jumps(int ntsc, unsigned seed)
     asyn_t s;
     asyn_init(&s, ntsc, 0);
     s.on_record = to_record;
+    s.on_audio = to_audio;
     s.user = c;
     int64_t lines[NJUMP];
     jump_plan(ntsc, lines, seed);
@@ -1471,6 +1546,7 @@ static void test_araw_jumps(int ntsc, unsigned seed, unsigned lag)
     raw_tw_t tw = { &d, 0, 0, 0, lag != 0 };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, ntsc, raw_tweak, &tw);
     s.on_record = to_record;
+    s.on_audio = to_audio;
     s.user = c;
     asyn_start(&s);
     int64_t end = d.next_start;
@@ -1504,6 +1580,7 @@ static void test_araw_hold_limit(void)
     raw_tw_t tw = { &d, 0, 864 * 2, 0 };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, 0, raw_tweak, &tw);
     s.on_record = to_record;
+    s.on_audio = to_audio;
     s.user = c;
     asyn_start(&s);
     asyn_run(&s, pal_pairs(3.2));
@@ -1529,6 +1606,7 @@ static void test_coder_policy(void)
     asyn_init(&s, 0, 1);
     s.raw_c_first = 1;
     s.on_record = to_record;
+    s.on_audio = to_audio;
     s.user = c;
     asyn_start(&s);
     asyn_run(&s, pal_pairs(0.05));
@@ -1548,6 +1626,7 @@ static void test_coder_policy(void)
     asyn_init(&s, 1, 1);
     s.raw_c_first = 1;
     s.on_record = to_record;
+    s.on_audio = to_audio;
     s.user = c;
     asyn_start(&s);
     asyn_run(&s, ntsc_pairs(0.05));
@@ -1693,7 +1772,9 @@ int main(int argc, char **argv)
     test_acap_clean(1, 1);              /* NTSC, decoder not locked */
     test_acap_flags();
     test_acap_policy();
-    test_acap_losses();
+    test_acap_losses(0);
+    test_acap_losses(1);
+    test_acap_audio_path();
     test_acap_sync_loss();
     test_acap_vcr_fields();
     test_acap_offspeed();

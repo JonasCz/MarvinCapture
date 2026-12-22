@@ -500,6 +500,81 @@ def pa3_cases(d, board):
     return fails
 
 
+def audio_cases(d):
+    """AUDIO op and the bus read (audio.c), 500/700 full. The autopointers and the FPGA are not modelled:
+    XAUTODAT2 keeps the last byte written, SLRD is the GPIFREADYSTAT byte the test sets."""
+    fails = []
+    def chk(name, got, want):
+        if got != want:
+            fails.append(f'audio: {name}: got {[hex(x) for x in (got or [])]} want {[hex(x) for x in want]}')
+    RDY, AP2, PORTB = 0xE6F4, 0xE67C, 0x90
+    s = base_session(d)
+    img = open(f'{d}/fx2fw.bin', 'rb').read()
+    t64 = img.index(b'\x75\x92\xe6\x79\x7c\x90\xe6\xf4')    # take64: MPAGE, r1, dptr = GPIFREADYSTAT
+    wait = img.index(b'\xe0\x30\xe0', t64)               # movx a,@dptr; jnb acc.0
+    s.setx(X['PORTACFG'], 0x80)
+    s.run_to_loop()
+    s.read('oea0', 'sfr', SFR['OEA'])
+    ep1_on(s, [0x70, 1, 1], 'alt0', 3)                    # alt 0: refused
+    s.read('alt0_cfg', 'xram', X['PORTACFG'])
+    s.seti(s.sym['_usb_alt'], 3)
+    ep1_on(s, [0x70, 2, 3], 'badarg', 3)
+    ep1_on(s, [0x70, 3, 1], 'on', 6)
+    s.read('on_cfg', 'xram', X['PORTACFG'])
+    s.read('on_oea', 'sfr', SFR['OEA'])
+    s.read('on_ioa', 'sfr', SFR['IOA'])
+    # a packet waits but the FPGA never grants the bus: bounded, nothing taken
+    s.setx(RDY, 1)
+    s.setx(X['EP1INBC'], 0)
+    s.run_to_loop()
+    s.read('to_ioa', 'sfr', SFR['IOA'])
+    s.read('to_ie', 'sfr', 0xA8)
+    s.read('to_bc', 'xram', X['EP1INBC'])
+    # granted: request high and interrupts off while waiting, then PA7 low, 64 bytes, EP1 IN armed
+    s.sets(PORTB, 0x71)
+    s.setx(AP2, 0)
+    s.setx(0x2300, 0x71)
+    s.cmds.append(f'break {wait:#x}')
+    s.run_to_loop()
+    s.read('gr_ioa', 'sfr', SFR['IOA'])
+    s.read('gr_ie', 'sfr', 0xA8)
+    s.cmds.append(f'clear {wait:#x}')
+    s.setx(RDY, 0)
+    s.run_to_loop()
+    s.read('tk_ioa', 'sfr', SFR['IOA'])
+    s.read('tk_ie', 'sfr', 0xA8)
+    s.read('tk_bc', 'xram', X['EP1INBC'])
+    s.read('tk_ap1', 'sfr', 0x9A, 2)
+    s.read('tk_ap2', 'sfr', 0x9D, 2)
+    ep1_on(s, [0x70, 4, 2], 'st', 6)                      # status: ring empty again, high-water 1
+    ep1_on(s, [0x70, 5, 0], 'off', 6)
+    s.read('off_cfg', 'xram', X['PORTACFG'])
+    s.read('off_oea', 'sfr', SFR['OEA'])
+    res, out = s.go()
+    chk('ON in alt 0: STATE', res.get('alt0'), [0x70, 1, 0x07])
+    chk('... PA7 stays FLAGD', res.get('alt0_cfg'), [0x80])
+    chk('bad arg', res.get('badarg'), [0x70, 2, 0x03])
+    chk('ON', res.get('on'), [0x70, 3, 0, 1, 0, 0])
+    chk('ON: PA7 is a port', res.get('on_cfg'), [0x00])
+    chk('ON: PA7 driven', [(res.get('on_oea') or [0])[0] & 0x80], [0x80])
+    chk('ON: PA7 low, PA1 kept', [(res.get('on_ioa') or [0xff])[0] & 0x82], [0x00])
+    chk('no grant: PA7 low again', [(res.get('to_ioa') or [0xff])[0] & 0x82], [0x00])
+    chk('no grant: interrupts on', [(res.get('to_ie') or [0])[0] & 0x80], [0x80])
+    chk('no grant: nothing sent', res.get('to_bc'), [0])
+    chk('request: PA7 high, PA1 kept', [(res.get('gr_ioa') or [0])[0] & 0x82], [0x80])
+    chk('request: interrupts off', [(res.get('gr_ie') or [0xff])[0] & 0x80], [0x00])
+    chk('taken: PA7 low', [(res.get('tk_ioa') or [0xff])[0] & 0x82], [0x00])
+    chk('taken: interrupts on', [(res.get('tk_ie') or [0])[0] & 0x80], [0x80])
+    chk('ring to EP1 IN: 64 bytes', res.get('tk_bc'), [64])
+    chk('... from the first slot', res.get('tk_ap1'), [0x23, 0x00])
+    chk('... to EP1INBUF', res.get('tk_ap2'), [0xE7, 0xC0])
+    chk('STATUS: empty, high-water 1', res.get('st'), [0x70, 4, 0, 1, 0, 1])
+    chk('OFF', (res.get('off') or [])[:4], [0x70, 5, 0, 0])
+    chk('OFF: FLAGD again', res.get('off_cfg'), [0x80])
+    chk('OFF: PA7 not driven', [(res.get('off_oea') or [0xff])[0] & 0x80], [0x00])
+    return fails
+
+
 def main():
     d, board, variant = sys.argv[1], int(sys.argv[2]), sys.argv[3]
     full = variant == 'full'
@@ -802,7 +877,7 @@ def main():
         expect('FPGA_END header (CONF_DONE high in sim)', fe[:3], [0x62, 0x43, 0x00])
         expect('FPGA_END shifted 4', fe[11:15], [4, 0, 0, 0])
     if full:
-        expect('probe proto 1.4', p[7:9], [1, 4])
+        expect('probe proto 1.5', p[7:9], [1, 5])
         if board == 0:
             expect('FPGA_STAMP set (CONF_DONE high)', res['stamp_set'], [0x65, 0x70, 0x00, 1] + list(range(0x40, 0x50)))
             expect('FPGA_STAMP read back', res['stamp_rd'], [0x65, 0x71, 0x00, 1] + list(range(0x40, 0x50)))
@@ -881,6 +956,7 @@ def main():
         fails += pa1_keep_cases(d)
         fails += shadow_cases(d)
         fails += ifc_df_cases(d)
+        fails += audio_cases(d)
     if board == 1 and full:
         fails += deluxe_shadow_case(d)
     if full:

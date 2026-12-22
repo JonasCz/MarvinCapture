@@ -29,9 +29,9 @@
  * PA7: the vendor's OEA 0x8A sets OEA.7, ours leaves it 0 (OEA 0x0A). The pin
  * is the same: PORTACFG.7 = 1 (vendor TD_Init, inherited, never written here)
  * makes PA7 FLAGD, and then IOA.7 / OEA.7 do not reach the pin (TRM 13.4,
- * Fig. 13-3b). The net is also the FW3226 INTA# (open drain) and FPGA pad
- * 124, so OEA.7 = 0 keeps PA7 an input should PORTACFG.7 ever be cleared
- * (docs/reference/fx2-firmware.md#fpga-and-analog-power-pa1; sim_test checks it).
+ * Fig. 13-3b). The net goes to FPGA pad 124 only, an input in our images
+ * (docs/board-schematic.md; INTA# is on pad 126). The one user of PA7 as a port
+ * is audio.c, in alt 3, which puts both bits back.
  *
  * POWER_DOWN (vendor `0c 00`: IFCONFIG = 0xDF; PD2 = 0, PA3 = 1, PD0 = PD1 =
  * PD3 = 0; OEA = 0x02, OEB = 0, OED = 0; PA1 = 1), outputs safe first:

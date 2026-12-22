@@ -15,19 +15,21 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The records of the acap image (analog capture, design id 2, record format version 2;
+/* The records of the acap and araw images (analog capture, design ids 2 and 4, format version 2;
  * docs/reference/fpga-acap.md#what-it-does, #record-format), host side, hardware-free.
  *
- * One stream (type 3), one record type (1), one record per line period: a 7-byte header, the
- * line's video (PAYLOAD) or nothing (a stub: VBI, VDROP, SYNTH), then the 0-7 stereo samples that
- * arrived during that period. Raw mode: one record per raw period, the raw bytes as payload.
+ * One stream (type 3), one record type (1), one record per line period: a 7-byte header, then the
+ * line's video (PAYLOAD, always CODED: line_len bytes as pin_acapline.h's bitstream) or nothing (a stub:
+ * VBI, VDROP, SYNTH). Raw mode: one record per raw period, the raw bytes (or a lane set, below) as payload.
+ * No samples: the audio has its own path, and the record carries the sample index at its start.
  *
- * pin_acap_on_record() has the pin_fpkt_record_fn signature: give it to pin_fpkt as on_record with
- * user = the pin_acap_t. Records that pin_fpkt lost (or the FPGA dropped whole) are simply missing:
- * the 16-bit first-sample index of the next record shows exactly how many samples are gone; they
- * are filled (exactly that many samples, so the audio output is always continuous and the slot clock
- * stays exact) and concealed without added latency: a gap of up to PIN_ACAP_INTERP_MAX samples is
- * interpolated (a straight line from the last sample to the next record's first); a longer one fades
+ * pin_ajoin (pin_ajoin.h) puts the two streams in order: give it pin_acap_on_record / pin_acap_on_audio as
+ * callbacks. A record comes before the samples of its period; indexes are extended to 64 bits. Records that
+ * were lost are simply missing. Samples that are missing show as a gap in the audio's index; they are
+ * filled (exactly that many samples, so the audio output is always continuous and the slot clock stays
+ * exact) and concealed. The fill waits for the sample after the gap while the gap is shorter than
+ * PIN_ACAP_FADE (the records' own indexes keep their positions exact meanwhile): a gap of up to
+ * PIN_ACAP_INTERP_MAX samples is interpolated (a straight line from the last sample to the next record's first); a longer one fades
  * the audio out (the audio before it mirrored, raised cosine over PIN_ACAP_FADE samples), is silent,
  * and the received samples after it fade in over PIN_ACAP_FADE (audio_plain_fill: zeros). A line whose record is
  * missing is a missing row; a missing field start (FSTART) is inferred from the F / field counter
@@ -102,7 +104,6 @@ extern "C" {
 
 #define PIN_ACAP_REC_LINE   1   /* the only record type (stream 3) */
 #define PIN_ACAP_HEADER     7   /* payload bytes before the video / raw bytes */
-#define PIN_ACAP_MAX_SAMPLES 7
 /* Audio gap concealment (48 kHz). Up to 2 ms (a stall of up to ~31 lines) a straight line from the
  * last sample to the next one is a short dull spot, not a click; a longer straight line is audible as
  * a dropout anyway, so it fades out / in instead. 3 ms raised-cosine fades: no click (the step is
@@ -122,13 +123,13 @@ enum {
     PIN_ACAP_H_RAW = 0x80,     /* raw-mode record */
 };
 
-/* header byte 5 (b2:0 = number of samples) */
+/* header bytes 3-4: u16 LE sample index at the record's start; byte 5 (other bits 0): */
 enum {
-    PIN_ACAP_A_SOVF = 0x08,     /* more than 7 samples arrived: the rest dropped */
-    PIN_ACAP_A_NOT_READY = 0x10,
-    PIN_ACAP_A_INVALID = 0x20,  /* a sample had slot 3/4 invalid (0 sent) */
-    PIN_ACAP_A_DIAG = 0x40,     /* acap_diag: a PIN_ACAP_DIAG_TRAILER-byte trailer ends the record (after
-                                 * the samples; pin_acapdiag.h); pin_acap strips it and hands it to on_diag */
+    PIN_ACAP_5_CODED = 0x80,    /* BT.656 records with a payload: it is the line's bitstream (pin_acapline.h);
+                                 * without this bit such a record is malformed, except with DIAG: acap_diag
+                                 * has no coder, the payload is the line_len bytes */
+    PIN_ACAP_5_DIAG = 0x40,     /* acap_diag: a PIN_ACAP_DIAG_TRAILER-byte trailer ends the record (after
+                                 * the payload; pin_acapdiag.h); pin_acap strips it and hands it to on_diag */
 };
 #define PIN_ACAP_DIAG_TRAILER 12
 
@@ -257,8 +258,8 @@ typedef struct {
     unsigned rows_missing;
     unsigned rows_flagged;
     const uint8_t *row_status; /* height entries, PIN_ACAP_ROW_*; for REPEATED: the repeated frame's */
-    int transport_loss;        /* records were lost or dropped (missing line records, VDROP, audio
-                                * gaps) while the frame was assembled: its missing rows may be the
+    int transport_loss;        /* records were lost or dropped (missing line records, VDROP, jumps of the
+                                * records' sample index, undecodable lines) while the frame was assembled: its missing rows may be the
                                 * transport's; 0: every record came, rows missing are the source's */
 } pin_acap_frame_info_t;
 
@@ -330,10 +331,10 @@ typedef struct {
     /* records */
     uint64_t records;
     uint64_t malformed;        /* impossible per the format (lengths, reserved bits): ignored */
-    uint64_t unknown;          /* other record types / streams */
     uint64_t diag_records;     /* records with an acap_diag trailer (stripped) */
     uint64_t clk_records;      /* records with line flag b7 CLK (the _pll images: the LLC side restarted
                                 * after a PLL1 lock loss; BT.656: the frame being built is closed) */
+    uint64_t record_gaps;      /* BT.656 records whose sample index jumped by several lines (records lost) */
     uint64_t records_missing;  /* line numbers skipped inside a field (lost or dropped records) */
     /* lines (BT.656 records) */
     uint64_t lines_ok;         /* with video, flags 0 */
@@ -341,6 +342,9 @@ typedef struct {
     uint64_t line_flag[8];     /* per flag bit, lines with video */
     uint64_t lines_truncated;  /* LONG-only lines used as good rows (long_ok) */
     uint64_t lines_vdrop;      /* video dropped by the FPGA (FIFO full) */
+    uint64_t lines_coded;      /* lines that came with (coded) video, and their coded bytes */
+    uint64_t lines_coded_bytes;
+    uint64_t lines_badcode;    /* ... not decodable: damaged, no video (in none of the other counts) */
     uint64_t stubs;            /* no video, not VDROP / SYNTH (VBI, video off) */
     uint64_t synth;            /* synthetic lines (sync loss) */
     uint64_t resyncs;
@@ -392,20 +396,19 @@ typedef struct {
     int aligned;               /* slot 0 starts at a frame start */
     /* audio */
     uint64_t audio_samples;    /* emitted, fill included */
-    uint64_t audio_received;   /* samples from records */
+    uint64_t audio_received;   /* samples that came */
     uint64_t audio_gaps;
     uint64_t audio_fill;       /* samples filled in for gaps (concealed: interpolated or faded / silence) */
     uint64_t audio_gaps_interp;/* of audio_gaps: interpolated (up to PIN_ACAP_INTERP_MAX samples) */
     uint64_t audio_jumps;      /* index jumps of max_audio_gap or more: not filled */
-    uint64_t audio_sovf;       /* records with SOVF */
-    uint64_t audio_not_ready;  /* records with "codec not ready" */
-    uint64_t audio_invalid;    /* records with an invalid sample */
     /* raw */
     uint64_t raw_records;
     uint64_t raw_bytes;
     uint64_t raw_decimated;    /* records with one byte per pair */
     uint64_t raw_gaps;
     uint64_t raw_lost;         /* records missing (counter gaps) */
+    uint64_t raw_vdrop;        /* records without their bytes: cut, the FPGA's FIFO was full */
+    uint64_t raw_empty;        /* ... without them for another reason (video off) */
     uint64_t raw_next;         /* next expected record index */
     uint64_t raw_coded;        /* coded records */
     uint64_t raw_coded_bytes;  /* their coded payload bytes (lane-set header included) */
@@ -425,10 +428,15 @@ typedef struct pin_acap pin_acap_t;
 pin_acap_t *pin_acap_new(const pin_acap_config_t *cfg);
 void pin_acap_free(pin_acap_t *a);
 
-/* A pin_fpkt_record_fn: user = the pin_acap_t. Stream 3 record type 1; others are counted unknown. */
-void pin_acap_on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *payload, unsigned len);
+/* A pin_ajoin_record_fn: user = the pin_acap_t; index = its first sample's (extended). */
+void pin_acap_on_record(void *user, const uint8_t *rec, unsigned len, uint64_t index);
+/* A pin_ajoin_audio_fn: samples [first, first + n), interleaved stereo, of the record given last (or, if
+ * records are missing, of its and their periods). */
+void pin_acap_on_audio(void *user, uint64_t first, const int16_t *pcm, unsigned n);
+/* The sample position (slot clock) of the record handled last; valid in on_raw. */
+uint64_t pin_acap_record_pos(const pin_acap_t *a);
 
-/* Emits the slots that are final (also done after every record). */
+/* Emits the slots that are final (also done after every record): never past the audio it was given. */
 void pin_acap_poll(pin_acap_t *a);
 
 /* End of stream: closes the frame being assembled and emits every slot the audio covers fully. */

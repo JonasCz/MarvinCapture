@@ -171,7 +171,7 @@ static void decode_one(const pin_rawdec_t *d, batch_t *b, unsigned s0, unsigned 
 {
     rrec_t *x = &b->r[j];
     const uint8_t *in = b->in + x->in_off;
-    unsigned ns = in[5] & 7, plen = x->in_len - PIN_ACAP_HEADER - 4 * ns;
+    unsigned plen = x->in_len - PIN_ACAP_HEADER;
     const uint8_t *ref = NULL;
     if (x->is2d && !(ref = build_ref(d, b, s0, j, refbuf))) {
         x->flags = PIN_RAWDEC_BAD;
@@ -188,7 +188,6 @@ static void decode_one(const pin_rawdec_t *d, batch_t *b, unsigned s0, unsigned 
     }
     memcpy(o, in, PIN_ACAP_HEADER);
     o[0] &= (uint8_t)~PIN_ACAP_H_CODED;
-    memcpy(o + PIN_ACAP_HEADER + x->rl, in + PIN_ACAP_HEADER + plen, 4u * ns);
     x->flags = (uint8_t)(PIN_RAWDEC_DECODED | (x->is2d ? PIN_RAWDEC_2D : 0));
     x->ok = 1;
 }
@@ -472,13 +471,12 @@ void pin_rawdec_push(pin_rawdec_t *d, const uint8_t *rec, unsigned len)
         unsigned c16 = (unsigned)(rec[1] | rec[2] << 8);
         x->ctr = d->ctr_next + ((c16 - (unsigned)d->ctr_next) & 0xffff);
         d->ctr_next = x->ctr + 1;
-        unsigned ns = rec[5] & 7;
-        if ((rec[0] & PIN_ACAP_H_CODED) && (rec[0] & PIN_ACAP_H_PAYLOAD) && len >= PIN_ACAP_HEADER + 4 * ns) {
+        if ((rec[0] & PIN_ACAP_H_CODED) && (rec[0] & PIN_ACAP_H_PAYLOAD) && !rec[5]) {
             pin_acap_code_cfg_t cc;
             unsigned n, rl;
-            unsigned plen = len - PIN_ACAP_HEADER - 4 * ns;
+            unsigned plen = len - PIN_ACAP_HEADER;
             if (pin_acap_laneset_peek(rec + PIN_ACAP_HEADER, plen, &cc, &n, &rl) == PIN_CODEC_OK &&
-                grow(&b->out, &b->out_cap, b->out_n + PIN_ACAP_HEADER + rl + 4 * ns) == 0) {
+                grow(&b->out, &b->out_cap, b->out_n + PIN_ACAP_HEADER + rl) == 0) {
                 x->coded = 1;
                 x->n = n;
                 x->rl = rl;
@@ -486,7 +484,7 @@ void pin_rawdec_push(pin_rawdec_t *d, const uint8_t *rec, unsigned len)
                 x->swap = (uint8_t)cc.swap;
                 x->is2d = cc.block_code != PIN_CODEC_BLOCK_RAWLINE && pin_codec_pred_is_2d(cc.pred0) == 1;
                 x->out_off = b->out_n;
-                x->out_len = PIN_ACAP_HEADER + rl + 4 * ns;
+                x->out_len = PIN_ACAP_HEADER + rl;
                 b->out_n += x->out_len;
                 s->coded++;
                 s->coded_bytes += plen;

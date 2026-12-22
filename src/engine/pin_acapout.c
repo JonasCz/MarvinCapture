@@ -408,10 +408,7 @@ void pin_acapout_tally(pin_acapout_tally_t *t, const uint8_t *p, unsigned len)
 {
     if (!p || len < PIN_ACAP_HEADER)
         return;
-    unsigned n = p[5] & 7;
     t->records++;
-    t->samples += n;
-    t->by_samples[n]++;
     if (p[0] & PIN_ACAP_H_RAW) {
         t->raw_records++;
         if (p[0] & PIN_ACAP_H_VDROP)
@@ -463,10 +460,10 @@ size_t pin_acapout_image_regs(const pin_acapout_mode_t *m, uint8_t (*out)[2], si
         { 0x25, 0 }, { 0x26, 0 },                     /* window: lines 0 .. */
         { 0x27, (uint8_t)2046 }, { 0x28, (uint8_t)(2046 >> 8) },   /* .. 2046, V = 0 lines, both fields */
         { 0x29, 0 },
-        { 0x2a, 0 },                                  /* coder off (araw; the host turns it on) */
         { 0x2b, (uint8_t)(rp / 4) },
+        { 0x2a, 0 },                                  /* araw only: coder off (the host turns it on) */
     };
-    size_t n = sizeof(v) / sizeof(v[0]);
+    size_t n = sizeof(v) / sizeof(v[0]) - !m->raw;
     for (size_t i = 0; i < n && i < cap; i++) {
         out[i][0] = v[i][0];
         out[i][1] = v[i][1];

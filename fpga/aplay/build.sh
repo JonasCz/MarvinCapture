@@ -18,7 +18,11 @@ set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 img=aplay
-[ "${1:-}" = "si" ] && img=aplay_si
+case "${1:-}" in
+'') ;;
+si) img=aplay_si ;;
+*) echo "unknown argument '$1' (none or si)" >&2; exit 2 ;;
+esac
 if [ -n "${DRIVE:-}" ]; then
     python3 -I "$repo/scripts/re/drive_table.py" descends "$DRIVE" "$img" || {
         echo "DRIVE=$DRIVE is not a drive-table variant of $img"; exit 2; }

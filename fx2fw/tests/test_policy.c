@@ -268,7 +268,7 @@ static void test_power(void)
     /* FPGA load (and every pin-driving op) refused while the power is not on */
     for (op = 0; op < 256; op++) {
         int need = op == FX2FW_OP_LINE || op == FX2FW_OP_PORT_WRITE || op == FX2FW_OP_IFCLK ||
-                   op == FX2FW_OP_FPGA_BEGIN;
+                   op == FX2FW_OP_FPGA_BEGIN || op == FX2FW_OP_AUDIO;
         CHECK(pol_needs_power((uint8_t)op) == need);
     }
     CHECK(!pol_needs_power(FX2FW_OP_POWER) && !pol_needs_power(FX2FW_OP_PROBE) &&

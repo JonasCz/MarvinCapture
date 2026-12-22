@@ -229,7 +229,7 @@ module tb_aplay;
         dut.u_video.ln = NT ? 520 : 620;      // start the raster near a frame end (sim time)
         #30000;
         i2c_read(8'h00, 4);
-        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h03 || rbuf[2] != 8'h01 || rbuf[3] != 8'h02) begin $display("ERROR identity %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]); fails = fails + 1; end
+        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h03 || rbuf[2] != 8'h01 || rbuf[3] != 8'h03) begin $display("ERROR identity %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]); fails = fails + 1; end
         i2c_read(8'h20, 5);
         if (rbuf[0] != 0 || rbuf[3] != 31 || rbuf[4] != 3) begin $display("ERROR power-up registers"); fails = fails + 1; end
         if (dut_drv) begin $display("ERROR pixel bus driven at power-up"); fails = fails + 1; end

@@ -24,6 +24,8 @@ __sfr __at(0x91) EXIF;
 __sfr __at(0x92) MPAGE;
 __sfr __at(0x9A) AUTOPTR1H;
 __sfr __at(0x9B) AUTOPTR1L;
+__sfr __at(0x9D) AUTOPTRH2;
+__sfr __at(0x9E) AUTOPTRL2;
 __sfr __at(0xA0) IOC;
 __sfr __at(0xA8) IE;
 __sfr __at(0xAF) AUTOPTRSETUP;
@@ -130,6 +132,8 @@ XREG(0xE6B3, SUDPTRH);
 XREG(0xE6B4, SUDPTRL);
 XREG(0xE6B5, SUDPTRCTL);
 
+XREG(0xE6F4, GPIFREADYSTAT); /* b0: the RDY0 / SLRD pin */
+
 __xdata __at(0xE6B8) volatile unsigned char SETUPDAT[8];
 __xdata __at(0xE740) volatile unsigned char EP0BUF[64];
 __xdata __at(0xE780) volatile unsigned char EP1OUTBUF[64];
@@ -174,8 +178,9 @@ __xdata __at(0xF000) volatile unsigned char EP2FIFOBUF[1024];
 #define bmSKIP    0x80
 
 /* Synchronisation delay after writes to FIFO/IFCLK-domain registers
- * (TRM 15.14: >= 1.5 IFCLK + 2.5 CLKOUT; 4 NOPs cover IFCLK >= 30 MHz at a
- * 48 MHz CPU clock with margin - the vendor uses 4 as well). */
+ * (TRM 15.14; 4 instruction cycles at IFCLK 30 MHz and a 48 MHz CPU). sdas takes
+ * `;` as a comment, so this is ONE nop; the DPTR load (3) and the MOVX of the next
+ * register access supply the rest. */
 #define SYNCDELAY __asm nop; nop; nop; nop; __endasm
 
 #endif

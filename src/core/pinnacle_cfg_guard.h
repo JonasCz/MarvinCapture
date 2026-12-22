@@ -64,7 +64,8 @@ static inline int pinnacle_cfg_request_forbidden(const uint8_t *req, int len)
  *
  *   - only our opcodes (values as in fx2fw/include/fx2fw_proto.h; tests/test_fx2fw_client.c checks
  *     they agree): f8 47 45 (both variants), 40-44, 50-52, 60-64 (full), 48 (POWER, protocol 1.3; 46 = the
- *     removed LED op of 1.2: refused), 65 (FPGA_STAMP, protocol 1.4);
+ *     removed LED op of 1.2: refused), 65 (FPGA_STAMP, protocol 1.4), 70 (AUDIO, protocol 1.5: exactly
+ *     `70 tag 0..2`; it touches PA7 and the audio ring only);
  *   - I2C ops (50, 51): the 8-bit address in req[2] must be 0x4A/0x4B, 0x54/0x55 or 0xF0/0xF1, the
  *     same allow-list as the firmware; 0xA0-0xAF (the boot EEPROM's block) and 0x10 never;
  *   - everything the vendor guard above refuses stays refused (no opcode of ours collides with it,
@@ -87,6 +88,8 @@ static inline int pinnacle_fx2fw_request_forbidden(const uint8_t *req, int len)
     case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: /* FPGA_BEGIN DATA END STATUS ABORT */
     case 0x65:                                             /* FPGA_STAMP (1.4) */
         return 0;
+    case 0x70:                                             /* AUDIO (1.5): off / on / status */
+        return !(len == 3 && req[2] <= 2);
     case 0x50: case 0x51: {                                /* I2C_WRITE I2C_READ */
         if (len < 3)
             return 1;

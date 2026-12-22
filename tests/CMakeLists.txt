@@ -102,6 +102,13 @@ foreach(_fx2fw_board 0 1)
     set_tests_properties(pinnacle_fx2fw_client_b${_fx2fw_board} PROPERTIES SKIP_RETURN_CODE 77)   # no docs/datasheets (git-ignored)
 endforeach()
 
+# EP 0x81 shared by the read loop (audio packets) and the EP1 commands: pinnacle_fpkt.c, pinnacle_ep1.c and
+# pinnacle_fx2fw.c against a unit behind a fake libusb (its functions defined in the test).
+add_executable(test_fpkt_ep1 test_fpkt_ep1.c)
+target_link_libraries(test_fpkt_ep1 PRIVATE pinnacle_core pinnacle_engine_pure)
+add_test(NAME fpkt_ep1_sharing COMMAND test_fpkt_ep1)
+set_tests_properties(fpkt_ep1_sharing PROPERTIES TIMEOUT 60)
+
 # The committed own-FX2-firmware images (src/core/fx2fw_images) are what fx2fw/ builds now (sdcc 4.6;
 # skipped without it). scripts/fx2fw-embed.sh regenerates them.
 if(NOT WIN32)

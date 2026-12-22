@@ -60,6 +60,8 @@ add_library(pinnacle_engine_pure STATIC
     pin_exe_dir.c
     pin_fpkt.c
     pin_acap.c
+    pin_acapline.c
+    pin_ajoin.c
     pin_acapdiag.c
     pin_rawsamples.c
     pin_dvrec.c
@@ -127,6 +129,8 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_retry)
     pinnacle_engine_test(test_pin_fpkt)
     pinnacle_engine_test(test_pin_acap)
+    pinnacle_engine_test(test_pin_acapline)
+    pinnacle_engine_test(test_pin_ajoin)
     # not a ctest: the HDL benches' packet-file checker (fpga/sim/run_acap.sh)
     add_executable(acap_packets ${PINNACLE_ENGINE_TEST_DIR}/acap_packets.c)
     target_link_libraries(acap_packets PRIVATE pinnacle_engine_pure)

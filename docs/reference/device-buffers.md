@@ -18,10 +18,14 @@ hardware. A and C are not done.
 | Buffer | Images | Size | At the stream's rate | Readable today |
 |---|---|---|---|---|
 | FX2 EP2 + EP6 quad buffers | all IN images | 8 x 512 B = 4 KB | DV ~1.1 ms, araw 27 MB/s ~150 us | **no**: nothing reports their fill (common register 06 b3:0 is the flags *now*, of the FIFOADR-selected endpoint only) |
-| FPGA record FIFO (`rec_fifo`) | acap, araw | 4 KB (8 M4K) | acap ~0.2 ms, araw ~0.15 ms | **events only**: VDROP (video not admitted: free room < record + `RESERVE`), dropped records (common 10-13, packet header drop counts) |
+| FPGA record FIFO (`acap_fifo`) | acap, araw | acap 5.5 KB (11 M4K), araw 4 KB (8 M4K) | acap ~0.6 ms coded, araw ~0.15 ms uncoded | **events only**: VDROP (late cut: the video did not fit, record + 64 bytes), dropped records (common 10-13, packet header drop counts) |
+| FPGA audio FIFO (`acap_aud`) | acap, araw | 8 packets (1 M4K) | 2.5 ms | the lost flag and the sample index of the packets |
+| FX2 audio ring (CPU route) | acap, araw | 116 packets in the FX2's RAM | 36 ms | EP1 op AUDIO: packets held now and the most since the last op ([audio path](fx2-firmware.md#audio-path)); the app and the tools log the run's peak; not part of the device buffer figure |
 | FPGA CDC FIFO (`afifo`, LLC to IFCLK) | acap, araw | 256 x 18 bit | | **high-water since stream start**: register 34 (words; 248 = full, data lost). LLC-domain register read without synchronisation: read twice, take equal reads |
 | FPGA stream-1 FIFO + `dv_ir` holding register | dv | 4 KB + 4 B | ~1.1 ms | **no**: back-pressure is PCI Retry, never a drop; the 8-bit Retry count in the status word (3c-3f) wraps (thousands per stall), so a 1 s poll cannot tell 0 from 256 |
 | FW3226 IR FIFO | dv | 4 KB (part of it its working set) | ~1.1 ms | **overflows only**: register 9b (desync events = IR FIFO overflows, u8, HDL rev 4+), already polled at 1 Hz by the IR watchdog (`pin_dvlink_watchdog`); OHCI has no IR FIFO fill register |
+
+The record FIFO's size is register 33 (`pin_devbuf_fifo_bytes`: acap 5,632 bytes, araw 4,096).
 
 Before B and D no device buffer had a fill *level* that could be sampled during a stream, only
 threshold events and one monotonic high-water mark (the table above). They still give the bounds below;
@@ -37,7 +41,7 @@ while no frames arrive):
 | Buffer | Second with ... | lo .. hi |
 |---|---|---|
 | record FIFO (acap / araw) | dropped records | 100 .. 100, counted as "full" |
-| | VDROP lines | admission threshold .. 100 (acap ~60 %, araw ~74 %: 4096 - uncoded record - 128) |
+| | VDROP lines | admission threshold .. 100 (the FIFO size less 64 bytes: a video byte is written only while the record and 64 more fit) |
 | | neither | 0 .. 99 |
 | CDC FIFO (acap / araw) | register 34 rose to v | v .. v (exact: the new high happened in this second; 248+ = 100 %, counted as "full") |
 | | no rise | 0 .. the high so far |
@@ -87,24 +91,25 @@ averages (or of the in-stream samples, B below).
 
 ### A. FX2 firmware: endpoint high-water (cheap, all units but the Deluxe)
 
-A new EP1 op `FIFO_STAT` (protocol 1.5): the main loop samples `EP2CS` / `EP6CS` NPAK (packets committed
+A new EP1 op `FIFO_STAT` (a new protocol minor): the main loop samples `EP2CS` / `EP6CS` NPAK (packets committed
 and not yet taken by the host, 0-4 each) every pass and keeps, per endpoint, the max since the last
 read, a sample count and the NPAK sum (average = sum / count); the reply also gives the passes where
-both were full. Cost: ~80-120 bytes of code on marvin56 (7.7 KB free); not on the Deluxe (11 B free:
+both were full. Cost: ~80-120 bytes of code on marvin56, which has 75 B below the audio ring (the ring would have to move
+up: [fx2-firmware.md](fx2-firmware.md#memory-map)); not on the Deluxe (6 B free:
 `NOT_BUILT`, the core shows "not known"). The main loop passes every few tens of us, so a 19 us packet
 time at 27 MB/s can slip between samples: the peak is a slight underestimate at araw rates, exact
 enough at DV. The host reads it at 1 Hz on EP1, where the I2C ops already go; no USB bandwidth.
 
 ### B. FPGA record FIFO: fill quartile in every packet header (cheapest HDL)
 
-Packet header byte 0 b3:2 are reserved (0) and the host ignores them. `pkt_in` puts the top two bits of
+Packet header byte 0 b3:2. `pkt_in` (acap / araw: `acap_pkt`) puts the top two bits of
 the stream FIFO's fill (`rd_avail` of `rec_fifo`, 0 = below 25 %, 3 = 75 % or more) there when it starts
 a packet. That is a sample every 512 bytes (19 us at 27 MB/s, 140 us at DV): the host gets a peak and a
 true time average from the stream itself, no register, no poll, no I2C. Cost: two compares and a mux,
 ~4-8 LEs per image (`pkt_in` parameter `FILLQ`, a bit per stream: acap / araw stream 0, dv stream 1 only
 (its event stream 0 does not need it); 0 in dvout and aplay, so their images are unchanged); fits dv (49 LEs free) and araw (44 free). Packets are only started when the FX2 has
-room, so the samples come right after the FIFO was at its fullest (good for the peak). Format version
-stays 1 (reserved bits, old hosts ignore them); `pin_fpkt` reads them into a per-stream histogram.
+room, so the samples come right after the FIFO was at its fullest (good for the peak). The bits were reserved
+before, so the format version did not change for them; `pin_fpkt` reads them into a per-stream histogram.
 Finer than quartiles would need more header bits (none free) or a register.
 
 ### C. FPGA registers: record FIFO high-water, CDC clear-on-read

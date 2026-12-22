@@ -1,28 +1,29 @@
-// acap_coder: the lossless line coder of acap (docs/reference/fpga-acap.md#the-line-coder-in-araw, bitstream
+// acap_coder: the lossless line coder of araw (docs/reference/fpga-acap.md#the-line-coder-in-araw, bitstream
 // docs/reference/codec.md, golden model src/engine/pin_codec.c + pin_acap_code_raw()).
 //
-// A record filter between the producer (acap_vprod) and the record FIFO (rec_fifo PATCH port). It
-// codes raw-mode records (S-Video pairs: two lanes; decimated: one lane) and passes everything else
-// through (BT.656 lines, stubs, level 0). A coded record has the same 7-byte header with b2 of byte 0
-// (CODED) set, a 4-byte lane-set header, one bitstream with the lanes' blocks interleaved (lane 0
-// block 0, lane 1 block 0, lane 0 block 1, ...; pin_codec_encode_ilv), then the samples:
+// A stream coder inside the producer (acap_vprod): a raw record's bytes in (S-Video pairs: two lanes;
+// decimated: one lane), the coded payload out, strictly in order: the 4-byte lane-set header (known at
+// the record's start), then one bitstream with the lanes' blocks interleaved (lane 0 block 0, lane 1
+// block 0, lane 0 block 1, ...; pin_codec_encode_ilv):
 //
-//   offsets 0-8   record header (2) + acap header (7), written last (relayed from the producer)
-//   9-12          lane set: pred0 | pred1 << 4, block code << 5, n | SWAP << 12 | 3 << 13
-//   13 ..         the bitstream (written as it is coded), then the samples (stashed in cbuf while
-//                 the line was coded, copied when its length is known)
+//   0-3    lane set: pred0 | pred1 << 4, block code << 5, n | SWAP << 12 | 3 << 13
+//   4 ..   the bitstream, padded with zeros to a byte
 //
 // Why one interleaved bitstream and not one per lane: both lanes are coded at once, so separate
 // streams need staging and copying (a chunked layout was built and measured: ~150 LEs more, which
 // the EP1C3 does not have). Host decoding stays parallel across records: a record depends on
 // others only through a 2-D lane 0, and every 64 records the coder restarts 1-D.
 //
-// Layers (register 2a b1:0, per record): 0 bypass, 1 escape only (every block raw: format and
-// packer bring-up), 2 1-D (lane 0 LEFT, lane 1 LS4), 3 2-D (lane 0 MED where its reference is
-// available, else LEFT; lane 1 LS4). Adaptive Rice (exponential-decay mean, quotient cap 12 with an
-// 8-bit escape), per-block raw escape, block 32 samples (block code 1). Lane 1 = S-Video chroma:
+// Layers (register 2a b1:0, per record): 1 escape only (every block raw: format and packer bring-up),
+// 2 1-D (lane 0 LEFT, lane 1 LS4), 3 2-D (lane 0 MED where its reference is available, else LEFT; lane 1
+// LS4); level 0 never gets here (c_cod = 0). Adaptive Rice (exponential-decay mean, quotient cap 12 with
+// an 8-bit escape), per-block raw escape, block 32 samples (block code 1). Lane 1 = S-Video chroma:
 // LS4 PAL (pred 4) or NTSC (pred 5, register 2a b2). Register 2a b3: lane 0 (Y) is the 2nd byte of
 // each pair.
+//
+// MED's reference must be samples the host decoded: `hrem` counts the lane-0 samples still needed since
+// the last break. A break is a record that was not committed coded: uncoded, cut (VDROP), dropped; and
+// every 64th record on purpose. After it lane 0 is LEFT until line_pairs samples have been coded again.
 //
 // Structure (one sample per clock at most; IFCLK domain):
 //   pass 1  S0 lane split, ring buffer (lane 0 history, 1024 x 8, 2 M4K) write + reference read;
@@ -31,98 +32,52 @@
 //           2 lanes x 2 halves x 32 entries), raw decision at the block's end
 //   pass 2  per finished block (Y, C, Y, C, ...): the flag bit, then each entry's code (or its raw
 //           byte) as 1-3 fields of <= 8 bits into the byte packer; bytes go straight into the record
-//   end     drain, flush, lane-set header, release the producer (S_PAD), wait for the sample count
-//           to freeze, copy the samples from cbuf (1 M4K), relay the header with the real length
 // The pass-2 decision never feeds back into pass 1, so pass 1 stalls only when both halves of a
-// lane are still owned by pass 2 (`hold` stops the producer; the CDC FIFO waits).
+// lane are still owned by pass 2 (i_rdy = 0; the CDC FIFO waits). A record may be abandoned at any point:
+// `start` resets everything but the ring.
 module acap_coder #(
-    parameter [7:0]  CODER_ID = 8'd1,
     parameter integer HAS_2D  = 1,       // MED on lane 0 (ring buffer, 2 M4K); 0: LEFT only
     parameter integer C_SETS  = 3,       // lane-1 LS4 sets: b0 PAL (pred 4), b1 NTSC (pred 5)
-    parameter integer HAS_DECI = 0       // one-lane records (raw decimated: 13.5 MB/s, USB needs no coder)
+    parameter integer HAS_DECI = 0       // one-lane records (raw decimated)
 ) (
     input  wire        clk,
     input  wire        clr,
-    // configuration (registers; change only while streams are off)
-    input  wire        raw,
+    // configuration (deci, lpairs, raw_pairs change only while streams are off)
     input  wire        deci,
-    input  wire [1:0]  level,
-    input  wire        c_ntsc_in,          // register 2a b2 / b3: taken at each record's start, so the
-    input  wire        yswap_in,           // register can change mid-stream (the host's phase detection)
+    input  wire [1:0]  level,              // register 2a: taken at each record's start, so it can change
+    input  wire        c_ntsc_in,          // mid-stream (the host's phase detection)
+    input  wire        yswap_in,
     input  wire [10:0] lpairs,
-    // producer side
-    input  wire        u_start,
-    input  wire [12:0] u_len,
-    output wire        u_ok,
-    input  wire        u_en,
-    input  wire [12:0] u_off,
-    input  wire [7:0]  u_data,
-    input  wire        u_smp,
-    input  wire        u_hdr,
-    input  wire        u_commit,
-    input  wire [12:0] u_clen,
-    input  wire        s_open,
-    input  wire        s_pay,
-    input  wire [11:0] s_plen,
-    input  wire        s_frz,
-    output wire        hold,
-    output wire        hhold,
-    output wire        c_cod,              // to the producer: CODED flag and length for the header
-    output wire [12:0] c_clen,
-    // record FIFO side
-    output wire        d_start,
-    output wire [12:0] d_len,
-    input  wire        d_ok,
-    output wire        d_en,
-    output wire [12:0] d_off,
-    output wire [7:0]  d_data,
-    output wire        d_commit,
-    output wire [12:0] d_clen,
-    output wire [7:0]  id
+    input  wire [9:0]  raw_pairs,          // = samples per lane
+    // producer
+    input  wire        start,              // one cycle per record period (also uncoded and dropped ones)
+    input  wire        cod,                // this record is coded
+    input  wire        keep,               // the record was committed coded
+    input  wire        i_v,
+    input  wire [7:0]  i_d,
+    output wire        i_rdy,              // i_d is taken when i_v && i_rdy
+    input  wire [10:0] left,               // payload bytes still to come, i_d included
+    output wire        o_v,
+    output wire [7:0]  o_d,
+    output wire        done                // the last byte has gone out on o_v
 );
-
-    assign d_start = u_start; assign d_len = u_len; assign u_ok = d_ok;
-    assign id = CODER_ID;
-
     // ------------------------------------------------------------------ record state
-    reg        cod;                          // this record is coded
-    reg        two;                          // two lanes (S-Video pairs)
     reg        twod;                         // lane 0 is MED (2-D)
     reg        fraw;                         // escape only
     reg        c_ntsc, yswap;                // register 2a b2, b3 for this record
-    reg [11:0] bc;                           // payload bytes still to come
     reg        bpar;                         // payload byte parity
-    reg [12:0] woff;                         // next record offset for coder writes (data from 13)
-    reg        end_ok, stash_done;
-    reg [4:0]  sc;                           // sample bytes stashed
     reg        last_coded;
     reg [5:0]  rcnt;                         // records, for the periodic 1-D refresh
     reg [10:0] hrem;                         // lane-0 samples still needed in the ring for 2-D
-    wire       one = deci && HAS_DECI != 0;  // one lane
-    wire [11:0] nl = one ? s_plen : {1'b0, s_plen[11:1]};    // samples per lane
+    wire       two = !(deci && HAS_DECI != 0);               // two lanes (S-Video pairs)
+    wire [11:0] nl = {2'b00, raw_pairs};                     // samples per lane
     wire       c_n = (C_SETS == 2) || (C_SETS == 3 && c_ntsc);  // lane 1: NTSC set
-    wire       cen = level != 2'd0 && raw;
-
-    // ------------------------------------------------------------------ outputs to the FIFO
-    // the producer's header bytes pass straight through (it writes the CODED flag and our length)
-    wire       relay_hdr = cod && u_en && u_hdr;
-    assign c_cod = cod; assign c_clen = woff;
-    wire       lhw;                          // writing the lane-set header (offsets 9-12)
-    wire [12:0] lho;
-    wire [7:0] lhb, cq;
-    wire       cv;
-    reg        ow_en;                        // a coded byte (pass 2) ...
-    reg  [7:0] ow_data;                      // ... written at woff
-    assign d_en     = cod ? (ow_en || cv || lhw || relay_hdr) : u_en;
-    assign d_off    = (!cod || relay_hdr) ? u_off : lhw ? lho : woff;
-    assign d_data   = (!cod || relay_hdr) ? u_data : lhw ? lhb : ow_en ? ow_data : cq;
-    assign d_commit = u_commit;
-    assign d_clen   = u_clen;
+    wire       fresh = !last_coded || rcnt == 6'd0;          // a break before this record
 
     // ------------------------------------------------------------------ pass 1, S0: lane split
-    wire       pin   = cod && u_en && !u_smp && !u_hdr && bc != 12'd0;   // a payload byte
+    wire       pin   = i_v && i_rdy;        // a payload byte
     wire       lsel = two ? (bpar ^ yswap) : 1'b0;                     // 0 = lane 0
-    wire       last0 = two ? (bc <= 12'd2) : (bc == 12'd1);             // this lane's last sample
+    wire       last0 = left[10:2] == 9'd0 && (two ? left[1:0] != 2'd3 : left[1:0] == 2'd1);             // this lane's last sample
     reg  [4:0] idx0, idx1;                   // entry index in the block, per lane
     reg        h10, h11;                     // half being filled, per lane
     wire [4:0] idx_c = lsel ? idx1 : idx0;
@@ -137,7 +92,7 @@ module acap_coder #(
         reg  [7:0] q;
         wire [9:0] rra = wptr - lpairs[9:0];
         always @(posedge clk) begin
-            if (pin && !lsel) ring[wptr] <= u_data;
+            if (pin && !lsel) ring[wptr] <= i_d;
             q <= ring[rra];
         end
         assign a0q = q;
@@ -221,7 +176,6 @@ module acap_coder #(
     wire [4:0] b_m1 = b_last ? mlast : 5'd31;
     reg  [7:0] pa;                           // packer: partial byte (left-aligned)
     reg  [2:0] pc;                           //         its bit count
-    wire       smp_now = cod && u_en && u_smp;
 
     // the field of this cycle
     wire [7:0] ex = ent[23:16], et = ent[15:8];
@@ -253,73 +207,51 @@ module acap_coder #(
     wire [4:0]  jn  = (ps2 == P_FLAG) ? 5'd0 : j + 5'd1;
     always @(posedge clk) if (adv) ent <= bbuf[{bi, jn}];
 
-    // cbuf: the stashed samples (up to 28 bytes)
-    reg  [7:0] cbuf [0:31];
-    reg  [4:0] ci;                           // copy engine: read address (up to sc)
-    reg        cpy;
-    reg  [7:0] cqr;
-    reg        cvr;                          // cqr is to be written at woff
-    assign cq = cqr; assign cv = cvr;
-    always @(posedge clk) begin
-        if (smp_now) cbuf[sc] <= u_data;
-        cqr <= cbuf[ci];
-    end
-
     // ------------------------------------------------------------------ holds
     wire need0 = (idx0 >= 5'd30 && rdy[{1'b0, ~h10}]) || (idx0 == 5'd0 && rdy[{1'b0, h10}]);
     wire need1 = (idx1 >= 5'd30 && rdy[{1'b1, ~h11}]) || (idx1 == 5'd0 && rdy[{1'b1, h11}]);
-    assign hold  = cod && (bc != 12'd0 ? (need0 || (two && need1)) : !end_ok);
-    assign hhold = cod && !stash_done;
+    assign i_rdy = !need0 && !(two && need1);
 
-    // ------------------------------------------------------------------ end of the record
-    localparam [2:0] E_LINE = 0, E_LHDR = 1, E_FRZ = 2, E_STASH = 3, E_HDR = 4;
-    reg  [2:0] es;
-    reg  [1:0] hk;
-    reg        frz_d;
-    wire       drained = bc == 12'd0 && !v1 && !v2 && !v3 && ps2 == P_IDLE && pdone && !ow_en;
+    // ------------------------------------------------------------------ output: lane-set header, bitstream
+    reg        ow_en;
+    reg  [7:0] ow_data;
+    reg  [2:0] hk;                           // header bytes sent (4 = all); they are out before the first block is
     reg  [7:0] lh;
-    assign lhw = es == E_LHDR; assign lho = {11'd2, hk} + 13'd1; assign lhb = lh;   // 9 + hk
-    always @(*) begin
-        case (hk)
+    always @(*)
+        case (hk[1:0])
         2'd0: lh = {two ? (c_n ? 4'd5 : 4'd4) : 4'd15, 3'd0, twod};
         2'd1: lh = 8'h20;                    // block code 1 (32 samples), flags 0
         2'd2: lh = nl[7:0];
         default: lh = {3'd3, yswap & two, nl[11:8]};   // lane-set version 3 (interleaved)
         endcase
-    end
+    assign o_v = ow_en; assign o_d = ow_data;
+    assign done = pdone && !ow_en;
 
     always @(posedge clk) begin
-        frz_d <= s_frz;
         ow_en <= 1'b0;
-        cvr <= 1'b0;
         if (clr) begin
-            cod <= 1'b0; bc <= 12'd0; v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; rdy <= 4'd0; ps2 <= P_IDLE;
-            last_coded <= 1'b0; rcnt <= 6'd0; hrem <= 11'h7ff; wptr <= 10'd0; es <= E_LINE; cpy <= 1'b0;
-            end_ok <= 1'b0; stash_done <= 1'b0;
+            last_coded <= 1'b0; rcnt <= 6'd0; hrem <= 11'h7ff; wptr <= 10'd0;
+            v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; rdy <= 4'd0; ps2 <= P_IDLE; pdone <= 1'b0; hk <= 3'd4;
+        end else if (start) begin
+            rcnt <= rcnt + 6'd1; last_coded <= 1'b0;
+            if (fresh) hrem <= lpairs;
+            twod <= HAS_2D != 0 && level == 2'd3 && !fresh && hrem == 11'd0 && nl <= {1'b0, lpairs} && !lpairs[10];
+            fraw <= level == 2'd1; c_ntsc <= c_ntsc_in; yswap <= yswap_in; bpar <= 1'b0;
+            v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; rdy <= 4'd0; ps2 <= P_IDLE; pdone <= 1'b0;
+            hk <= cod ? 3'd0 : 3'd4;
+            idx0 <= 5'd0; idx1 <= 5'd0; h10 <= 1'b0; h11 <= 1'b0;
+            yx1 <= 8'd128; yaL <= 8'd128; c1 <= 8'd128; c2 <= 8'd128; c3 <= 8'd128; c4 <= 8'd128;
+            A0 <= 15'd512; A1 <= 15'd512; cost0 <= 10'd0; cost1 <= 10'd0;
+            pl <= 1'b0; ph0 <= 1'b0; ph1 <= 1'b0; pa <= 8'd0; pc <= 3'd0;
         end else begin
-            // -------------------------------------------- record open / refresh bookkeeping
-            if (u_start) begin
-                if (!last_coded || rcnt == 6'd0) hrem <= lpairs;
-                last_coded <= 1'b0; rcnt <= rcnt + 6'd1;
-            end
-            if (s_open) begin
-                cod  <= cen && s_pay && (one || !deci);
-                two  <= !one;
-                fraw <= level == 2'd1; c_ntsc <= c_ntsc_in; yswap <= yswap_in;
-                twod <= HAS_2D != 0 && level == 2'd3 && hrem == 11'd0 && nl <= {1'b0, lpairs} && !lpairs[10];
-                bc <= s_plen; bpar <= 1'b0; woff <= 13'd13; sc <= 5'd0; cpy <= 1'b0;
-                idx0 <= 5'd0; idx1 <= 5'd0; h10 <= 1'b0; h11 <= 1'b0;
-                yx1 <= 8'd128; yaL <= 8'd128; c1 <= 8'd128; c2 <= 8'd128; c3 <= 8'd128; c4 <= 8'd128;
-                A0 <= 15'd512; A1 <= 15'd512; cost0 <= 10'd0; cost1 <= 10'd0;
-                pl <= 1'b0; ph0 <= 1'b0; ph1 <= 1'b0; pa <= 8'd0; pc <= 3'd0;
-                pdone <= 1'b0; end_ok <= 1'b0; stash_done <= 1'b0; es <= E_LINE;
-            end
+            if (keep) last_coded <= 1'b1;
+            if (!hk[2]) begin ow_en <= 1'b1; ow_data <= lh; hk <= hk + 3'd1; end
 
             // -------------------------------------------- S0
             v1 <= pin;
             if (pin) begin
-                bc <= bc - 12'd1; bpar <= ~bpar;
-                x1 <= u_data; l1 <= lsel; la1 <= last0; e1 <= bend0;
+                bpar <= ~bpar;
+                x1 <= i_d; l1 <= lsel; la1 <= last0; e1 <= bend0;
                 ad1 <= {lsel, h1_c, idx_c};
                 if (lsel) begin
                     if (bend0) begin idx1 <= 5'd0; h11 <= ~h11; end else idx1 <= idx1 + 5'd1;
@@ -329,7 +261,6 @@ module acap_coder #(
                     if (bend0) begin idx0 <= 5'd0; h10 <= ~h10; end else idx0 <= idx0 + 5'd1;
                 end
             end
-            if (smp_now) sc <= sc + 5'd1;
 
             // -------------------------------------------- S1
             v2 <= v1;
@@ -377,37 +308,13 @@ module acap_coder #(
                     end
                 default: begin pdone <= 1'b1; ps2 <= P_IDLE; end   // P_FLUSH
                 endcase
-            end else if (cod && rdy[bi] && !pdone) ps2 <= P_FLAG;
-            if (ow_en) woff <= woff + 13'd1;
-
-            // -------------------------------------------- copy engine (the samples)
-            if (cpy && ci != sc) begin ci <= ci + 5'd1; cvr <= 1'b1; end
-            if (cv) woff <= woff + 13'd1;
-
-            // -------------------------------------------- end of the record
-            case (es)
-            E_LINE: if (cod && drained) begin hk <= 2'd0; es <= E_LHDR; end
-            E_LHDR: begin                            // lh at 9 + hk (d_*)
-                hk <= hk + 2'd1;
-                if (hk == 2'd3) begin end_ok <= 1'b1; es <= E_FRZ; end
-            end
-            E_FRZ: if (s_frz && frz_d) begin ci <= 5'd0; cpy <= 1'b1; es <= E_STASH; end
-            E_STASH: if (ci == sc && !cv) begin cpy <= 1'b0; stash_done <= 1'b1; es <= E_HDR; end
-            E_HDR: if (u_commit) begin last_coded <= 1'b1; cod <= 1'b0; es <= E_LINE; end
-            default: es <= E_LINE;
-            endcase
+            end else if (rdy[bi] && !pdone) ps2 <= P_FLAG;
         end
     end
 
     // synthesis translate_off
-    initial begin cod = 0; v1 = 0; v2 = 0; v3 = 0; rdy = 0; ps2 = 0; es = 0; cvr = 0; frz_d = 0; cpy = 0; ow_en = 0; end
-    always @(posedge clk) begin
-        if (!clr && cod && u_en && !u_smp && !u_hdr && bc == 12'd0)
-            $display("ERROR acap_coder: payload byte beyond the payload length at %0t", $time);
-        if (!clr && cod && smp_now && sc == 5'd28)
-            $display("ERROR acap_coder: more than 7 samples stashed at %0t", $time);
-        if (!clr && cod && ((ow_en || cv || lhw) && relay_hdr || ow_en && (cv || lhw) || cv && lhw))
-            $display("ERROR acap_coder: write collision at %0t", $time);
-    end
+    initial begin v1 = 0; v2 = 0; v3 = 0; rdy = 0; ps2 = 0; ow_en = 0; hk = 4; pdone = 0; end
+    always @(posedge clk)
+        if (!clr && !hk[2] && go2) $display("ERROR acap_coder: a block before the lane-set header at %0t", $time);
     // synthesis translate_on
 endmodule

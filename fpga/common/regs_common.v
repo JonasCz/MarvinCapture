@@ -2,7 +2,7 @@
 // (docs/reference/stream-format.md#common-registers). Registers from 0x20 belong to the image: writes are
 // passed out (img_wr/img_addr/img_wdata), reads come from img_rd_data (selected by `ptr`).
 //
-//   00 R  magic 0x4D        01 R  design id        02 R  format version (1)     03 R  HDL revision
+//   00 R  magic 0x4D        01 R  design id        02 R  format version         03 R  HDL revision
 //   04 RW control: b0 streams enabled, b1 test source on, b7:4 image bits. Interlock: streams run
 //         only while FX2 PA3 (pin 134) is low: stream_en = b0 & ~PA3 (synchronised). The vendor
 //         firmware sets PA3 = 1 in alt 0 and on every SET_CONFIGURATION, 0 in alt 3, so an image left
@@ -27,6 +27,7 @@
 module regs_common #(
     parameter [7:0] DESIGN_ID = 8'h0e,
     parameter [7:0] HDL_REV   = 8'h01,
+    parameter [7:0] FMT_VER   = 8'h01,          // packet format version (acap / araw: 2)
     parameter integer I2C_TIMEOUT = 1500000,    // 50 ms of SCL inactivity mid-transfer frees the bus
     parameter integer LEAN = 0
 ) (
@@ -128,7 +129,7 @@ module regs_common #(
         else case (ptr[4:0])
         5'h00: rd = 8'h4d;
         5'h01: rd = DESIGN_ID;
-        5'h02: rd = 8'h01;
+        5'h02: rd = FMT_VER;
         5'h03: rd = HDL_REV;
         5'h04: rd = ctrl;
         5'h05: rd = fx2cfg;

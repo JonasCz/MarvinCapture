@@ -11,7 +11,7 @@
 static __xdata uint8_t req[FX2FW_MAX_PKT];
 static __xdata uint8_t rep[FX2FW_MAX_PKT];
 static __data uint8_t rep_len;
-static __data uint8_t rep_pending;
+__data uint8_t rep_pending; /* a reply waits for EP1 IN: it goes before any audio packet */
 
 void ep1_start(void)
 {
@@ -268,6 +268,14 @@ static uint8_t dispatch(uint8_t len)
     case FX2FW_OP_FPGA_STAMP:
         rep_len = FX2FW_STAMP_REPLY_LEN;
         return fpga_stamp_op(&req[2], (uint8_t)(len - 2), &rep[3]);
+#endif
+#if BOARD_HAS_AUDIO
+    case FX2FW_OP_AUDIO:
+        rep_len = FX2FW_AUDIO_REPLY_LEN;
+        st = audio_op(req[2], &rep[3]);
+        if (st != FX2FW_ST_OK)
+            rep_len = 3;
+        return st;
 #endif
 #if BOARD_HAS_PWR_EN
     case FX2FW_OP_POWER:

@@ -24,6 +24,7 @@
  * records back) and NTSC (858 pairs: it spans two records). */
 
 #include "pin_rawdec.h"
+#include "acap_inline.h"
 #include "anacap_synth.h"
 
 #include <stdio.h>
@@ -93,9 +94,10 @@ static void keep_record(void *user, unsigned stream, unsigned rtype, const uint8
     r->n += len + 2;
 }
 
-static void to_fpkt(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+static void to_fpkt(void *user, unsigned ep, const uint8_t *pkt, unsigned len, uint64_t now_ms)
 {
-    pin_fpkt_feed(user, ep, pkt, PIN_FPKT_SIZE, now_ms);
+    if (ep != PIN_AJOIN_EP_AUDIO)   /* no audio here: the index gaps are filled */
+        pin_fpkt_feed(user, ep, pkt, len, now_ms);
 }
 
 static pin_acap_t *mk_acap(int ntsc, out_t *o)
@@ -114,7 +116,7 @@ static pin_acap_t *mk_acap(int ntsc, out_t *o)
 static void to_acap(void *user, const uint8_t *rec, unsigned len, unsigned flags)
 {
     (void)flags;
-    pin_acap_on_record(user, 3, 1, rec, len);
+    acap_inline(user, rec, len);
 }
 
 static void run(int ntsc, int deci)
@@ -157,7 +159,7 @@ static void run(int ntsc, int deci)
     pin_acap_t *a = mk_acap(ntsc, &ref);
     for (size_t o = 0; o + 2 <= rs.n;) {
         unsigned len = rs.buf[o] | rs.buf[o + 1] << 8;
-        pin_acap_on_record(a, 3, 1, rs.buf + o + 2, len);
+        acap_inline(a, rs.buf + o + 2, len);
         o += 2 + len;
     }
     const pin_acap_stats_t *as = pin_acap_stats(a);

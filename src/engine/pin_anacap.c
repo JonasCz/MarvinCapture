@@ -42,6 +42,7 @@ typedef struct {
 struct pin_anacap {
     pin_anacap_config_t c;
     pin_fpkt_t *fp;
+    pin_ajoin_t *j;            /* records + audio packets -> pin_acap */
     pin_acap_t *a;
     pin_anacap_stats_t st;
 
@@ -702,7 +703,7 @@ static void raw_emit_slot(pin_anacap_t *c)
     uint64_t k = c->next_slot++;
     /* transport losses since the slot before (lost records, packets) */
     const pin_acap_stats_t *as = pin_acap_stats(c->a);
-    uint64_t tl = as->raw_lost + pin_fpkt_stats(c->fp)->stream[PIN_FPKT_ST_VIDEO].lost;
+    uint64_t tl = as->raw_lost + as->raw_vdrop + pin_fpkt_stats(c->fp)->stream[PIN_FPKT_ST_VIDEO].lost;
     c->cur_transport = tl != c->tl_last;
     c->tl_last = tl;
     if (!c->c.decoder.push) {
@@ -859,7 +860,7 @@ static void on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t *data
 {
     pin_anacap_t *c = user;
     pin_anacap_stats_t *s = &c->st;
-    uint64_t q = aud_end(c);   /* pin_acap calls this after the gap fill, before the record's samples */
+    uint64_t q = pin_acap_record_pos(c->a);
     if (!c->raw_started) {
         c->raw_started = 1;
         c->rec_first = c->rec_next = rec;
@@ -914,6 +915,8 @@ static void on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t *data
 /* ------------------------------------------------------------------ setup */
 
 static void rawdec_out(void *user, const uint8_t *rec, unsigned len, unsigned flags);
+static void record_in(void *user, const uint8_t *p, unsigned len, uint64_t index);
+static void audio_in(void *user, uint64_t first, const int16_t *pcm, unsigned n);
 
 pin_anacap_t *pin_anacap_new(const pin_anacap_config_t *cfg)
 {
@@ -982,6 +985,12 @@ pin_anacap_t *pin_anacap_new(const pin_anacap_config_t *cfg)
         if (!(c->rd = pin_rawdec_new(&rc)))
             goto fail;
     }
+    pin_ajoin_config_t jc = cfg->join;
+    jc.on_record = record_in;
+    jc.on_audio = audio_in;
+    jc.user = c;
+    if (!(c->j = pin_ajoin_new(&jc)))
+        goto fail;
     pin_fpkt_config_t fc = cfg->fpkt;
     fc.on_record = pin_anacap_on_record;
     fc.user = c;
@@ -1003,6 +1012,7 @@ void pin_anacap_free(pin_anacap_t *c)
     if (!c)
         return;
     pin_rawdec_free(c->rd);
+    pin_ajoin_free(c->j);
     pin_acap_free(c->a);
     pin_fpkt_free(c->fp);
     free(c->rows_in);
@@ -1024,11 +1034,12 @@ void pin_anacap_free(pin_anacap_t *c)
 
 /* ------------------------------------------------------------------ entry points */
 
-/* a record (araw: after the decompressor) into the counters and pin_acap */
-static void record_in(pin_anacap_t *c, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
+/* a record (araw: after the decompressor), joined with its audio, into the counters and pin_acap */
+static void record_in(void *user, const uint8_t *p, unsigned len, uint64_t index)
 {
+    pin_anacap_t *c = user;
     pin_anacap_stats_t *s = &c->st;
-    if (stream == PIN_FPKT_ST_VIDEO && rtype == PIN_ACAP_REC_LINE && p && len >= PIN_ACAP_HEADER) {
+    if (len >= PIN_ACAP_HEADER) {
         unsigned b0 = p[0], fl = p[6];
         if (!(b0 & PIN_ACAP_H_RAW)) {
             if (b0 & PIN_ACAP_H_SYNTH) {
@@ -1064,7 +1075,7 @@ static void record_in(pin_anacap_t *c, unsigned stream, unsigned rtype, const ui
             s->clk_restarts++;
         }
     }
-    pin_acap_on_record(c->a, stream, rtype, p, len);
+    pin_acap_on_record(c->a, p, len, index);
     if (c->c.mode == PIN_ANACAP_ARAW) {
         int ph = pin_acap_raw_phase(c->a);
         if (ph >= 0 && c->last_phase >= 0 && ph != c->last_phase)
@@ -1075,26 +1086,41 @@ static void record_in(pin_anacap_t *c, unsigned stream, unsigned rtype, const ui
     }
 }
 
+/* the samples of the record before */
+static void audio_in(void *user, uint64_t first, const int16_t *pcm, unsigned n)
+{
+    pin_anacap_t *c = user;
+    pin_acap_on_audio(c->a, first, pcm, n);
+    if (c->c.mode == PIN_ANACAP_ARAW)
+        raw_emit_ready(c, 0);
+}
+
 static void rawdec_out(void *user, const uint8_t *rec, unsigned len, unsigned flags)
 {
     pin_anacap_t *c = user;
     if (flags & PIN_RAWDEC_DECODED)
         c->st.raw_decoded_mt++;
-    record_in(c, PIN_FPKT_ST_VIDEO, PIN_ACAP_REC_LINE, rec, len);
+    pin_ajoin_record(c->j, rec, len);
 }
 
 void pin_anacap_on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
 {
     pin_anacap_t *c = user;
+    if (c->c.on_record)
+        c->c.on_record(c->c.user, stream, rtype, p, len);
     if (c->rd && stream == PIN_FPKT_ST_VIDEO && rtype == PIN_ACAP_REC_LINE && p) {
-        /* araw: through the decompressor, in order (other streams cannot be ordered against it,
-         * and the acap / araw images send none) */
+        /* araw: through the decompressor, in order */
         if (!pin_rawdec_held(c->rd))
             c->batch_ms = c->now_ms;
         pin_rawdec_push(c->rd, p, len);
         return;
     }
-    record_in(c, stream, rtype, p, len);
+    pin_ajoin_on_record(c->j, stream, rtype, p, len);
+}
+
+void pin_anacap_on_audio(pin_anacap_t *c, const uint8_t *data, size_t len)
+{
+    pin_ajoin_audio(c->j, data, len);
 }
 
 static void speed_update(pin_anacap_t *c, uint64_t now_ms)
@@ -1115,7 +1141,7 @@ static void speed_update(pin_anacap_t *c, uint64_t now_ms)
 void pin_anacap_feed(pin_anacap_t *c, unsigned ep, const uint8_t *data, size_t len, uint64_t now_ms)
 {
     c->now_ms = now_ms;
-    pin_fpkt_feed(c->fp, ep, data, len, now_ms);
+    pin_ajoin_feed(c->j, c->fp, ep, data, len, now_ms);
     speed_update(c, now_ms);
 }
 
@@ -1137,6 +1163,7 @@ void pin_anacap_finish(pin_anacap_t *c)
     pin_fpkt_flush(c->fp);
     if (c->rd)
         pin_rawdec_flush(c->rd);
+    pin_ajoin_flush(c->j);
     if (c->c.mode == PIN_ANACAP_ARAW) {
         hold_release(c, pin_acap_raw_phase(c->a) >= 0);
         pin_acap_flush(c->a);
@@ -1161,7 +1188,10 @@ const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c)
     const pin_acap_stats_t *a = pin_acap_stats(c->a);
     const pin_fpkt_stats_t *f = pin_fpkt_stats(c->fp);
     s->lines_missing = a->records_missing;
-    s->lines_vdrop = a->lines_vdrop;
+    s->lines_vdrop = a->lines_vdrop + a->raw_vdrop;
+    s->lines_coded = a->lines_coded;
+    s->lines_coded_bytes = a->lines_coded_bytes;
+    s->lines_badcode = a->lines_badcode;
     s->resyncs = a->resyncs;
     s->field_parity = a->field_parity;
     s->fields_vcut = a->fields_vcut;
@@ -1193,9 +1223,13 @@ const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c)
     s->audio_fill = a->audio_fill;
     s->audio_gaps = a->audio_gaps;
     s->audio_jumps = a->audio_jumps;
-    s->audio_sovf = a->audio_sovf;
-    s->audio_not_ready = a->audio_not_ready;
-    s->audio_invalid = a->audio_invalid;
+    const pin_ajoin_stats_t *js = pin_ajoin_stats(c->j);
+    s->audio_packets = js->packets;
+    s->audio_not_ready = js->not_ready;
+    s->audio_invalid = js->invalid;
+    s->audio_late = js->late_samples;
+    s->audio_lost_max = js->lost_max;
+    s->join_held_max = js->held_max;
     s->packets = f->stream[PIN_FPKT_ST_VIDEO].packets;
     /* the reads cut at the stop are edges, not losses (pin_fpkt cut_at_stop) */
     s->packets_cut = f->stream[PIN_FPKT_ST_VIDEO].cut_at_stop;
@@ -1214,6 +1248,11 @@ const pin_acap_stats_t *pin_anacap_acap_stats(const pin_anacap_t *c)
 const pin_fpkt_stats_t *pin_anacap_fpkt_stats(const pin_anacap_t *c)
 {
     return pin_fpkt_stats(c->fp);
+}
+
+const pin_ajoin_stats_t *pin_anacap_join_stats(const pin_anacap_t *c)
+{
+    return pin_ajoin_stats(c->j);
 }
 
 void pin_anacap_set_decoder_lock(pin_anacap_t *c, int locked)
@@ -1316,6 +1355,16 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
              : s->aligned ? "aligned, slot 0 at sample " : "NOT aligned (no frame start in the lead-in), slot 0 at sample ",
              (unsigned long long)s->slot0_sample);
     size_t n = strlen(buf);
+    if (n < cap)
+        snprintf(buf + n, cap - n, "; audio packets %llu, longest gap %llu samples, late %llu, most records waiting "
+                 "for audio %u", (unsigned long long)s->audio_packets, (unsigned long long)s->audio_lost_max,
+                 (unsigned long long)s->audio_late, s->join_held_max);
+    n = strlen(buf);
+    if (s->lines_coded && n < cap)
+        snprintf(buf + n, cap - n, "; coded lines %llu (%.2fx), not decodable %llu", (unsigned long long)s->lines_coded,
+                 (double)s->lines_coded * c->c.acap.line_len / (double)(s->lines_coded_bytes ? s->lines_coded_bytes : 1),
+                 (unsigned long long)s->lines_badcode);
+    n = strlen(buf);
     if (c->c.mode == PIN_ANACAP_ARAW && n < cap)
         snprintf(buf + n, cap - n, "; decoder frames %llu (late %llu), slots that waited for its threads %llu",
                  (unsigned long long)s->dec_frames, (unsigned long long)s->frames_late,

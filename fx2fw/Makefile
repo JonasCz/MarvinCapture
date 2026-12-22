@@ -26,11 +26,11 @@ XRAM_SIZE := 0x0200
 HOME_LOC  := 0x01D0
 
 ifeq ($(BOARD),marvin56)
-# FX2LP (CY7C68013A, 16 KB): xdata at the top of the 16 KB, code below it. Moved up
-# from the shared 0x1E00 map in fw 0.3; fw 0.4 (power op, RMW-free loader, no LED
-# engine) is ~8.0 KB, still over 0x1E00 (docs/reference/fx2-firmware.md#memory-map).
-CODE_SIZE := 0x3E00
-XRAM_LOC  := 0x3E00
+# FX2LP (CY7C68013A, 16 KB): code below 0x2300, the audio ring above it (audio.c RING_LO: move
+# both together, in steps of 0x100 = 1.25 ms of audio), xdata in the 512 B scratch RAM at 0xE000
+# (docs/reference/fx2-firmware.md#memory-map).
+CODE_SIZE := 0x2300
+XRAM_LOC  := 0xE000
 RAM_TOP   := 0x4000
 BOARD_ID := 0
 DESC_PATCH := --pid 0x0212 --hs-attr 0x80 --hs-power 0xc8
@@ -56,7 +56,7 @@ endif
 
 # FPGA / analog power enable (src/power.c): the 500/510/700/710 full image only
 ifeq ($(BOARD)-$(VARIANT),marvin56-full)
-SRCS += power.c
+SRCS += power.c audio.c
 endif
 
 OUT    := build/$(BOARD)-$(VARIANT)

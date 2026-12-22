@@ -64,10 +64,10 @@ extern "C" {
 #define PIN_KEEPUP_BEHIND_MS  1000u
 
 /* the USB streams' highest rates, kB/s (1000 bytes), 512-byte packets with their headers: acap
- * (BT.656 records, 720 x 576 x 2 x 25 + blanking lines), araw composite (one byte a sample, 13.5 MB/s:
+ * (coded lines on uniform noise, 1552 of 1440 bytes, + audio; tape and DVD 7-10 MB/s), araw composite (one byte a sample, 13.5 MB/s:
  * 14.3 MB/s measured on the 500), araw S-Video uncoded (two bytes a sample: 28.7 MB/s; coded
  * ~9 MB/s measured, but noise codes badly and the coder is off until the Y / C phase is known) */
-#define PIN_KEEPUP_RATE_ACAP_KBPS  21600u
+#define PIN_KEEPUP_RATE_ACAP_KBPS  23300u
 #define PIN_KEEPUP_RATE_ARAW_KBPS  29000u
 
 typedef enum {

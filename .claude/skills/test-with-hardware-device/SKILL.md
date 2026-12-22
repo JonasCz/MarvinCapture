@@ -60,7 +60,8 @@ automated code tests (`ctest`, replay tests), which need no device; see the
 - **Windows PC** (the lead): two 510s on WinUSB, usb:2-1 (...03502862, the test unit) and usb:1-8
   (...82338660, the owner's VCR / VHS box, composite). The lint and other scripts call `python3 -I` and need
   numpy: from Git Bash a shim `build/tools/bin/python3` points at `C:\Python310`.
-- Two analog captures at once need separate USB buses (acap ~21.5 MB/s each).
+- Two analog captures can share a USB bus with real pictures (acap ~7-10 MB/s each, 23 with pure noise; limit
+  ~30 MB/s per bus); noisy or uncoded-araw captures want a bus each.
 - Stop at the first failure and keep the `--out` directory; raw logs of a run stay under `build/`
   (git-ignored).
 

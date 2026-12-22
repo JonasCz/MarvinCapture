@@ -23,6 +23,7 @@
 
 #include "pin_aplayout.h"
 #include "pin_asrc_anacap.h"
+#include "../../src/core/pin_log.h"
 #include "pin_keepup.h"
 #include "pin_rawsamples.h"
 #include "pin_swdec.h"
@@ -60,6 +61,13 @@ typedef struct {
     uint8_t regs[256], saa[256];
     uint16_t ac97[128];
     int design;
+    /* the audio route: what happened in which order ("A" / "a" AUDIO on / off, "R" / "r" reader start /
+     * stop, "S" / "s" streams on / off) */
+    int no_cpu_audio;             /* the unit has no AUDIO op (Deluxe) */
+    int audio_reply_lost;         /* AUDIO on works, but its reply does not come */
+    int audio_on, direct;         /* now; the reader's route */
+    char ev[64];
+    unsigned nev;
     unsigned saa_writes, reg_writes, ce_pulses, codec_resets;
     int ce_low;
     int has_enc;                  /* the unit has a video encoder (hw.enc_write) */
@@ -68,10 +76,12 @@ typedef struct {
     int enc_rst_low;              /* PD1 as last set (1 = held in reset) */
     uint8_t enc_tr0[4];           /* the last TR0 (07) writes, oldest first */
     uint8_t last_ctrl;            /* register 04 */
+    int coder_touched;            /* register 2a was written at all */
     int coder_written;            /* register 2a got a non-zero value */
     /* the stream */
     uint8_t *pk;                  /* packets (ep in pk_ep) */
     uint8_t *pk_ep;
+    unsigned *pk_len;
     uint64_t *pk_ms;              /* the packet's time in the stream (live pacing) */
     size_t npk, cap;
     int live;                     /* a unit at its own pace: packets at their stream time, the ring never waits */
@@ -83,11 +93,18 @@ typedef struct {
     pin_asrc_data_fn data;
     void *cb;
     int ended;
+    volatile int *stop_at_end;    /* set once everything was sent (the model's clock stands still then) */
 } model_t;
 
 static model_t M;
 
-static void collect(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+static void ev(char c)
+{
+    if (M.nev + 1 < sizeof(M.ev))
+        M.ev[M.nev++] = c;
+}
+
+static void collect(void *user, unsigned ep, const uint8_t *pkt, unsigned len, uint64_t now_ms)
 {
     (void)user;
     if (M.npk == M.cap) {
@@ -95,8 +112,10 @@ static void collect(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms
         M.pk = realloc(M.pk, M.cap * PIN_FPKT_SIZE);
         M.pk_ep = realloc(M.pk_ep, M.cap);
         M.pk_ms = realloc(M.pk_ms, M.cap * sizeof(uint64_t));
+        M.pk_len = realloc(M.pk_len, M.cap * sizeof(unsigned));
     }
-    memcpy(M.pk + M.npk * PIN_FPKT_SIZE, pkt, PIN_FPKT_SIZE);
+    memcpy(M.pk + M.npk * PIN_FPKT_SIZE, pkt, len);
+    M.pk_len[M.npk] = len;
     M.pk_ms[M.npk] = now_ms;
     M.pk_ep[M.npk++] = (uint8_t)ep;
 }
@@ -107,10 +126,15 @@ static int m_wr(void *u, uint8_t r, uint8_t v)
     (void)u;
     M.regs[r] = v;
     M.reg_writes++;
-    if (r == 0x04)
+    if (r == 0x04) {
+        if ((v ^ M.last_ctrl) & 1)
+            ev(v & 1 ? 'S' : 's');
         M.last_ctrl = v;
-    if (r == 0x2a && v)
-        M.coder_written = 1;
+    }
+    if (r == 0x2a) {
+        M.coder_touched = 1;
+        M.coder_written |= v != 0;
+    }
     if (r == 0x2f && v == 1) {   /* AC'97 write strobe */
         M.ac97[M.regs[0x2c] & 0x7f] = (uint16_t)(M.regs[0x2d] | M.regs[0x2e] << 8);
     }
@@ -154,6 +178,17 @@ static int m_enc_wr(void *u, uint8_t r, uint8_t v)
     return 0;
 }
 static int m_fifo(void *u) { (void)u; return 0; }
+static int m_audio(void *u, int on, unsigned *max)
+{
+    (void)u;
+    if (on < 2) {
+        M.audio_on = on;
+        ev(on ? 'A' : 'a');
+    }
+    if (max)
+        *max = 3;
+    return on == 1 && M.audio_reply_lost ? -1 : 0;
+}
 
 static uint64_t now_ms_(void)
 {
@@ -186,15 +221,19 @@ static void *m_main(void *a)
         }
         if (M.live)
             __atomic_store_n(&M.vclock, VCLOCK0 + M.pk_ms[i], __ATOMIC_RELEASE);
-        M.data(M.cb, M.pk_ep[i], M.pk + i * PIN_FPKT_SIZE, PIN_FPKT_SIZE);
+        M.data(M.cb, M.pk_ep[i], M.pk + i * PIN_FPKT_SIZE, M.pk_len[i]);
     }
     M.ended = 1;
+    if (M.stop_at_end)
+        *M.stop_at_end = 1;
     return NULL;
 }
 
-static int m_reader_start(void *u, unsigned transfers, unsigned bytes, pin_asrc_data_fn data, void *cb)
+static int m_reader_start(void *u, unsigned transfers, unsigned bytes, int direct, pin_asrc_data_fn data, void *cb)
 {
     (void)u;
+    M.direct = direct;
+    ev('R');
     (void)transfers;
     (void)bytes;
     M.data = data;
@@ -212,6 +251,7 @@ static void m_reader_stop(void *u)
     M.stop = 1;
     pthread_join(M.th, NULL);
     M.running = 0;
+    ev('r');
 }
 static int m_reader_state(void *u) { (void)u; return 0; }   /* a live unit: never "ended" */
 static void m_sleep(void *u, unsigned ms) { (void)u; (void)ms; }
@@ -231,6 +271,7 @@ static int make_hw(const pin_asrc_open_t *o, pin_asrc_hw_t *hw, char *why, size_
     hw->enc_write = M.has_enc ? m_enc_wr : NULL;
     hw->line = m_line;
     hw->fifo_reset = m_fifo;
+    hw->audio = M.no_cpu_audio ? NULL : m_audio;
     hw->reader_start = m_reader_start;
     hw->reader_stop = m_reader_stop;
     hw->reader_state = m_reader_state;
@@ -246,12 +287,15 @@ static void model_reset(int design)
     free(M.pk);
     free(M.pk_ep);
     free(M.pk_ms);
+    free(M.pk_len);
     memset(&M, 0, sizeof(M));
     M.design = design;
     M.regs[0] = PIN_FPKT_MAGIC;
     M.regs[1] = (uint8_t)design;
-    M.regs[3] = 4;
-    M.regs[0x3e] = 1;
+    M.regs[2] = PIN_FPKT_VERSION_ANALOG;
+    M.regs[3] = 8;
+    M.regs[0x33] = design == PIN_FPKT_DESIGN_ARAW ? 0x88 : 0x8b;
+    M.regs[0x3e] = design == PIN_FPKT_DESIGN_ARAW ? 1 : 2;
     M.regs[0x30] = 0x0d;   /* codec ready, BIT_CLK and LLC running: the codec needs no reset */
     M.vclock = VCLOCK0;
 }
@@ -341,11 +385,178 @@ static void test_choice(void)
     CHECKEQ(pin_asrc_raw_standard(PINNACLE_STD_NTSC), 1, "NTSC raw");
 }
 
-static void test_acap(void)
+/* ---- what ends or spoils a live run */
+
+static int g_noclock;
+static void sink_log(pin_log_level_t level, const char *msg, void *user)
+{
+    (void)level;
+    (void)user;
+    g_noclock += strstr(msg, "clock stands still") != NULL;
+}
+
+static uint64_t g_video_until;   /* collect_until: no video packet from this stream time on */
+static void collect_until(void *user, unsigned ep, const uint8_t *pkt, unsigned len, uint64_t now_ms)
+{
+    int audio = ep == PIN_AJOIN_EP_AUDIO || (ep == 1 && pin_ajoin_is_audio(pkt));
+    if (audio || now_ms < g_video_until)
+        collect(user, ep, pkt, len, now_ms);
+}
+
+static pinnacle_status_t live_run(double secs, double video_secs, int direct, int no_clock, sink_t *k)
 {
     model_reset(PIN_FPKT_DESIGN_ACAP);
+    M.live = 1;
+    M.no_cpu_audio = direct;
     asyn_t s;
     asyn_init(&s, 0, 0);
+    s.direct = direct;
+    if (no_clock)
+        s.phase = INT64_MAX / 4;   /* no sample ever comes: the index stays 0 */
+    g_video_until = (uint64_t)(video_secs * 1000);
+    s.on_packet = collect_until;
+    asyn_start(&s);
+    asyn_run(&s, (int64_t)(secs * 13500000));
+    asyn_pad(&s);
+    pin_asrc_anacap_set_hw_factory(make_hw);
+    const pin_asrc_ops_t *ops = pin_asrc_anacap_ops();
+    pinnacle_analog_config_t cfg;
+    pinnacle_analog_config_defaults(&cfg);
+    cfg.input = PINNACLE_INPUT_COMPOSITE;
+    cfg.standard = PINNACLE_STD_PAL;
+    pin_asrc_open_t o;
+    memset(&o, 0, sizeof(o));
+    o.cfg = &cfg;
+    pin_anacap_policy_default(&o.policy);
+    void *ctx = NULL;
+    char why[256] = "";
+    memset(k, 0, sizeof(*k));
+    CHECKEQ(ops->open(&ctx, &o, why, sizeof(why)), PINNACLE_OK, "open (live)");
+    if (!ctx)
+        return PINNACLE_OK;
+    volatile int stop = 0;
+    k->stop = &stop;
+    M.stop_at_end = &stop;   /* reached only if the run does not end by itself */
+    pin_asrc_sink_t sink = { on_video, on_audio, on_tick, k };
+    pin_asrc_stats_t stats;
+    memset(&stats, 0, sizeof(stats));
+    g_noclock = 0;
+    pin_log_set_sink(sink_log, NULL);
+    pinnacle_status_t st = ops->run(ctx, &sink, &stats, &stop);
+    pin_log_set_sink(NULL, NULL);
+    ops->close(ctx);
+    pin_asrc_anacap_set_hw_factory(NULL);
+    M.live = 0;
+    M.stop_at_end = NULL;
+    return st;
+}
+
+/* the video stops while the audio goes on: the run ends with the error after 2 s, it does not stand still */
+static void test_video_stops(int direct)
+{
+    sink_t k;
+    pinnacle_status_t st = live_run(4.5, 1.0, direct, 0, &k);
+    printf("video stops after 1 s (%s route): status %d at %llu ms, %u frames\n", direct ? "direct" : "CPU", (int)st,
+           (unsigned long long)(vnow() - VCLOCK0), k.frames);
+    CHECKEQ(st, PINNACLE_ERR_USB_TRANSFER, "audio alone: the stream stopped");
+    CHECK(vnow() - VCLOCK0 >= 2900 && vnow() - VCLOCK0 < 4000, "... noticed after 2 s");
+    CHECK(k.frames >= 15, "the frames before it");
+    st = live_run(2.6, 100, direct, 0, &k);
+    CHECKEQ(st, PINNACLE_OK, "video all the time: no error");
+    CHECKEQ(g_noclock, 0, "... and no clock warning");
+}
+
+/* the codec's clock is missing: records come, their index stands still: said once */
+static void test_no_clock(void)
+{
+    sink_t k;
+    pinnacle_status_t st = live_run(3.2, 100, 0, 1, &k);
+    printf("no audio clock: status %d, %u frames, warnings %d\n", (int)st, k.frames, g_noclock);
+    CHECKEQ(st, PINNACLE_OK, "no audio clock: the stream runs");
+    CHECKEQ(k.frames, 0, "... without frames");
+    CHECKEQ(g_noclock, 1, "... and that is said, once");
+}
+
+/* AUDIO on whose reply is lost: the start fails, AUDIO goes off all the same */
+static void test_audio_reply_lost(void)
+{
+    model_reset(PIN_FPKT_DESIGN_ACAP);
+    M.audio_reply_lost = 1;
+    pin_asrc_anacap_set_hw_factory(make_hw);
+    const pin_asrc_ops_t *ops = pin_asrc_anacap_ops();
+    pinnacle_analog_config_t cfg;
+    pinnacle_analog_config_defaults(&cfg);
+    pin_asrc_open_t o;
+    memset(&o, 0, sizeof(o));
+    o.cfg = &cfg;
+    pin_anacap_policy_default(&o.policy);
+    void *ctx = NULL;
+    char why[256] = "";
+    M.regs[2] = 1;
+    CHECK(ops->open(&ctx, &o, why, sizeof(why)) != PINNACLE_OK && strstr(why, "format version 1"),
+          "an image of another format version: refused, says why");
+    M.regs[2] = PIN_FPKT_VERSION_ANALOG;
+    CHECKEQ(ops->open(&ctx, &o, why, sizeof(why)), PINNACLE_OK, "open");
+    if (!ctx)
+        return;
+    volatile int stop = 0;
+    sink_t k;
+    memset(&k, 0, sizeof(k));
+    k.stop = &stop;
+    pin_asrc_sink_t sink = { on_video, on_audio, on_tick, &k };
+    pin_asrc_stats_t stats;
+    memset(&stats, 0, sizeof(stats));
+    CHECKEQ(ops->run(ctx, &sink, &stats, &stop), PINNACLE_ERR_USB_TRANSFER, "AUDIO on without a reply: no start");
+    M.ev[M.nev] = 0;
+    CHECK(!M.audio_on && !strcmp(M.ev, "Aa"), "... AUDIO off sent, nothing else started");
+    ops->close(ctx);
+    pin_asrc_anacap_set_hw_factory(NULL);
+}
+
+/* a dump of another format version: known as an analog dump, refused with a reason */
+static void test_old_dump(void)
+{
+    const char *path = "test_asrc_old_dump.bin";
+    for (unsigned version = 1; version <= 2; version++) {
+        uint8_t pay[PIN_FPKT_PAYLOAD] = { 0 }, pkt[PIN_FPKT_SIZE];
+        pin_fpkt_header_t h = { PIN_FPKT_ST_VIDEO, PIN_FPKT_FLAG_START, PIN_FPKT_DESIGN_ARAW, version, 0, 0, 0 };
+        pin_fpkt_build(pkt, &h, pay);
+        FILE *f = pin_fs_fopen(path, "wb");
+        CHECK(f != NULL, "dump file");
+        if (!f)
+            return;
+        uint8_t ap[PIN_AJOIN_PACKET] = { PIN_AJOIN_MARK };
+        if (version == 2)
+            for (unsigned i = 0; i < 100; i++)
+                asyn_dump_packet(f, PIN_AJOIN_EP_AUDIO, ap, sizeof(ap), 0);   /* audio first */
+        asyn_dump_packet(f, 1, pkt, PIN_FPKT_SIZE, 0);
+        fclose(f);
+        char why[400] = "";
+        pin_asrc_hw_t hw;
+        CHECKEQ(pin_asrc_dump_design(path), PIN_FPKT_DESIGN_ARAW, "an analog dump");
+        int rc = pin_asrc_hw_replay(path, &hw, why, sizeof(why));
+        if (version == 1) {
+            CHECKEQ(rc, -1, "old dump: refused");
+            CHECK(strstr(why, "another version") && strstr(why, "record it again"), "... says why");
+        } else {
+            CHECKEQ(rc, 0, "a dump of this version");
+            CHECK(hw.audio == NULL, "a replay has no AUDIO op");
+            if (rc == 0)
+                hw.free(hw.user);
+        }
+    }
+    pin_fs_remove(path);
+}
+
+/* route: 0 the CPU route, 1 the direct one asked for, 2 a unit without the AUDIO op (Deluxe) */
+static void test_acap(int route)
+{
+    printf("acap, audio route case %d\n", route);
+    model_reset(PIN_FPKT_DESIGN_ACAP);
+    M.no_cpu_audio = route == 2;
+    asyn_t s;
+    asyn_init(&s, 0, 0);
+    s.direct = route != 0;
     s.on_packet = collect;
     asyn_start(&s);
     asyn_run(&s, (int64_t)(40.2 * 625 * 864));
@@ -363,6 +574,7 @@ static void test_acap(void)
     o.usb_transfers = 16;
     o.usb_transfer_bytes = 8192;
     pin_anacap_policy_default(&o.policy);
+    o.audio_direct = route == 1;
     void *ctx = NULL;
     char why[256] = "";
     CHECKEQ(ops->open(&ctx, &o, why, sizeof(why)), PINNACLE_OK, "open (acap)");
@@ -378,7 +590,7 @@ static void test_acap(void)
     CHECK(M.regs[0x20] & 0x40, "AC-link gate open");
     CHECKEQ(M.ac97[0x18], 0x8000, "AC'97 set-up (PCM out muted)");
     CHECKEQ(M.ac97[0x10], 0x0808, "line in 0 dB");
-    CHECKEQ(M.regs[0x2a], 0, "acap: coder off");
+    CHECK(!M.audio_on, "AUDIO only while streaming");
     unsigned w = 0, h = 0;
     ops->geometry(ctx, &w, &h);
     CHECK(w == 720 && h == 576, "PAL geometry");
@@ -407,6 +619,19 @@ static void test_acap(void)
     CHECKEQ(k.repeated + k.damaged + k.wrong_no, 0, "clean: slot k shows frame k");
     CHECKEQ(k.samples, (uint64_t)k.frames * 1920, "1920 samples per PAL frame");
     CHECKEQ(k.filled_blocks, 0, "no audio filled");
+    /* AUDIO on before the streams, its reads queued too; at the stop AUDIO off before the streams, the
+     * reads (which bring the replies) last */
+    M.ev[M.nev] = 0;
+    if (strcmp(M.ev, route == 0 ? "ARSasr" : "RSsr"))
+        printf("  order: %s\n", M.ev);
+    CHECK(!strcmp(M.ev, route == 0 ? "ARSasr" : "RSsr"), "order of start and stop");
+    CHECKEQ(M.regs[0x05], route ? PIN_FPKT_FX2_EP2_ONLY : 0, "register 05: the audio route");
+    CHECKEQ(M.direct, route != 0, "the reader's route");
+    CHECK(!M.coder_touched, "acap: register 2a never written (its lines are always coded)");
+    int cdc = 0, fq = 0;
+    unsigned fifo = 0;
+    CHECKEQ(ops->dev_fifo(ctx, &cdc, &fq, &fifo), 0, "device FIFO");
+    CHECKEQ(fifo, 5632, "register 33: 11 x 512 bytes");
     CHECK(k.ticks > 0, "ticks");
     CHECKEQ(M.last_ctrl, 0, "streams off after the run");
     CHECKEQ(stats.frames, k.frames, "stats: frames");
@@ -847,12 +1072,20 @@ int main(void)
 {
     test_choice();
     test_loop_through();
-    test_acap();
+    test_old_dump();
+    test_acap(0);
+    test_acap(1);
+    test_acap(2);
     test_araw();
+    test_audio_reply_lost();
+    test_video_stops(0);
+    test_video_stops(1);
+    test_no_clock();
     test_keepup();
     free(M.pk);
     free(M.pk_ep);
     free(M.pk_ms);
+    free(M.pk_len);
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

@@ -160,7 +160,7 @@ static gpkt_t *g_packets(const gen_t *g, uint32_t seq0, int start_flag, unsigned
         memset(&h, 0, sizeof(h));
         h.stream = g->stream;
         h.design = g->design;
-        h.version = PIN_FPKT_VERSION;
+        h.version = pin_fpkt_version_of(g->design);
         h.seq = seq0 + k;
         h.offset = PIN_FPKT_NO_BOUNDARY;
         for (unsigned i = 0; i < PIN_FPKT_PAYLOAD; i++)
@@ -540,6 +540,17 @@ static void test_crc_and_headers(void)
     h.version = 2;
     pin_fpkt_build(pkt, &h, pay);
     CHECK(pin_fpkt_parse_header(pkt, 0, &o) == PIN_FPKT_BAD_VERSION, "version");
+    /* acap / araw: format version 2 */
+    static const unsigned an[2] = { PIN_FPKT_DESIGN_ACAP, PIN_FPKT_DESIGN_ARAW };
+    for (unsigned i = 0; i < 2; i++) {
+        h.design = an[i];
+        h.version = 2;
+        pin_fpkt_build(pkt, &h, pay);
+        CHECK(pin_fpkt_parse_header(pkt, 0, &o) == PIN_FPKT_OK, "acap / araw: version 2");
+        h.version = 1;
+        pin_fpkt_build(pkt, &h, pay);
+        CHECK(pin_fpkt_parse_header(pkt, 0, &o) == PIN_FPKT_BAD_VERSION, "acap / araw: another");
+    }
     h.version = 1;
     h.design = 0;
     pin_fpkt_build(pkt, &h, pay);

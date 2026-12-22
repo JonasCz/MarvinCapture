@@ -23,13 +23,14 @@
  * Source: VHS-like synthetic S-Video pictures (decode/codec/codec_synth.h, PAL, sync, burst, tape
  * noise), or a rawcap capture (--u8 FILE). Coded as the araw image does (MED on Y where its
  * reference is there, 1-D restart every 64 records; LS4 PAL on C; 32-sample blocks; 432-pair
- * records with their audio samples), cut into the 512-byte packets of both endpoints. Then timed:
+ * records; their audio samples in the 64-byte packets of EP 0x81), cut into the 512-byte packets of both endpoints. Then timed:
  *   araw-full   pin_fpkt + pin_rawdec (lane-set decode, workers) + pin_acap (Y / C phase) +
  *               pin_anacap (fill, hold, slots with their audio): what the app does per byte without
  *               the video decoder, per thread setting
  *   araw-dec    pin_rawdec alone on the records (the decompressor), per thread setting
  *   araw-acap   pin_acap alone on the records (the sequential decode, one thread)
  *   acap-full   the acap image's BT.656 records (synthetic) through pin_fpkt + pin_anacap
+ *   acap-line   the line decoder alone (pin_acapline_decode) on those lines
  * Each prints MB/s of raw (decoded) bytes and the multiple of real time (araw 27 MB/s, acap one
  * PAL frame per 40 ms). The software video decoder (marvindecode) is not in here: it has its
  * own benchmark (mcd_benchmark).
@@ -40,6 +41,7 @@
  *                 threads, 0 = auto)] [--batch N (1024)] [--u8 FILE [--skip BYTES] [--yodd]] [--quick] */
 
 #include "pin_acap.h"
+#include "pin_acapline.h"
 #include "pin_anacap.h"
 #include "pin_codec.h"
 #include "pin_fpkt.h"
@@ -101,7 +103,7 @@ static void buf_add(buf_t *b, const uint8_t *d, size_t n)
 }
 
 typedef struct {
-    buf_t pk;                  /* packets, 512 bytes each */
+    buf_t pk;                  /* USB packets: u8 endpoint number, u16 length, the data */
     buf_t recs;                /* records: u16 length, payload */
     uint8_t pay[PIN_FPKT_PAYLOAD];
     unsigned pn;
@@ -111,19 +113,26 @@ typedef struct {
     unsigned design;
 } pkz_t;
 
+static void usb_add(buf_t *b, unsigned ep, const uint8_t *d, unsigned len)
+{
+    uint8_t h[3] = { (uint8_t)ep, (uint8_t)len, (uint8_t)(len >> 8) };
+    buf_add(b, h, 3);
+    buf_add(b, d, len);
+}
+
 static void pkz_packet(pkz_t *z)
 {
     pin_fpkt_header_t h;
     memset(&h, 0, sizeof(h));
     h.stream = PIN_FPKT_ST_VIDEO;
     h.design = z->design;
-    h.version = PIN_FPKT_VERSION;
+    h.version = PIN_FPKT_VERSION_ANALOG;
     h.seq = z->seq++;
     h.offset = z->boundary < 0 ? PIN_FPKT_NO_BOUNDARY : (unsigned)z->boundary;
     h.flags = z->npk == 0 ? PIN_FPKT_FLAG_START : 0;
     uint8_t pkt[PIN_FPKT_SIZE];
     pin_fpkt_build(pkt, &h, z->pay);
-    buf_add(&z->pk, pkt, PIN_FPKT_SIZE);
+    usb_add(&z->pk, (unsigned)(z->npk & 1), pkt, PIN_FPKT_SIZE);
     z->npk++;
     z->pn = 0;
     z->boundary = -1;
@@ -201,7 +210,7 @@ static void make_araw(pkz_t *z, src_t *src, unsigned frames, uint64_t *raw_bytes
     uint64_t nrec = (uint64_t)frames * 625 * 864 / RP;
     uint8_t *yhist = calloc(LP + RP, 1);   /* lane 0 of the last 864 + 432 pairs */
     static uint8_t raw[2 * RP], rec[PIN_ACAP_HEADER + 4096 + 64];
-    uint64_t k = 0;                        /* next sample */
+    uint64_t k = 0, ak = 0;                /* next sample; next one to go into an audio packet */
     pin_acap_code_cfg_t cc;
     memset(&cc, 0, sizeof(cc));
     cc.pred1 = 4;
@@ -228,28 +237,26 @@ static void make_araw(pkz_t *z, src_t *src, unsigned frames, uint64_t *raw_bytes
         /* the reference for record r + 2 starts LP pairs before it = at this record: yhist[0..RP)
          * after the next shift holds records r .. r + 1 */
         uint64_t p0 = r * RP, p1 = p0 + RP;
-        unsigned n = 0;
-        uint8_t *sp = rec + PIN_ACAP_HEADER + ol;
-        while ((uint64_t)(k * 1125 / 4) + 37 < p1) {
-            if ((uint64_t)(k * 1125 / 4) + 37 >= p0) {
-                int16_t v = (int16_t)(k * 37);
-                sp[4 * n] = (uint8_t)v;
-                sp[4 * n + 1] = (uint8_t)((uint16_t)v >> 8);
-                sp[4 * n + 2] = (uint8_t)v;
-                sp[4 * n + 3] = (uint8_t)((uint16_t)v >> 8);
-                n++;
-            }
+        uint64_t k0 = k;
+        while ((uint64_t)(k * 1125 / 4) + 37 < p1)
             k++;
-        }
-        uint64_t k0 = k - n;
         rec[0] = PIN_ACAP_H_RAW | PIN_ACAP_H_PAYLOAD | PIN_ACAP_H_CODED;
         rec[1] = (uint8_t)r;
         rec[2] = (uint8_t)(r >> 8);
         rec[3] = (uint8_t)k0;
         rec[4] = (uint8_t)(k0 >> 8);
-        rec[5] = (uint8_t)n;
+        rec[5] = 0;
         rec[6] = 0;
-        pkz_record(z, rec, (unsigned)(PIN_ACAP_HEADER + ol + 4 * n));
+        pkz_record(z, rec, (unsigned)(PIN_ACAP_HEADER + ol));
+        for (; ak + 15 <= k; ak += 15) {
+            uint8_t ap[PIN_AJOIN_PACKET] = { PIN_AJOIN_MARK, 0, (uint8_t)ak, (uint8_t)(ak >> 8) };
+            for (unsigned i = 0; i < 30; i++) {
+                uint16_t v = (uint16_t)((ak + i / 2) * 37);
+                ap[4 + 2 * i] = (uint8_t)v;
+                ap[5 + 2 * i] = (uint8_t)(v >> 8);
+            }
+            usb_add(&z->pk, PIN_AJOIN_EP_AUDIO, ap, sizeof(ap));
+        }
         *raw_bytes += 2 * RP;
         *coded_bytes += ol;
     }
@@ -298,12 +305,14 @@ static double run_full(const buf_t *pk, pin_anacap_mode_t mode, int threads, dou
         pin_anacap_t *c = pin_anacap_new(&cfg);
         if (!c)
             exit(2);
-        size_t tr = 32 * PIN_FPKT_SIZE;
-        unsigned ep = 0;
-        for (size_t o = 0; o < pk->n; o += tr, ep ^= 1)
-            pin_anacap_feed(c, ep, pk->p + o, pk->n - o < tr ? pk->n - o : tr, 0);
+        for (size_t o = 0; o + 3 <= pk->n;) {
+            unsigned len = pk->p[o + 1] | pk->p[o + 2] << 8;
+            pin_anacap_feed(c, pk->p[o], pk->p + o + 3, len, 0);
+            o += 3 + len;
+        }
         pin_anacap_finish(c);
-        if (pin_anacap_stats(c)->raw_badcode || pin_anacap_acap_stats(c)->malformed) {
+        if (pin_anacap_stats(c)->raw_badcode || pin_anacap_acap_stats(c)->malformed ||
+            pin_anacap_stats(c)->lines_badcode || pin_anacap_stats(c)->audio_fill) {
             fprintf(stderr, "anabench: decode errors\n");
             exit(1);
         }
@@ -365,9 +374,11 @@ static double run_acap_only(const buf_t *recs, double min_s, unsigned *reps)
         pin_acap_config_t c;
         pin_acap_config_pal(&c);
         pin_acap_t *a = pin_acap_new(&c);
+        uint64_t idx = 0;   /* no audio here */
         for (size_t o = 0; o + 2 <= recs->n;) {
             unsigned len = recs->p[o] | recs->p[o + 1] << 8;
-            pin_acap_on_record(a, 3, 1, recs->p + o + 2, len);
+            pin_acap_on_record(a, recs->p + o + 2, len, idx);
+            idx += 2;
             o += 2 + len;
         }
         pin_acap_flush(a);
@@ -384,11 +395,48 @@ static double run_acap_only(const buf_t *recs, double min_s, unsigned *reps)
 }
 
 /* acap: synthetic BT.656 records into the packet buffer */
-static void acap_pkt(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+static void acap_pkt(void *user, unsigned ep, const uint8_t *pkt, unsigned len, uint64_t now_ms)
 {
-    (void)ep;
     (void)now_ms;
-    buf_add(user, pkt, PIN_FPKT_SIZE);
+    usb_add(user, ep, pkt, len);
+}
+
+/* smooth content with a little noise, as a tape's (coded ~2.4x) */
+static void acap_row(void *user, int64_t f, unsigned r, uint8_t *d, unsigned n)
+{
+    (void)user;
+    int v[3] = { 90 + (int)(r / 6), 120, 134 };
+    for (unsigned i = 0; i < n; i++) {
+        unsigned c = i & 1 ? 0 : 1 + (i >> 1 & 1);
+        v[c] += (int)(asyn_rnd() % (c ? 3 : 7)) - (c ? 1 : 3) + (i / 160 + (unsigned)f) % 2 * (i % 160 < 4 ? 9 : 0);
+        v[c] = v[c] < 1 ? 1 : v[c] > 240 ? 120 : v[c];
+        d[i] = (uint8_t)v[c];
+    }
+}
+
+static void bench_lines(double min_s)
+{
+    enum { L = 576 };
+    static uint8_t line[1440], code[L][PIN_ACAPLINE_BOUND(1440)];
+    static size_t len[L];
+    size_t tot = 0;
+    for (unsigned i = 0; i < L; i++) {
+        acap_row(NULL, 0, i, line, 1440);
+        pin_acapline_encode(line, 1440, code[i], sizeof(code[i]), &len[i]);
+        tot += len[i];
+    }
+    double t0 = now_s(), t = 0;
+    unsigned n = 0;
+    do {
+        for (unsigned i = 0; i < L; i++)
+            if (pin_acapline_decode(code[i], len[i], line, 1440) != 0)
+                exit(1);
+        n++;
+        t = now_s() - t0;
+    } while (t < min_s);
+    double ms = (double)n * L * 1440 / t / 1e6;
+    printf("acap-line  %8.1f M samples/s   %6.2fx real time (20.7 M)  coded %.2fx            [%u runs]\n", ms, ms / 20.7,
+           L * 1440.0 / (double)tot, n);
 }
 
 int main(int argc, char **argv)
@@ -468,7 +516,7 @@ int main(int argc, char **argv)
     printf("anabench: %u PAL frames (%.2f s of content) from %s; coded %.2fx (%llu -> %llu bytes), %llu packets "
            "(reference encoder %.2f s)\n", frames, content_s, u8 ? u8 : "synthetic VHS-like S-Video",
            (double)raw_bytes / (double)(coded ? coded : 1), (unsigned long long)raw_bytes, (unsigned long long)coded,
-           (unsigned long long)(z.pk.n / PIN_FPKT_SIZE), tg);
+           (unsigned long long)z.npk, tg);
 
     print_load("before");
     sink_t s;
@@ -492,10 +540,12 @@ int main(int argc, char **argv)
            (double)raw_bytes / t / 1e6, content_s / t, t / (double)raw_bytes * 1e9, reps);
 
     /* acap: BT.656 */
+    bench_lines(secs);
     buf_t ap;
     memset(&ap, 0, sizeof(ap));
     asyn_t a;
     asyn_init(&a, 0, 0);
+    a.row = acap_row;
     a.on_packet = acap_pkt;
     a.user = &ap;
     asyn_start(&a);

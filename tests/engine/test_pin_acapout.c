@@ -22,6 +22,7 @@
  * continuous with silence for the lost samples; the never-known phase, decimated records, and the
  * input check (a capture without a picture never reports OK). */
 
+#include "acap_inline.h"
 #include "pin_acap.h"
 #include "pin_acapout.h"
 #include "pin_codec.h"
@@ -133,7 +134,7 @@ static void feed(pin_acap_t *a, unsigned k, const uint8_t *payload, unsigned ple
             rec[7 + len + 4 * j + 2 * ch] = (uint8_t)v;
             rec[7 + len + 4 * j + 2 * ch + 1] = (uint8_t)((uint16_t)v >> 8);
         }
-    pin_acap_on_record(a, 3, PIN_ACAP_REC_LINE, rec, (unsigned)(7 + len + 4 * n));
+    acap_inline(a, rec, (unsigned)(7 + len + 4 * n));
 }
 
 /* samples per record: 3 or 4 (as 3.072 per line, 1.536 per half line: here a simple pattern) */

@@ -26,11 +26,12 @@
 #define FX2FW_PROTO_H
 
 #define FX2FW_PROTO_MAJOR 1
-#define FX2FW_PROTO_MINOR 4 /* 1.1: FPGA_BEGIN IFCLK flags, FEAT_IFCLK_AT_LOAD, IFCLK interlocks;
+#define FX2FW_PROTO_MINOR 5 /* 1.1: FPGA_BEGIN IFCLK flags, FEAT_IFCLK_AT_LOAD, IFCLK interlocks;
                             * 1.2: LED op, FEAT_LED, PA1 (LINE_AUX) no longer host-writable;
                             * 1.3: LED op removed (PA1 is the FPGA/analog power enable, not an
                             *      LED), POWER op, FEAT_POWER, PROBE power byte (24 bytes);
-                            * 1.4: FPGA_STAMP op (full build; no feature bit is left: proto >= 1.4) */
+                            * 1.4: FPGA_STAMP op (full build; no feature bit is left: proto >= 1.4);
+                            * 1.5: AUDIO op (500/510/700/710 full build: proto >= 1.5), 0x71 packets on EP1 IN */
 #define FX2FW_MAX_PKT     64
 
 /* ---- opcodes ---- */
@@ -52,6 +53,21 @@
 #define FX2FW_OP_FPGA_STATUS 0x63
 #define FX2FW_OP_FPGA_ABORT  0x64
 #define FX2FW_OP_FPGA_STAMP  0x65 /* 1.4: the host's stamp of the running image */
+
+#define FX2FW_OP_AUDIO       0x70 /* 1.5: audio packets FPGA -> ring -> EP1 IN (Deluxe: NOT_BUILT) */
+
+/* ---- AUDIO op (1.5): [70] [tag] [arg] ----
+ * ON (alt 3 and FPGA power on, else STATE): ring emptied, PA7 becomes the request line to the FPGA (it is FLAGD
+ * otherwise) and EP1 IN carries 64-byte audio packets of the acap / araw image between the replies. Their
+ * first byte is FX2FW_AUDIO_MARK, which is never the op of a reply. OFF, any SET_INTERFACE /
+ * SET_CONFIGURATION and a bus reset end it. Reply data (OK): [0] on, [1] packets in the ring now,
+ * [2] the most since the last AUDIO op -> reply length 3 + 3 = 6. */
+#define FX2FW_AUDIO_OFF    0
+#define FX2FW_AUDIO_ON     1
+#define FX2FW_AUDIO_STATUS 2
+#define FX2FW_AUDIO_REPLY_LEN 6
+#define FX2FW_AUDIO_MARK   0x71 /* first byte of an audio packet: never use it as an op */
+#define FX2FW_AUDIO_RING   116  /* packets the ring holds */
 
 /* ---- status byte ---- */
 #define FX2FW_ST_OK          0x00

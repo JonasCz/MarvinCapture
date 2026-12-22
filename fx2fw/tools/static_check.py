@@ -150,6 +150,8 @@ SELFTESTS = [
     ('ports_write IOA without pol_keep_pwr', 'ports.asm', '\tlcall\t_pol_keep_pwr\n\tmov\t_sh_ioa,dpl',
      '\tnop\n\tmov\t_sh_ioa,dpl'),
     ('ports_pwr called outside power.c', 'usb.asm', '\tret\n', '\tlcall\t_ports_pwr\n\tret\n'),
+    ('take64 does not save r7', 'audio.asm', '\tpush ar7', '\tnop'),
+    ('PORTACFG written outside audio.c', 'usb.asm', '\tret\n', '\tmov\tdptr,#_PORTACFG\n\tmovx\t@dptr,a\n\tret\n'),
     ('OEA written outside ports', 'usb.asm', '\tret\n', '\torl\t_OEA,#0x02\n\tret\n'),
 ]
 
@@ -238,6 +240,29 @@ def main():
                 if '_IOD' in ops[1:] or (ins != 'mov' and ops and ops[0] == '_IOD'):
                     print(f'BAD fpga.{fn}: IOD read: {s}')
                     bad.append(('fpga', fn, s))
+        # audio: IOA = the shadow, with PA7 (request) set or not; byte 0 .. 63 at 4 cycles each
+        h = [(ins, ops) for ins, ops, _ in hists.get(('audio', '_take64'), [])]
+        ioa = [i for i, (ins, ops) in enumerate(h) if ops and ops[0] == '_IOA']
+        lo = re.search(r'#define RING_LO 0x([0-9A-Fa-f]+)', open('src/audio.c').read())
+        cs = re.search(r'^ifeq \(\$\(BOARD\),marvin56\).*?^CODE_SIZE := (0x[0-9A-Fa-f]+)', open('Makefile').read(), re.M | re.S)
+        if not lo or not cs or int(lo.group(1), 16) << 8 != int(cs.group(1), 16):
+            print('BAD audio.c RING_LO and the Makefile CODE_SIZE differ: the ring would overwrite code')
+            bad.append(('audio', 'RING_LO', 'CODE_SIZE'))
+        # naked functions must save every register they write (sdcc keeps caller values in them)
+        for fn in ('_take64', '_copy64'):
+            hh = [(ins, ops) for ins, ops, _ in hists.get(('audio', fn), [])]
+            used = {o[0] for i, o in hh if i in ('mov', 'djnz', 'inc', 'dec') and o and re.match(r'r[0-7]$', o[0])}
+            saved = {o[0] for i, o in hh if i == 'push'}
+            if not hh or not used or used - {x[2:] and 'r' + x[2:] for x in saved} or \
+                    [o[0] for i, o in hh if i == 'push'] != [o[0] for i, o in hh if i == 'pop'][::-1]:
+                print(f'BAD audio.{fn}: registers {sorted(used)} not all saved')
+                bad.append(('audio', fn, 'registers'))
+        body = [('mov', ['a', '_IOB']), ('movx', ['@r1', 'a'])] * 64
+        if (len(ioa) != 3 or [h[i] for i in ioa] != [('mov', ['_IOA', 'a'])] + [('mov', ['_IOA', 'r2'])] * 2
+                or ('mov', ['r2', '_sh_ioa']) not in h[:ioa[0]] or ('orl', ['a', '#0x80']) not in h[:ioa[0]]
+                or [x for x in h[ioa[2] + 1:] if x[0] != 'nop'][:128] != body):
+            print('BAD audio._take64: IOA not from the shadow, or the byte loop changed')
+            bad.append(('audio', '_take64', 'IOA / timing'))
     for (mod, func), h in hists.items():
         for i, (ins, ops, s) in enumerate(h):
             if ins != 'mov' or not ops or ops[0] != '_IOA':
@@ -269,6 +294,7 @@ def main():
             elif tgt == '_IOA':
                 # S1: whole-byte latch writes only from the shadow (ports.c)
                 ok = (mod == 'ports' and func in ('_ports_write', '_ports_pwr')) or \
+                     (board == 0 and mod == 'audio' and func == '_take64') or \
                      (board == 1 and mod == 'main' and func == '_board_cold_init')
             elif tgt == '_IOD':
                 ok = (mod == 'ports' and func in ('_ports_write', '_ports_iod_raw')) or \
@@ -291,7 +317,9 @@ def main():
             elif tgt in ('_SCON1', '_SBUF1', '_TI1'):
                 ok = board == 1 and (mod == 'fpga' or (mod == 'main' and func == '_board_cold_init'))
             elif tgt in ('_PORTACFG', '_PORTCCFG', '_PORTECFG'):
-                ok = board == 1 and mod == 'main' and func == '_board_cold_init'
+                # PA7 / FLAGD: the audio path only
+                ok = (board == 1 and mod == 'main' and func == '_board_cold_init') or \
+                     (board == 0 and tgt == '_PORTACFG' and mod == 'audio' and func in ('_audio_op', '_audio_stop'))
         if verbose or not ok:
             print(f'{"OK " if ok else "BAD"} {mod}.{func}: {s}')
         if not ok:

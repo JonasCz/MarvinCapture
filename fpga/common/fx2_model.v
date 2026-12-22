@@ -7,7 +7,8 @@
 // Checks (each prints "ERROR fx2_model ..." and counts in `errors`):
 //   - SLWR while the addressed FIFO has all four buffers committed (a write into a full FIFO)
 //   - SLWR with FIFOADR 01/11, FD not driven (x/z) during SLWR, SLRD or SLOE active
-//   - FIFOADR changed while the previously addressed FIFO holds a partial packet (not 512-aligned)
+//   - FIFOADR changed while the previously addressed FIFO holds a partial packet (not 512-aligned);
+//     PARTIAL_OK = 1 allows it (acap's direct audio route fills EP6 in pieces of 64 bytes)
 //   - FIFOADR setup/hold around SLWR (FX2 tSFA 25 ns, tFAH 10 ns): FIFOADR must have the same value
 //     at the clock edge before, at, and after every edge that samples SLWR high (registered pins
 //     change just after an edge, so a change on the sampling edge itself is a hold violation)
@@ -27,7 +28,8 @@ module fx2_model #(
     parameter integer FLAG_DLY   = 4,
     parameter integer ZEROLENIN  = 1,
     parameter integer XFER       = 1,
-    parameter integer ZLP_GAP    = 0
+    parameter integer ZLP_GAP    = 0,
+    parameter integer PARTIAL_OK = 0
 ) (
     input  wire       ifclk,
     input  wire [7:0] fd,
@@ -156,7 +158,7 @@ module fx2_model #(
         if (wr === 1'b1) last_wr = cycle;
         if (fifo_rst === 1'b1) begin fill[0] = 0; fill[1] = 0; end
         if (fifoadr !== last_adr) begin
-            if (fill[epi(last_adr)] != 0 && fifo_rst !== 1'b1) begin
+            if (fill[epi(last_adr)] != 0 && fifo_rst !== 1'b1 && PARTIAL_OK == 0) begin
                 $display("ERROR fx2_model: FIFOADR changed with %0d bytes of a packet in EP%0d at cycle %0d",
                          fill[epi(last_adr)], epi(last_adr) ? 6 : 2, cycle);
                 errors = errors + 1;

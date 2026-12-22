@@ -16,6 +16,7 @@
  */
 
 #include "pin_acap.h"
+#include "pin_acapline.h"
 #include "pin_codec.h"
 
 #include <math.h>
@@ -30,6 +31,8 @@
 #define YH_SIZE 4096       /* lane-0 history of coded raw records (>= line_pairs + raw_pairs) */
 #define YH_RECS 64
 #define RAW_MAX (2 * PIN_CODEC_MAX_N)
+#define ABUF 256           /* received samples handled at a time */
+#define REC_GAP 8          /* a record index this far past the last one: records are missing (a line has ~3) */
 
 typedef struct {
     uint8_t *pix;
@@ -111,16 +114,20 @@ struct pin_acap {
     int ph_cand;               /* evidence of the last lines: -1 none, 0 / 1 */
     unsigned ph_run;
     uint8_t *refbuf;
+    uint8_t linebuf[LINE_MAX_LEN]; /* the line, decoded */
 
     /* audio */
-    uint64_t aud_next;         /* next expected sample index (extended) */
+    uint64_t aud_next;         /* next expected sample index */
     uint64_t aud_out;          /* sample position of the next sample (the slot clock; the lead-in
                                 * included, emitted or not) */
-    int16_t abuf[PIN_ACAP_MAX_SAMPLES * 2];
+    int16_t abuf[ABUF * 2];
     /* gap concealment: the last AHIST emitted stereo frames (a ring, by aud_out), the fade-in still to
      * apply to the samples after a long gap (samples left of PIN_ACAP_FADE) */
     int16_t ahist[AHIST * 2];
     unsigned fade_in;
+    int in_gap;                /* a gap whose end is not known yet was filled so far */
+    uint64_t rec_pos;          /* sample position of the record handled last */
+    uint64_t rec_index;        /* its sample index */
 
     /* start / stop edges */
     int started;               /* the first record was seen */
@@ -360,7 +367,7 @@ static void emit(pin_acap_t *a, const fbuf_t *b, unsigned flags)
 static uint64_t transport_count(const pin_acap_t *a)
 {
     const pin_acap_stats_t *s = &a->st;
-    return s->records_missing + s->lines_vdrop + s->audio_gaps + s->audio_jumps;
+    return s->records_missing + s->lines_vdrop + s->lines_badcode + s->record_gaps;
 }
 
 static void frame_close(pin_acap_t *a)
@@ -674,8 +681,9 @@ static void hw_field(pin_acap_t *a, unsigned F, unsigned fc5, unsigned li, uint3
         begin_pending(a, 0);
 }
 
-/* A BT.656 record (validated), q = sample position of its first sample. */
-static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
+/* A BT.656 record (validated), q = sample position of its first sample; video: its line_len bytes, NULL =
+ * none (badcode: it had some, but they could not be decoded). */
+static void on_line(pin_acap_t *a, const uint8_t *p, const uint8_t *video, int badcode, uint64_t q)
 {
     pin_acap_stats_t *s = &a->st;
     const pin_acap_config_t *c = &a->c;
@@ -685,7 +693,7 @@ static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
     unsigned w = rd16(p + 1);
     unsigned li = w & 0x7ff, fc5 = w >> 11;
     unsigned flags = p[6];
-    int payload = plen > 0;
+    int payload = video != NULL;
     int64_t qx = (int64_t)q * c->pps_num;
     int64_t lx = (int64_t)c->pairs_per_line * c->pps_den;   /* one line in x */
     uint64_t prev_aln = a->aln;
@@ -727,7 +735,7 @@ static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
             s->lines_unplaced++;
         else if (b0 & PIN_ACAP_H_VDROP)
             s->lines_vdrop++;
-        else
+        else if (!badcode)
             s->stubs++;
         a->in_v = 0;   /* no line count to measure a V period with */
         a->have_vs = 0;
@@ -800,7 +808,7 @@ static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
     if (!payload) {
         if (b0 & PIN_ACAP_H_VDROP)
             s->lines_vdrop++;
-        else
+        else if (!badcode)
             s->stubs++;
         return;
     }
@@ -840,7 +848,7 @@ static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
         s->lines_duplicate++;
         return;
     }
-    memcpy(a->asmb.pix + (size_t)row * c->line_len, p + PIN_ACAP_HEADER, c->line_len);
+    memcpy(a->asmb.pix + (size_t)row * c->line_len, video, c->line_len);
     a->asmb.rows[row] = flags ? PIN_ACAP_ROW_FLAGGED : PIN_ACAP_ROW_GOOD;
     a->fr_filled++;
     if (flags)
@@ -1056,7 +1064,8 @@ unsigned pin_acap_coder_lanes(int svideo, unsigned r3d)
     return (r3d & PIN_ACAP_3D_CODER_ONE_LANE) ? 1u : 0u;
 }
 
-/* A raw record (validated). */
+/* A raw record (validated). One without a payload (VDROP: cut, the FIFO was full; or video off) takes its
+ * place in the record count; its bytes are missing like a lost record's, and it is no 2-D reference. */
 static void on_raw(pin_acap_t *a, const uint8_t *p, unsigned plen)
 {
     pin_acap_stats_t *s = &a->st;
@@ -1071,6 +1080,13 @@ static void on_raw(pin_acap_t *a, const uint8_t *p, unsigned plen)
     s->raw_records++;
     unsigned flags = p[0] | (unsigned)p[6] << 8;
     const uint8_t *data = p + PIN_ACAP_HEADER;
+    if (!(p[0] & PIN_ACAP_H_PAYLOAD)) {
+        if (p[0] & PIN_ACAP_H_VDROP)
+            s->raw_vdrop++;
+        else
+            s->raw_empty++;
+        return;
+    }
     if (p[6]) {
         s->raw_flagged++;
         for (int b = 0; b < 8; b++)
@@ -1251,18 +1267,60 @@ static void audio_conceal_in(pin_acap_t *a, int16_t *pcm, unsigned n)
     }
 }
 
-/* The gap before a record whose first sample has index idx16; next: that record's first stereo
- * frame (NULL: the record has no samples). */
-static void audio_gap(pin_acap_t *a, unsigned idx16, const int16_t *next)
+/* d samples from aud_next on are missing. next: the first stereo frame after them, NULL while it is not
+ * known (the gap may go on: what follows of it is silence, and still the same gap). */
+static void gap_fill(pin_acap_t *a, uint64_t d, const int16_t *next)
 {
     pin_acap_stats_t *s = &a->st;
-    unsigned d = (idx16 - (unsigned)a->aud_next) & 0xffff;
-    int first = !a->started;
-    if (first) {
+    int first = !a->in_gap;
+    if (a->lead) {
+        a->lead_gaps += first;
+        a->lead_fill += d;
+    } else {
+        s->audio_gaps += first;
+        s->audio_fill += d;
+    }
+    if (!first) {
+        audio_silence(a, d);
+    } else if (audio_fill_gap(a, (unsigned)d, next)) {
+        if (a->lead)
+            a->lead_interp++;
+        else
+            s->audio_gaps_interp++;
+    }
+    a->in_gap = next == NULL;
+    a->aud_next += d;
+    if (a->lead) {
+        /* a gap in the lead-in: its window restarts after it */
+        a->lead_from = a->aud_out;
+        s->lead_restarts += first;
+    }
+}
+
+/* The index jumps by d >= max_audio_gap: nothing is filled, the position stays. */
+static void audio_jump(pin_acap_t *a, uint64_t d)
+{
+    a->st.audio_jumps++;
+    a->aud_next += d;
+    a->in_gap = 0;
+    if (a->lead && a->aud_out != a->lead_from) {
+        a->lead_from = a->aud_out;
+        a->st.lead_restarts++;
+    }
+}
+
+/* A record starts at sample index `index`: returns its sample position. Samples missing before it are
+ * filled once the gap's end is known (pin_acap_on_audio), or here once it is too long to interpolate
+ * anyway: the slot clock must not wait for audio that may never come. now: fill in any case. */
+static uint64_t record_at(pin_acap_t *a, uint64_t index, int now)
+{
+    pin_acap_stats_t *s = &a->st;
+    uint64_t d = index > a->aud_next ? index - a->aud_next : 0;
+    if (!a->started) {
         /* the first record: its index counts the samples that arrived before the FPGA opened its
-         * first record (acap_vprod.v drops them, 0-3): not a loss. Silence keeps the time base, up to
+         * first record (they belong to no record, 0-3): not a loss. Silence keeps the time base, up to
          * one slot; more is no start offset but a jump (not filled). */
-        unsigned slot = (a->c.spf_num + a->c.spf_den - 1) / (a->c.spf_den ? a->c.spf_den : 1);
+        unsigned slot = (a->c.spf_num + a->c.spf_den - 1) / a->c.spf_den;
         a->started = 1;
         if (d > slot) {
             s->audio_jumps++;
@@ -1270,29 +1328,17 @@ static void audio_gap(pin_acap_t *a, unsigned idx16, const int16_t *next)
             s->audio_start_fill = d;
             audio_silence(a, d);
         }
-    } else if (d >= a->c.max_audio_gap) {
-        s->audio_jumps++;
-    } else if (d) {
-        if (a->lead) {
-            a->lead_gaps++;
-            a->lead_fill += d;
-        } else {
-            s->audio_gaps++;
-            s->audio_fill += d;
-        }
-        if (audio_fill_gap(a, d, next)) {
-            if (a->lead)
-                a->lead_interp++;
-            else
-                s->audio_gaps_interp++;
-        }
+        a->aud_next = index;
+        return a->aud_out;
     }
-    if (d && !first && a->lead && a->aud_out != a->lead_from) {
-        /* a gap (host stall, transport loss, jump) in the lead-in: its window restarts after it */
-        a->lead_from = a->aud_out;
-        s->lead_restarts++;
+    if (d >= a->c.max_audio_gap) {
+        audio_jump(a, d);
+        d = 0;
+    } else if (d && (d >= PIN_ACAP_FADE || a->in_gap || now)) {
+        gap_fill(a, d, NULL);
+        d = 0;
     }
-    a->aud_next += d;
+    return a->aud_out + d;
 }
 
 /* ------------------------------------------------------------------ start edge */
@@ -1302,6 +1348,7 @@ static void lead_align(pin_acap_t *a)
 {
     pin_acap_stats_t *s = &a->st;
     a->lead = 0;
+    s->audio_gaps += a->in_gap != 0;   /* one that goes on past the lead-in counts from here */
     a->aligned = 1;
     a->base = a->aud_out;
     s->aligned = 1;
@@ -1339,6 +1386,19 @@ static void lead_give_up(pin_acap_t *a)
     a->lbuf_n = 0;
 }
 
+/* no frame start within amax samples since the lead-in (re)started, or 16 x amax in all (the held audio
+ * is bounded): no slot grid from a frame start */
+static void lead_check(pin_acap_t *a)
+{
+    if (!a->lead)
+        return;
+    uint64_t amax = a->c.align_max ? a->c.align_max : 2 * (a->c.spf_num / a->c.spf_den + 1);
+    if (a->aud_out - a->lead_from >= amax || a->aud_out >= 16 * amax) {
+        lead_give_up(a);
+        a->st.lead_records = 0;   /* they were placed after all */
+    }
+}
+
 static int is_frame_start(const pin_acap_t *a, const uint8_t *p)
 {
     unsigned b0 = p[0], li = rd16(p + 1) & 0x7ff;
@@ -1348,107 +1408,133 @@ static int is_frame_start(const pin_acap_t *a, const uint8_t *p)
 
 /* ------------------------------------------------------------------ entry points */
 
-void pin_acap_on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
+void pin_acap_on_record(void *user, const uint8_t *p, unsigned len, uint64_t index)
 {
     pin_acap_t *a = user;
     if (!a)
         return;
     pin_acap_stats_t *s = &a->st;
     s->records++;
-    if (stream != 3 || rtype != PIN_ACAP_REC_LINE) {
-        s->unknown++;
-        return;
-    }
     if (!p || len < PIN_ACAP_HEADER) {
         s->malformed++;
         return;
     }
-    unsigned b0 = p[0], ab = p[5];
-    unsigned n = ab & 7;
-    unsigned tl = (ab & PIN_ACAP_A_DIAG) ? PIN_ACAP_DIAG_TRAILER : 0;
-    if ((ab & 0x80) || len < PIN_ACAP_HEADER + 4 * n + tl) {
+    unsigned b0 = p[0], b5 = p[5];
+    unsigned tl = (b5 & PIN_ACAP_5_DIAG) ? PIN_ACAP_DIAG_TRAILER : 0;
+    if ((b5 & ~(PIN_ACAP_5_CODED | PIN_ACAP_5_DIAG)) || len < PIN_ACAP_HEADER + tl) {
+        s->malformed++;
+        return;
+    }
+    len -= tl;
+    unsigned plen = len - PIN_ACAP_HEADER;
+    int payload = (b0 & PIN_ACAP_H_PAYLOAD) != 0, coded = (b5 & PIN_ACAP_5_CODED) != 0;
+    int ok;
+    if (!payload) {
+        ok = plen == 0 && !coded && (!(b0 & PIN_ACAP_H_RAW) || !(b0 & 0x1c));
+    } else if (b0 & (PIN_ACAP_H_VDROP | (b0 & PIN_ACAP_H_RAW ? 0x18 : PIN_ACAP_H_SYNTH))) {
+        ok = 0;
+    } else if (!(b0 & PIN_ACAP_H_RAW)) {
+        /* acap_diag (the trailer) has no room for the coder: its lines come as they are */
+        ok = coded ? plen > 0 : tl && plen == a->c.line_len;
+    } else if (coded) {
+        ok = 0;
+    } else {
+        unsigned rl = plen;
+        ok = plen > 0;
+        if (b0 & PIN_ACAP_H_CODED) {
+            pin_acap_code_cfg_t c;
+            unsigned n;
+            ok = pin_acap_laneset_peek(p + PIN_ACAP_HEADER, plen, &c, &n, &rl) == PIN_CODEC_OK;
+        }
+        if (a->c.raw_pairs && rl != a->c.raw_pairs && rl != 2 * a->c.raw_pairs)
+            ok = 0;
+    }
+    if (!ok) {
         s->malformed++;
         return;
     }
     if (tl) {
-        len -= tl;
         s->diag_records++;
         if (a->c.on_diag)
             a->c.on_diag(a->c.user, p, len, p + len);
     }
     if (p[6] & PIN_ACAP_LINE_CLK)
         s->clk_records++;
-    unsigned plen = len - PIN_ACAP_HEADER - 4 * n;
-    int payload = (b0 & PIN_ACAP_H_PAYLOAD) != 0;
-    if ((b0 & PIN_ACAP_H_RAW) && (b0 & PIN_ACAP_H_CODED)) {
-        if (b0 & 0x18) {
-            s->malformed++;
-            return;
-        }
-        pin_acap_code_cfg_t c;
-        unsigned n, rl;
-        if (!payload || pin_acap_laneset_peek(p + PIN_ACAP_HEADER, plen, &c, &n, &rl) != PIN_CODEC_OK ||
-            (a->c.raw_pairs && rl != a->c.raw_pairs && rl != 2 * a->c.raw_pairs)) {
-            s->malformed++;
-            return;
-        }
-    } else if (b0 & PIN_ACAP_H_RAW) {
-        if (!payload || plen == 0 || (b0 & 0x1c) ||
-            (a->c.raw_pairs && plen != a->c.raw_pairs && plen != 2 * a->c.raw_pairs)) {
-            s->malformed++;
-            return;
-        }
-    } else if (payload ? (plen != a->c.line_len || (b0 & (PIN_ACAP_H_SYNTH | PIN_ACAP_H_VDROP))) : plen != 0) {
-        s->malformed++;
-        return;
-    }
 
     if (!a->started) {
         /* the first record: raw records have no frame starts (their slots start at the stream start) */
         a->lead = a->c.align && !(b0 & PIN_ACAP_H_RAW);
         a->base = 0;
+    } else if (index > a->rec_index + REC_GAP && !(b0 & PIN_ACAP_H_RAW) &&
+               !(b0 & (PIN_ACAP_H_SYNTH | PIN_ACAP_H_RESYNC)) && !(p[6] & PIN_ACAP_LINE_CLK)) {
+        s->record_gaps++;
     }
-    const uint8_t *sp = p + len - 4 * n;   /* the samples (after the payload) */
-    int16_t next[2] = { 0, 0 };
-    if (n) {
-        next[0] = (int16_t)rd16(sp);
-        next[1] = (int16_t)rd16(sp + 2);
-    }
-    audio_gap(a, rd16(p + 3), n ? next : NULL);
+    a->rec_index = index;
+    int align = a->lead && is_frame_start(a, p);   /* slot 0 starts at this record's position */
+    uint64_t q = a->rec_pos = record_at(a, index, align);
     if (a->lead) {
-        if (is_frame_start(a, p))
+        if (align)
             lead_align(a);
         else
             s->lead_records++;
     }
-    uint64_t q = a->aud_out;
-    if (b0 & PIN_ACAP_H_RAW)
+    if (b0 & PIN_ACAP_H_RAW) {
         on_raw(a, p, plen);
-    else
-        on_line(a, p, plen, q);
-
-    if (ab & PIN_ACAP_A_SOVF)
-        s->audio_sovf++;
-    if (ab & PIN_ACAP_A_NOT_READY)
-        s->audio_not_ready++;
-    if (ab & PIN_ACAP_A_INVALID)
-        s->audio_invalid++;
-    for (unsigned i = 0; i < 2 * n; i++)
-        a->abuf[i] = (int16_t)rd16(sp + 2 * i);
-    a->aud_next += n;
-    s->audio_received += n;
-    audio_conceal_in(a, a->abuf, n);
-    audio_out(a, a->abuf, n);
-    if (a->lead) {
-        /* no frame start within amax samples since the lead-in (re)started, or 16 x amax in all (the
-         * held audio is bounded): no slot grid from a frame start */
-        uint64_t amax = a->c.align_max ? a->c.align_max : 2 * (a->c.spf_num / a->c.spf_den + 1);
-        if (a->aud_out - a->lead_from >= amax || a->aud_out >= 16 * amax) {
-            lead_give_up(a);
-            s->lead_records = 0;   /* they were placed after all */
+    } else {
+        int bad = 0;
+        const uint8_t *video = payload ? p + PIN_ACAP_HEADER : NULL;
+        if (coded) {
+            s->lines_coded++;
+            s->lines_coded_bytes += plen;
+            bad = pin_acapline_decode(video, plen, a->linebuf, a->c.line_len) != PIN_ACAPLINE_OK;
+            s->lines_badcode += (unsigned)bad;
+            video = bad ? NULL : a->linebuf;
         }
+        on_line(a, p, video, bad, q);
     }
+    lead_check(a);
     emit_ready(a, 0);
+}
+
+void pin_acap_on_audio(void *user, uint64_t first, const int16_t *pcm, unsigned n)
+{
+    pin_acap_t *a = user;
+    if (!a || !a->started || !pcm)
+        return;                /* before the first record: it says where the stream starts */
+    if (first < a->aud_next) {
+        /* already filled (cannot happen behind pin_ajoin) */
+        uint64_t skip = a->aud_next - first;
+        if (skip >= n)
+            return;
+        pcm += 2 * skip;
+        n -= (unsigned)skip;
+        first = a->aud_next;
+    }
+    if (!n)
+        return;
+    uint64_t d = first - a->aud_next;
+    if (d >= a->c.max_audio_gap)
+        audio_jump(a, d);
+    else if (d)
+        gap_fill(a, d, pcm);
+    a->in_gap = 0;
+    a->st.audio_received += n;
+    while (n) {
+        unsigned k = n < ABUF ? n : ABUF;
+        memcpy(a->abuf, pcm, (size_t)k * 4);
+        a->aud_next += k;
+        audio_conceal_in(a, a->abuf, k);
+        audio_out(a, a->abuf, k);
+        pcm += 2 * k;
+        n -= k;
+    }
+    lead_check(a);
+    emit_ready(a, 0);
+}
+
+uint64_t pin_acap_record_pos(const pin_acap_t *a)
+{
+    return a->rec_pos;
 }
 
 void pin_acap_poll(pin_acap_t *a)

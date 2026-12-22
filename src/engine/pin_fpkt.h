@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The USB stream of our own FPGA images (docs/reference/stream-format.md, format version 1), host
+/* The USB stream of our own FPGA images (docs/reference/stream-format.md), host
  * side, hardware-free: CRC-32, packet header check, the two-way merge of the packets that arrive
  * on EP 0x82 and EP 0x86 back into each stream's sequence order, loss counting, and the
  * reassembly of each stream's record stream into records.
@@ -43,7 +43,8 @@ extern "C" {
 #define PIN_FPKT_SIZE        512
 #define PIN_FPKT_HEADER      8
 #define PIN_FPKT_PAYLOAD     500
-#define PIN_FPKT_VERSION     1
+#define PIN_FPKT_VERSION     1       /* format version (header byte 1 b3:0, register 02) of dv, dvout, aplay */
+#define PIN_FPKT_VERSION_ANALOG 2    /* ... of acap / araw: records without samples, audio on its own path */
 #define PIN_FPKT_NO_BOUNDARY 0x3ff
 #define PIN_FPKT_STREAMS     16      /* stream types 0..15 (8..15 reserved) */
 #define PIN_FPKT_EPS         2       /* 0 = EP 0x82 (FX2 EP2), 1 = EP 0x86 (FX2 EP6) */
@@ -111,6 +112,9 @@ typedef struct {
  * 0 in older images and the others; docs/reference/device-buffers.md) */
 #define PIN_FPKT_FLAG_FILLQ(f) (((f) >> 2) & 3u)
 
+/* The format version packets of this design must have. */
+unsigned pin_fpkt_version_of(unsigned design);
+
 /* Header check results */
 enum {
     PIN_FPKT_OK = 0,
@@ -121,7 +125,7 @@ enum {
     PIN_FPKT_BAD_STREAM = -5,     /* reserved stream type 8..15 */
 };
 
-/* Parses and checks one 512-byte packet: CRC first, then version 1, the design id (any valid one
+/* Parses and checks one 512-byte packet: CRC first, then the design's format version, the design id (any valid one
  * with expect_design 0) and the offset field. h is filled whenever the CRC is good. */
 int pin_fpkt_parse_header(const uint8_t *pkt, unsigned expect_design, pin_fpkt_header_t *h);
 
@@ -192,6 +196,10 @@ void pin_fpkt_free(pin_fpkt_t *f);
  * a multiple of 512 (the rest is counted in short_bytes and ignored). now_ms: a monotonic clock,
  * for the timeout. */
 void pin_fpkt_feed(pin_fpkt_t *f, unsigned ep, const uint8_t *data, size_t len, uint64_t now_ms);
+
+/* From now on the packets come on EP 0x82 only (the direct audio route: EP 0x86 has none): a missing one is
+ * lost as soon as a later one arrives. */
+void pin_fpkt_one_endpoint(pin_fpkt_t *f);
 
 /* Gives up missing packets that have been waited for longer than timeout_ms. Call it now and then
  * when no data comes (an endpoint went quiet). */

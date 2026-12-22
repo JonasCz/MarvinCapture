@@ -7,7 +7,7 @@
 
 Checks (exit 1 on failure):
   - every byte of the image lies in 0x0000..code-size-1 (never in the xdata
-    area, never above 0x1FFF, never in 0xE000+; the host loader writes only
+    area, the audio ring or 0xE000+; the host loader writes only
     [0, len) of this image);
   - the image starts with LJMP (0x02), as pinnacle_fx2_validate() requires;
   - the descriptor block 0x0060-0x01AF and the info block 0x01B0-0x01CF are
@@ -80,7 +80,8 @@ def main():
         err.append('code window overlaps the xram window')
     if a.ram_top not in (0x2000, 0x4000):
         err.append(f'--ram-top {a.ram_top:#06x}: 0x2000 (FX2) or 0x4000 (FX2LP)')
-    if a.xram_loc + a.xram_size > a.ram_top:
+    scratch = a.xram_loc >= 0xE000 and a.xram_loc + a.xram_size <= 0xE200    # the 512 B scratch RAM
+    if a.xram_loc + a.xram_size > a.ram_top and not scratch:
         err.append(f'xram window above {a.ram_top - 1:#06x} ({a.ram_top >> 10} KB part)')
     if mem.get(0) != 0x02:
         err.append('image does not start with LJMP')

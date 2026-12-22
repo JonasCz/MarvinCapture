@@ -115,6 +115,9 @@ typedef struct {
      * enumerating (Android). 0: opened by enumeration. */
     int from_fd;
     int sys_fd;
+    /* EP 0x81 between the EP1 client of our firmware and the read loop (pinnacle_ep1.h); made by
+     * pinnacle_fx2fw_attach, freed by pinnacle_close. NULL: no sharing (synchronous reads only) */
+    struct pinnacle_ep1 *ep1;
 } pinnacle_device_t;
 
 /* Reports a bring-up step to the progress callback (if set) and logs it at

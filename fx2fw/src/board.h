@@ -66,6 +66,12 @@
  * op (power.c, through ports_pwr) ever changes PA1 or its OE bit; ports_write
  * keeps both from the shadow (pol_keep_pwr), no ISR touches IOA. */
 #define BOARD_HAS_PWR_EN        1
+/* acap / araw audio through the CPU (audio.c): needs RAM above 0x2200 for its ring. Full image only */
+#if !defined(VARIANT_FULL) || VARIANT_FULL
+#define BOARD_HAS_AUDIO         1
+#else
+#define BOARD_HAS_AUDIO         0
+#endif
 #define PWR_EN_BIT              0x02 /* PA1 */
 /* POWER_UP: the vendor `0c 01` (0x11B3) waits EZUSB_Delay(250) between PA1 = 0
  * and the release of PD0 / PD1 (measured on the 700: the whole op 253 ms). */
@@ -202,6 +208,7 @@
  * somewhere unknown: we never enable WAKEUP-pin wake-up (WAKEUPCS is never
  * written, the CPU never suspends). */
 #define BOARD_HAS_PWR_EN        0
+#define BOARD_HAS_AUDIO         0 /* 8 KB of RAM: no room for the ring */
 #define PWR_EN_BIT              0x00
 
 #else

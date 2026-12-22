@@ -576,6 +576,11 @@ static void to_anacap(void *user, const uint8_t *rec, unsigned len)
     pin_anacap_on_record(user, PIN_FPKT_ST_VIDEO, PIN_ACAP_REC_LINE, rec, len);
 }
 
+static void to_anacap_audio(void *user, const uint8_t *pkts, unsigned len)
+{
+    pin_anacap_on_audio(user, pkts, len);
+}
+
 static void test_loopback(int64_t delay)
 {
     unsigned frames = 230;
@@ -616,6 +621,7 @@ static void test_loopback(int64_t delay)
     s.sample = wire_sample;
     s.cuser = &w;
     s.on_record = to_anacap;
+    s.on_audio = to_anacap_audio;
     s.user = c;
     asyn_start(&s);
     asyn_run(&s, (int64_t)(frames - 1) * 625 * 864);

@@ -67,7 +67,7 @@ present).
 Hardware checks not yet done through the app ([core-runtime.md](../reference/core-runtime.md)):
 
 - Android: the takeover keeps the USB permission (no new prompt, no `USB_DEVICE_DETACHED`); acap capture on
-  a phone at 21.6 MB/s within the 8 MB usbfs budget.
+  a phone (~9 MB/s coded, up to 23 with pure noise) within the 8 MB usbfs budget.
 - Deluxe through the app: RAM load + re-enumeration followed on its port path (macOS, Windows), then its
   full flow (DV capture, analog capture, analog playout); the 710 at all (supported like the 700, the 510 like
   the 500: owner).
@@ -167,12 +167,16 @@ the background.
 
 ### acap and araw, codec ([fpga-acap.md](../reference/fpga-acap.md), [codec.md](../reference/codec.md))
 
-- **acap compression and audio through the FX2, planned as one change:** [acap-compression.md](acap-compression.md)
-  (lossless coder, 5.5 KB FIFO, late cut; audio leaves the video records; the FX2's CPU reads it off the data bus into
-  program RAM and sends it over EP1 IN, on the Deluxe straight to EP6; fixes araw's records without payload, which
-  `pin_acap` counts as malformed). First step: a hardware probe of that bus read, on the 510 at the
-  owner's Windows PC (then EP8, then EP6 as fallbacks). dv's two free M4K stay a
-  later topic on the same page.
+- **acap coder and audio through the FX2 (HDL revision 8, firmware 0.9), still to check** (dv's two free M4K:
+  [dv-ram.md](dv-ram.md)):
+  - The direct audio route on a real MovieBox Deluxe.
+  - EP1 audio with commands running on macOS and Linux hosts, and on Android (line decode time on arm64, EP1
+    completions, drops).
+  - A real tape through acap revision 8: only DVD content and test patterns ran. NTSC.
+  - Coder A's ratios for an S-Video tape, worn tapes and tuner snow ([codec.md](../reference/codec.md#coder-a-ratios)).
+  - Unplugging the unit while audio runs.
+  - The "audio codec's clock stands still" warning on a unit whose BIT_CLK does not run.
+  - MarvinUSBtest is being built in its own session.
 - VCR comparison: acap vs acap_pll and araw vs araw_pll on a tape with head-switch steps, pause / play and
   search (LONG / SHORT lines, CLK, register 35, SLIP); acap_diag on the VCR to separate the SAA7113's own
   irregular lines from ours. Decides direct LLC vs PLL1 ([fpga-acap.md](../reference/fpga-acap.md#llc-clock-direct-or-pll1)):
@@ -189,8 +193,8 @@ the background.
 - Free-run clamp: with HPLL open the clamp is mistimed; ideas listed, none tried.
 - Codec: the BT.656 predictor sets 8-11 were trained on colour bars only (refit before use); decoder speed on
   a phone not measured.
-- If araw needs room: a `regs_common` option without the EP6 counter (~150 LEs), a per-stream flush threshold
-  in `pkt_in`. Composite 864-pair records code 1.5 % better; the host keeps 432.
+- If araw needs room: a `regs_common` option without the EP6 counter (~150 LEs), a shorter hold-back in
+  the packetizer (`acap_pkt`). Composite 864-pair records code 1.5 % better; the host keeps 432.
 
 ### aplay and the analog engine ([fpga-aplay.md](../reference/fpga-aplay.md), [analog-engine.md](../reference/analog-engine.md))
 

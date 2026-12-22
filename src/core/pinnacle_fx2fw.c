@@ -20,6 +20,7 @@
 
 #include "pinnacle_fx2fw.h"
 #include "pinnacle_cfg_guard.h"
+#include "pinnacle_ep1.h"
 #include "pin_images.h"
 #include "pin_log.h"
 #include "pin_sha256.h"
@@ -179,6 +180,8 @@ static pinnacle_fx2fw_err_t host_check(const pinnacle_fx2fw_t *c, const uint8_t 
         return PINNACLE_FX2FW_OK;
     case FX2FW_OP_FPGA_DATA: lo = 3; break;
     case FX2FW_OP_FPGA_END: lo = hi = 4; break;
+    case FX2FW_OP_AUDIO:                                /* audio.c audio_op */
+        return len == 3 && r[2] <= FX2FW_AUDIO_STATUS ? PINNACLE_FX2FW_OK : PINNACLE_FX2FW_ERR_ARG;
     case FX2FW_OP_POWER:                                /* power.c power_op */
         return len == 3 && r[2] <= FX2FW_PWR_STATUS ? PINNACLE_FX2FW_OK : PINNACLE_FX2FW_ERR_ARG;
     default: break;
@@ -204,6 +207,19 @@ void pinnacle_fx2fw_init(pinnacle_fx2fw_t *c, const pinnacle_fx2fw_io_t *io)
     /* start the tags somewhere that is not the vendor's f8 answers (65 / 6f), so a reply
      * dump is easy to read; correctness does not depend on it */
     c->tag = 0x10;
+}
+
+/* the most audio packets one request reads past: 0.6 s of them (a reply waits for one at most) */
+#define AUDIO_SKIP_MAX 2000u
+
+/* An audio packet of the acap / araw stream (the CPU route) between the replies: one a crashed program's
+ * stream left behind, or whose AUDIO op is still on. The read loop keeps its own from getting here. */
+static int is_audio(pinnacle_fx2fw_t *c, const uint8_t *rep, int got)
+{
+    if (got < 1 || rep[0] != FX2FW_AUDIO_MARK)
+        return 0;
+    c->audio_seen++;
+    return 1;
 }
 
 static uint8_t next_tag(pinnacle_fx2fw_t *c)
@@ -235,9 +251,14 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_xfer(pinnacle_fx2fw_t *c, uint8_t *req, int 
         return PINNACLE_FX2FW_ERR_IO;
     }
     uint8_t rep[FX2FW_MAX_PKT];
+    unsigned skipped = 0;
     for (unsigned k = 0; k <= c->max_stale; k++) {
         int got = 0;
         int rc = c->io.in(c->io.user, rep, sizeof(rep), &got, c->timeout_ms);
+        if (rc == 0 && is_audio(c, rep, got) && ++skipped < AUDIO_SKIP_MAX) {
+            k--;
+            continue;
+        }
         if (rc > 0) {
             pin_logf(PIN_LOG_ERROR, "fx2fw: no reply to %02x (tag %02x)\n", req[0], req[1]);
             return PINNACLE_FX2FW_ERR_TIMEOUT;
@@ -328,6 +349,7 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_probe(pinnacle_fx2fw_t *c, unsigned vendor_w
         return PINNACLE_FX2FW_ERR_IO;
     int vendor = 0;
     uint8_t rep[FX2FW_MAX_PKT];
+    unsigned skipped = 0;
     for (unsigned k = 0; k <= c->max_stale; k++) {
         int got = 0;
         int rc = c->io.in(c->io.user, rep, sizeof(rep), &got, vendor ? vendor_wait_ms : c->timeout_ms);
@@ -335,6 +357,10 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_probe(pinnacle_fx2fw_t *c, unsigned vendor_w
             return PINNACLE_FX2FW_ERR_IO;
         if (rc > 0)
             break;
+        if (is_audio(c, rep, got) && ++skipped < AUDIO_SKIP_MAX) {
+            k--;
+            continue;
+        }
         if (got == 2 && rep[0] == FX2FW_OP_PROBE) {
             /* the vendor's version answer; maybe a stale one in front of ours: read on briefly */
             vendor = 1;
@@ -632,8 +658,34 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_open(pinnacle_fx2fw_t *c, unsigned vendor_wa
         return PINNACLE_FX2FW_ERR_ARG;
     pinnacle_fx2fw_drain(c, 20, 8);
     pinnacle_fx2fw_err_t e = pinnacle_fx2fw_probe(c, vendor_wait_ms, p);
-    if (e == PINNACLE_FX2FW_OK)
+    if (e == PINNACLE_FX2FW_OK) {
+        if (pinnacle_fx2fw_has_audio(c) && c->power != FX2FW_PWR_OFF)   /* off: the op answers STATE */
+            pinnacle_fx2fw_audio(c, FX2FW_AUDIO_OFF, NULL);
         pinnacle_fx2fw_raise_pa3(c);
+    }
+    return e;
+}
+
+/* ------------------------------------------------------------------ audio */
+
+int pinnacle_fx2fw_has_audio(const pinnacle_fx2fw_t *c)
+{
+    return c && c->board == PINNACLE_FX2FW_BOARD_MARVIN56 && c->variant == PINNACLE_FX2FW_FULL;
+}
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_audio(pinnacle_fx2fw_t *c, uint8_t arg, pinnacle_fx2fw_audio_t *st)
+{
+    uint8_t d[FX2FW_AUDIO_REPLY_LEN - 3];
+    if (st)
+        memset(st, 0, sizeof(*st));
+    if (!c)
+        return PINNACLE_FX2FW_ERR_ARG;
+    pinnacle_fx2fw_err_t e = simple(c, FX2FW_OP_AUDIO, &arg, 1, d, sizeof(d), sizeof(d), NULL);
+    if (!e && st) {
+        st->on = d[0];
+        st->used = d[1];
+        st->max = d[2];
+    }
     return e;
 }
 
@@ -1574,15 +1626,30 @@ static int dev_out(void *user, const uint8_t *buf, int len, unsigned timeout_ms)
     return rc == 0 && n == len ? 0 : -1;
 }
 
-static int dev_in(void *user, uint8_t *buf, int cap, int *got, unsigned timeout_ms)
+static int dev_read(void *user, uint8_t *buf, int cap, int *got, unsigned timeout_ms)
 {
     pinnacle_device_t *dev = user;
     int n = 0;
     int rc = libusb_bulk_transfer(dev->handle, EP1_IN, buf, cap, &n, timeout_ms);
     *got = n;
-    if (rc == LIBUSB_ERROR_TIMEOUT && n == 0)
-        return 1;
+    if (rc == LIBUSB_ERROR_TIMEOUT)
+        return n == 0;      /* a packet that came as the time ran out is one */
     return rc == 0 ? 0 : -1;
+}
+
+static void dev_pump(void *user, unsigned ms)
+{
+    pinnacle_device_t *dev = user;
+    struct timeval tv = { 0, (long)ms * 1000 };
+    libusb_handle_events_timeout_completed(dev->usb_ctx, &tv, NULL);
+}
+
+/* a synchronous read, or what the read loop hands over while it keeps the reads on EP 0x81 (pinnacle_ep1.h) */
+static int dev_in(void *user, uint8_t *buf, int cap, int *got, unsigned timeout_ms)
+{
+    pinnacle_device_t *dev = user;
+    const pinnacle_ep1_io_t io = { dev_read, dev_pump, dev };
+    return pinnacle_ep1_in(dev->ep1, &io, buf, cap, got, timeout_ms);
 }
 
 static int dev_ep2(void *user, const uint8_t *buf, int len, unsigned timeout_ms)
@@ -1597,6 +1664,8 @@ void pinnacle_fx2fw_attach(pinnacle_fx2fw_t *c, pinnacle_device_t *dev)
 {
     pinnacle_fx2fw_io_t io = { dev_out, dev_in, dev_ep2, dev };
     pinnacle_fx2fw_init(c, &io);
+    if (!dev->ep1)
+        dev->ep1 = pinnacle_ep1_new();
 }
 
 static int dev_getdesc(void *user, uint8_t type, uint8_t index, uint16_t langid, uint8_t *buf, int cap)

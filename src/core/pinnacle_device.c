@@ -17,6 +17,7 @@
  */
 
 #include "pinnacle_device.h"
+#include "pinnacle_ep1.h"
 #include "pin_fs.h"
 #include "pin_log.h"
 #include "pinnacle_cfg.h"
@@ -413,6 +414,7 @@ void pinnacle_close(pinnacle_device_t *dev)
     }
     if (dev->usb_ctx)
         libusb_exit(dev->usb_ctx);
+    pinnacle_ep1_unref(dev->ep1);
     memset(dev, 0, sizeof(*dev));
 }
 

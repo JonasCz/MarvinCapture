@@ -54,9 +54,10 @@ static void test_analog(void)
     pin_devbuf_reset(&b, pin_devbuf_window_frames(0));
     CHECK(b.window == 7500, "PAL window");
     CHECK(pin_devbuf_window_frames(1) == 8991, "NTSC window");
-    int vp = pin_devbuf_vdrop_pct(1440);
-    CHECK(vp == 60, "acap admission threshold ~60 %");
-    CHECK(pin_devbuf_vdrop_pct(864) == 74, "araw admission threshold ~74 %");
+    CHECK(pin_devbuf_fifo_bytes(0x8b) == 5632 && pin_devbuf_fifo_bytes(0x88) == 4096, "register 33: 512-byte units");
+    CHECK(pin_devbuf_fifo_bytes(0) == 4096, "a replay: 4 KB");
+    int vp = pin_devbuf_vdrop_pct(5632);
+    CHECK(vp == 98 && pin_devbuf_vdrop_pct(4096) == 98, "a line is cut with 64 bytes left: 98 %");
 
     uint64_t pos = 0, vdrop = 0, dropped = 0;
     int cdc = 0;
@@ -79,8 +80,8 @@ static void test_analog(void)
     pos += 25; vdrop += 12;
     pin_devbuf_feed_analog(&b, pos, cdc, vdrop, dropped, vp, NULL);
     r = win(&b, PIN_DEVBUF_REC, NULL);
-    CHECK(r.lo == 60 && r.hi == 100 && r.full == 0, "VDROP: at least the threshold");
-    CHECK(!strcmp(txt(r), "peak at least 60 %"), "text at least");
+    CHECK(r.lo == 98 && r.hi == 100 && r.full == 0, "VDROP: at least the threshold");
+    CHECK(!strcmp(txt(r), "peak at least 98 %"), "text at least");
     pos += 25; dropped += 3; cdc = 64;
     pin_devbuf_feed_analog(&b, pos, cdc, vdrop, dropped, vp, NULL);
     r = win(&b, PIN_DEVBUF_REC, NULL);
@@ -166,7 +167,7 @@ static void test_analog_quartiles(void)
     static pin_devbuf_t b;
     pin_devbuf_reset(&b, 7500);
     uint64_t q[4] = { 0, 0, 0, 0 }, pos = 0;
-    int vp = pin_devbuf_vdrop_pct(1440);
+    int vp = pin_devbuf_vdrop_pct(5632);
     /* 100 s at rate: every packet starts with the FIFO below a quarter */
     for (int s = 0; s < 100; s++) {
         q[0] += 1000;

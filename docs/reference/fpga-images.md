@@ -12,10 +12,10 @@ register contract they share: [stream-format.md](stream-format.md). Board wiring
 
 | Image | Design id | Mode | Source, build | IFCLK | PRST# after the load | Models | HDL rev |
 |---|---|---|---|---|---|---|---|
-| **dv** | 1 (tag `DV` at 20-21) | DV / HDV capture, AV/C deck control: PCI host for the FW3226, isochronous receive | `fpga/dv`, `build.sh` | 30 MHz | released | all | 7 |
+| **dv** | 1 (tag `DV` at 20-21) | DV / HDV capture, AV/C deck control: PCI host for the FW3226, isochronous receive | `fpga/dv`, `build.sh` | 30 MHz | released | all | 8 |
 | **dvout** | 5 (tag `DO`) | DV / HDV playout, virtual deck | `fpga/dvout`, `build.sh` | 30 MHz | released | all | 3 |
-| **acap** | 2 | analog capture: SAA7113 BT.656 + per-line AC'97 audio + test generator | `fpga/acap`, `build.sh` | 48 MHz | held | all | 6 |
-| **araw** | 4 | raw SAA7113 ADC samples + audio + the lossless line coder ([codec.md](codec.md)) | `fpga/acap`, `build.sh raw` | 48 MHz | held | all; desktop only (phones do not offer it) | 6 |
+| **acap** | 2 | analog capture: SAA7113 BT.656, losslessly coded + AC'97 audio + test generator | `fpga/acap`, `build.sh` | 48 MHz | held | all | 8 |
+| **araw** | 4 | raw SAA7113 ADC samples + audio + the lossless line coder ([codec.md](codec.md)) | `fpga/acap`, `build.sh raw` | 48 MHz | held | all; desktop only (phones do not offer it) | 8 |
 | **aplay** | 3 | analog playout: BT.656 raster to the ADV717x encoder + AC'97 audio | `fpga/aplay`, `build.sh` | 48 MHz | held | 700, 710, Deluxe (the 500 / 510 have no encoder) | 3 |
 
 These five ship with the app and are tracked in git with their lint (`fpga/<design>/out/<image>.rbf` +
@@ -27,8 +27,7 @@ because the FPGA wiring is the same on all boards.
 - In the manifest, loadable by name: `acap_pll`, `araw_pll`
   (LLC through PLL1 instead of straight from pad 17; kept for the VCR comparison).
 - Not in the manifest, `MarvinFpgaTool --dev-image` only: `dv_dbg` (PCI trace), `dv_48` (a timing-margin check at
-  48 MHz, not for loading), `acap_diag` (LONG-line diagnostics), `acap_acd`
-  (AC-link diagnostics), `aplay_si` (status IN, needs a firmware layout with an IN endpoint in alt 2).
+  48 MHz, not for loading), `acap_diag` (LONG-line diagnostics), `aplay_si` (status IN, needs a firmware layout with an IN endpoint in alt 2).
 - A development image whose name or `.lint` `drive=` entry ends in `30` is loaded at 30 MHz with PRST# held;
   any other gets its design's clock.
 
@@ -112,7 +111,7 @@ embedded FX2 firmware images.
   `fpga/<design>/out/`; it works from macOS and from Windows Git Bash
   (`.claude/skills/linux-host-device`).
 - **Per image:** `fpga/<design>/build.sh [variant]` (variants in each script's header: `raw`,
-  `LLC_PLL=1`, `diag`, `acd`, `dbg`, `si`, `MHZ=48`). Common switches: `SEED=n` (override the fitter seed),
+  `LLC_PLL=1`, `diag`, `dbg`, `si`, `MHZ=48`). Common switches: `SEED=n` (override the fitter seed),
   `TAG=_x` (another output name for parallel builds), `IMG=name`, `PARAMS=...` (acap top-level parameters),
   `DRIVE=NAME` (a drive-table variant that must descend from the image built; none listed now), `DRYRUN=1` (acap).
 - **Settings:** every project sources `fpga/common/marvin700_pins.qsf` (device EP1C3T144C8, passive serial, no
@@ -176,13 +175,13 @@ lint checks Quartus applied exactly that.
 
 | Image (IFCLK) | FD | FIFO | PCI | VPO | AC-link | SDA |
 |---|---|---|---|---|---|---|
-| acap, araw, acap_pll, araw_pll, acap_diag, acap_acd (48 MHz) | 24 mA fast | 24 mA fast | - | input | 4 mA slow | 4 mA slow |
+| acap, araw, acap_pll, araw_pll, acap_diag (48 MHz) | 24 mA fast | 24 mA fast | - | input | 4 mA slow | 4 mA slow |
 | aplay (48 MHz) | input | 24 mA fast | - | 4 mA slow | 4 mA slow | 4 mA slow |
 | aplay_si (48 MHz) | 24 mA fast | 24 mA fast | - | 4 mA slow | 4 mA slow | 4 mA slow |
 | dv, dv_dbg, dvout (30 MHz) | 24 mA slow | 24 mA slow | 24 mA fast | - | - | 4 mA slow |
 | dv_48 (timing check) | 24 mA fast | 24 mA fast | 24 mA fast | - | - | 4 mA slow |
 
-All outputs are 3.3-V LVTTL. Never driven by any image: SCL 142, FLAGD 124, INTA# 126, PA3 134, the clock and
+All outputs are 3.3-V LVTTL. Never driven by any image: SCL 142, FLAGD 124 (FX2 PA7: an input of acap / araw on the audio route), INTA# 126, PA3 134, the clock and
 configuration pads, the unconnected pads ([../board-schematic.md](../board-schematic.md) section 4.1).
 
 ### Why these values
@@ -268,14 +267,16 @@ CY7C68013A data sheet (rev AD), synchronous slave FIFO, IFCLK sourced by the FX2
 | tOEon / tOEoff SLOE to FD | 10.5 ns max | 20 |
 
 The .sdc files constrain SLWR with `set_output_delay -max 10.4`. At 48 MHz (20.8 ns) FIFOADR cannot meet 25 ns
-in one clock: `pkt_in` changes it one IFCLK after the last SLWR and waits 8 IFCLK before the next, so it is a
-multicycle path in practice. SLRD at 48 MHz leaves a 2.1 ns window: aplay launches it from a PLL clock that leads
-IFCLK; at 30 MHz a plain output register would meet it. (An earlier note doubted tSWR = 10.4 ns; the data sheet has no
+in one clock: the packetizer (`pkt_in`; acap / araw: `acap_pkt`) changes it after the last SLWR and waits 8 IFCLK
+before the next, so it is a multicycle path in practice. SLRD at 48 MHz leaves a 2.1 ns window: aplay launches it from a PLL clock that leads
+IFCLK; at 30 MHz a plain output register would meet it. acap / araw use SLRD as a plain request line to RDY0 ("an audio packet waits"), not as a FIFO strobe, so the
+SLRD read timing does not apply to them. (An earlier note doubted tSWR = 10.4 ns; the data sheet has no
 other value for internally sourced IFCLK.)
 
 ## Resources and timing
 
-The shipped and manifest images as built on 2026-12-20 (TimeQuest slow model, worst setup / hold slack in ns):
+The shipped and manifest images as built on 2026-12-20 (acap / araw: HDL revision 7; TimeQuest slow model, worst
+setup / hold slack in ns):
 
 | Image | Logic elements | M4K | PLL | Setup slack | Hold |
 |---|---|---|---|---|---|

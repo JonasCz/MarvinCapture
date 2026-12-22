@@ -16,20 +16,24 @@
  */
 
 /* acap_packets: reads a packet file as the HDL simulation writes it ("P <ep 2|6> <cycle> <1024 hex
- * digits>" per line, "N" = new stream session; scripts/hw/raw-dump-packets.py makes one from a
+ * digits>" per USB packet, "A <cycle> <128 hex digits>" per audio packet of EP 0x81 (the CPU route; on the
+ * direct route they are in the P 6 packets), "N" = new stream session; scripts/hw/raw-dump-packets.py makes one from a
  * fw-acap-capture --raw dump) and prints what pin_acap reconstructs from it (fpga/sim/run_acap.sh).
  * Not a ctest: the HDL benches' checker. Options before the path: --ntsc, --line-len N, --max-bad N,
  * --raw-pairs N, --line-pairs N (2-D reference distance of coded raw records), --design N (2 acap,
  * 4 araw), --diag (the acap_diag trailers through pin_acapdiag), --raw-out FILE (every raw record,
  * decoded: "rec flags hex"). Coded raw records are also re-encoded with the reference encoder
  * (pin_acap_code_raw, from the decoded bytes and the decoder's own reference) and compared with
- * the FPGA's bytes: any difference is an error (bit-exactness of the HDL coder). --trace-out FILE:
+ * the FPGA's bytes: any difference is an error (bit-exactness of the HDL coder); coded lines (coder A)
+ * likewise with pin_acapline_encode. --trace-out FILE:
  * the reference encoder's per-sample values of each coded record ("R", then "lane x p k z" per
  * sample, lane 0 first), as tb_acap's +ctrace writes them from the HDL (compare_ctrace.py).
  * The ctest cases of pin_acap are in test_pin_acap.c. */
 
 #include "pin_acap.h"
 #include "pin_acapdiag.h"
+#include "pin_acapline.h"
+#include "pin_ajoin.h"
 #include "pin_codec.h"
 #include "pin_fpkt.h"
 
@@ -69,6 +73,10 @@ typedef struct {
     unsigned frames_pattern, frames_checked;
     uint64_t audio_zero;
     pin_acap_t *a;
+    pin_ajoin_t *j;
+    /* coded lines (coder A) */
+    uint64_t lcoded, lexact, lmismatch, lbad, lbytes;
+    unsigned lmin, lmax;
     /* coded raw records: the record being parsed, our own lane-0 history, results */
     const uint8_t *rec;
     unsigned rec_len;
@@ -79,12 +87,52 @@ typedef struct {
     uint64_t forced, coded, coded_2d, coded_bytes, coded_raw_bytes, exact, mismatch, badcode, blocks, raw_blocks;
 } file_recv_t;
 
-static void file_on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
+/* a coded line: decoded, and coded again by the reference encoder: the FPGA's bytes */
+static void line_check(file_recv_t *fr, const uint8_t *p, unsigned len)
+{
+    static uint8_t line[PIN_ACAPLINE_MAX], out[PIN_ACAPLINE_BOUND(PIN_ACAPLINE_MAX)];
+    unsigned n = fr->cfg.line_len, plen = len - PIN_ACAP_HEADER - (p[5] & PIN_ACAP_5_DIAG ? PIN_ACAP_DIAG_TRAILER : 0);
+    size_t ol = 0;
+    fr->lcoded++;
+    fr->lbytes += plen;
+    if (!fr->lmin || plen < fr->lmin)
+        fr->lmin = plen;
+    if (plen > fr->lmax)
+        fr->lmax = plen;
+    int rc = pin_acapline_decode(p + PIN_ACAP_HEADER, plen, line, n);
+    if (rc != PIN_ACAPLINE_OK) {
+        if (fr->lbad++ < 5)
+            printf("coded line at sample %u: not decodable (%d), %u bytes\n", p[3] | p[4] << 8, rc, plen);
+        return;
+    }
+    if (pin_acapline_encode(line, n, out, sizeof(out), &ol) == PIN_ACAPLINE_OK && ol == plen &&
+        !memcmp(out, p + PIN_ACAP_HEADER, plen)) {
+        fr->lexact++;
+        return;
+    }
+    if (fr->lmismatch++ < 5) {
+        size_t k = 0;
+        while (k < ol && k < plen && out[k] == p[PIN_ACAP_HEADER + k])
+            k++;
+        printf("coded line at sample %u: reference %zu bytes, FPGA %u, first difference at byte %zu\n",
+               p[3] | p[4] << 8, ol, plen, k);
+    }
+}
+
+static void file_on_record(void *user, const uint8_t *p, unsigned len, uint64_t index)
 {
     file_recv_t *fr = user;
     fr->rec = p;
     fr->rec_len = len;
-    pin_acap_on_record(fr->a, stream, rtype, p, len);
+    if (len >= PIN_ACAP_HEADER + (p[5] & PIN_ACAP_5_DIAG ? PIN_ACAP_DIAG_TRAILER : 0u) && (p[5] & PIN_ACAP_5_CODED) &&
+        (p[0] & (PIN_ACAP_H_PAYLOAD | PIN_ACAP_H_RAW)) == PIN_ACAP_H_PAYLOAD)
+        line_check(fr, p, len);
+    pin_acap_on_record(fr->a, p, len, index);
+}
+
+static void file_on_samples(void *user, uint64_t first, const int16_t *pcm, unsigned n)
+{
+    pin_acap_on_audio(((file_recv_t *)user)->a, first, pcm, n);
 }
 
 /* counts raw blocks of a lane body: re-decoding is not needed, the encoder trace says it */
@@ -120,7 +168,7 @@ static void file_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t 
         data = vpo;
     }
     const uint8_t *cp = fr->rec + PIN_ACAP_HEADER;
-    unsigned ns = fr->rec[5] & 7, clen = fr->rec_len - PIN_ACAP_HEADER - 4 * ns;
+    unsigned clen = fr->rec_len - PIN_ACAP_HEADER;
     pin_acap_code_cfg_t c;
     unsigned n, rl;
     fr->coded++;
@@ -244,8 +292,18 @@ static void print_session(unsigned n, const pin_fpkt_stats_t *fs, const pin_acap
            "crc errors %llu, bad headers %llu\n",
            U(v->packets), U(v->lost), U(v->dropped), U(v->records), U(v->pad_bytes), U(v->framing_errors),
            U(v->broken_records), U(fs->crc_errors[0] + fs->crc_errors[1]), U(fs->bad_headers));
+    const pin_ajoin_stats_t *js = pin_ajoin_stats(fr->j);
     printf("  records %llu malformed %llu unknown %llu missing (line gaps) %llu\n", U(s->records),
-           U(s->malformed), U(s->unknown), U(s->records_missing));
+           U(s->malformed), U(js->unknown), U(s->records_missing));
+    printf("  audio packets %llu malformed %llu stray %llu; samples lost %llu in %llu gaps, late %llu; not-ready %llu "
+           "invalid %llu lost-flag %llu; most records waiting %u\n", U(js->packets), U(js->malformed), U(js->stray),
+           U(js->lost_samples), U(js->lost_runs), U(js->late_samples), U(js->not_ready), U(js->invalid),
+           U(js->lost_flag), js->held_max);
+    if (fr->lcoded)
+        printf("  coded lines %llu: %llu bytes (%.3fx, %u..%u a line); re-encoded bit-exact %llu, MISMATCH %llu, "
+               "not decodable %llu\n", U(fr->lcoded), U(fr->lbytes),
+               (double)fr->lcoded * fr->cfg.line_len / (double)fr->lbytes, fr->lmin, fr->lmax, U(fr->lexact),
+               U(fr->lmismatch), U(fr->lbad));
     printf("  lines ok %llu flagged %llu (short %llu long %llu noeav %llu prot %llu fvchg %llu timeout %llu "
            "lost %llu) vdrop %llu stubs %llu synth %llu resync %llu outside %llu unplaced %llu duplicate "
            "%llu late %llu\n",
@@ -264,13 +322,13 @@ static void print_session(unsigned n, const pin_fpkt_stats_t *fs, const pin_acap
            "matching the test pattern %u of %u\n",
            U(s->slots), U(s->slots_good), U(s->slots_damaged), U(s->slots_repeated), U(s->slots_black),
            U(s->slots_novideo), fr->frames_pattern, fr->frames_checked);
-    printf("  audio samples %llu received %llu gaps %llu fill %llu jumps %llu sovf %llu not-ready %llu "
-           "invalid %llu zero values %llu\n",
+    printf("  audio samples %llu received %llu gaps %llu fill %llu jumps %llu "
+           "zero values %llu\n",
            U(s->audio_samples), U(s->audio_received), U(s->audio_gaps), U(s->audio_fill), U(s->audio_jumps),
-           U(s->audio_sovf), U(s->audio_not_ready), U(s->audio_invalid), U(fr->audio_zero));
-    printf("  raw records %llu bytes %llu decimated %llu gaps %llu lost %llu; Y/C phase %d (changes %llu, "
+           U(fr->audio_zero));
+    printf("  raw records %llu bytes %llu decimated %llu gaps %llu lost %llu cut %llu; Y/C phase %d (changes %llu, "
            "records while unknown %llu)\n", U(s->raw_records), U(s->raw_bytes), U(s->raw_decimated),
-           U(s->raw_gaps), U(s->raw_lost), pin_acap_raw_phase(fr->a), U(s->raw_phase_changes),
+           U(s->raw_gaps), U(s->raw_lost), U(s->raw_vdrop), pin_acap_raw_phase(fr->a), U(s->raw_phase_changes),
            U(s->raw_phase_unknown));
     if (s->raw_coded)
         printf("  coded raw records %llu (2-D %llu, noref %llu, badcode %llu): %llu coded bytes for %llu raw "
@@ -297,20 +355,23 @@ static unsigned run_packets_file(FILE *fp, const pin_acap_config_t *base, const 
         int newsess = !eof && line[0] == 'N';
         if ((eof || newsess) && f) {
             pin_fpkt_flush(f);
+            pin_ajoin_flush(fr.j);
             pin_acap_flush(fr.a);
             if (verbose)
                 print_session(session, pin_fpkt_stats(f), pin_acap_stats(fr.a), &fr);
             if (good_slots)
                 *good_slots = pin_acap_stats(fr.a)->slots_good;
-            errors += (unsigned)fr.mismatch + (unsigned)pin_acap_stats(fr.a)->raw_badcode;
+            errors += (unsigned)fr.mismatch + (unsigned)pin_acap_stats(fr.a)->raw_badcode + (unsigned)fr.lmismatch +
+                      (unsigned)fr.lbad + (unsigned)pin_ajoin_stats(fr.j)->malformed;
             pin_fpkt_free(f);
+            pin_ajoin_free(fr.j);
             pin_acap_free(fr.a);
             f = NULL;
             session++;
         }
         if (eof)
             break;
-        if (line[0] != 'P')
+        if (line[0] != 'P' && line[0] != 'A')
             continue;
         if (!f) {
             memset(&fr, 0, sizeof(fr));
@@ -325,17 +386,24 @@ static unsigned run_packets_file(FILE *fp, const pin_acap_config_t *base, const 
             if (raw_out && session)
                 fprintf(raw_out, "N\n");
             fr.a = pin_acap_new(&fr.cfg);
-            if (!fr.a) {
+            pin_ajoin_config_t jc;
+            memset(&jc, 0, sizeof(jc));
+            jc.on_record = file_on_record;
+            jc.on_audio = file_on_samples;
+            jc.user = &fr;
+            fr.j = pin_ajoin_new(&jc);
+            if (!fr.a || !fr.j) {
                 printf("bad geometry\n");
                 return errors + 1;
             }
-            pin_fpkt_config_t fc = { g_design, 2, 4096, 1000, file_on_record, &fr };
+            pin_fpkt_config_t fc = { g_design, 2, 4096, 1000, pin_ajoin_on_record, fr.j };
             f = pin_fpkt_new(&fc);
         }
-        unsigned ep;
+        unsigned ep = 2, psize = line[0] == 'A' ? PIN_AJOIN_PACKET : PIN_FPKT_SIZE;
         unsigned long long cycle;
         int pos = 0;
-        if (sscanf(line, "P %u %llu %n", &ep, &cycle, &pos) != 2 || (ep != 2 && ep != 6)) {
+        if (line[0] == 'A' ? sscanf(line, "A %llu %n", &cycle, &pos) != 1
+                           : sscanf(line, "P %u %llu %n", &ep, &cycle, &pos) != 2 || (ep != 2 && ep != 6)) {
             printf("line %u: bad packet line\n", lineno);
             errors++;
             continue;
@@ -343,7 +411,7 @@ static unsigned run_packets_file(FILE *fp, const pin_acap_config_t *base, const 
         uint8_t pkt[PIN_FPKT_SIZE];
         const char *h = line + pos;
         int ok = 1;
-        for (unsigned i = 0; i < PIN_FPKT_SIZE && ok; i++) {
+        for (unsigned i = 0; i < psize && ok; i++) {
             int hi = hexval(h[2 * i]), lo = hi < 0 ? -1 : hexval(h[2 * i + 1]);
             if (hi < 0 || lo < 0)
                 ok = 0;
@@ -355,7 +423,7 @@ static unsigned run_packets_file(FILE *fp, const pin_acap_config_t *base, const 
             errors++;
             continue;
         }
-        pin_fpkt_feed(f, ep == 6, pkt, PIN_FPKT_SIZE, cycle / 30000);
+        pin_ajoin_feed(fr.j, f, line[0] == 'A' ? PIN_AJOIN_EP_AUDIO : ep == 6, pkt, psize, cycle / 48000);
     }
     return errors;
 }

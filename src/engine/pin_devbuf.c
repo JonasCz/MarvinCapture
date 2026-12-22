@@ -24,7 +24,7 @@
 
 #define CDC_WORDS   256
 #define CDC_FULL    248     /* register 34: the CDC FIFO's full mark (data lost) */
-#define REC_RESERVE 128u
+#define REC_RESERVE 64u     /* a line is cut when its record and this no longer fit */
 
 uint64_t pin_devbuf_window_frames(int is_60hz)
 {
@@ -118,12 +118,14 @@ int pin_devbuf_avg(const pin_devbuf_obs_t *o)
     return o->n ? (int)((o->sum + o->n / 2) / o->n) : -1;
 }
 
-int pin_devbuf_vdrop_pct(unsigned payload_bytes)
+unsigned pin_devbuf_fifo_bytes(uint8_t r33)
 {
-    unsigned rec = 7u + payload_bytes + 28u;
-    if (rec + REC_RESERVE >= PIN_DEVBUF_FIFO_BYTES)
-        return 0;
-    return (int)((PIN_DEVBUF_FIFO_BYTES - rec - REC_RESERVE) * 100u / PIN_DEVBUF_FIFO_BYTES);
+    return r33 & 0x7f ? (r33 & 0x7fu) * 512u : PIN_DEVBUF_FIFO_BYTES;
+}
+
+int pin_devbuf_vdrop_pct(unsigned fifo_bytes)
+{
+    return fifo_bytes > REC_RESERVE ? (int)((fifo_bytes - REC_RESERVE) * 100u / fifo_bytes) : 0;
 }
 
 int pin_devbuf_quartile_pct(unsigned q)

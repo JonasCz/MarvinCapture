@@ -20,7 +20,8 @@
  * (docs/reference/fpga-acap.md#long-line-diagnostics).
  *
  * Input: the transfer dumps MarvinFpgaTool fw-acap-capture writes with --raw FILE (every bulk
- * transfer: u8 endpoint 0x82 / 0x86, 3 zero bytes, u32 LE length, the data). Each dump is run
+ * transfer: u8 endpoint 0x82 / 0x86, or 0x81 for an audio packet, 3 zero bytes, u32 LE length, the data;
+ * dumps of another format version are refused). Each dump is run
  * through pin_fpkt and pin_anacap (the app's capture assembly, docs/reference/analog-engine.md) and
  * the records are tallied on the way. Reported per file (several files: side by side):
  *   LONG / SHORT / other flagged lines, missing lines, VDROP; sync losses (runs of synthetic
@@ -68,11 +69,11 @@
 /* metric keys, in report order */
 enum {
     K_SECONDS, K_RECORDS, K_PACKETS_LOST, K_FPGA_DROPS, K_CRC,
-    K_LINES, K_LONG, K_SHORT, K_FLAGGED, K_MISSING, K_VDROP,
+    K_LINES, K_LONG, K_SHORT, K_FLAGGED, K_MISSING, K_VDROP, K_RATIO, K_BADCODE,
     K_SYNC_LOSSES, K_SYNTH, K_RESYNCS, K_CLK, K_SLIPS, K_PHASE_CHANGES, K_RAW_LONG, K_RAW_STRAY,
     K_FRAMES, K_SPF_MIN, K_SPF_MAX, K_SPF_BAD, K_SPF5_BAD, K_FIELDS, K_FIELD_MIN, K_FIELD_MAX, K_FIELDS_ODD,
     K_SLOTS, K_GOOD, K_DAMAGED, K_REPEATED, K_BLACK, K_NOVIDEO, K_UNLOCKED, K_UNLOCKS, K_VCUT, K_DEAD, K_EXTRA, K_HEAVY, K_ROWS_PATCHED,
-    K_AUDIO_FILL, K_AUDIO_GAPS, K_AUDIO_JUMPS,
+    K_AUDIO_FILL, K_AUDIO_GAPS, K_AUDIO_JUMPS, K_AUDIO_LONGEST, K_JOIN_HELD,
     K_EDGE_LEAD, K_EDGE_START_FILL, K_EDGE_TAIL, K_EDGE_FRAMES, K_PAIRS_PER_SAMPLE,
     K_LUMA_RANGE, K_CHROMA, K_AUDIO_L_DB, K_AUDIO_R_DB, K_AUDIO_DB, K_AUDIO_ACTIVE,
     K_AV_FLASHES, K_AV_BEEPS, K_AV_PAIRS, K_AV_UNPAIRED_FLASHES, K_AV_UNPAIRED_BEEPS, K_AV_EDGE, K_AV_SPIKES,
@@ -94,7 +95,9 @@ static const struct {
     { "short", "SHORT lines", 1 },
     { "flagged", "lines with other flags (NOEAV, PROT, FVCHG, TIMEOUT, LOST)", 1 },
     { "missing", "line records missing", 1 },
-    { "vdrop", "VDROP lines (host too slow)", 1 },
+    { "vdrop", "VDROP lines / raw records (host too slow)", 1 },
+    { "ratio", "video: raw / coded bytes (araw uncoded: 0)", 0 },
+    { "badcode", "coded lines / raw records not decodable", 1 },
     { "sync_losses", "sync losses (runs of synthetic lines)", 1 },
     { "synth", "synthetic lines", 0 },
     { "resyncs", "RESYNC lines", 1 },
@@ -128,6 +131,8 @@ static const struct {
     { "audio_fill", "audio samples lost and concealed (bridged / faded)", 1 },
     { "audio_gaps", "audio gaps", 1 },
     { "audio_jumps", "audio index jumps (> 0.68 s lost)", 1 },
+    { "audio_longest", "longest audio gap (samples)", 0 },
+    { "join_held", "records that waited for their audio, at most", 0 },
     { "edge_lead", "edge: samples before slot 0 (the first frame start), not delivered", 0 },
     { "edge_start_fill", "edge: samples counted before the first record (FPGA)", 0 },
     { "edge_tail", "edge: samples after the last whole slot, not delivered", 0 },
@@ -182,6 +187,7 @@ typedef struct {
     uint64_t spf5_bad;
     uint64_t fields, field_min, field_max, fields_odd;
     uint64_t records;
+    uint64_t coded_in, coded_out;   /* araw: coded payload bytes, the raw bytes they stand for */
     result_t *r;
     /* outputs */
     avi_writer_t *avi;
@@ -288,10 +294,10 @@ static void tally(ctx_t *x, const uint8_t *p, unsigned len)
     if (len < PIN_ACAP_HEADER)
         return;
     x->records++;
-    unsigned b0 = p[0], fl = p[6], n = p[5] & 7;
+    unsigned b0 = p[0], fl = p[6];
     uint64_t idx = x->have_idx ? ext16(x->aud_next, (unsigned)(p[3] | p[4] << 8)) : (unsigned)(p[3] | p[4] << 8);
     x->have_idx = 1;
-    x->aud_next = idx + n;
+    x->aud_next = idx;
     result_t *r = x->r;
     if (fl & PIN_ACAP_LINE_CLK) {
         minute_add(x, idx, r->m_clk);
@@ -303,6 +309,13 @@ static void tally(ctx_t *x, const uint8_t *p, unsigned len)
     if (b0 & PIN_ACAP_H_RAW) {
         if (fl & PIN_ACAP_LINE_SLIP)
             minute_add(x, idx, r->m_slip);
+        pin_acap_code_cfg_t cc;
+        unsigned cn, rl;
+        if ((b0 & PIN_ACAP_H_CODED) && (b0 & PIN_ACAP_H_PAYLOAD) &&
+            pin_acap_laneset_peek(p + PIN_ACAP_HEADER, len - PIN_ACAP_HEADER, &cc, &cn, &rl) == 0) {
+            x->coded_in += len - PIN_ACAP_HEADER;
+            x->coded_out += rl;
+        }
         return;
     }
     if ((b0 & PIN_ACAP_H_PAYLOAD) && (fl & PIN_ACAP_LINE_LONG))
@@ -377,7 +390,6 @@ static void on_record(void *user, unsigned stream, unsigned rtype, const uint8_t
     ctx_t *x = user;
     if (stream == PIN_FPKT_ST_VIDEO && rtype == PIN_ACAP_REC_LINE)
         tally(x, p, len);
-    pin_anacap_on_record(x->c, stream, rtype, p, len);
 }
 
 static void on_slot(void *user, const pin_anacap_slot_t *s)
@@ -409,7 +421,13 @@ typedef struct {
     const char *avi, *wav;
 } opts_t;
 
-/* design id of the first packet with a good CRC */
+/* the endpoint of a dump's transfer (pin_anacap_feed's number), -1: not a dump */
+static int dump_ep(uint8_t b)
+{
+    return b == 0x82 ? 0 : b == 0x86 ? 1 : b == 0x81 ? (int)PIN_AJOIN_EP_AUDIO : -1;
+}
+
+/* design id of the first video packet with a good CRC, -1 none, -2 of another format version */
 static int dump_design(const char *path)
 {
     FILE *f = pin_fs_fopen(path, "rb");
@@ -420,7 +438,7 @@ static int dump_design(const char *path)
     static uint8_t buf[1 << 16];
     while (design < 0 && fread(h, 1, 8, f) == 8) {
         size_t len = (size_t)h[4] | (size_t)h[5] << 8 | (size_t)h[6] << 16 | (size_t)h[7] << 24;
-        if ((h[0] != 0x82 && h[0] != 0x86) || len > sizeof(buf) * 1024)
+        if (dump_ep(h[0]) < 0 || len > sizeof(buf) * 1024)
             break;
         size_t got = 0;
         while (got < len) {
@@ -429,7 +447,12 @@ static int dump_design(const char *path)
                 break;
             for (size_t o = 0; o + PIN_FPKT_SIZE <= k && design < 0; o += PIN_FPKT_SIZE) {
                 pin_fpkt_header_t ph;
-                if (pin_fpkt_parse_header(buf + o, 0, &ph) == PIN_FPKT_OK)
+                int rc = pin_fpkt_parse_header(buf + o, 0, &ph);
+                if (rc == PIN_FPKT_BAD_VERSION) {
+                    fclose(f);
+                    return -2;
+                }
+                if (rc == PIN_FPKT_OK)
                     design = (int)ph.design;
             }
             got += k;
@@ -442,9 +465,13 @@ static int dump_design(const char *path)
 static int run_file(const char *path, const opts_t *o, result_t *r)
 {
     memset(r, 0, sizeof(*r));
-    int mode = o->mode;
+    int mode = o->mode, d = dump_design(path);
+    if (d == -2) {
+        fprintf(stderr, "anacheck: %s was recorded by another version, whose format this one does not read: record it "
+                        "again\n", path);
+        return 2;
+    }
     if (mode < 0) {
-        int d = dump_design(path);
         if (d < 0) {
             fprintf(stderr, "anacheck: %s: no packet with a good CRC (not a --raw dump?)\n", path);
             return 2;
@@ -465,21 +492,16 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     pin_anacap_config_t cfg;
     pin_anacap_config_default(&cfg, (pin_anacap_mode_t)mode, o->ntsc);
     cfg.fpkt.expect_design = 0;
+    cfg.fpkt.timeout_ms = 0xffffffffu;   /* no clock offline: the two-endpoint rule and the flush only */
+    cfg.on_record = on_record;
     cfg.on_slot = on_slot;
     cfg.user = x;
     x->c = pin_anacap_new(&cfg);
-    pin_fpkt_config_t fc;
-    memset(&fc, 0, sizeof(fc));
-    fc.timeout_ms = 0xffffffffu;   /* no clock offline: the two-endpoint rule and the flush only */
-    fc.on_record = on_record;
-    fc.user = x;
-    pin_fpkt_t *fp = pin_fpkt_new(&fc);
     FILE *f = pin_fs_fopen(path, "rb");
-    if (!x->c || !fp || !f) {
+    if (!x->c || !f) {
         if (!f)
             perror(path);
         pin_anacap_free(x->c);
-        pin_fpkt_free(fp);
         if (f)
             fclose(f);
         free(x);
@@ -503,7 +525,7 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     int code = 0;
     while (fread(h, 1, 8, f) == 8) {
         size_t len = (size_t)h[4] | (size_t)h[5] << 8 | (size_t)h[6] << 16 | (size_t)h[7] << 24;
-        if ((h[0] != 0x82 && h[0] != 0x86) || len > (64u << 20)) {
+        if (dump_ep(h[0]) < 0 || len > (64u << 20)) {
             fprintf(stderr, "anacheck: %s is not a --raw dump\n", path);
             code = 2;
             break;
@@ -521,14 +543,13 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
             fprintf(stderr, "anacheck: warning: %s ends in the middle of a transfer\n", path);
             break;
         }
-        pin_fpkt_feed(fp, h[0] == 0x86, buf, len, 0);
+        pin_anacap_feed(x->c, (unsigned)dump_ep(h[0]), buf, len, 0);
     }
     fclose(f);
     free(buf);
-    pin_fpkt_flush(fp);
     pin_anacap_finish(x->c);
     const pin_anacap_stats_t *s = pin_anacap_stats(x->c);
-    const pin_fpkt_stats_t *fs = pin_fpkt_stats(fp);
+    const pin_fpkt_stats_t *fs = pin_anacap_fpkt_stats(x->c);
     const pin_acap_stats_t *as = pin_anacap_acap_stats(x->c);
     double *v = r->v;
     v[K_SECONDS] = (double)(s->audio_lead + s->audio_samples + s->audio_tail) / 48000.0;
@@ -542,6 +563,11 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     v[K_FLAGGED] = (double)s->lines_other_flags;
     v[K_MISSING] = (double)s->lines_missing;
     v[K_VDROP] = (double)s->lines_vdrop;
+    if (s->lines_coded)
+        v[K_RATIO] = (double)s->lines_coded * cfg.acap.line_len / (double)s->lines_coded_bytes;
+    else if (x->raw && x->coded_in)
+        v[K_RATIO] = (double)x->coded_out / (double)x->coded_in;
+    v[K_BADCODE] = (double)(s->lines_badcode + s->raw_badcode);
     v[K_SYNC_LOSSES] = (double)s->sync_losses;
     v[K_SYNTH] = (double)s->synth_lines;
     v[K_RESYNCS] = (double)s->resyncs;
@@ -575,6 +601,8 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     v[K_AUDIO_FILL] = (double)s->audio_fill;
     v[K_AUDIO_GAPS] = (double)s->audio_gaps;
     v[K_AUDIO_JUMPS] = (double)s->audio_jumps;
+    v[K_AUDIO_LONGEST] = (double)s->audio_lost_max;
+    v[K_JOIN_HELD] = s->join_held_max;
     /* start / stop edges: where the stream began and ended in a frame, not losses (pin_acap.h) */
     v[K_EDGE_LEAD] = (double)s->audio_lead;
     v[K_EDGE_START_FILL] = (double)s->audio_start_fill;
@@ -625,7 +653,6 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     }
     free(x->conv);
     pin_anacap_free(x->c);
-    pin_fpkt_free(fp);
     free(x);
     return code;
 }

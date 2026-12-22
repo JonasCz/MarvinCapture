@@ -1,16 +1,23 @@
 // tb_acap: the whole acap image against fx2_model, an I2C master, a VPO stimulus file and an AC'97
-// codec model. Checked offline by check_acap.py (packets.txt + the stimulus).
+// codec model, the FX2's CPU (acap_cpu_model.v). Checked offline by check_acap.py (packets.txt + the stimulus).
 //
-// plusargs: +stim=FILE   bytes for VPO, one per LLC (none: VPO = 0x80, e.g. with the generator)
+// plusargs: +stim=FILE   bytes for VPO, one per LLC, from just before the streams are switched on
+//                        (none: VPO = 0x80, e.g. with the generator)
 //           +audio=FILE  s16 L, R per AC-link frame for the codec model (none: a counter pattern)
 //           +mode=HEX    image register 20 (default 00)    +line=N  register 21-22 (default 1440)
 //           +lpairs=N    register 23-24 line_pairs (default: keep 864)
 //           +rawp4=N     register 2b raw_pairs / 4 (default: keep 108)  +run=US  streaming time (default 50000)
-//           +stall_at=US +stall=US  host stall (no packets taken) after stall_at us of streaming
+//           +stall_at=US +stall=US  host stall (nothing taken from EP2, EP6, EP1) after stall_at us of streaming;
+//                        +stall_n=N +stall_gap=US  N of them, US apart (default 1)
+//           +cut_sweep=N a late cut (`room` forced low) in every 4th record with video, its place moving by N
+//                        from record to record: 64 .. 1 input bytes before the record's last one, then
+//                        0 .. 95 clocks after its end (the coder drains), and again
+//           (DIRECT = 1: audio straight into EP6, video on EP2 only (register 05 b4 = 1); no CPU)
+//           +cpu_busy_at=US +cpu_busy=US  the FX2's CPU serves no audio meanwhile
+//           +cpu_hang=N +cpu_hang_us=US   the CPU stops in the handshake of its N-th packet (PA7 high)
 //           +inv=N       codec marks slots 3/4 invalid in frames N..N+4
 //           +restart=US  streams off and on again after US of streaming (a new session)
-//           +coder=HEX   register 2a (line coder: b1:0 level, b2 NTSC chroma, b3 Y = 2nd byte)
-//           +ctrace      the coder's per-sample values into ctrace.txt (lane x p k z)
+//           +coder=HEX   register 2a (araw's coder: b1:0 level, b2 NTSC chroma, b3 Y = 2nd byte)
 //           +coder_at=US register 2a = +coder only after US of streaming (the host's start: coder
 //                        off until it knows the Y / C phase)
 //           +llc_glitch=N an extra LLC edge at the FPGA pin (a 3 ns pulse in the low phase) every N
@@ -42,7 +49,7 @@
 // Writes packets.txt (fx2_model) and tb.txt (LLCSTART, codec frame counts, registers at the end).
 `timescale 1ns/1ps
 module tb_acap;
-    parameter integer IFCLK_MHZ = 48;        // 48 (own FX2 firmware, primary) or 30
+    localparam integer IFCLK_MHZ = 48;
     parameter integer HOST_CYC  = 600;       // IFCLK per packet the host takes (600 at 48 MHz = 41 MB/s)
     // the image: acap (defaults: design 2, BT.656 + generator) or araw (DESIGN=4 HAS_656=0 HAS_RAW=1
     // HAS_GEN=0: raw + line coder); line-coder build options as the images have them
@@ -50,7 +57,7 @@ module tb_acap;
     parameter integer CODER_2D = 1, CODER_CSETS = 3, CODER_DECI = 1;
     parameter integer LLC_PLL = 0, SLIP_GUARD = 1;
     parameter integer DIAG = 0;
-    parameter integer ACDIAG = 0;
+    parameter integer DIRECT = 0;
     localparam T = 1250;                     // quarter of a 200 kHz I2C bit
     localparam real IFH = 500.0 / IFCLK_MHZ;
     reg ifclk = 0, llc = 0, bclk_osc = 0;
@@ -81,9 +88,8 @@ module tb_acap;
         if (!$value$plusargs("llc_miss=%d", llc_miss)) llc_miss = 0;
     end
     integer fh;
-    // pkt_in's output byte powers up 0 on the FPGA (ALLOW_POWER_UP_DONT_CARE OFF); the simulation would
-    // carry X from it into acap_diag's FD edge counts (FD is driven from the stream start)
-    initial begin dut.u_pkt.ob = 8'h00; dut.u_ac97.crw = 1'b0; end   // (and SDATA_OUT's command slot bits)
+    // powers up 0 on the FPGA (ALLOW_POWER_UP_DONT_CARE OFF)
+    initial dut.u_ac97.crw = 1'b0;           // SDATA_OUT's command slot bits
     // DIAG: the LLC side's period index (period starts since its reset) for the fault log
     integer np = 0;
     generate if (DIAG != 0) begin : g_np
@@ -134,7 +140,7 @@ module tb_acap;
         bclk_osc = ~bclk_osc;
     end
 
-    wire flaga, flagb, flagc, flagd;
+    wire flaga, flagb, flagc, flagd, pa7;    // (the image gets PA7 as FLAGD; the model's flagd is unused)
     reg  m_scl = 1, m_sda = 1;
     wire sda;
     assign sda = m_sda ? 1'bz : 1'b0;
@@ -189,20 +195,26 @@ module tb_acap;
         end
     end
     integer fails = 0, j;
-    integer coder = 0, ctf = 0, coder_at = -1;
+    integer coder = 0, coder_at = -1;
     reg [7:0] wbuf [0:63]; reg [7:0] rbuf [0:63];
 
-    acap #(.IFCLK_HZ(IFCLK_MHZ * 1000000), .DESIGN(DESIGN), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN),
+    acap #(.DESIGN(DESIGN), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN),
            .HAS_RAW(HAS_RAW), .CODER_2D(CODER_2D),
            .CODER_CSETS(CODER_CSETS), .CODER_DECI(CODER_DECI), .LLC_PLL(LLC_PLL), .SLIP_GUARD(SLIP_GUARD),
-           .DIAG(DIAG), .ACDIAG(ACDIAG)) dut (
+           .DIAG(DIAG), .CODER_A(DIAG != 0 ? 0 : 1)) dut (
         .ifclk(ifclk), .llc(llc_pin), .ac_bitclk(bclk_pin), .fd(fd), .slrd(slrd), .slwr(slwr), .sloe(sloe),
-        .fifoadr(fifoadr), .pktend(pktend), .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd),
+        .fifoadr(fifoadr), .pktend(pktend), .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(pa7),
         .fx2_pa3(pa3), .vpo(vpo), .ac_sdata_out(sdo), .ac_sdata_in(sdi), .ac_sync(sync),
         .i2c_scl(m_scl), .i2c_sda(sda));
 
-    fx2_model #(.FLAG_DLY(4)) fx2 (
-        .ifclk(ifclk), .fd(fd), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
+    // the CPU route: PA7 is the FX2's FLAGD pin; SLRD is read by the CPU only (IN endpoints ignore it)
+    reg  cpu_on = 0, cpu_busy = 0;
+    integer hang_n = 0, hang_us = 0;
+    acap_cpu_model cpu (.clk(ifclk), .on(cpu_on), .slrd(slrd), .slwr(slwr), .fd(fd), .stall(stall),
+        .busy(cpu_busy), .hang_n(hang_n), .hang_cyc(hang_us * IFCLK_MHZ), .pa7(pa7));
+
+    fx2_model #(.FLAG_DLY(4), .PARTIAL_OK(DIRECT)) fx2 (
+        .ifclk(ifclk), .fd(fd), .slwr(slwr), .slrd(1'b0), .sloe(sloe), .fifoadr(fifoadr),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd),
         .fifo_rst(pa3), .stall_all(stall), .stall_ep2(1'b0), .stall_ep6(1'b0), .host_cyc(HOST_CYC[15:0]));
 
@@ -211,9 +223,9 @@ module tb_acap;
 
     // ------------------------------------------------------------ VPO stimulus
     integer sf = 0, sk = 0, c;
-    reg     s_eof = 0;
+    reg     s_eof = 0, s_play = 0;
     always @(posedge llc) begin
-        if (sf != 0 && !s_eof) begin
+        if (sf != 0 && !s_eof && s_play) begin
             c = $fgetc(sf);
             if (c < 0) begin s_eof = 1; vpo <= 8'h80; end
             else begin vpo <= #10 c; sk = sk + 1; end   // 10 ns after LLC (SAA7113 tPD 4-22 ns)
@@ -303,29 +315,60 @@ module tb_acap;
         end
     end
 
-    // ------------------------------------------------------------ coder trace (S2: x, p, k, z per sample)
-    generate if (HAS_RAW != 0) begin : g_ctrace
-    always @(posedge ifclk) begin
-        if (ctf != 0 && dut.g_coder.u_coder.v2)
-            $fwrite(ctf, "%0d %0d %0d %0d %0d\n", dut.g_coder.u_coder.l2, dut.g_coder.u_coder.x2, dut.g_coder.u_coder.pp2,
-                    dut.g_coder.u_coder.kc, dut.g_coder.u_coder.zc);
-        if (ctf != 0 && dut.g_coder.u_coder.s_open && dut.g_coder.u_coder.cen && dut.g_coder.u_coder.s_pay)
-            $fwrite(ctf, "R\n");
-    end
-    end endgenerate
-
     // ------------------------------------------------------------ CDC FIFO fill (LLC side's view)
     integer cdc_max = 0;
     always @(posedge llc) if (dut.on && dut.cdc_used > cdc_max) cdc_max = dut.cdc_used;
 
-    // ------------------------------------------------------------ PKTEND / SLRD / SLOE never asserted
+    // ------------------------------------------------------------ PKTEND / SLOE never asserted, SLRD only for the CPU
     integer pk_bad = 0;
-    always @(posedge ifclk) if (!dut.rst && (pktend !== 1'b0 || sloe !== 1'b0 || slrd !== 1'b0)) pk_bad = pk_bad + 1;
+    always @(posedge ifclk) if (!dut.rst && (pktend !== 1'b0 || sloe !== 1'b0 || ^slrd === 1'bx || (slrd && direct))) pk_bad = pk_bad + 1;
 
     reg [8*256-1:0] stimname, audname;
+    reg [7:0] r35;
+    // ------------------------------------------------------------ +cut_sweep
+    integer cut_sweep = 0, cs_rec = 0, cs_pos = 0, cs_end = 0, n_cut = 0;
+    reg     cs_arm = 0, cs_on = 0;
+    always @(negedge ifclk) if (cut_sweep != 0 && dut.on) begin
+        if (dut.u_vp.st == 4'd2 && dut.u_vp.room && (HAS_RAW != 0 || dut.u_vp.win_ok)) begin   // S_ADM
+            cs_rec = cs_rec + 1; cs_end = 0; cs_arm = cs_rec % 4 == 0;
+        end
+        if (dut.u_vp.st == 4'd5 || dut.u_vp.st == 4'd6) cs_end = cs_end + 1;                   // S_PAD, S_DRN
+        if (cs_arm && (cs_pos < 64 ? dut.u_vp.st == 4'd4 && dut.u_vp.left <= 64 - cs_pos : cs_end > cs_pos - 64)) begin
+            cs_arm = 0; cs_on = 1; force dut.u_vp.room = 1'b0;
+        end
+        if (cs_on && (dut.u_vp.cut || dut.u_vp.st >= 4'd7)) begin
+            release dut.u_vp.room; cs_on = 0; n_cut = n_cut + dut.u_vp.cut;
+        end
+        if (dut.u_vp.commit && cs_rec % 4 == 0 && cs_rec != 0 && dut.u_vp.pay) cs_pos = (cs_pos + cut_sweep) % 160;
+    end
+
+    // ------------------------------------------------------------ the record FIFO's fill at each packet start
+    // counted here from the commits and pops: now and 2 clocks before (a commit counts 1-2 clocks later)
+    integer mf = 0, mf1 = 0, mf2 = 0;
+    always @(posedge ifclk) begin
+        if (dut.u_pkt.start && !dut.u_pkt.clr) $fwrite(fh, "FILL %0d %0d\n", mf, mf2);
+        mf2 = mf1; mf1 = mf;
+        if (!dut.on) mf = 0;
+        else mf = mf + (dut.v_commit ? dut.v_clen : 0) - (dut.v_pop ? 1 : 0);
+    end
     integer creset = 0;                      // +codec_reset=1 (gated, the host's sequence) / 2 (gate open)
     integer mode = 0, line = 1440, seg = -1, chunk = -1, run_us = 50000, stall_at = -1,
             stall_us = 0, restart = -1, llc_stop_at = -1, llc_stop = 0;
+    integer stall_n = 1, stall_gap = 1000, busy_at = -1, busy_us = 0, direct = 0;
+    event   go;                              // streams on (each session)
+    always @(go) if (stall_at >= 0) begin
+        #(stall_at * 1000);
+        repeat (stall_n) begin
+            stall = 1; $fwrite(fh, "STALL %0t\n", $time);
+            #(stall_us * 1000);
+            stall = 0; $fwrite(fh, "STALLEND %0t\n", $time);
+            #(stall_gap * 1000);
+        end
+    end
+    always @(go) if (busy_at >= 0) begin
+        #(busy_at * 1000) cpu_busy = 1;
+        #(busy_us * 1000) cpu_busy = 0;
+    end
     integer inject = 0, dthresh = -1, trig_man = -1, k, tpage;
 
     task rd16(input [7:0] r, input [8*8-1:0] name);
@@ -348,7 +391,15 @@ module tb_acap;
         if (!$value$plusargs("restart=%d", restart)) restart = -1;
         if (!$value$plusargs("coder=%h", coder)) coder = 0;
         if (!$value$plusargs("coder_at=%d", coder_at)) coder_at = -1;
-        if ($test$plusargs("ctrace")) ctf = $fopen("ctrace.txt", "w");
+        if (!$value$plusargs("stall_n=%d", stall_n)) stall_n = 1;
+        if (!$value$plusargs("stall_gap=%d", stall_gap)) stall_gap = 1000;
+        if (!$value$plusargs("cpu_busy_at=%d", busy_at)) busy_at = -1;
+        if (!$value$plusargs("cpu_busy=%d", busy_us)) busy_us = 0;
+        if (!$value$plusargs("cpu_hang=%d", hang_n)) hang_n = 0;
+        if (!$value$plusargs("cpu_hang_us=%d", hang_us)) hang_us = 0;
+        direct = DIRECT;
+        if (!$value$plusargs("cut_sweep=%d", cut_sweep)) cut_sweep = 0;
+        cpu.fh = fx2.fh;
         if (!$value$plusargs("codec_reset=%d", creset)) creset = 0;
         if (!$value$plusargs("llc_stop_at=%d", llc_stop_at)) llc_stop_at = -1;
         if (!$value$plusargs("llc_stop=%d", llc_stop)) llc_stop = 0;
@@ -359,7 +410,11 @@ module tb_acap;
         chk_on = 1;
         i2c_read(8'h00, 4);
         $display("  id: %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]);
-        if (rbuf[0] != 8'h4d || rbuf[1] != DESIGN || rbuf[2] != 8'h01 || rbuf[3] != 8'h07) begin $display("ERROR identity registers"); fails = fails + 1; end
+        if (rbuf[0] != 8'h4d || rbuf[1] != DESIGN || rbuf[2] != 8'h02 || rbuf[3] != 8'h08) begin $display("ERROR identity registers"); fails = fails + 1; end
+        i2c_read(8'h33, 1);
+        if (rbuf[0] != (HAS_RAW != 0 || DIAG != 0 ? 8'h88 : 8'h8b)) begin $display("ERROR register 33 = %02x", rbuf[0]); fails = fails + 1; end
+        i2c_read(8'h3d, 2);
+        if (rbuf[1] != (HAS_RAW != 0 ? 1 : DIAG != 0 ? 0 : 2)) begin $display("ERROR register 3e = %02x", rbuf[1]); fails = fails + 1; end
         i2c_read(8'h20, 12);
         $display("  defaults 20-2b: %02x %02x%02x %02x%02x %02x%02x %02x%02x %02x %02x %02x", rbuf[0], rbuf[2], rbuf[1],
                  rbuf[4], rbuf[3], rbuf[6], rbuf[5], rbuf[8], rbuf[7], rbuf[9], rbuf[10], rbuf[11]);
@@ -408,8 +463,15 @@ module tb_acap;
             if (inject != 0) wr1(8'h3c, inject);
             wr1(8'h3a, 8'h0d);               // arm the trace, trigger on + and - detections
         end
+        if (direct != 0) begin
+            wr1(8'h05, 8'h10); i2c_read(8'h05, 1);
+            if (rbuf[0] != 8'h10) begin $display("ERROR register 05 = %02x", rbuf[0]); fails = fails + 1; end
+        end
+        cpu_on = direct == 0;                // op AUDIO before the streams
+        s_play = 1;
         $fwrite(fh, "START %0t\n", $time);
         wr1(8'h04, 8'h01);                   // streams on
+        -> go;
         runt_on = 1;
         if (trig_man >= 0) begin
             #(trig_man * 1000);
@@ -417,18 +479,16 @@ module tb_acap;
             #((run_us - trig_man) * 1000);
         end else if (restart >= 0) begin
             #(restart * 1000);
+            cpu_on = 0; #30000;                // op AUDIO off, then the streams
+            $fwrite(fh, "STREAMOFF %0t\n", $time);
             wr1(8'h04, 8'h00);
-            #300000;                           // the host drains the FX2
+            #600000;                           // the host drains the FX2, then its FIFORESET: the direct
+            pa3 = 1; #20000; pa3 = 0; #20000;  // route leaves a part of a USB packet in EP6
             $fwrite(fx2.fh, "N\n");
             $fwrite(fh, "RESTART %0t\n", $time);
+            cpu_on = direct == 0;
             wr1(8'h04, 8'h01);
             #((run_us - restart) * 1000);
-        end else if (stall_at >= 0) begin
-            #(stall_at * 1000);
-            stall = 1; $fwrite(fh, "STALL %0t\n", $time);
-            #(stall_us * 1000);
-            stall = 0;
-            #((run_us - stall_at - stall_us) * 1000);
         end else if (llc_stop_at >= 0) begin
             #(llc_stop_at * 1000);
             llc_stopped = 1; $fwrite(fh, "LLCSTOP %0t\n", $time);
@@ -446,19 +506,21 @@ module tb_acap;
         if ((rbuf[0] & 8'h0d) != 8'h0d) begin $display("ERROR status 30 = %02x (codec ready, BIT_CLK, LLC)", rbuf[0]); fails = fails + 1; end
         // streams off as an alt-setting change does it: PA3 high (interlock + FX2 FIFO reset), then 04 = 0
         #500000;                             // let the host take what is committed
+        cpu_on = 0; #30000;
+        $fwrite(fh, "STREAMOFF %0t\n", $time);
         pa3 = 1; #20000;
         wr1(8'h04, 8'h00);
         pa3 = 0;
         #500000;
         runt_on = 0;
-        i2c_read(8'h35, 1); $fwrite(fh, "REG pll %0d\n", rbuf[0]);
+        i2c_read(8'h35, 1); r35 = rbuf[0]; $fwrite(fh, "REG pll %0d\n", rbuf[0]);
         i2c_read(8'h3f, 1); $fwrite(fh, "REG glitch %0d\nREG runts %0d\nREG dips %0d\n", rbuf[0], n_runt, n_dip);
         $display("  AC-link: %0d runts, %0d dips injected, register 3f %0d; codec setup / hold violations %0d / %0d",
                  n_runt, n_dip, rbuf[0], n_setup, n_hold);
         $display("  register 35 (PLL): %0d LLC-side restarts, %0d lock drops; LLC pin: %0d glitch edges, %0d missing edges",
-                 rbuf[0] >> 4, rbuf[0] & 15, n_glitch, n_miss);
-        if (LLC_PLL != 0 && llc_stop_at < 0 && rbuf[0] != 0) begin $display("ERROR PLL lock lost (register 35 = %02x)", rbuf[0]); fails = fails + 1; end
-        if (LLC_PLL != 0 && llc_stop_at >= 0 && (rbuf[0] >> 4) == 0) begin $display("ERROR no LLC-side restart after the LLC stop"); fails = fails + 1; end
+                 r35 >> 4, r35 & 15, n_glitch, n_miss);
+        if (LLC_PLL != 0 && llc_stop_at < 0 && r35 != 0) begin $display("ERROR PLL lock lost (register 35 = %02x)", r35); fails = fails + 1; end
+        if (LLC_PLL != 0 && llc_stop_at >= 0 && (r35 >> 4) == 0) begin $display("ERROR no LLC-side restart after the LLC stop"); fails = fails + 1; end
         if (DIAG != 0) begin
             i2c_read(8'h36, 7);
             $fwrite(fh, "REG det_p %0d\nREG det_n %0d\nREG dthresh %0d\nREG dstatus %0d\nREG dwa %0d\n",
@@ -479,12 +541,16 @@ module tb_acap;
         $fwrite(fh, "CODEC %0d\n", cframes);
         $fwrite(fh, "CDCMAX %0d\n", cdc_max);
         $display("  CDC FIFO max fill %0d of %0d words", cdc_max, 1 << 8);
-        if (pk_bad != 0) begin $display("ERROR PKTEND/SLOE/SLRD asserted in %0d cycles", pk_bad); fails = fails + 1; end
+        if (pk_bad != 0) begin $display("ERROR PKTEND/SLOE/SLRD wrong in %0d cycles", pk_bad); fails = fails + 1; end
         $fclose(fh); $fclose(fx2.fh);
-        if (ctf != 0) $fclose(ctf);
         $display("packets EP2 %0d EP6 %0d, model errors %0d, stimulus bytes %0d, codec frames %0d",
                  fx2.pkts2, fx2.pkts6, fx2.errors, sk, cframes);
-        if (fx2.errors != 0 || fails != 0) $display("TB FAIL"); else $display("TB PASS");
+        $display("  audio: CPU took %0d packets, ring max %0d, longest wait for the bus %0d clocks, %0d errors",
+                 cpu.taken, cpu.rmax, cpu.maxwait, cpu.errors);
+        if (direct == 0 && cpu.taken == 0) begin $display("ERROR the CPU got no audio packet"); fails = fails + 1; end
+        if (cut_sweep != 0) $display("  cut sweep: %0d records cut", n_cut);
+        if (cut_sweep != 0 && n_cut < 40) begin $display("ERROR only %0d records cut", n_cut); fails = fails + 1; end
+        if (fx2.errors != 0 || cpu.errors != 0 || fails != 0) $display("TB FAIL"); else $display("TB PASS");
         $finish;
     end
 endmodule

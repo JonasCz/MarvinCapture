@@ -16,8 +16,9 @@
  */
 
 /* Our own FPGA images, USB side: the IN read loop that keeps transfers queued on both EP 0x82 and
- * EP 0x86 (alt 3, docs/reference/stream-format.md). The packets go to the caller, which parses them with
- * src/engine/pin_fpkt.h. The image is loaded and its registers at I2C 0xf0 reached through our FX2
+ * EP 0x86 (alt 3, docs/reference/stream-format.md), and on EP 0x81 for the audio packets of acap / araw
+ * (the CPU route: cfg audio_transfers). The packets go to the caller, which parses them with
+ * src/engine/pin_fpkt.h and pin_ajoin.h. The image is loaded and its registers at I2C 0xf0 reached through our FX2
  * firmware (pinnacle_bringup.h). */
 
 #ifndef PINNACLE_FPKT_H
@@ -40,8 +41,14 @@ typedef struct {
     uint8_t magic, design, version, revision;   /* registers 00-03 as read at open/attach */
 } pinnacle_fpkt_t;
 
-/* Called per completed transfer: ep 0 = EP 0x82, 1 = EP 0x86; data is whole 512-byte packets as
- * received (len may have a remainder if the device sent a short packet). Return nonzero to stop.
+/* The endpoints by number: 0 = EP 0x82, 1 = EP 0x86, 2 = EP 0x81 (audio packets) */
+#define PINNACLE_FPKT_EPS      3u
+#define PINNACLE_FPKT_EP_AUDIO 2u
+uint8_t pinnacle_fpkt_ep_addr(unsigned ep);
+
+/* Called per completed transfer: ep (above); data is whole 512-byte packets as received (len may have a
+ * remainder if the device sent a short packet), on EP 0x81 one 64-byte audio packet: the replies of EP1
+ * commands that come there too go to the command (pinnacle_ep1.h). Return nonzero to stop.
  * Without cfg ring_bytes it runs on the USB thread (whichever thread handles libusb events) before the
  * transfer is resubmitted: then it must be bookkeeping only (a ring put), never file I/O, parsing or
  * logging (owner 2026-12-19: "the USB thread is only for USB"). With ring_bytes it runs on the loop's
@@ -58,6 +65,13 @@ typedef struct {
     unsigned transfer_bytes;   /* multiple of 512 (default 64 KB); a transfer completes when full,
                                 * so small ones for slow streams (4-16 KB) */
     int ep2_only;              /* 1: no reads on EP 0x86 (single-endpoint mode, reg 05 b4) */
+    /* EP 0x86 with reads of its own (the direct audio route: 0.2 MB/s of audio there); 0 = as above */
+    unsigned ep6_transfers, ep6_transfer_bytes;
+    /* > 0: this many 512-byte reads queued on EP 0x81 (every 64-byte audio packet ends one). While the loop
+     * runs, EP1 commands get their replies from it (pinnacle_ep1.h; the device needs a client attached:
+     * pinnacle_fx2fw_attach); no command is lost or fails at its start, end or failure. Losing the unit or an error on EP 0x81 ends
+     * the loop like one on the others. */
+    unsigned audio_transfers;
     /* Forced-stall test hook: every stall_every_ms, completed transfers are not resubmitted for
      * stall_ms (those still queued keep taking data; the stall bites once they are full). 0 = off. */
     unsigned stall_ms, stall_every_ms;
@@ -75,28 +89,30 @@ typedef struct {
 } pinnacle_fpkt_loop_cfg_t;
 
 typedef struct {
-    uint64_t transfers[2], bytes[2];
-    uint64_t zero_length[2];   /* transfers that completed with no data (a zero-length packet first) */
-    uint64_t short_transfers[2];   /* completed with data but less than transfer_bytes (ended by a
-                                    * zero-length or short packet: a 512-byte read never counts here) */
-    uint64_t cancelled_bytes[2];   /* data of reads cancelled at the stop, delivered (in bytes[]) */
+    uint64_t transfers[PINNACLE_FPKT_EPS], bytes[PINNACLE_FPKT_EPS];
+    uint64_t ep1_replies;      /* packets of EP 0x81 that were no audio: handed to the EP1 client */
+    uint64_t zero_length[PINNACLE_FPKT_EPS];   /* transfers that completed with no data (a zero-length packet first) */
+    uint64_t short_transfers[PINNACLE_FPKT_EPS];   /* completed with data but less than transfer_bytes (ended by a
+                                    * zero-length or short packet: a 512-byte read never counts here; not
+                                    * counted on EP 0x81, where every one is) */
+    uint64_t cancelled_bytes[PINNACLE_FPKT_EPS];   /* data of reads cancelled at the stop, delivered (in bytes[]) */
     uint64_t stalls;           /* forced stalls done */
-    unsigned queued_at_start[2];   /* reads queued at the start (fewer than asked: a submit failed) */
-    unsigned max_queue_empty_ms[2];  /* longest time an endpoint had no transfer queued (as the
+    unsigned queued_at_start[PINNACLE_FPKT_EPS];   /* reads queued at the start (fewer than asked: a submit failed) */
+    unsigned max_queue_empty_ms[PINNACLE_FPKT_EPS];  /* longest time an endpoint had no transfer queued (as the
                                       * completions see it: blind while the event thread is held) */
     /* A held USB thread (docs/reference/fpga-acap.md#usb-loss-findings): per endpoint the longest interval between two
-     * completions of full transfers in a row (only while streaming: a stream that went idle ends a
+     * completions of full transfers (EP 0x81: audio packets) in a row (only while streaming: a stream that went idle ends a
      * transfer short or not at all), the longest time one completion took inside the handler (the
      * ring copy, or cb without a ring), and the longest interval between two returns of
      * libusb_handle_events on the loop thread. *_at: wall clock (ms since 1970) at its end. */
-    unsigned max_gap_ms[2];
-    int64_t max_gap_at[2];
-    unsigned max_cb_us[2];
-    int64_t max_cb_at[2];
+    unsigned max_gap_ms[PINNACLE_FPKT_EPS];
+    int64_t max_gap_at[PINNACLE_FPKT_EPS];
+    unsigned max_cb_us[PINNACLE_FPKT_EPS];
+    int64_t max_cb_at[PINNACLE_FPKT_EPS];
     unsigned max_events_gap_ms;
     int64_t max_events_gap_at;
     /* The same, since the last pinnacle_fpkt_loop_window() (for a per-second status line). */
-    unsigned win_gap_ms[2], win_cb_us[2], win_events_gap_ms;
+    unsigned win_gap_ms[PINNACLE_FPKT_EPS], win_cb_us[PINNACLE_FPKT_EPS], win_events_gap_ms;
     /* the worker's ring (ring_bytes > 0) */
     size_t ring_bytes, ring_max_used;
     unsigned ring_max_put_us, ring_max_put_wait_us;   /* pin_usbring_stats_t's */
@@ -110,7 +126,8 @@ typedef struct {
 } pinnacle_fpkt_loop_stats_t;
 
 /* Reads and clears the win_* fields (for a per-second status line; the loop updates them as it runs,
- * so a value that lands during the call may count in the next window). Any argument may be NULL. */
+ * so a value that lands during the call may count in the next window). EP 0x82 / 0x86. Any argument may be
+ * NULL. */
 void pinnacle_fpkt_loop_window(pinnacle_fpkt_loop_stats_t *s, unsigned gap_ms[2], unsigned cb_us[2],
                                unsigned *events_gap_ms);
 

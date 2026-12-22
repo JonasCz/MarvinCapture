@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Size and speed of a small line coder for acap (docs/handoff/acap-compression.md, "Coder A"), on
+"""Size and speed of a small line coder for acap (docs/reference/codec.md#coder-a-acap, "Coder A"), on
 BT.656 lines from hardware-decoder captures. Counts code bits and FPGA cycles; writes no bitstream.
 
 usage: acap_line_bench.py FILE.avi [--every N] [--from FRAME] [--one-state] [--noise]
@@ -15,7 +15,7 @@ import subprocess, sys
 import numpy as np
 
 ARR = 48.0 / 27.0
-HDR, AUDIO = 9, 28                       # record + acap header, seven fixed sample slots
+HDR = 9                                  # record + acap header
 
 def code_lines(x, one_state=False):
     """x: lines x 1440 (u8, Cb Y Cr Y) -> bits per line, cycles per line, max backlog per line"""
@@ -51,8 +51,8 @@ def code_lines(x, one_state=False):
 def report(name, x, one):
     bits, cyc, back = code_lines(x, one)
     b = (bits + 7) // 8
-    usb = (b.mean() + HDR + AUDIO) * 14400 + 49 * 25 * 21.3
-    usb *= 512 / 500 / 1e6
+    usb = (b.mean() + HDR) * 14400 + 49 * 25 * HDR
+    usb = (usb * 512 / 500 + 3200 * 64) / 1e6    # + the audio packets
     print(f'{name}: {len(b)} lines, {1440 / b.mean():.2f}x (mean {b.mean():.0f} B, p99 {np.percentile(b, 99):.0f}, '
           f'max {b.max()} B), USB {usb:.1f} MB/s; cycles per line mean {cyc.mean():.0f} max {cyc.max()} of 3072; '
           f'backlog max {back.max():.0f} of 512')

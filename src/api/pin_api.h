@@ -464,7 +464,7 @@ typedef struct {
     uint64_t window_frames;     /* the window's length */
     uint64_t frames_in_window;  /* how much of it is filled so far (less early in a stream) */
     pin_device_buffer_t fx2;          /* FX2 EP2 + EP6 quad buffers (4 KB): not measurable yet */
-    pin_device_buffer_t fpga_record;  /* analog: the FPGA's record FIFO (4 KB) */
+    pin_device_buffer_t fpga_record;  /* analog: the FPGA's record FIFO (acap 5.5 KB, araw 4 KB) */
     pin_device_buffer_t fpga_cdc;     /* analog: the FPGA's clock-crossing FIFO (256 words) */
     pin_device_buffer_t fw3226_ir;    /* dv: the FW3226's IR FIFO (4 KB) */
     pin_device_buffer_t total;        /* the device buffer: analog fpga_record; dv fpga_record + fw3226_ir

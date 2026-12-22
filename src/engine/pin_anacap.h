@@ -19,8 +19,10 @@
  * hardware-free. What the session engine calls between the USB reader and the sink:
  *
  *   USB transfers (EP 0x82 / 0x86) -> pin_fpkt -> [araw: pin_rawdec, the decompressor on worker
- *   threads] -> pin_acap (records, audio, Y / C phase) -> this module -> one callback per frame
- *   slot: a 4:2:2 frame (UYVY) and exactly the PCM of that slot.
+ *   threads] -> pin_ajoin <- audio packets (EP 0x81, or EP 0x86 on the direct route)
+ *   pin_ajoin (records and their samples, joined by sample index) -> pin_acap (lines, audio, Y / C
+ *   phase) -> this module -> one callback per frame slot: a 4:2:2 frame (UYVY) and exactly the PCM of
+ *   that slot.
  *
  * Time base: the audio sample count (the AC'97 codec runs from LLC, so audio and video never
  * drift). Slot k covers samples [B + floor(k * spf_num / spf_den), B + floor((k + 1) * spf_num /
@@ -78,6 +80,7 @@
 #include <stdint.h>
 
 #include "pin_acap.h"
+#include "pin_ajoin.h"
 #include "pin_fpkt.h"
 #include "pin_rawdec.h"
 
@@ -248,6 +251,8 @@ typedef struct {
     unsigned width;            /* araw: decoder frame size (720 x 576 / 480 by default) */
     unsigned height;
     pin_fpkt_config_t fpkt;    /* used by pin_anacap_feed (on_record / user are set here) */
+    pin_ajoin_config_t join;   /* waiting limits (0 = pin_ajoin's; the callbacks are set here) */
+    pin_fpkt_record_fn on_record; /* optional: every record as it came from pin_fpkt (tools' tallies) */
     pin_anacap_decoder_t decoder; /* araw: push NULL = no decoder */
     pin_anacap_slot_fn on_slot;
     pin_anacap_raw_fn on_raw;
@@ -276,7 +281,10 @@ typedef struct {
     uint64_t lines_short;      /* SHORT: padded */
     uint64_t lines_other_flags;/* NOEAV, PROT, FVCHG, TIMEOUT, LOST (any of them) */
     uint64_t lines_missing;    /* line records not received (lost in transport, FPGA drops) */
-    uint64_t lines_vdrop;      /* video dropped by the FPGA (its FIFO full: the host was slow) */
+    uint64_t lines_vdrop;      /* video dropped by the FPGA (its FIFO full: the host was slow); araw: records */
+    uint64_t lines_coded;      /* acap: lines that came with video, their coded bytes (raw: x line_len) */
+    uint64_t lines_coded_bytes;
+    uint64_t lines_badcode;    /* ... not decodable: missing rows */
     uint64_t rows_missing;     /* rows not received, in frames that reached a slot */
     uint64_t rows_bad;         /* rows flagged / damaged, in frames that reached a slot */
     uint64_t rows_patched;     /* rows shown from the previous frame */
@@ -316,7 +324,11 @@ typedef struct {
                                 * but their slot's audio incomplete): not delivered */
     uint64_t slot0_sample;     /* the sample position (FPGA index) of slot 0 */
     int aligned;               /* slot 0 starts at a frame start (acap: pin_acap's; araw: the decoder's) */
-    uint64_t audio_sovf, audio_not_ready, audio_invalid;
+    uint64_t audio_packets;    /* audio packets, and how many said "codec not ready" / "invalid slot" */
+    uint64_t audio_not_ready, audio_invalid;
+    uint64_t audio_late;       /* samples that came after their record was given up on (in audio_fill) */
+    uint64_t audio_lost_max;   /* the longest gap, samples */
+    unsigned join_held_max;    /* the most records that waited for their audio */
     /* transport (pin_fpkt, only through pin_anacap_feed) */
     uint64_t packets, packets_lost, crc_errors, fpga_dropped_records;
     uint64_t packets_cut;          /* missing behind the last reads at the stop (pin_fpkt cut_at_stop; not in packets_lost) */
@@ -331,12 +343,15 @@ typedef struct pin_anacap pin_anacap_t;
 pin_anacap_t *pin_anacap_new(const pin_anacap_config_t *cfg);
 void pin_anacap_free(pin_anacap_t *c);
 
-/* One completed bulk IN transfer (ep 0 = 0x82, 1 = 0x86), now_ms a monotonic clock. */
+/* One completed bulk IN transfer (ep 0 = 0x82, 1 = 0x86, PIN_AJOIN_EP_AUDIO = 0x81: 64-byte audio
+ * packets), now_ms a monotonic clock. The audio route (EP 0x81 or 0x86) shows in the data. */
 void pin_anacap_feed(pin_anacap_t *c, unsigned ep, const uint8_t *data, size_t len, uint64_t now_ms);
 /* Now and then when no data comes: pin_fpkt's timeouts, the speed estimate. */
 void pin_anacap_poll(pin_anacap_t *c, uint64_t now_ms);
 /* A pin_fpkt_record_fn (user = the pin_anacap_t), for callers that run pin_fpkt themselves. */
 void pin_anacap_on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *payload, unsigned len);
+/* ... and the audio packets for them (any number of whole 64-byte packets). */
+void pin_anacap_on_audio(pin_anacap_t *c, const uint8_t *data, size_t len);
 /* End of stream: everything held is decoded and delivered, every slot the audio covers fully. */
 void pin_anacap_finish(pin_anacap_t *c);
 
@@ -344,6 +359,7 @@ void pin_anacap_finish(pin_anacap_t *c);
 const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c);
 const pin_acap_stats_t *pin_anacap_acap_stats(const pin_anacap_t *c);
 const pin_fpkt_stats_t *pin_anacap_fpkt_stats(const pin_anacap_t *c);
+const pin_ajoin_stats_t *pin_anacap_join_stats(const pin_anacap_t *c);
 
 /* ---- araw line coder control (register 2a) ----
  *

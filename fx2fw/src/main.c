@@ -46,6 +46,9 @@ void fw_main(void)
     CPUCS = (uint8_t)((CPUCS & (uint8_t)~bmCLKSPD) | bmCLKSPD48); SYNCDELAY;
     REVCTL = 0x03; SYNCDELAY; /* DYN_OUT | ENH_PKT, vendor value */
     AUTOPTRSETUP = 0x07;
+#if BOARD_HAS_AUDIO
+    CKCON &= 0xF8; /* MOVX in 2 cycles (audio.c counts them); the CPU reset leaves 1 wait */
+#endif
 #if BOARD_COLD_INIT
     board_cold_init();
 #endif
@@ -66,6 +69,9 @@ void fw_main(void)
     for (;;) {
         usb_poll();
         ep1_poll();
+#if BOARD_HAS_AUDIO
+        audio_poll((uint8_t)!rep_pending);
+#endif
 #if VARIANT_FULL
         fpga_poll();
 #endif

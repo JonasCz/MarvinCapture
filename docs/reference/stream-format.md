@@ -1,8 +1,10 @@
 # USB stream format of our FPGA images
 
 The contract between the common HDL (`fpga/common`: `pkt_in.v`, `rec_fifo.v`, `crc32_8.v`, `regs_common.v`,
-`rec_out.v`, `fx2_out_rd.v`) and the host (`src/engine/pin_fpkt.*` parses, `src/core/pinnacle_fpkt.*` reads
-the USB). Format version 1. It applies to every image of ours: dv, dvout, acap, araw, aplay
+`rec_out.v`, `fx2_out_rd.v`; acap / araw: `fpga/acap/acap_fifo.v`, `acap_pkt.v`, `acap_aud.v`) and the host
+(`src/engine/pin_fpkt.*` parses, `src/engine/pin_ajoin.*` joins acap / araw audio and video,
+`src/core/pinnacle_fpkt.*` reads the USB). Format version 2 in acap / araw, 1 in dv, dvout and aplay. It
+applies to every image of ours: dv, dvout, acap, araw, aplay
 ([fpga-images.md](fpga-images.md)). Each image defines its own record types and image registers
 (0x20 and up): [fpga-dv.md](fpga-dv.md), [fpga-acap.md](fpga-acap.md), [fpga-aplay.md](fpga-aplay.md).
 
@@ -13,6 +15,7 @@ Our FX2 firmware ([fx2-firmware.md](fx2-firmware.md)) provides the endpoints:
 | 3 | IN (device to host) | EP 0x82 (FX2 EP2) and EP 0x86 (FX2 EP6), each 512-byte, quad-buffered AUTOIN, ZEROLENIN set | dv, acap, araw |
 | 2 | OUT (host to device) | EP 0x02 (FX2 EP2) and EP 0x06 (FX2 EP6), each 512-byte, quad-buffered AUTOOUT | aplay, dvout |
 
+acap / araw also send audio, in its own 64-byte packets, on EP 0x81 or EP 0x86 ([audio routes](#audio-routes)).
 Alt 2 has no IN endpoint: the playout images report status through their I2C registers.
 
 ## Two endpoints for one stream
@@ -32,7 +35,8 @@ double the slack for gaps in polling (2 KB to 4 KB: 76 to 152 us at 27 MB/s, 205
 as four more M4K blocks would give, at no FPGA RAM cost. It does not let the host read less often: millisecond
 stalls of host software are covered by the transfers it keeps queued.
 
-Register 05 b4 selects single-endpoint mode (EP2 only) for debugging; the host then reads only EP 0x82.
+Register 05 b4 selects single-endpoint mode (EP2 only): in dv for debugging, the host then reads only EP 0x82;
+in acap / araw it is the [direct audio route](#audio-routes), with EP 0x86 carrying the audio.
 
 ## FX2 write side
 
@@ -45,8 +49,25 @@ Register 05 b4 selects single-endpoint mode (EP2 only) for debugging; the host t
   before the next SLWR (setup tSFA 25 ns). After a FIFOADR change or a packet the FPGA ignores the flag for 8
   IFCLK (`SETTLE`). Timing values: [fpga-images.md](fpga-images.md#fx2-slave-fifo-timing).
 - Flags and strobes are active high (fixed in the HDL; the firmware sets FIFOPINPOLAR to match). SLOE (pad 133)
-  and SLRD are held inactive by every IN image: SLOE active while FD drives would be bus contention.
+  is held inactive by every IN image: SLOE active while FD drives would be bus contention. SLRD (pad 127) is
+  held inactive too, except in acap / araw, where on the CPU route it means "an audio packet waits" (the FX2
+  reads it as RDY0; it is not used as a read strobe, and toggling it does not disturb the IN FIFOs).
 - FD is driven and SLWR can pulse only while streams are enabled (register 04 b0 and the PA3 interlock below).
+
+## Audio routes
+
+acap / araw send audio outside the video records, as 64-byte packets of 15 stereo samples with the index of
+the first ([layout](fpga-acap.md#audio-packets)). Register 05 b4 picks the route; both send only between two
+video packets.
+
+| 05 b4 | Route | Models | Audio reaches the host on | Video |
+|---|---|---|---|---|
+| 0 | CPU: the FX2's 8051 copies each packet off FD into a ring in its RAM ([audio path](fx2-firmware.md#audio-path); SLWR stays low) | 500 / 510 / 700 / 710 (the host's choice) | EP 0x81 (EP1 IN), one packet per USB transfer, between the replies of EP1 commands (byte 0: 0x71) | EP2 and EP6 |
+| 1 | direct: the FPGA writes them into the EP6 FIFO | MovieBox Deluxe (the host's choice; no RAM for a ring) | EP 0x86, 8 packets per 512-byte USB packet | EP2 only (EP 0x82) |
+
+The CPU route needs firmware protocol 1.5 and op AUDIO; its host order is in
+[fx2-firmware.md](fx2-firmware.md#audio-path). A USB packet of eight audio packets on EP 0x86 is no stream
+packet (no header, no CRC; USB's own CRC covers it).
 
 ## Zero-length packets
 
@@ -68,8 +89,8 @@ which our firmware sets in alt 3 and advertises as `FX2FW_FEAT_ZEROLENIN`) and t
 
 | Bytes | Field |
 |---|---|
-| 0 | b7:4 stream type; b3:0 flags: b0 records dropped since this stream's previous packet, b1 first packet after the stream was (re)started, b3:2 the stream FIFO's fill quartile when the packet started (0 below 1/4, 1 below 1/2, 2 below 3/4, 3 from 3/4 up to full; `pkt_in` `FILLQ`: dv stream 1 from HDL revision 8, acap / araw from 7; 0 in the other images; [device-buffers.md](device-buffers.md)) |
-| 1 | b7:4 design id, b3:0 format version (1) |
+| 0 | b7:4 stream type; b3:0 flags: b0 records dropped since this stream's previous packet, b1 first packet after the stream was (re)started, b3:2 the stream FIFO's fill quartile when the packet started (0 below 1/4, 1 below 1/2, 2 below 3/4, 3 from 3/4 up to full, of the FIFO's real size: acap 5,632 bytes, araw 4,096; dv stream 1 from HDL revision 8 (`pkt_in` `FILLQ`), acap / araw from 7; 0 in the other images; [device-buffers.md](device-buffers.md)) |
+| 1 | b7:4 design id, b3:0 format version (2 in acap / araw, 1 in the others) |
 | 2-5 | u32 LE sequence number of this stream, 0 at stream start; wraps |
 | 6-7 | u16 LE: b9:0 offset (0..499, relative to byte 8) of the first record boundary in this packet, 0x3ff = none (one record covers the whole payload); b15:10 records dropped since this stream's previous packet, saturating at 63 |
 | 8-507 | 500 bytes of the stream's record stream, continued across this stream's packets |
@@ -141,10 +162,10 @@ firmware's I2C ops (60 bytes per transfer). Image registers start at 0x20.
 |---|---|---|
 | 00 | R | magic 0x4D (`'M'`): an image of ours in this format |
 | 01 | R | design id (as in the packet header) |
-| 02 | R | format version (1) |
+| 02 | R | format version (2 in acap / araw, 1 in the others) |
 | 03 | R | HDL revision of the image (informational; the host checks only the design id) |
 | 04 | RW | control: b0 streams enabled (0 = FD tri-stated, FIFOs flushed, sequence numbers reset), b1 test source on; image bits from b4. Streams run only while b0 = 1 and PA3 is low (interlock below); b0 keeps its value |
-| 05 | RW | FX2: b1:0 "full" flag (0 = FLAGB, 1 = FLAGA, 2 = FLAGC), b4 single endpoint (EP2 only). Other bits read 0: flags and strobes are fixed active high, SLRD / SLOE are never asserted |
+| 05 | RW | FX2: b1:0 "full" flag (0 = FLAGB, 1 = FLAGA, 2 = FLAGC), b4 single endpoint (EP2 only; acap / araw: the [direct audio route](#audio-routes)). Other bits read 0: flags and strobes are fixed active high, SLOE is never asserted |
 | 06 | R | b3:0 FLAGA..FLAGD now; b4 a stream overflowed since the last read (cleared by reading); b5 FX2 PA3 (pad 134) now: 1 = streams held off by the interlock |
 | 07 | RW | test source: record payload length in 4-byte units minus one (0 = 4 bytes ... 255 = 1020) |
 | 08 | RW | test source rate: 0 = as fast as possible, n = one record every n us |
@@ -178,9 +199,12 @@ when it starts streaming. So a crashed or re-opened host never leaves an image s
 ## Host side
 
 - `pinnacle_fpkt` keeps transfers queued on both endpoints (per-mode transfer size and count) and hands every
-  completed transfer to the parser; a zero-length completion is counted and the read resubmitted. The data of a
+  completed transfer to the parser (acap / araw also take audio: from EP 0x81 or, direct route, the audio
+  packets on EP 0x86; `pin_ajoin_feed` sorts them, and `pin_fpkt_one_endpoint` then expects the video on EP
+  0x82 only); a zero-length completion is counted and the read resubmitted. The data of a
   read cancelled at the stop is delivered too.
-- `pin_fpkt` checks each packet (CRC first, then version, design id, offset, stream type), merges the two
+- `pin_fpkt` checks each packet (CRC first, then the design's format version, design id, offset, stream type;
+  so an acap / araw dump from before HDL revision 8, version 1, is refused), merges the two
   endpoints per stream and rebuilds the records. A packet ahead of the next expected sequence number is held
   until the missing one arrives on the other endpoint, until both endpoints have delivered a later packet of
   that stream (then the missing one is lost), or until the hold limit (default 4096 packets) or the time limit
@@ -202,6 +226,10 @@ On the 500 and 700 (2026-12-15 to 12-17, test source and raw capture images, mac
 | Forced host stalls (20 ms every 500 ms) at 24.8 MB/s offered | 218,471 records dropped, every one whole and counted by the FPGA; 0 packets lost, 0 records broken |
 | Dual endpoint vs EP2 only, 1 ms stall every 20 ms at 24.8 MB/s | 5,043 vs 5,614 records dropped (10 % fewer), all whole and counted; same 29.5 MB/s ceiling (the gain is slack, not rate) |
 | Raw capture at 27.6 MB/s, 700 behind a hub | 60 s with no drops |
+
+Audio beside video (510, 2026-12-22, probe image): 3,200 audio packets/s with 0 wrong bytes next to video at
+up to 43.7 MB/s on the CPU route; direct route (EP2 video, EP6 audio) at 29 and 44.1 MB/s with no error
+([fx2-firmware.md](fx2-firmware.md#audio-path)).
 
 Analog capture on the 510 and the 500 (2026-12-19): the drops once seen came from file writes on the host's USB
 thread, not from the USB; with the ring and worker thread, 0 lost packets in 300 s with files

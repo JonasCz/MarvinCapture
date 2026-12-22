@@ -2,16 +2,13 @@
 # Builds the analog capture images with Quartus II 11.0 on the Linux build host (scripts/fpga-remote.sh),
 # then runs the safety lint on the Mac (scripts/re/lint_rbf.py; on PASS it
 # writes out/<image>.rbf.lint). One source (acap.v), two designs (owner, 2026-12-18):
-#   fpga/acap/build.sh          -> out/acap.rbf     design 2: BT.656 + per-line audio + test generator, 48 MHz
-#   fpga/acap/build.sh raw      -> out/araw.rbf     design 4: raw mode + per-line audio + line coder (MED + LS4), 48 MHz
+#   fpga/acap/build.sh          -> out/acap.rbf     design 2: BT.656 + line coder A + audio + test generator, 48 MHz
+#   fpga/acap/build.sh raw      -> out/araw.rbf     design 4: raw mode + line coder (MED + LS4) + audio, 48 MHz
 #   LLC_PLL=1 fpga/acap/build.sh [raw]  -> out/acap_pll.rbf, araw_pll:
 #                               the LLC domain through PLL1 (rev 4's clock) instead of straight from pin 17
 #                               (the default again since round 11; register 3d b3 = 1 in the _pll images)
-#   fpga/acap/build.sh diag     -> out/acap_diag.rbf  acap + the LONG-line diagnostics (DIAG=1, no generator;
+#   fpga/acap/build.sh diag     -> out/acap_diag.rbf  acap + the LONG-line diagnostics (DIAG=1, no generator, no line coder;
 #                               docs/reference/fpga-acap.md#long-line-diagnostics), 48 MHz; not in the manifest (--dev-image)
-#   fpga/acap/build.sh acd      -> out/acap_acd.rbf   acap with the OLD BIT_CLK-clocked AC-link receiver + the
-#                               AC-link diagnostics trailer (ACDIAG=1, docs/reference/fpga-acap.md#ac-link-audio-on-ifclk), 48 MHz;
-#                               not in the manifest (--dev-image)
 #   SEED=n fpga/acap/build.sh   overrides the fitter seed
 #   PARAMS="CODER_2D=0" fpga/acap/build.sh raw   top-level parameters (budget variants)
 #   DRIVE=NAME fpga/acap/build.sh  an A/B drive variant NAME from scripts/re/drive-table.txt (none listed
@@ -29,12 +26,13 @@
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-img=acap; sdc=acap.sdc; hz=48000000
+img=acap; sdc=acap.sdc
 RAWP="DESIGN=4 HAS_656=0 HAS_RAW=1 HAS_GEN=0"
 case "${1:-}" in
+'') ;;
 raw) img=araw; PARAMS="$RAWP ${PARAMS:-}" ;;
-diag) img=acap_diag; PARAMS="DIAG=1 HAS_GEN=0 ${PARAMS:-}" ;;
-acd) img=acap_acd; PARAMS="ACDIAG=1 HAS_GEN=0 ${PARAMS:-}" ;;
+diag) img=acap_diag; PARAMS="DIAG=1 HAS_GEN=0 CODER_A=0 ${PARAMS:-}" ;;
+*) echo "unknown argument '$1' (none, raw or diag)" >&2; exit 2 ;;
 esac
 if [ "${LLC_PLL:-0}" = 1 ]; then img=${img}_pll; PARAMS="LLC_PLL=1 ${PARAMS:-}"; fi
 base=$img
@@ -55,7 +53,7 @@ acap_diag) SEED="${SEED:-2}" ;;
 esac
 img="$img${TAG:-}"                       # TAG=_x: a separate image name (parallel builds)
 if [ "${DRYRUN:-0}" = 1 ]; then
-    echo "image $img: sdc $sdc, IFCLK_HZ $hz, drive entry $drv, seed $SEED"
+    echo "image $img: sdc $sdc, drive entry $drv, seed $SEED"
     echo "parameters: ${PARAMS:-}"
     echo "would run: drive_table.py qsf $drv > out/$img.drive.qsf; fpga-remote.sh run $img (quartus_map/fit/asm/sta)"
     echo "           fpga-remote.sh finish $img: lint_rbf.py out/$img.rbf --drive $drv"
@@ -69,11 +67,10 @@ d=\$W/acap
 mkdir -p \$d
 cp \$H/*.v \$H/acap.qsf \$H/aclink_paths.tcl \$d/
 cp \$H/$sdc \$d/acap.sdc
-cp \$H/../common/marvin700_pins.qsf \$H/../common/afifo.v \$H/../common/ac97_cap.v \$H/../common/ac97_fe.v \$H/../common/crc32_8.v \$H/../common/rec_fifo.v \$H/../common/pkt_in.v \$H/../common/i2c_slave.v \$H/../common/regs_common.v \$d/
+cp \$H/../common/marvin700_pins.qsf \$H/../common/afifo.v \$H/../common/ac97_cap.v \$H/../common/ac97_fe.v \$H/../common/crc32_8.v \$H/../common/i2c_slave.v \$H/../common/regs_common.v \$d/
 cd \$d
 [ $img = acap ] || mv acap.qsf $img.qsf
 printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > $img.qpf
-echo 'set_parameter -name IFCLK_HZ $hz' >> $img.qsf
 cat \$H/out/$img.drive.qsf >> $img.qsf
 for kv in ${PARAMS:-}; do echo \"set_parameter -name \${kv%%=*} \${kv#*=}\" >> $img.qsf; done
 if [ -n '${SEED:-}' ]; then sed -i '/-name SEED /d' $img.qsf; echo 'set_global_assignment -name SEED ${SEED:-}' >> $img.qsf; fi

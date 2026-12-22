@@ -6,7 +6,7 @@ takeover, power, stamp), `src/core/pinnacle_fx2ram.c/.h` (0xA0 RAM access), `src
 (what the app does at every open) and `src/cli/marvin_fpga.c` (`fw-*` commands,
 [fpga-tool.md](fpga-tool.md)).
 
-**Current version: firmware 0.8, EP1 protocol 1.4** (`fx2fw/src/config.h` `FW_VERSION_*`,
+**Current version: firmware 0.9, EP1 protocol 1.5** (`fx2fw/src/config.h` `FW_VERSION_*`,
 `fx2fw/include/fx2fw_proto.h` `FX2FW_PROTO_*`). App, firmware and FPGA images ship together: no backward
 compatibility is kept, except that our firmware can always be reloaded over any build of ours.
 
@@ -38,11 +38,12 @@ Rules that hold everywhere:
 | `fx2fw/src/fpga.c` | Cyclone passive-serial loader (bit-bang on the 500/700, UART1 mode 0 on the Deluxe) and FPGA_STAMP (full only) |
 | `fx2fw/src/ports.c` | port latch shadows: the only whole-byte IOA / IOD / IOE writer (full only) |
 | `fx2fw/src/power.c` | PA1 power enable, POWER op (500/510/700/710 full only); the only caller of `ports_pwr` |
+| `fx2fw/src/audio.c` | AUDIO op and the audio path of the acap / araw images ([audio path](#audio-path); 500/510/700/710 full only) |
 | `fx2fw/src/delay.c` | busy-wait delays (`delay_us` ~17 % long) |
 | `fx2fw/tests/test_policy.c` | host unit test of `policy.c`, both boards |
 | `fx2fw/tools/mkimage.py` | .ihx -> flat `.bin` + C array; memory-map and start-up checks; fails on non-empty XINIT / XISEG / PSEG (sdcc's start-up would load `__XPAGE` into SFR 0xA0 = IOC) |
-| `fx2fw/tools/static_check.py` | audits the compiled asm (see [tests](#tests)); `--selftest` seeds 13 violations, each must be caught |
-| `fx2fw/tools/sim_test.py` | runs each image in ucsim (`s51`): start-up, EP0, alts, every EP1 op, the POWER sequences, PA1 / PA3 rules, FPGA_STAMP |
+| `fx2fw/tools/static_check.py` | audits the compiled asm (see [tests](#tests)); `--selftest` seeds 15 violations, each must be caught |
+| `fx2fw/tools/sim_test.py` | runs each image in ucsim (`s51`): start-up, EP0, alts, every EP1 op, the POWER sequences, PA1 / PA3 rules, FPGA_STAMP, AUDIO (handshake and ring; the autopointers and the FPGA are not modelled) |
 | `scripts/re/fx2_desc_extract.py` | extracts the descriptors from `ee700.bin` and emits `startup.asm` (vectors, descriptors, info block, the GSFINAL jump, RAM-clear / XINIT hooks, stack); `--check`, `--verify-bin`, `--compare ee500.bin` |
 | `scripts/fx2fw-embed.sh` | regenerates the committed C arrays `src/core/fx2fw_images/fx2fw_<board>_<variant>.c/.h`; `--check` compares them with a fresh build (ctest `fx2fw_images_current`) |
 | `cmake/fx2fw_images.cmake`, `src/core/pinnacle_fx2fw_images.c` | the arrays in the core (`pinnacle_fx2fw_embedded`) |
@@ -61,7 +62,7 @@ regeneration the image manifest is regenerated too (its FX2 hashes; [fpga-images
 Two sdcc traps the simulator found (both fixed, keep them in mind):
 
 - sdcc keeps caller values in r6 / r7 across calls to `__naked` asm functions, so every `__naked` function
-  (`fpga_shift`, `delay_us`) saves every register it uses.
+  (`fpga_shift`, `delay_us`, `take64`, `copy64`) saves every register it uses.
 - With no C `main()`, sdcc emits no GSFINAL jump and no RAM-clear hooks: `startup.asm` supplies both (IRAM
   must be cleared: after a takeover it holds the vendor's values), and `mkimage.py` checks the jump.
 
@@ -98,7 +99,10 @@ Two sdcc traps the simulator found (both fixed, keep them in mind):
   pin read); **no read-modify-write of IOA / IOD / IOE anywhere** (byte RMW or a bit op on any PAx / PDx pin);
   no port write in any interrupt function; PA1's shadow stored only by `ports_init` / `ports_pwr` /
   `ports_write` (after `pol_keep_pwr`), `ports_pwr` called only from `power.c`; the I2C last-byte read right
-  after STOP. The minimal 500/700 image writes exactly one audited register, CPUCS.
+  after STOP. The minimal 500/700 image writes exactly one audited register, CPUCS. Audio: PORTACFG is
+  written only by `audio_op` / `audio_stop` (and the Deluxe cold init); `take64` writes IOA only from the
+  shadow (PA7 set or clear) and its byte loop is exactly 64 x `mov a,_IOB` / `movx @r1,a`; `take64` and
+  `copy64` save every register they use; `audio.c` `RING_LO` equals the Makefile's marvin56 `CODE_SIZE`.
 - `sim_test.py`: all four images in ucsim. Limits: no USB core in the model (the USBIRQ race is not
   testable), Deluxe port E inputs cannot be driven (its FPGA path only to the nSTATUS timeout), and the
   simulator cannot show the I2C bus speed.
@@ -121,6 +125,7 @@ of ours, power up / cycle timing, PA3 on open, ZEROLENIN, the bring-up's I2C spe
 | PA1 power | none (POWER `NOT_BUILT`; PROBE reports the inherited state) | POWER op on the 500/510/700/710; Deluxe none |
 | PA3 on bus reset / SET_CONFIGURATION | not touched | driven high ([PA3 policy](#pa3-policy)) |
 | FPGA_STAMP | `NOT_BUILT` | 500/510/700/710 only (Deluxe: `NOT_BUILT`, no code space) |
+| AUDIO (PA7 as a port) | `NOT_BUILT` | 500/510/700/710 only (Deluxe: `NOT_BUILT`, no RAM for the ring) |
 
 The app always loads the full image; the minimal one is a diagnostic (`fw-load --minimal`).
 
@@ -138,7 +143,8 @@ The app always loads the full image; the minimal one is a diagnostic (`fw-load -
 | PROBE features (full) | 0xDF | 0x9F |
 
 Common to both: PD0 SAA7113 CE, PD1 0x54 (ADV717x) reset, PD2 FW32x PCI PRST#, PD3 codec reset (all active
-low), PA3 FPGA I2C-block reset (active **high**), PA7 = FLAGD, FD on port B, FIFOADR PA4 / PA5, SLOE PA2,
+low), PA3 FPGA I2C-block reset (active **high**), PA7 = FLAGD (the audio request line while AUDIO is on:
+[PA7 and FLAGD](#pa7-and-flagd)), FD on port B, FIFOADR PA4 / PA5, SLOE PA2,
 PKTEND PA6; EPxCFG / FIFOCFG / PINFLAGS / FIFOPINPOLAR per alt identical. Board pin map:
 [../board-schematic.md](../board-schematic.md); the Deluxe map: [Deluxe board map](#deluxe-board-map).
 
@@ -150,27 +156,31 @@ PKTEND PA6; EPxCFG / FIFOCFG / PINFLAGS / FIFOPINPOLAR per alt identical. Board 
 | 0x0003-0x005B | other 8051 vectors, all `RETI` except **0x0043 `LJMP _usb_isr`** (INT2). No autovectoring: we write INTSETUP = 0, because the vendor leaves AV2EN set, which would rewrite byte 0x0045 of our jump |
 | 0x0060-0x01AF | descriptor block at the vendor's addresses ([byte-identical descriptors](#byte-identical-descriptors)); the INT6 vector 0x0063 lies inside, never enabled (as in the vendor image) |
 | 0x01B0-0x01CF | host info block, 32 bytes ([info block](#info-block)) |
-| 0x01D0-0x3DFF (500/700) / 0x01D0-0x1DFF (Deluxe) | code. `-Wl-bHOME=0x01D0` keeps relocatable code off the absolute areas: the linker does **not** avoid them by itself |
-| 0x3E00-0x3FFF (500/700) / 0x1E00-0x1FFF (Deluxe) | xdata (`--xram-size 0x200`; 500/700 `--ram-top 0x4000`) |
-| 0xE000-0xE1FF | unused scratch RAM |
+| 0x01D0-0x22FF (500/700) / 0x01D0-0x1DFF (Deluxe) | code. `-Wl-bHOME=0x01D0` keeps relocatable code off the absolute areas: the linker does **not** avoid them by itself |
+| 0x2300-0x3FFF (500/700) | audio ring, 116 packets of 64 bytes ([audio path](#audio-path)) |
+| 0x1E00-0x1FFF (Deluxe) | xdata (`--xram-size 0x200`) |
+| 0xE000-0xE1FF | 500/700: xdata (the scratch RAM, `--xram-size 0x200`). Deluxe: unused |
 | IRAM | registers, data, stack |
 
-Two maps because marvin56-full is over 0x1E00; the host loads up to 0x4000 for these units
+Two maps: the Deluxe has 8 KB, everything below 0x2000. On the 500/700 the code must end below the ring
+(`Makefile` `CODE_SIZE` = `audio.c` `RING_LO` << 8; move both together, in steps of 0x100 = 1.25 ms of audio),
+and the ring leaves no main RAM for xdata. The host loads up to 0x4000 for these units
 (`PINNACLE_FX2RAM_CODE_END_LP`) and up to 0x2000 for the Deluxe (`PINNACLE_FX2RAM_CODE_END_FX2`).
 
 ### Image sizes
 
-What the host writes (`src/core/fx2fw_images/*.h`, firmware 0.8):
+What the host writes (`src/core/fx2fw_images/*.h`, firmware 0.9):
 
 | Image | Bytes | Limit |
 |---|---|---|
-| marvin56-full | 8163 | 15872 (0x3E00) |
-| marvin56-minimal | 3224 | 15872 |
-| deluxe-full | 7669 (**11 B left**) | 7680 (0x1E00) |
-| deluxe-minimal | 3327 | 7680 |
+| marvin56-full | 8885 | 8960 (0x2300) |
+| marvin56-minimal | 3229 | 8960 |
+| deluxe-full | 7674 (**6 B left**) | 7680 (0x1E00) |
+| deluxe-minimal | 3332 | 7680 |
 
 The Deluxe full image is the tight one: any Deluxe change must first free bytes (that is why FPGA_STAMP,
-~180 B, is not built there). `--opt-code-size` saves nothing; `I2C_EE_100K` costs ~22 B.
+~180 B, is not built there). `--opt-code-size` saves nothing; `I2C_EE_100K` costs ~22 B. marvin56-full has 75 B
+below the ring; growing past that moves the ring up.
 
 ### Info block
 
@@ -222,6 +232,9 @@ On purpose, at EP0:
 Constants: `fx2fw/include/fx2fw_proto.h` (the core includes it). EP1 OUT 0x01 / EP1 IN 0x81, bulk, 64 bytes
 at both speeds. **One request per packet, exactly one reply per request**, always (unlike the vendor, which
 drops unknown ops and busy I2C ops). The next request is taken only after the previous reply was read.
+While AUDIO is on, EP1 IN also carries audio packets, unasked: their first byte is 0x71
+(`FX2FW_AUDIO_MARK`), which is never the op of a reply (and must never become one), so a reader sorts by
+byte 0 ([audio path](#audio-path)).
 
 ```
 request: [op] [tag] [args...]            (2..64 bytes)
@@ -261,9 +274,10 @@ NOT_BUILT` (not in this variant / board), `0A FPGA_FAIL` (CONF_DONE low).
 | 63 | FPGA_STATUS | — | the same 12 bytes | full |
 | 64 | FPGA_ABORT | — | — (stops the loader, never touches nCONFIG) | full |
 | 65 | FPGA_STAMP | — (read) or 16 bytes (set) | 17 bytes: [0] valid, [1..16] stamp ([FPGA stamp](#fpga-stamp)); reply length 20, also with BAD_LEN / STATE | full, 500/510/700/710 (Deluxe `NOT_BUILT`) |
+| 70 | AUDIO | `arg`: 0 OFF, 1 ON, 2 STATUS (3-byte request). ON: alt 3 only (`STATE`); it empties the ring and makes PA7 the request line. OFF, every SET_INTERFACE / SET_CONFIGURATION and a bus reset end it | 3 bytes (only with OK): on, packets in the ring now, the most since the last AUDIO op; reply length 6 | full, 500/510/700/710 (Deluxe `NOT_BUILT`) |
 
-While the power is not on (OFF, or UNKNOWN = PA1 not driven), LINE, PORT_WRITE, IFCLK and FPGA_BEGIN answer
-`STATE` (`pol_needs_power`). The op 46 (the 1.2 LED op) answers `UNKNOWN_OP` and is refused by the host.
+While the power is not on (OFF, or UNKNOWN = PA1 not driven), LINE, PORT_WRITE, IFCLK, FPGA_BEGIN and AUDIO
+answer `STATE` (`pol_needs_power`). The op 46 (the 1.2 LED op) answers `UNKNOWN_OP` and is refused by the host.
 
 ### PROBE reply
 
@@ -272,8 +286,8 @@ Data bytes after the 3-byte header:
 | Byte | Content |
 |---|---|
 | 0-3 | `'M' 'C' 'F' 'W'` |
-| 4, 5 | protocol major, minor (1, 4) |
-| 6, 7 | firmware major, minor (0, 8) |
+| 4, 5 | protocol major, minor (1, 5) |
+| 6, 7 | firmware major, minor (0, 9) |
 | 8 | variant (0 minimal, 1 full) |
 | 9 | board (0 marvin56, 1 deluxe) |
 | 10 | usb flags: b0 high speed, b1 configured, b2 VBUS sense present (Deluxe), b3 VBUS present (Deluxe PC6 high; informational) |
@@ -283,11 +297,12 @@ Data bytes after the 3-byte header:
 | 16, 17, 18, 19 | IFCONFIG, I2CTL, CPUCS, REVID |
 | 20 | power state: 0 off, 1 on, 2 unknown (PA1 not driven), FF n/a (Deluxe) |
 
-FPGA_STAMP has no feature bit: it exists from protocol 1.4 on (full 500/700 build).
+FPGA_STAMP and AUDIO have no feature bit (b0-b7 are taken or retired): they exist from protocol 1.4 and 1.5 on
+(full 500/700 build).
 
 ### Telling the firmwares apart
 
-Opcodes 40-65 avoid the vendor's (01-09, 0c, 80, 81, e0), so a command sent to the vendor firmware by mistake
+Opcodes 40-70 avoid the vendor's (01-09, 0c, 80, 81, e0), so a command sent to the vendor firmware by mistake
 is ignored. **PROBE shares F8 with the vendor's version op**: send `f8 <tag>`; the vendor replies 2 bytes
 (`f8 65` 500/700, `f8 6f` Deluxe), ours 24 bytes `f8 <tag> 00 'MCFW' ...`. `pinnacle_fx2fw_probe`:
 
@@ -309,6 +324,7 @@ mirrors the firmware's I2C allow-list and keeps every vendor refusal ([hazards](
 | 1.2 | 0.3 | LED op 46 (removed again); PA1 no longer host-writable (LINE 5 `BAD_ARG`, PORT_WRITE IOA / OEA bit 1 `REFUSED`); PA3 raised on bus reset / SET_CONFIGURATION |
 | 1.3 | 0.4-0.7 | LED op removed (PA1 is the power enable); POWER op, feature b6; PROBE byte 20 (24 bytes); pin-driving ops need the power. 0.5-0.7 kept 1.3: I2C 400 kHz at start (0.5, Deluxe 0.7), alt 3 ZEROLENIN + feature b7 (0.6) |
 | 1.4 | 0.8 | FPGA_STAMP op 65 (500/510/700/710 full) |
+| 1.5 | 0.9 | AUDIO op 70 (500/510/700/710 full); 0x71 audio packets on EP1 IN |
 
 ## Ports and lines
 
@@ -374,7 +390,9 @@ and the clock the running FPGA image was built for. So:
   IFCLKOE = 0 and does not count) any LINE / PORT_WRITE whose result would release PRST# (PD2 high or OE off) is
   refused. Consequence: after a takeover the host drives PRST# low once before any IFCLK change (the loader
   does). Whether the FW3226 is happy clocked at 48 MHz while in reset is assumed, not measured.
-- SYNCDELAY = 4 NOPs after every FIFO / IFCLK-domain write (as the vendor; enough for IFCLK >= 30 MHz).
+- SYNCDELAY after every FIFO / IFCLK-domain write is **one NOP** (sdas takes `;` as a comment, so the macro's
+  `nop; nop; nop; nop` is one instruction); the DPTR load and the MOVX of the next register access supply the
+  rest of the TRM's delay (§15.14; 4 instruction cycles at IFCLK 30 MHz and a 48 MHz CPU).
 
 ## I2C
 
@@ -527,11 +545,66 @@ Measured on the 700: down 0.03 s, up 0.58 s wall, cycle 1.08 s; the next load OK
 ### PA7 and FLAGD
 
 After UP OEA is 0x0A (ours) vs 0x8A (vendor): no pin difference. The vendor's TD_Init sets PORTACFG = 0x80,
-i.e. PA7 = FLAGD; our firmware inherits it and never writes PORTACFG on the 500/700 board. With an
-alternate-function output selected "the IOx/OEx output buffer is disconnected from the I/O pin" (TRM 13.4,
-Fig. 13-3b), so OEA.7 is a dead bit (the vendor's own `0c 00` clears it too). The pin is FLAGD under both
-firmwares (FPGA pad 124 follows FLAGD). Ours leaves OEA.7 off. The FW3226 INTA# is **not** on this net (it
-goes to FPGA pad 126: [../board-schematic.md](../board-schematic.md)).
+i.e. PA7 = FLAGD; our firmware inherits it. With an alternate-function output selected "the IOx/OEx output
+buffer is disconnected from the I/O pin" (TRM 13.4, Fig. 13-3b), so OEA.7 is then a dead bit (the vendor's own
+`0c 00` clears it too). The net goes to FPGA pad 124 only, an input in our images
+([../board-schematic.md](../board-schematic.md)); the FW3226 INTA# goes to pad 126.
+
+The one user of PA7 as a port is the [audio path](#audio-path), in alt 3 on the 500/510/700/710: AUDIO ON latches
+PA7 low, sets OEA.7 and clears PORTACFG.7; `audio_stop` (AUDIO OFF, every alt change, bus reset,
+SET_CONFIGURATION, start-up) puts PORTACFG.7 and OEA.7 back. PA7 changes only as a whole IOA byte from the
+shadow (PA1 and PA3 share the port). Register 06 b3 of an image (FLAGD) reads PA7 while AUDIO is on. Seen on a
+510 (hardware, 2026-12-22): PA7 as an output reaches pad 124.
+
+## Audio path
+
+500/510/700/710 full image, firmware 0.9 (`src/audio.c`). The acap / araw images send their audio beside the
+video in finished 64-byte packets ([fpga-acap.md](fpga-acap.md#audio-packets)). The CPU copies them off the
+slave FIFO's data bus into a ring in program RAM and from there to EP1 IN, and never looks inside (it only
+checks that byte 0 is 0x71). Reading a port register returns the pins whatever drives them (TRM 13.4), so port B
+(IOB) reads what the FPGA puts on FD; nothing enters a FIFO, because SLWR stays low. No endpoint RAM, no
+descriptor change. The Deluxe has no RAM for the ring and uses the images' direct route instead
+([stream-format.md](stream-format.md#audio-routes)).
+
+**Handshake**, on two existing wires (SLRD = pad 127 = RDY0, read as `GPIFREADYSTAT` 0xE6F4 b0; PA7 = pad
+124):
+
+| Step | Signal | Meaning |
+|---|---|---|
+| 1 | SLRD high | the FPGA has a whole packet |
+| 2 | PA7 high | the CPU has room in the ring and wants it |
+| 3 | SLRD low | the FPGA is between two video packets: the bus is the CPU's, byte 0 is on FD |
+| 4 | PA7 low | start: byte n is there from 16 n clocks after this edge on, for 16 clocks |
+
+- **Timing:** IFCLK and the CPU clock are the same 48 MHz. From the PA7 edge the CPU reads with an unrolled
+  loop of 4 instruction cycles (16 clocks) per byte (`mov a,_IOB` / `movx @r1,a`), 21 us per packet. Three
+  NOPs before the first read put the reads ~9 clocks after a byte's start and ~6 before its end. Measured by
+  delaying the FPGA's data clock by clock (hardware, 510, 2026-12-22, probe image): with three NOPs the reads are
+  right for a delay of 0-9 clocks and wrong from 10; with one NOP, right for 0-1 and wrong from 2.
+- **Interrupts are off** (EA = 0) from before PA7 goes high, so over the last SLRD poll, until the last byte.
+  The FPGA waits 10 us for PA7 low after pulling SLRD low; then it takes the bus back and keeps the packet for
+  the next request, and PA7 must have been low before a request counts again. The CPU polls SLRD 60 times
+  (~40 us) and gives up.
+- `CKCON` MOVX stretch is set to 0 at start-up (the CPU reset leaves 1 wait state; the vendor sets 0 too). The
+  two autopointers are used only here.
+
+**Ring and EP1:** `audio_poll` runs in the main loop and in every I2C wait loop (a long I2C read takes
+milliseconds); each call takes at most one packet FPGA -> ring and sends at most one ring -> EP1 IN. The ring
+holds 116 packets (0x2300-0x3FFF) = 1,740 samples = 36.25 ms at 48 kHz; the FPGA's audio FIFO adds 8 packets
+(2.5 ms). A reply goes first: while one waits, no audio packet is armed, so it waits at most for the one already
+in EP1 IN.
+
+**Host order.** Start: SET_INTERFACE 3, AUDIO ON, the image's registers, PA3 low, reads queued on EP 0x81, 0x82
+and 0x86, then streams on (register 04 b0). Stop: **AUDIO OFF first**, then streams off, then alt 0: with the
+stream switched off while the CPU reads, the last packet ends in garbage (hardware, probe image: 6 of 45 stops;
+AUDIO OFF first: 0 of 45).
+
+**Measured** (hardware, 510, 2026-12-22, a probe image with test records and counting audio samples): 3,200
+packets/s with 0 wrong bytes next to video at 29 MB/s and at the maximum of 43.7 MB/s (45.0 MB/s without
+audio); SLRD toggling does not disturb the IN FIFOs (0 CRC errors). Host stalls of 5 / 20 / 30 / 34 ms with one
+read queued per endpoint: no sample lost, ring high-water 15 / 63 / 95 / 108 packets; 40 ms: 339 samples lost
+over 7 stalls; 60 ms: 7,067; every gap equal to the jump of the sample index. ~590 I2C commands/s during
+streaming: no audio gap, no command error.
 
 ## PA3 policy
 
@@ -541,8 +614,8 @@ shadow, then OEA.3 on):
 - **on a USB bus reset and on every SET_CONFIGURATION**, i.e. whenever a host session starts or the host went
   away. Reason: our FPGA images clear their outputs (aplay PIXOE and AC-link, the dv layer) while PA3 is high,
   so a crashed or re-opened host never leaves an image driving.
-- **by the host on every open of our firmware** (`pinnacle_fx2fw_open`: drain, PROBE, LINE fpga-blk high,
-  before anything else; also the takeover's last step), because **macOS never passes an unchanged
+- **by the host on every open of our firmware** (`pinnacle_fx2fw_open`: drain, PROBE, AUDIO OFF where the firmware has
+  it, LINE fpga-blk high, before anything else; also the takeover's last step), because **macOS never passes an unchanged
   SET_CONFIGURATION to the device** (IOKit answers it itself; measured 2026-12-18 with libusb 1.0.30).
 
 Never on SET_INTERFACE (alts never move pins) and **not at the takeover itself** (`usb_start`: the running image
@@ -550,6 +623,21 @@ may be mid-operation). While the power is off only the latch is set (nothing dri
 host lowers PA3 with `LINE fpga-blk low` before streaming. Side effect: a register bit that must survive between
 tool processes (aplay register 20 b4) is cleared by the next open; such sequences run in one process
 (`fw-script`). The minimal images do not do this (they write no port).
+
+### Audio path: what was rejected
+
+- **Compressing the audio on the FX2** (measured on our captures: first difference, 16-value blocks,
+  lossless): 1.16-1.87x with 4-bit steps and 1.15-2.12x with exact bit widths, the low end on a DVD at -12 dBFS
+  and nothing (0.98x) in its worst 40 ms windows, so no buffer time could be promised. It would cost the 8051
+  (no barrel shifter) ~44 % (4-bit steps) to ~90 % of the CPU (calculated, not run) on top of the ~23 % for
+  copying, slow every EP1 command and end the "CPU only copies" design. The ring's ~36 ms is already ~40 times
+  what video survives; lossy coding is out for an archive tool.
+- **Other wires for the handshake or the data:** FLAGA-C are FX2 outputs only, nCONFIG low erases the FPGA,
+  DATA0 and DCLK are FPGA inputs for loading, CONF_DONE and nSTATUS are configuration status; a 9-bit bus does
+  not exist (8 or 16, and port D is wired to other chips); I2C manages ~33 KB/s of the 192 needed.
+- **Through EP8** (the fallback had the bus read failed, not built in firmware): the FPGA writes the packets
+  into an EP8 buffer the host never sees and the CPU copies and discards them; EP8's 2 x 512 B would take one
+  buffer each from EP2 and EP6 (3 x 512 B, TRM Figure 1-17 layout 10).
 
 ## Register values per alt
 
@@ -584,7 +672,9 @@ FIFORESET 0x0BD2), applied in the vendor's order; bit meanings TRM §15.5-15.6. 
   wants (released for 1394). Exception: the Deluxe's PD5 / PD6 mode lines ([Deluxe build](#deluxe-build)).
 - FIFOCFG decode: 0x30 = OEP1 | AUTOOUT, 0x48 = INFM1 | AUTOIN, WORDWIDE = 0 (8-bit FD on port B).
 
-Global at start-up: CPUCS = (CPUCS & 0xE7) | 0x10 (**48 MHz** CPU clock: CLKSPD bits 4:3 = 10, TRM §15.4; the
+Every alt change, bus reset and SET_CONFIGURATION first ends the audio path (`audio_stop`).
+
+Global at start-up: CKCON MOVX stretch 0 (full 500/700), CPUCS = (CPUCS & 0xE7) | 0x10 (**48 MHz** CPU clock: CLKSPD bits 4:3 = 10, TRM §15.4; the
 same value as the vendor), REVCTL = 0x03 (DYN_OUT, ENH_PKT), AUTOPTRSETUP = 0x07, EP1OUTCFG = EP1INCFG = 0xA0,
 USBIE = SUDAV | SUSP | URES | HSGRANT, INTSETUP = 0.
 
@@ -603,7 +693,7 @@ USBIE = SUDAV | SUSP | URES | HSGRANT, INTSETUP = 0.
    USBIRQ is written back with only the bits read, so a request landing meanwhile re-raises INT2. EPIRQ cleared.
    Then USBIE, EUSB, EA.
 5. Power state read (`power_init`; PA1 never written); FPGA stamp cleared; PA3 **not** raised here.
-6. Main loop: USB events (the ISR only sets flags), EP1, the FPGA EP2 drain.
+6. Main loop: USB events (the ISR only sets flags), EP1, the audio path, the FPGA EP2 drain.
 
 Deluxe: the [cold init](#deluxe-build), then the same, plus the re-enumeration and the VBUS gate.
 
@@ -629,7 +719,7 @@ The core's takeover (`pinnacle_fx2fw_takeover`, called by `pinnacle_bringup_open
    A borrowed file descriptor (Android) cannot follow that (`PINNACLE_ERR_FD_REENUMERATE`).
 7. Drain EP1 IN, PROBE with a fresh tag (retried); accept only `f8 <tag> 00 'MCFW'`. No answer -> replug
    brings the vendor firmware back.
-8. Every later open: `pinnacle_fx2fw_open` (drain, PROBE, PA3 high); I2C speed set and read back; the GUID.
+8. Every later open: `pinnacle_fx2fw_open` (drain, PROBE, AUDIO OFF, PA3 high); I2C speed set and read back; the GUID.
    From cold, POWER_UP before the first FPGA load. FPGA images: alt 0, FPGA_BEGIN with `SET_IFCLK` (30 MHz for
    images that use PCI; 48 MHz only with PRST# held); before streaming, the LINE ops for PD3 / PA3 / PRST#.
 
@@ -658,7 +748,8 @@ static analysis 2026-12-18) and our hardware run:
 - **No POWER op, no FPGA_STAMP** (`NOT_BUILT`); PA1 is an input. A stuck FPGA is cleared by the next load's
   nCONFIG pulse; a wedged analog chip or the FW323's write-once PCI config needs a replug.
 - The WAKEUP pin (79) goes somewhere unknown; the firmware never enables a WAKEUP-pin wake-up.
-- Fits 8 KB with 11 B to spare ([image sizes](#image-sizes)).
+- No AUDIO (`NOT_BUILT`): no RAM for the ring; the analog images send audio on EP6.
+- Fits 8 KB with 6 B to spare ([image sizes](#image-sizes)).
 
 ### Deluxe board map
 
@@ -846,6 +937,7 @@ b3 SIZE (0 = 512), b1:0 BUF (00 quad, 10 double, 11 triple).
 | 2026-12-18, 700 + 500, 0.4 | Reload over ours keeps the GUIDs; POWER down / up / cycle as above; **500: PA1 = power confirmed**; IFCLK per image (aplay30 a3, aplay e3 with PRST# held, dv a3 released); host PA3 raise on open works on macOS |
 | 2026-12-18, Deluxe, 0.4 | Load + re-enumeration ~2 s, descriptors identical byte for byte (GET_STATUS and string 3 differ as designed), cold-init ports as the vendor, PE6 / PE7 roles, UART1 loader (dv over EP2 0.57 s), I2C at 100 kHz works, no POWER op |
 | 0.5-0.8 (400 kHz start, ZEROLENIN, Deluxe 400 kHz, FPGA_STAMP) | simulator and host tests only; **not yet run on hardware** |
+| 2026-12-22, 510, probe image with the audio path | audio beside video, the sampling window, the stop order ([audio path](#audio-path)); port B reads FD with IFCFG = 11 and the FIFOs running, GPIFREADYSTAT b0 follows SLRD in slave FIFO mode, PA7 reaches pad 124 |
 
 ## Risks and limits
 
@@ -856,7 +948,8 @@ b3 SIZE (0 = 512), b1:0 BUF (00 quad, 10 double, 11 triple).
 - 500/700 nSTATUS / CONF_DONE roles come from the vendor code and the continuity check; the Deluxe's are measured.
 - Port shadows are read from the pins once at the takeover (an output pin reading differently from its latch is
   latched as read, once; PA1 keeps that level).
-- SYNCDELAY sized for IFCLK >= 30 MHz; an external or stopped IFCLK would need more.
+- SYNCDELAY with the next register access is sized for IFCLK >= 30 MHz; an external or stopped IFCLK would need
+  more.
 - No suspend (the 700 claims 400 mA bus power at high speed; suspend current limits are ignored, the vendor idled).
 - `delay_us` ~17 % long; the nSTATUS timeout is ~10-12 ms.
 - POWER_UP blocks the main loop for the 250 ms settle (EP0 / EP1 answered after it, as the vendor).
@@ -877,6 +970,7 @@ Owner decisions with their reasons:
 | PA3 raised on bus reset / SET_CONFIGURATION and by the host on open, not in the minimal images | a crashed host never leaves an image driving; the minimal image writes no port |
 | I2C 400 kHz on every board, Deluxe fallback setting | measured EEPROM supply and pull-ups allow it; halves the dv tunnel's ROM read time |
 | FPGA_STAMP on the 500/700 only | no code space on the Deluxe |
+| Analog audio copied by the CPU to EP1 IN, ring in program RAM (500/700); Deluxe: EP6 direct | ~36 ms of audio buffer at no endpoint RAM; EP1 IN exists in alt 3, so no re-enumeration; the Deluxe has no RAM for a ring |
 
 Still open: suspend (implement real idle or leave); our firmware on the 710 (the 510's PCB); the 500 ms power-cycle
 off time; the Deluxe PD4-PD7 nets (on the other models they are the FPGA loader pins) and the Deluxe WAKEUP pin.

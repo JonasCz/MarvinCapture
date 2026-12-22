@@ -103,6 +103,8 @@ typedef struct {
     unsigned queued_ms;        /* host stall the queue covers at rate_kBps (after any cap) */
     unsigned target_ms;        /* what was asked for (table or override) */
     unsigned rate_kBps;        /* stream rate the depth is sized for (1000 bytes per second) */
+    unsigned audio_transfers;  /* acap / araw: 512-byte reads on EP 0x81 for the audio packets of the CPU
+                                * route (one 64-byte packet each, 3200/s): 200 ms; 0 = none */
     int out;                   /* 1: an OUT stream (playout): the queue is the writer's lead */
     const char *capped;        /* NULL, or why the depth was cut (a platform limit) */
 } pinnacle_usbq_t;

@@ -3,23 +3,31 @@
 decode/captures (not in git); outputs go where the caller says.
 
 usage:
-  gen_acap_stim.py bt656 AVI FIRST NFRAMES OUT.bin [--faults]
+  gen_acap_stim.py bt656 AVI FIRST NFRAMES OUT.bin [--faults] [--start LINE] [--lines N]
       PAL BT.656 (625 x 1728, the raster of acap_gen656) built from YUY2 720x576 frames of an AVI
       (the vendor hardware-decoder capture): frame row 2k -> F = 0 line 23 + k, row 2k + 1 -> F = 1
       line 336 + k; values clipped to 1..254. --faults injects, in the second frame: a short line
       (1000 bytes), a long line (1500), an EAV with a protection error, a missing EAV, an SAV with a
-      protection error (lines listed in OUT.bin.faults).
+      protection error (lines listed in OUT.bin.faults). --start: the file begins at that line of the
+      first frame (e.g. 300: the image knows the line numbers from the F change at 313 on, 0.8 ms into the
+      stream, and sends video from line 336 on); --lines: at most so many lines. Also for bt656syn.
+  gen_acap_stim.py bt656syn noise|mix NFRAMES OUT.bin  the same raster with synthetic lines for coder A:
+      noise = uniform 1..254 (the largest coded lines); mix = noise, flat with impulses, 1 / 254 alternating,
+      a ramp and low noise in turn
   gen_acap_stim.py raw U8 OFFSET NBYTES OUT.bin       bytes of a rawcap capture, as they came off VPO
   gen_acap_stim.py rawdup U8 OFFSET NSAMPLES OUT.bin  a decimated capture (one byte per sample, e.g.
       fw-acap-capture's composite .u8) back to VPO pairs: each sample twice, as the SAA7113 sends
       composite in ADC bypass (both bytes of a pair are the same sample, docs/reference/fpga-acap.md#sample-format-and-clocks)
+  gen_acap_stim.py rawsv U8 OFFSET NSAMPLES OUT.bin   raw S-Video pairs made of a decimated composite
+      capture (for a PC without an S-Video capture): Y = the composite sample (its sync tips), C = 128 +
+      its high-passed part (subcarrier and noise)
   gen_acap_stim.py wav WAV OFFSET NFRAMES OUT.bin     s16 stereo frames (L, R) of a WAV, raw
   gen_acap_stim.py worst NBYTES OUT.bin               raw bytes that stress the line coder: segments
       of 1-3 KB, each one of: uniform noise (incompressible: raw blocks), flat with spikes (Rice
       escapes inside coded blocks), 0/255 alternation, a ramp, low noise, half-incompressible
       blocks (cost just around the raw threshold); deterministic
 """
-import struct, sys
+import mmap, random, struct, sys
 
 
 def xy(f, v, h):
@@ -33,7 +41,8 @@ def pal_fv(ln):
 
 
 def avi_frames(path, first, n):
-    data = open(path, 'rb').read()
+    fh = open(path, 'rb')
+    data = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)      # the captures are > 1 GB
     out, pos, k = [], 0, 0
     while len(out) < n:
         pos = data.find(b'00dc', pos)
@@ -48,7 +57,7 @@ def avi_frames(path, first, n):
     return out
 
 
-def bt656(frames, faults):
+def bt656(frames, faults, start=1, nlines=1 << 30):
     blank = bytes([0x80, 0x10]) * 140
     out = bytearray()
     flist = []
@@ -77,8 +86,31 @@ def bt656(frames, faults):
                     eav = bytes([0x80, 0x10, 0x80, 0x10]); flist.append((fi, 160, 'no-eav'))
                 elif ln == 400:
                     sav = sav[:3] + bytes([sav[3] ^ 0x02]); flist.append((fi, ln, 'sav-prot'))
-            out += eav + blank + sav + act
+            if (fi or ln >= start) and nlines > 0:
+                out += eav + blank + sav + act
+                nlines -= 1
     return bytes(out), flist
+
+
+def synthetic(kind, nframes):
+    rnd = random.Random(8)
+    frames = []
+    for _ in range(nframes):
+        fr = bytearray()
+        for row in range(576):
+            t = 0 if kind == 'noise' else row // 2 % 5
+            if t == 0:
+                fr += bytes(rnd.randrange(1, 255) for _ in range(1440))
+            elif t == 1:
+                fr += bytes(rnd.randrange(1, 255) if rnd.random() < 0.03 else 128 for _ in range(1440))
+            elif t == 2:
+                fr += bytes((1, 254)[(i >> 1 + row % 3) & 1] for i in range(1440))
+            elif t == 3:
+                fr += bytes(1 + (row + i * (1 + row % 7)) % 254 for i in range(1440))
+            else:
+                fr += bytes(100 + rnd.randrange(5) for _ in range(1440))
+        frames.append(bytes(fr))
+    return frames
 
 
 def worst(nbytes):
@@ -113,9 +145,11 @@ def main():
     a = sys.argv[1:]
     if not a:
         raise SystemExit(__doc__)
+    start = int(a[a.index('--start') + 1]) if '--start' in a else 1
+    nlines = int(a[a.index('--lines') + 1]) if '--lines' in a else 1 << 30
     if a[0] == 'bt656':
         frames = avi_frames(a[1], int(a[2]), int(a[3]))
-        data, fl = bt656(frames, '--faults' in a)
+        data, fl = bt656(frames, '--faults' in a, start, nlines)
         open(a[4], 'wb').write(data)
         with open(a[4] + '.faults', 'w') as fh:
             for f in fl:
@@ -129,6 +163,16 @@ def main():
             fh.seek(int(a[2]))
             d = fh.read(int(a[3]))
         open(a[4], 'wb').write(bytes(b for v in d for b in (v, v)))
+    elif a[0] == 'bt656syn':
+        open(a[3], 'wb').write(bt656(synthetic(a[1], int(a[2])), False, start, nlines)[0])
+    elif a[0] == 'rawsv':
+        with open(a[1], 'rb') as fh:
+            fh.seek(int(a[2]))
+            y = fh.read(int(a[3]))
+        out = bytearray(2 * len(y))
+        out[0::2] = y
+        out[1::2] = bytes(min(255, max(0, 128 + (2 * y[i] - y[i - 1] - y[(i + 1) % len(y)]) // 2)) for i in range(len(y)))
+        open(a[4], 'wb').write(out)
     elif a[0] == 'worst':
         open(a[2], 'wb').write(worst(int(a[1])))
     elif a[0] == 'wav':

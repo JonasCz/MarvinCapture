@@ -4,7 +4,7 @@
 bench's own log of the LLC edge faults it injected (tb.txt GLITCH / MISS: the LLC side's period index
 and its edge count at that moment) and the stimulus' periods (check_acap.py's BT.656 reference).
 
-usage: check_acapdiag.py DIR --stim FILE [--ifclk 48|30] [--inject HEX] [--expect-det N] [--trig-man] [--dn-off N]
+usage: check_acapdiag.py DIR --stim FILE [--inject HEX] [--expect-det N] [--trig-man] [--dn-off N]
 
 Checks:
 - every record has a trailer, and its LLC and IFCLK period counters agree (both describe the record);
@@ -20,7 +20,8 @@ Checks:
   +1 (or -1) against the IFCLK time base across the trigger, and the page read over I2C equals the ring;
 - the windows: SLWR cycles per 2-block window within 0..2B, the control windows' mean SLWR duty within
   0.5-1.5 x the duty of the packets the FX2 took; with --inject 1 (every FD bit, every idle cycle) the
-  control FD edge count is at least 8 per idle cycle of the window (minus the data edges at its ends).
+  control FD edge count is at least 8 per idle cycle of the window (minus the data edges at its ends), but
+  for the windows in which the FX2's CPU reads audio off FD (the injector pauses: at most 12 %).
 Exit 0 = pass.
 """
 import sys, collections
@@ -48,7 +49,7 @@ def trailer(dg):
 
 def main():
     d = sys.argv[1]
-    mhz = ca.arg('--ifclk', 48, int)
+    mhz = 48                                  # IFCLK
     B = mhz // 3
     inject = int(ca.arg('--inject', '0'), 16)
     faults, reg, trace, tpage = [], {}, {}, {}
@@ -75,7 +76,7 @@ def main():
     recs = [x for x in (ca.parse(r) for r in ca.records(sess[0], stats)) if x is not None]
     stim = open(ca.arg('--stim'), 'rb').read()
     per = ca.ref656(stim + bytes([0x80]) * 1500000, max(0, reg.get('LLCSTART', 0)), 864)
-    ca.check_656(recs, per, 1440, stats, False, 0)
+    ca.check_656(recs, per, 1440, stats, False)
     pkt_bytes = (stats['ep2'] + stats['ep6']) * 512
 
     # an extra and a missing edge within a few edges of each other cancel (no step, L unchanged)
@@ -117,6 +118,13 @@ def main():
             le = lr + sum(sgn(f) for f in fl if f['b'] < lr - 3)
             amb = [sgn(f) for f in fl if f['b'] >= lr - 3] + [-sgn(f) for f in byp.get(p - 1, []) if f['b'] >= 1700]
             ok = {le + sum(x for i, x in enumerate(amb) if m >> i & 1) for m in range(1 << len(amb))}
+            # a fault inside the next EAV's four bytes: the code is lost, the line timer ends the period
+            # (1792 edges) and the EAV after it the next one, which is that much shorter
+            hit = lambda q: any(f['kind'] != 'JUMP' and f['b'] >= lr - 5 for f in byp.get(q, []))
+            late = {0, 1, -1} if hit(p - 1) else set()
+            if hit(p):
+                ok.add(1792)
+            ok |= {2 * lr - 1792 + x for x in late}
             if t['L'] not in ok:
                 err('record %d (period %d): L %d, expected %s (stimulus %d)' % (k, p, t['L'], sorted(ok), lr))
             if t['L'] != lr:
@@ -129,6 +137,7 @@ def main():
                 se = sr + sum(sgn(f) for f in fl if f['b'] < sr - 3)
                 amb = [sgn(f) for f in fl if sr - 3 <= f['b'] <= sr]
                 ok = {se + sum(x for i, x in enumerate(amb) if m >> i & 1) for m in range(1 << len(amb))}
+                ok |= {sr + lr - 1792 + x for x in late}
                 if t['S'] not in ok:
                     err('record %d (period %d): S %d, expected %s' % (k, p, t['S'], sorted(ok)))
             elif t['S'] != 0x7ff:
@@ -152,9 +161,12 @@ def main():
         st['inj'] += t['inj']
         if inject == 0x01 and t['inj'] and t['csl'] < 2 * B - 2:
             want = min(255, 8 * (2 * B - t['csl']) - 24)
-            if t['cfe'] < want:
-                err('record %d: injector on, control window FD edges %d < %d (SLWR %d)' % (k, t['cfe'], want, t['csl']))
+            st['inj_quiet'] += t['cfe'] < want
+            st['inj_windows'] += 1
         recs[k]['t'] = t
+    # the injector pauses while the FX2's CPU reads audio off FD: ~7 % of the time, none on the direct route
+    if st['inj_quiet'] > (0 if ca.DIRECT else 0.12 * st['inj_windows']):
+        err('injector on, but %d of %d control windows have too few FD edges' % (st['inj_quiet'], st['inj_windows']))
     # detections against the faults
     last_p = prev_p
     for t in dets:

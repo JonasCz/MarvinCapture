@@ -4,7 +4,8 @@ The host side of analog capture (acap / araw images) and analog playout (aplay i
 transfers to frame slots with exactly their audio, and from frames + PCM to aplay line records. Plain C,
 hardware-free, unit-tested; used by the session (`pin_asrc_anacap.c`) and the playout
 (`pin_aplayout.c`). The images: [fpga-acap.md](fpga-acap.md), [fpga-aplay.md](fpga-aplay.md); the
-record format: [stream-format.md](stream-format.md); the araw coder: [codec.md](codec.md); how the app
+packets: [stream-format.md](stream-format.md); records and audio packets:
+[fpga-acap.md](fpga-acap.md#record-format); the coders: [codec.md](codec.md); how the app
 wires it: [core-runtime.md](core-runtime.md).
 
 ## Files
@@ -14,6 +15,8 @@ wires it: [core-runtime.md](core-runtime.md).
 | `src/engine/pin_anacap.{c,h}` | capture assembly: USB transfers -> frame slots (UYVY frame + exactly that slot's PCM), concealment policy, counters, araw coder control |
 | `src/engine/pin_rawdec.{c,h}` | the araw decompressor on worker threads (coded records in, the same records decompressed out, in order) |
 | `src/engine/pin_anacap_swdec.h` | adapter: the software decoder (`pin_swdec.h`, marvindecode / decode/ycdecode) as pin_anacap's raw frame decoder |
+| `src/engine/pin_ajoin.{c,h}` | the join of video records and audio packets by sample index |
+| `src/engine/pin_acapline.{c,h}` | acap's line coder ([coder A](codec.md#coder-a-acap)): decoder and reference encoder |
 | `src/engine/pin_acap.{c,h}` | records, audio gap fill, Y/C phase, fields and the slot grid (used by pin_anacap) |
 | `src/engine/pin_asrc_anacap.c` | the session's analog source: image, set-up, the USB ring, pin_anacap |
 | `src/engine/pin_keepup.{c,h}` | host buffer sizing and the keep-up verdict (DECODE_SLOW) |
@@ -26,8 +29,26 @@ wires it: [core-runtime.md](core-runtime.md).
 
 ## Capture pipeline
 
-`pin_anacap_feed(ep, transfer)` -> pin_fpkt (merge, loss, CRC) -> [araw: pin_rawdec] -> pin_acap (records,
-audio gap fill, Y/C phase, fields) -> pin_anacap -> `on_slot` once per frame slot.
+`pin_anacap_feed(ep, transfer)` -> pin_fpkt (merge, loss, CRC) -> [araw: pin_rawdec] -> pin_ajoin (each
+record with its samples; the audio packets come on EP 0x81 or, on the direct route, 0x86, outside pin_fpkt)
+-> pin_acap (records, coded lines, audio gap fill, Y/C phase, fields) -> pin_anacap -> `on_slot` once per
+frame slot.
+
+**Join** (pin_ajoin): record k goes out as soon as the audio has reached record k+1's sample index (equal
+indexes, a stopped codec: at once); with a hole when a later audio packet has arrived; without its missing
+samples ("given up") when the records are 200 ms ahead of the audio, or more than 6,400 records / 8 MB are
+held. Samples that come after their record went out are dropped (late). So a loss on either path never moves
+audio against video.
+
+**Stop edge:** the stream ends where its audio ends. At the flush, records that start more than
+`PIN_AJOIN_TAIL` (134) samples past the last audio sample are not delivered (`tail_records`: the FPGA sends
+whole packets only, and on the direct route up to seven wait for their USB packet, so the video runs a little
+ahead of the audio at the end; no loss).
+
+**Line decoder:** acap's lines are always coded and pin_acap decodes them
+(`pin_acapline_decode`). A line that does not decode is a missing row (`lines_badcode`), concealed by the
+policy below; it counts as transport loss. Speed (anabench `acap-line`): ~300 M samples/s on the Windows PC,
+~180 M on the Linux host, 20.7 M needed; arm64 (phones) not measured.
 
 **Time base = the audio sample count** (the codec runs from LLC, so samples are locked to the video).
 Slot k = samples [B + floor(k x spf), B + floor((k + 1) x spf)): PAL 1920, NTSC 1601 / 1602 (8008 per 5).
@@ -35,17 +56,17 @@ Every slot is delivered, in order, never skipped, with exactly its samples. A se
 dropped (`frames_extra`); audio lost in transport is filled, exactly as many samples as the index shows,
 and concealed (below; `A_FILLED`, `audio_fill`); jumps over ~0.68 s are not filled (`audio_jumps`).
 
-**Audio gaps** (pin_acap `audio_fill_gap`): records the host did not read in time are missing, and the next
-record's 16-bit sample index shows exactly how many samples went with them (a short stall: under 1 ms, e.g.
-40 samples; a long one 15-20 ms). The fill is always that many samples (the slot clock counts them;
-`audio_fill` / `audio_gaps` count them as before), but a hard cut to 0 and back pops, so it is concealed,
-with **no added latency** (every sample still goes out as soon as it is known; the record that shows the gap
-carries the first sample after it):
+**Audio gaps** (pin_acap `gap_fill`): samples are missing when audio packets were lost (the FPGA's audio
+FIFO or the FX2's ring overflowed in a long host stall, or a USB loss); the sample index of the next packet or
+record shows exactly how many. The fill is always that many samples (the slot clock counts them;
+`audio_fill` / `audio_gaps`), but a hard cut to 0 and back pops, so it is concealed. A gap shorter than
+`PIN_ACAP_FADE` waits for the first sample after it (the records' indexes keep their positions exact
+meanwhile); a longer one is filled at once:
 
 - **Up to 96 samples (2 ms, `PIN_ACAP_INTERP_MAX`)**: a straight line per channel from the last emitted
   sample to the next record's first (`audio_gaps_interp`). No step; over 2 ms or less the missing content is
   a dull spot, not a click. A longer line would be an audible dropout anyway.
-- **Longer** (or the next record has no samples): the fill starts with the audio before the gap mirrored at
+- **Longer** (or the end of the gap is not known yet): the fill starts with the audio before the gap mirrored at
   its last sample (`x[e+k] = x[e-k]`: continuous, real spectral content) under a raised-cosine fade-out over
   min(gap, 144) samples (3 ms, `PIN_ACAP_FADE`), then silence; the 144 received samples after the gap fade
   in (raised cosine). The largest step stays the signal's own plus the fade slope (test: a 1 kHz sine at
@@ -99,7 +120,7 @@ playout restart gave -802 samples (audio 16.7 ms early), constant afterwards.
 ## Concealment policy
 
 `pin_anacap_policy_t` (owner 2026-12-19). A row is *missing* (its line never came: lost packets, FPGA
-drops, VDROP, a field cut by a sync loss or CLK) or *bad* (it came flagged: LONG, SHORT, NOEAV, PROT, FVCHG,
+drops, VDROP, a coded line that does not decode, a field cut by a sync loss or CLK) or *bad* (it came flagged: LONG, SHORT, NOEAV, PROT, FVCHG,
 TIMEOUT, LOST; araw: records lost, not decodable, or flagged LONG / SHORT / STRAY / TIMEOUT / LOST, and ~3
 lines before a SLIP).
 
@@ -216,8 +237,8 @@ decoder per predictor); CRC-32 in pin_fpkt is slicing-by-8 (it was 11 %).
 ## Keeping up
 
 - **Host buffer** (`pin_usbring`, USB thread -> run thread) sized for a 3 s host stall at the stream's
-  highest USB rate (`pin_keepup_ring_bytes`): araw 87 MB (29 MB/s uncoded S-Video), acap 65 MB
-  (21.6 MB/s); phones 8 MB. The writer queue in front of the disk is 512 MB (~25 s).
+  highest USB rate (`pin_keepup_ring_bytes`): araw 87 MB (29 MB/s uncoded S-Video), acap 70 MB
+  (sized for 23.3 MB/s, coded pure noise; a real picture is 7-10 MB/s, so it lasts ~7-9 s); phones 8 MB. The writer queue in front of the disk is 512 MB (~25 s).
 - **Verdict** (`pin_keepup.c`, each tick on the run thread): CANNOT when the ring is 80 % full and no
   emptier than a second before, 95 % full, the lag grew by >= 250 ms in each of two 10 s windows without
   the ring running empty, or a transfer was thrown away. A stall it absorbs shows as BEHIND, then OK.
@@ -233,20 +254,21 @@ decoder per predictor); CRC-32 in pin_fpkt is slicing-by-8 (it was 11 %).
 
 ### USB bandwidth per bus
 
-Each capture unit should be on its own USB bus (root hub / controller) unless the rates fit: acap
-~21.5 MB/s, araw coded ~11 MB/s (uncoded ~27), USB 2.0 bulk ~35-40 MB/s in practice, so ~30 MB/s per bus
-is the working limit. Two acap units on one bus (a hub, a dock, one controller) do not fit; two coded araw
-units do. A USB 3 hub puts all its USB 2 devices on one bus. A playout unit's internal test sources use no
-USB bandwidth.
+USB 2.0 bulk moves ~35-40 MB/s in practice, so ~30 MB/s per bus is the working limit. acap is ~7-10 MB/s
+(23 at worst, pure noise), araw coded ~11 MB/s (uncoded ~27): two or three acap units with real pictures, or
+two coded araw units, fit on one bus (a hub, a dock, one controller); units that see noise, or an uncoded araw
+stream, want a bus of their own. A USB 3 hub puts all its USB 2 devices on one bus. A playout unit's internal
+test sources use no USB bandwidth.
 
 ## Counters
 
 `pin_anacap_stats_t`, for the UI and logs: slots (good / damaged / repeated / black / novideo / unlocked),
 fields cut at V / dead, unlocks, odd V periods, frames extra / late / rejected; lines, LONG, SHORT, other
-flags, missing, VDROP, rows missing / concealed; sync losses, synthetic lines, resyncs, CLK, field parity;
+flags, missing, VDROP, coded lines and their bytes, undecodable (`lines_badcode`), rows missing / concealed; sync losses, synthetic lines, resyncs, CLK, field parity;
 raw records / lost / fill bytes / LONG / SHORT / STRAY, Y/C slips, Y/C phase changes, coded / badcode /
 noref, held / unknown; decoder frames / repeated / unlocked / errors / waits; audio samples / fill / gaps /
-jumps / tail / SOVF / not ready / invalid; packets / lost / CRC errors / FPGA drops; speed; the edge
+jumps / tail, audio packets (not ready / invalid), late samples, the longest gap, the most records held for
+their audio (the join's own, `pin_anacap_join_stats`: also given up, tail records, lost runs); packets / lost / CRC errors / FPGA drops; speed; the edge
 counters above. `pin_anacap_summary()` gives one log line.
 
 ## Playout feed
@@ -311,10 +333,15 @@ or phone numbers have been taken yet.
 
 ## A/V offset
 
-**Measured:** audio arrives **25-26 samples late (+0.52-0.55 ms)**, the same through the Deluxe and the 700
-into the 500, the same for acap and araw, constant within a run, moving by one sample between runs.
+**Measured:** audio arrives late by a constant that depends on the pair of units:
 
-Where it comes from (Deluxe aplay -> composite + audio -> 500 acap, 2026-12-19; unit 1 sample = 20.833 us
+| Playout -> capture | Audio late | Notes |
+|---|---|---|
+| Deluxe or 700 -> 500 (HDL up to 7) | 25-26 samples (+0.52-0.55 ms) | the same for acap and araw, constant within a run, moving by one sample between runs |
+| 700 -> 510, HDL revision 7 (2026-12-22) | 21-22 samples | spread 0 within a run |
+| 700 -> 510, HDL revision 8 (2026-12-22) | 21-23 samples | spread 0 within a run; both audio routes the same |
+
+Where it comes from (measured on the first pair: Deluxe aplay -> composite + audio -> 500 acap, 2026-12-19; unit 1 sample = 20.833 us
 = 562.5 LLC = 256 BIT_CLK):
 
 | Term | Samples | Source |

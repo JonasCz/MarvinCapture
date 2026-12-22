@@ -21,12 +21,18 @@
  * Source model: a line-locked source, PAL 625 x 864 LLC pairs or NTSC 525 x 858, sample k of the
  * codec at LLC pair floor(k * 1125 / 4) + phase (281.25 pairs per sample, as measured). BT.656
  * mode: one record per line period (video lines in the geometry's window, stubs elsewhere),
- * FSTART at each F change, line numbers counted from it, the 5-bit field counter. Raw mode: one
+ * FSTART at each F change, line numbers counted from it, the 5-bit field counter; the video coded
+ * (pin_acapline_encode). Raw mode: one
  * record every raw_pairs pairs with an S-Video-like signal (Y with sync tips, C around 0x80),
  * optionally coded by the reference encoder (pin_acap_code_raw). Events: sync loss (synthetic
  * lines every line_pairs + 32 pairs, RESYNC after), extra / missing lines in a field (VCR),
  * flagged lines (LONG, SHORT, ...), VDROP, records dropped by the FPGA, packets lost in
- * transport. Packets: the docs/reference/stream-format.md 512-byte packets, alternately on both endpoints. */
+ * transport. Packets: the docs/reference/stream-format.md 512-byte packets, alternately on both endpoints.
+ *
+ * Audio: 64-byte packets of 15 samples, given out as soon as their last sample is there (so a little
+ * after their records), or aud_delay pairs later. CPU route: one at a time (EP 0x81); direct: eight at a
+ * time on EP 0x86, the video on EP 0x82 alone. Events: packets lost, samples dropped by the FPGA before
+ * a packet (flag b2). The last 0-14 samples (direct: 0-119) are never sent. */
 
 #ifndef ANACAP_SYNTH_H
 #define ANACAP_SYNTH_H
@@ -37,6 +43,8 @@
 #include <string.h>
 
 #include "pin_acap.h"
+#include "pin_acapline.h"
+#include "pin_ajoin.h"
 #include "pin_codec.h"
 #include "pin_fpkt.h"
 
@@ -46,8 +54,11 @@ typedef struct asyn asyn_t;
 
 /* record out: the record's payload (as pin_fpkt delivers it) */
 typedef void (*asyn_record_fn)(void *user, const uint8_t *rec, unsigned len);
-/* packet out (ep 0 / 1), now_ms from the pair count */
-typedef void (*asyn_packet_fn)(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms);
+/* USB packet out: ep 0 / 1 (0x82 / 0x86), 512 bytes; ep PIN_AJOIN_EP_AUDIO (0x81), a 64-byte audio packet;
+ * now_ms from the pair count */
+typedef void (*asyn_packet_fn)(void *user, unsigned ep, const uint8_t *pkt, unsigned len, uint64_t now_ms);
+/* without packets (on_record): the 64-byte audio packets */
+typedef void (*asyn_audio_fn)(void *user, const uint8_t *pkts, unsigned len);
 /* content: row of frame f (line_len bytes, UYVY), sample k (L, R) */
 typedef void (*asyn_row_fn)(void *user, int64_t frame, unsigned row, uint8_t *dst, unsigned n);
 typedef void (*asyn_sample_fn)(void *user, uint64_t k, int16_t *lr);
@@ -63,6 +74,12 @@ typedef struct {
 struct asyn {
     /* settings */
     int ntsc, raw, coded, decimated, raw_c_first;
+    int direct;                /* the direct audio route */
+    int no_audio;              /* audio packets: none at all (the sample index runs on) */
+    int64_t aud_delay;         /* pairs an audio packet comes later than it could */
+    uint64_t lose_aud[32]; unsigned nlose_aud;   /* audio packet numbers lost on the way */
+    struct { uint64_t pkt; unsigned n; } drop_aud[8]; unsigned ndrop_aud;   /* n samples dropped by the FPGA
+                                * just before audio packet pkt */
     unsigned lpf, ppl, fchg[2];
     pin_acap_config_t g;       /* geometry (field_first, field_lines, top_f, first_f, line_len) */
     unsigned raw_pairs;
@@ -82,7 +99,8 @@ struct asyn {
     asyn_sample_fn sample;
     asyn_rawpair_fn raw_pair;  /* raw: the content (NULL: asyn_raw_pair's pattern), with cuser */
     void *cuser;
-    asyn_record_fn on_record;  /* direct (no packets) */
+    asyn_record_fn on_record;  /* records as they are (no packets) */
+    asyn_audio_fn on_audio;    /* ... and the audio packets */
     asyn_packet_fn on_packet;  /* packets */
     void *user;
     /* state */
@@ -110,8 +128,17 @@ struct asyn {
     uint32_t seq;
     unsigned dropped_pending;
     uint64_t npk;
+    /* audio packets: the samples from ak on are not packed yet; the ones waiting for their time */
+    uint64_t ak;
+    uint64_t napk;
+    int aud_lost_flag;
+    struct { uint8_t p[PIN_AJOIN_PACKET]; int64_t due; } aq[512];
+    unsigned aq0, aqn;
+    uint8_t a512[PIN_FPKT_SIZE];
+    unsigned a512n;
     /* results */
     uint64_t records, records_dropped, samples, lines_video, synth, packets, packets_lost;
+    uint64_t aud_packets, aud_packets_lost, aud_samples_lost;
     uint64_t frame_pos[4096];  /* sample position of frame f's start (f < 4096), +1 (0 = none) */
 };
 
@@ -227,7 +254,7 @@ static inline void asyn_packet(asyn_t *s)
     memset(&h, 0, sizeof(h));
     h.stream = PIN_FPKT_ST_VIDEO;
     h.design = s->raw ? PIN_FPKT_DESIGN_ARAW : PIN_FPKT_DESIGN_ACAP;
-    h.version = PIN_FPKT_VERSION;
+    h.version = PIN_FPKT_VERSION_ANALOG;
     h.seq = s->seq++;
     h.offset = s->boundary < 0 ? PIN_FPKT_NO_BOUNDARY : (unsigned)s->boundary;
     h.dropped = s->dropped_pending > 63 ? 63 : s->dropped_pending;
@@ -246,7 +273,7 @@ static inline void asyn_packet(asyn_t *s)
         }
     uint64_t now_ms = (uint64_t)((double)s->pair * s->speed / 13500.0);
     if (s->on_packet)
-        s->on_packet(s->user, (unsigned)(n & 1), pkt, now_ms);
+        s->on_packet(s->user, s->direct ? 0 : (unsigned)(n & 1), pkt, PIN_FPKT_SIZE, now_ms);
 }
 
 static inline void asyn_byte(asyn_t *s, uint8_t b, int boundary)
@@ -285,32 +312,93 @@ static inline void asyn_emit(asyn_t *s, const uint8_t *rec, unsigned len, int dr
     }
 }
 
+/* ---- audio packets ---- */
+
+static inline void asyn_audio_out(asyn_t *s, const uint8_t *p)
+{
+    uint64_t now_ms = (uint64_t)((double)s->pair * s->speed / 13500.0);
+    if (s->on_audio)
+        s->on_audio(s->user, p, PIN_AJOIN_PACKET);
+    if (!s->on_packet)
+        return;
+    if (!s->direct) {
+        s->on_packet(s->user, PIN_AJOIN_EP_AUDIO, p, PIN_AJOIN_PACKET, now_ms);
+        return;
+    }
+    memcpy(s->a512 + s->a512n, p, PIN_AJOIN_PACKET);
+    s->a512n += PIN_AJOIN_PACKET;
+    if (s->a512n == PIN_FPKT_SIZE) {
+        s->a512n = 0;
+        s->on_packet(s->user, 1, s->a512, PIN_FPKT_SIZE, now_ms);
+    }
+}
+
+/* The packets whose samples are all there; the ones whose time has come (all: whatever waits) go out.
+ * (Samples from before the first record are in them too: the FPGA's counter starts with the stream.) */
+static inline void asyn_audio(asyn_t *s, int all)
+{
+    while (!s->no_audio && s->k - s->ak >= PIN_AJOIN_PACKET_SAMPLES) {
+        for (unsigned i = 0; i < s->ndrop_aud; i++)
+            if (s->drop_aud[i].pkt == s->napk && s->drop_aud[i].n) {
+                s->ak += s->drop_aud[i].n;
+                s->aud_samples_lost += s->drop_aud[i].n;
+                s->drop_aud[i].n = 0;
+                s->aud_lost_flag = 1;
+            }
+        if (s->ak + PIN_AJOIN_PACKET_SAMPLES > s->k)
+            break;
+        if (s->aqn == 512) {
+            fprintf(stderr, "asyn: aud_delay too long\n");
+            exit(2);
+        }
+        uint8_t *p = s->aq[(s->aq0 + s->aqn) % 512].p;
+        p[0] = PIN_AJOIN_MARK;
+        p[1] = s->aud_lost_flag ? PIN_AJOIN_F_LOST : 0;
+        s->aud_lost_flag = 0;
+        p[2] = (uint8_t)s->ak;
+        p[3] = (uint8_t)(s->ak >> 8);
+        for (unsigned i = 0; i < PIN_AJOIN_PACKET_SAMPLES; i++) {
+            int16_t lr[2];
+            s->sample(s->cuser, s->ak + i, lr);
+            p[4 + 4 * i] = (uint8_t)lr[0];
+            p[5 + 4 * i] = (uint8_t)((uint16_t)lr[0] >> 8);
+            p[6 + 4 * i] = (uint8_t)lr[1];
+            p[7 + 4 * i] = (uint8_t)((uint16_t)lr[1] >> 8);
+        }
+        s->ak += PIN_AJOIN_PACKET_SAMPLES;
+        uint64_t n = s->napk++;
+        s->aud_packets++;
+        int lost = 0;
+        for (unsigned i = 0; i < s->nlose_aud; i++)
+            lost |= s->lose_aud[i] == n;
+        if (lost) {
+            s->aud_packets_lost++;
+            s->aud_samples_lost += PIN_AJOIN_PACKET_SAMPLES;
+            continue;
+        }
+        s->aq[(s->aq0 + s->aqn++) % 512].due = s->pair + s->aud_delay;
+    }
+    while (s->aqn && (all || s->aq[s->aq0].due <= s->pair)) {
+        asyn_audio_out(s, s->aq[s->aq0].p);
+        s->aq0 = (s->aq0 + 1) % 512;
+        s->aqn--;
+    }
+}
+
 /* ---- records ---- */
 
-/* Closes a record covering pairs [s->pair, end): header h (bytes 0-2, 6), payload, samples. */
+/* Closes a record covering pairs [s->pair, end): header h (bytes 0-2, 5, 6), payload. */
 static inline void asyn_record(asyn_t *s, uint8_t *rec, unsigned plen, int64_t end, int drop)
 {
     uint64_t k0 = s->k;
-    unsigned n = 0;
-    while (asyn_sample_pair(s, s->k) < end) {
-        if (n < 7) {
-            int16_t lr[2];
-            s->sample(s->cuser, s->k, lr);
-            uint8_t *sp = rec + PIN_ACAP_HEADER + plen + 4 * n;
-            sp[0] = (uint8_t)lr[0];
-            sp[1] = (uint8_t)((uint16_t)lr[0] >> 8);
-            sp[2] = (uint8_t)lr[1];
-            sp[3] = (uint8_t)((uint16_t)lr[1] >> 8);
-            n++;
-        }
+    while (asyn_sample_pair(s, s->k) < end)
         s->k++;
-    }
     s->samples = s->k;
     rec[3] = (uint8_t)k0;
     rec[4] = (uint8_t)(k0 >> 8);
-    rec[5] = (uint8_t)n;   /* never more than 4 per line at 281.25 */
     s->pair = end;
-    asyn_emit(s, rec, PIN_ACAP_HEADER + plen + 4 * n, drop);
+    asyn_emit(s, rec, PIN_ACAP_HEADER + plen, drop);
+    asyn_audio(s, 0);
 }
 
 static inline int asyn_in_sync_loss(const asyn_t *s, int64_t g)
@@ -333,7 +421,7 @@ static inline int asyn_extra_for(const asyn_t *s, int64_t g)
 /* The next BT.656 line (or the synthetic lines of a sync loss) */
 static inline void asyn_line(asyn_t *s)
 {
-    static uint8_t rec[PIN_ACAP_HEADER + 2048 + 64];
+    static uint8_t rec[PIN_ACAP_HEADER + PIN_ACAPLINE_BOUND(2048)];
     int64_t g = s->gline;
     if (asyn_in_sync_loss(s, g)) {
         /* no EAV until the first line after the loss: synthetic lines every ppl + 32 pairs */
@@ -430,6 +518,15 @@ static inline void asyn_line(asyn_t *s)
         rec[0] |= PIN_ACAP_H_PAYLOAD;
         s->row(s->cuser, s->frame, row, rec + PIN_ACAP_HEADER, s->g.line_len);
         plen = s->g.line_len;
+        uint8_t line[2048];
+        size_t cl = 0;
+        memcpy(line, rec + PIN_ACAP_HEADER, plen);
+        if (pin_acapline_encode(line, plen, rec + PIN_ACAP_HEADER, sizeof(rec) - PIN_ACAP_HEADER, &cl) != 0) {
+            fprintf(stderr, "asyn: line encode failed\n");
+            exit(2);
+        }
+        plen = (unsigned)cl;
+        rec[5] = PIN_ACAP_5_CODED;
         s->lines_video++;
         rec[6] = (uint8_t)(flags & 0xff);
     } else {
@@ -560,7 +657,18 @@ static inline void asyn_raw_record(asyn_t *s)
     asyn_record(s, rec, plen, s->pair + n, drop);
 }
 
-/* Generates until the stream reaches pair `until`. */
+/* The sample count a receiver should end up with: every one of the stream but the end, which is not sent
+ * (whole packets only) or not known (the last record's period). */
+static inline int asyn_total_ok(const asyn_t *s, uint64_t got)
+{
+    unsigned tail = (s->direct ? 8 : 1) * PIN_AJOIN_PACKET_SAMPLES + 4;
+    if (got <= s->samples && got + tail >= s->samples)
+        return 1;
+    printf("  samples: %llu of %llu\n", (unsigned long long)got, (unsigned long long)s->samples);
+    return 0;
+}
+
+/* Generates until the stream reaches pair `until`; the audio packets still waiting go out then. */
 static inline void asyn_run(asyn_t *s, int64_t until)
 {
     while (s->pair < until) {
@@ -569,18 +677,20 @@ static inline void asyn_run(asyn_t *s, int64_t until)
         else
             asyn_line(s);
     }
+    asyn_audio(s, 1);
 }
 
-/* ---- the --raw dump format of MarvinFpgaTool (u8 endpoint 0x82 / 0x86, 3 zero bytes, u32 LE
+/* ---- the --raw dump format of MarvinFpgaTool (u8 endpoint 0x82 / 0x86 / 0x81, 3 zero bytes, u32 LE
  * length, the transfer) ---- */
 
-static inline void asyn_dump_packet(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+static inline void asyn_dump_packet(void *user, unsigned ep, const uint8_t *pkt, unsigned len, uint64_t now_ms)
 {
     FILE *f = (FILE *)user;
     (void)now_ms;
-    uint8_t h[8] = { (uint8_t)(ep ? 0x86 : 0x82), 0, 0, 0, PIN_FPKT_SIZE & 0xff, PIN_FPKT_SIZE >> 8, 0, 0 };
+    static const uint8_t addr[3] = { 0x82, 0x86, 0x81 };
+    uint8_t h[8] = { addr[ep], 0, 0, 0, (uint8_t)len, (uint8_t)(len >> 8), 0, 0 };
     fwrite(h, 1, 8, f);
-    fwrite(pkt, 1, PIN_FPKT_SIZE, f);
+    fwrite(pkt, 1, len, f);
 }
 
 #endif /* ANACAP_SYNTH_H */

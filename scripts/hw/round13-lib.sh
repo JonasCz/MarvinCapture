@@ -39,9 +39,9 @@
 # across our firmware's takeover and the Deluxe's re-enumeration).
 #
 # USB bandwidth rule (two analog captures from one Mac): every capture box must be on its own USB
-# bus (root hub / controller) unless the sum of their rates fits one bus: acap ~21.5 MB/s, araw coded
-# ~11 MB/s (uncoded 27), USB 2.0 bulk ~35-40 MB/s in practice, BUS_MAX_MBS 30 with margin. Two acap on
-# one bus (a shared hub, a dock, both on one controller) do not fit: refused. A box behind a hub only
+# bus (root hub / controller) unless the sum of their rates fits one bus: acap ~10 MB/s (noise 23), araw coded
+# ~11 MB/s (uncoded 27), USB 2.0 bulk ~35-40 MB/s in practice, BUS_MAX_MBS 30 with margin.
+# What does not fit is refused. A box behind a hub only
 # warns (the hub shares its bandwidth with whatever else is on it). The bus is the number in the USB id
 # (libusb bus = root hub; on macOS one per controller / USB-C port; a USB 3 hub puts all its USB 2
 # devices on one bus). The playout box's internal sources (bars, counter + flash + beep) need no USB
@@ -242,7 +242,7 @@ r13_show() {
     done
 }
 
-r13_rate() { case "$1" in acap) echo 21.5 ;; araw) echo 11 ;; araw-raw) echo 27 ;; *) echo 21.5 ;; esac; }
+r13_rate() { case "$1" in acap) echo 10 ;; araw) echo 11 ;; araw-raw) echo 27 ;; *) echo 23 ;; esac; }
 
 r13_check_buses() {
     local mode="${1:-acap}" rate i j bad=0 bus sum n

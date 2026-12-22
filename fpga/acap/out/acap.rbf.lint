@@ -1,6 +1,6 @@
-b8818283
+4e98e197
 allow=1,2,3,4,5,6,7,57,61,127,128,130,131,132,133,144
 od=143
 pullup=
 drive=acap
-drive_table=c053583c611369b2
+drive_table=cca6127d31b41431

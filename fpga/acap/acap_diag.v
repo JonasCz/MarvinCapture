@@ -5,14 +5,14 @@
 // Step detector. The LLC side runs a free 4-bit true Gray counter of its clock edges (acap.v: the state
 // is the Gray code, one flip-flop changes per edge, so a runt pulse can only advance it by 0 or 1); here it is
 // synchronised and unwrapped into N (LLC edges as seen from IFCLK). IFCLK (the FX2's crystal) is the
-// independent time base: one block = B IFCLK cycles = exactly 9 LLC periods (B = 16 at 48 MHz, 10 at
-// 30 MHz). Per block A = the sum of N over its B cycles; D = A(k) - A(k-2) - 18 B is the sum over the
+// independent time base: one block = B IFCLK cycles = exactly 9 LLC periods (B = 16).
+// Per block A = the sum of N over its B cycles; D = A(k) - A(k-2) - 18 B is the sum over the
 // block of (LLC edges in the last 2 B IFCLK cycles - 18). Clean LLC: every term is 18 (17 / 19 only when
 // an edge sits on a sampling instant: D within +-3). One extra edge adds +1 to every term for the 2 B
 // cycles after it: D runs 16 (1 - f), 16, 16 f, 0 (f = where in the block it came), so it reaches +B
 // exactly once whatever f is; a missing edge gives -B. A slow frequency change (a VCR's line rate)
 // moves D by 18 B x the relative error over two blocks: nothing. A detection = D crossing +-th (register
-// 39, default 3 B / 4: 12 at 48 MHz) from below, for any |D| (a burst of k edges gives k B); its position (N since the period start) is within ~2 blocks
+// 39, default 3 B / 4 = 12) from below, for any |D| (a burst of k edges gives k B); its position (N since the period start) is within ~2 blocks
 // (18 LLC bytes) of the stray edge. The same edges feed the LLC side's data path, so a detection in the
 // active part of a line is the LONG line's cause; one in the blanking makes the period one byte longer
 // without a LONG flag.
@@ -54,7 +54,6 @@
 // while capturing normally: b0 on, b2:1 0 all 8 bits each cycle, 1 all 8 bits every 2nd cycle,
 // 2 only FD0 (pad 7, the FD pad nearest LLC / IFCLK), 3 only FD7 (pad 144, the farthest).
 module acap_diag #(
-    parameter integer IFCLK_HZ = 48000000,  // 48 or 30 MHz: B = IFCLK_HZ / 3 MHz (9 LLC periods per block)
     parameter integer TAW = 9               // trace: 2^TAW entries (9 = 512 x 18 = 2 M4K)
 ) (
     input  wire        clk,                 // IFCLK
@@ -82,9 +81,9 @@ module acap_diag #(
     input  wire        t_busy,              // acap_vprod is writing a trailer: the l_ latches hold
     output reg  [7:0]  t_byte
 );
-    localparam integer B  = IFCLK_HZ / 3000000;
+    localparam integer B  = 16;             // IFCLK (48 MHz) per block = 9 LLC periods
     localparam [11:0]  C2 = B * 18;
-    localparam [6:0]   TH0 = (3 * B + 2) / 4;      // 12 at 48 MHz, 8 at 30 (a whole edge reaches B)
+    localparam [6:0]   TH0 = (3 * B + 2) / 4;      // 12 (a whole edge reaches B)
     localparam integer PW = TAW - 5;        // trace page bits (32 entries per page)
 
     // ------------------------------------------------------------ synchronisers

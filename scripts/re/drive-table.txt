@@ -29,8 +29,6 @@ image araw        : acap
 image araw_pll    : acap
 # LONG-line diagnostics (package B, build.sh diag)
 image acap_diag   : acap
-# AC-link diagnostics (the old BIT_CLK-clocked receiver + trailer; build.sh acd, docs/reference/fpga-acap.md#ac-link-audio-on-ifclk)
-image acap_acd    : acap
 
 # ---- analog playout, fpga/aplay (FD is an input; SLRD launch phase tuned at 48 MHz: keep fast)
 image aplay       FIFO=24mA/fast VPO=4mA/slow ACLINK=4mA/slow SDA=4mA/slow

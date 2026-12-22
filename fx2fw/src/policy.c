@@ -198,7 +198,7 @@ uint8_t pol_needs_power(uint8_t op)
 {
 #if BOARD_HAS_PWR_EN
     return (uint8_t)(op == FX2FW_OP_LINE || op == FX2FW_OP_PORT_WRITE || op == FX2FW_OP_IFCLK ||
-                     op == FX2FW_OP_FPGA_BEGIN);
+                     op == FX2FW_OP_FPGA_BEGIN || op == FX2FW_OP_AUDIO);
 #else
     (void)op;
     return 0;
@@ -226,7 +226,8 @@ uint8_t pol_req_len(uint8_t op, uint8_t len)
     case FX2FW_OP_FPGA_BEGIN:   lo = 9; hi = 9; break;
     case FX2FW_OP_FPGA_DATA:    lo = 3; hi = 64; break; /* 1..62 data bytes */
     case FX2FW_OP_FPGA_END:     lo = 4; hi = 4; break;
-    case FX2FW_OP_POWER:        lo = 3; hi = 3; break; /* action */
+    case FX2FW_OP_POWER:        /* action */
+    case FX2FW_OP_AUDIO:        lo = 3; hi = 3; break;
     case FX2FW_OP_FPGA_STAMP:   lo = 2; hi = 2 + FX2FW_STAMP_LEN; break; /* read or set: 2 or 18 (handler) */
     default: return FX2FW_ST_UNKNOWN_OP;
     }

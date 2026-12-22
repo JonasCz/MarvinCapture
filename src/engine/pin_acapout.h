@@ -27,7 +27,7 @@
  *     two-byte records delivered before the Y / C phase is known are held (up to hold_max bytes)
  *     and written Y first once it is
  *   - pin_acapout_write_txt: BASE.txt in MarvinRawCapture's key: value form
- *   - pin_acapout_tally: per-record counts pin_acap does not keep (lines per field, samples per record)
+ *   - pin_acapout_tally: per-record counts pin_acap does not keep (lines per field)
  *   - pin_acapout_image_regs / pin_acapout_ac97_init: the image registers and the codec set-up
  *
  * Not thread-safe: one object per thread at a time. */
@@ -119,8 +119,6 @@ int pin_acapout_write_txt(FILE *f, const pin_acapout_txt_t *t, const pin_acapout
 
 typedef struct {
     uint64_t records, line_records, raw_records;
-    uint64_t samples;            /* audio samples carried */
-    uint64_t by_samples[8];      /* records by sample count 0..7 */
     uint64_t payload, stubs, vdrop, synth;
     uint64_t field_starts;
     unsigned fl_min[2], fl_max[2];/* line records from one FSTART to the next, per F of the field */
@@ -130,7 +128,7 @@ typedef struct {
 } pin_acapout_tally_t;
 
 void pin_acapout_tally_init(pin_acapout_tally_t *t);
-/* One acap record (stream 3 type 1 payload, as pin_acap_on_record gets it); others are ignored. */
+/* One acap record (stream 3 type 1 payload); shorter ones are ignored. */
 void pin_acapout_tally(pin_acapout_tally_t *t, const uint8_t *p, unsigned len);
 
 /* ---- image and codec set-up ---- */
@@ -145,8 +143,8 @@ typedef struct {
     unsigned raw_pairs; /* 0 = 432 */
 } pin_acapout_mode_t;
 
-/* The image register writes (20-2b, coder 2a off) for a capture, in order, as (register, value)
- * pairs, written while the streams are off. Returns the count (<= cap; 12). */
+/* The image register writes (20-2b; 2a, coder off, for araw only) for a capture, in order, as (register,
+ * value) pairs, written while the streams are off. Returns the count (<= cap; 12, acap 11). */
 #define PIN_ACAPOUT_REGS_MAX 16
 size_t pin_acapout_image_regs(const pin_acapout_mode_t *m, uint8_t (*out)[2], size_t cap);
 

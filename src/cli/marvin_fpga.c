@@ -30,6 +30,7 @@
 #include "marvin_fpga_dvout.h"   /* FW_DV_OUT_DESIGN (load gates) */
 #include "pin_acap.h"
 #include "pin_acapout.h"
+#include "pin_ajoin.h"
 #include "pin_acapdiag.h"
 #include "pin_aplay.h"
 #include "pin_deck.h"
@@ -160,7 +161,8 @@ static void usage(void)
 "                 our firmware). --secs N: stop after N seconds (default: Ctrl-C); --ctrl HEX: register 04\n"
 "                 while streaming (default 01: streams on); --dump N: the first N records of each stream\n"
 "                 (hex); --out FILE: every record (u8 stream, u8 record type, u16 LE length, payload);\n"
-"                 --raw FILE: every transfer (u8 endpoint 0x82 / 0x86, 3 zero bytes, u32 LE length, the\n"
+"                 --raw FILE: every transfer (u8 endpoint 0x82 / 0x86 / 0x81 (audio packets of an\n"
+"                 fw-acap-capture; its replies are left out), 3 zero bytes, u32 LE length, the\n"
 "                 bytes; input for parse); --script FILE: tunnel commands while the streams run (dv)\n"
 "  fw-aplay-out [--fill pad|lines] [--secs N] [--ctrl HEX] [--ep2-only] [--raw-video] [--transfers N] --alt 2\n"
 "               --pa3-low\n"
@@ -172,8 +174,10 @@ static void usage(void)
 "                 analog capture with the acap / araw image in one process: loads IMAGE (or uses the\n"
 "                 running one), alt 3, PA3 low, SAA7113 (BT.656, or ADC bypass for araw) and AC'97\n"
 "                 set-up, streams. acap: BASE.avi (YUY2 + audio; --yuv: BASE.yuv UYVY) + BASE.wav;\n"
-"                 araw: BASE.u8 (rawcap format, Y first) + BASE.wav + BASE.txt; the line coder (araw,\n"
-"                 S-Video, default on) is switched on once the host knows the Y / C phase; araw:\n"
+"                 araw: BASE.u8 (rawcap format, Y first) + BASE.wav + BASE.txt; --coder (araw, default\n"
+"                 on): its line coder, S-Video from when the host knows the Y / C phase on; --audio-direct: the audio on\n"
+"                 EP 0x86 and the video on EP 0x82 alone (register 05 b4: the MovieBox Deluxe's only route)\n"
+"                 instead of through the FX2 to EP 0x81; --ep2-only means the same here; araw:\n"
 "                 SAA7113 fixed gain --gain (-3 dB default; agc = the vendor AGC). A stream that\n"
 "                 stops (no records for 300 ms) ends the capture with RESULT CHECK\n"
 "                 A/B and LONG-line options (docs/reference/fpga-acap.md#long-line-diagnostics): --video-off (stubs only: the FD\n"
@@ -185,10 +189,7 @@ static void usage(void)
 "                 writes after the set-up, read back; e.g. 11=04 VPO off). acap_diag image (register 3d b4)\n"
 "                 only: --diag-inject 0..3|off (FD injector pattern: 0 all bits each idle cycle, 1 every\n"
 "                 2nd, 2 FD0 / pad 7, 3 FD7 / pad 144), --diag-thresh N, --diag-trace FILE (the trace\n"
-"                 ring around the first detection); prints the per-line evidence and statistics. acap_acd\n"
-"                 image (register 3d b6, AC-link diagnostics) only: --acd-out FILE (per record: u16 LE first\n"
-"                 sample index, u8 record byte 5 (b2:0 n, audio flags), n x (s16 L, s16 R), the 12 trailer\n"
-"                 bytes; docs/reference/fpga-acap.md#ac-link-audio-on-ifclk)\n"
+"                 ring around the first detection); prints the per-line evidence and statistics\n"
 "  fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force] [--dev-image]\n"
 "                 refused unless it is one this build ships (its SHA-256 is in the image manifest,\n"
 "                 src/core/pin_images_manifest.c) for its design, and unless IMAGE.rbf.lint (scripts/re/\n"
@@ -370,7 +371,8 @@ typedef struct {
     int diag_inject;              /* acap_diag: injector pattern 0..3, -1 off */
     int diag_thresh;              /* acap_diag: register 39, -1 = the image's default */
     const char *diag_trace;       /* acap_diag: write the trace ring here */
-    const char *acd_out;          /* acap_acd: per-record samples + AC-link trailer */
+    int audio_direct;             /* fw-acap-capture: the direct audio route (EP 0x86) on any unit */
+    int audio_route;              /* run_stream: 0 no audio path, 1 through the FX2 (EP 0x81), 2 direct */
     /* fw-dv-capture */
     int play, channel;            /* channel -1 = from the oPCR / 63 */
     unsigned pause_ms;
@@ -461,7 +463,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
             else { fprintf(stderr, "error: --diag-inject 0..3|off\n"); return -1; }
         } else if (!strcmp(a, "--diag-thresh")) { NEEDV(); o->diag_thresh = atoi(v); }
         else if (!strcmp(a, "--diag-trace")) { NEEDV(); o->diag_trace = v; }
-        else if (!strcmp(a, "--acd-out")) { NEEDV(); o->acd_out = v; }
+        else if (!strcmp(a, "--audio-direct")) o->audio_direct = 1;
         else if (!strcmp(a, "--play")) o->play = 1;
         else if (!strcmp(a, "--node")) { NEEDV(); o->node = v; }
         else if (!strcmp(a, "--channel")) {
@@ -671,6 +673,7 @@ static int lint_report(const opts_t *o)
 
 typedef struct {
     pin_fpkt_t *p;
+    pin_ajoin_t *j;            /* fw-acap-capture, parse: records + audio packets (NULL: no audio path) */
     pthread_mutex_t mu;
     FILE *out, *raw;
     unsigned dump;
@@ -707,12 +710,15 @@ static int on_data(void *user, unsigned ep, const uint8_t *data, size_t len)
     sctx_t *c = user;
     pthread_mutex_lock(&c->mu);
     if (c->raw) {
-        uint8_t h[8] = { ep ? 0x86 : 0x82, 0, 0, 0, (uint8_t)len, (uint8_t)(len >> 8), (uint8_t)(len >> 16),
+        uint8_t h[8] = { pinnacle_fpkt_ep_addr(ep), 0, 0, 0, (uint8_t)len, (uint8_t)(len >> 8), (uint8_t)(len >> 16),
                          (uint8_t)(len >> 24) };
         if (fwrite(h, 1, 8, c->raw) != 8 || fwrite(data, 1, len, c->raw) != len)
             c->write_error = 1;
     }
-    pin_fpkt_feed(c->p, ep, data, len, mono_ms());
+    if (c->j)
+        pin_ajoin_feed(c->j, c->p, ep, data, len, mono_ms());
+    else
+        pin_fpkt_feed(c->p, ep, data, len, mono_ms());
     pthread_mutex_unlock(&c->mu);
     return 0;
 }
@@ -724,6 +730,8 @@ static void on_tick(void *user)
     pin_fpkt_poll(c->p, mono_ms());
     pthread_mutex_unlock(&c->mu);
 }
+
+static unsigned g_audio_ring_max;   /* the FX2's audio ring: the most packets held in this stream */
 
 typedef struct {
     devctx_t *d;
@@ -751,6 +759,21 @@ static const char *stream_name(unsigned s)
 {
     static const char *n[] = { "status", "iso", "async", "video", "audio", "raw", "monitor", "test" };
     return s < 8 ? n[s] : "reserved";
+}
+
+/* The audio path's counters; returns 1 if samples were lost or anything was wrong. */
+static int print_join(const pin_ajoin_stats_t *s, FILE *fp)
+{
+    fprintf(fp, "audio packets: %llu (malformed %llu, of another stream %llu; codec not ready %llu, invalid slot %llu, "
+            "samples lost before it %llu); samples %llu, lost %llu in %llu gap(s), the longest %llu (%.1f ms), late "
+            "%llu; records that waited for audio: at most %u (%zu KiB), given up %llu; at the stop: %llu record(s) "
+            "without audio\n", (unsigned long long)s->packets, (unsigned long long)s->malformed,
+            (unsigned long long)s->stray, (unsigned long long)s->not_ready, (unsigned long long)s->invalid,
+            (unsigned long long)s->lost_flag, (unsigned long long)s->samples, (unsigned long long)s->lost_samples,
+            (unsigned long long)s->lost_runs, (unsigned long long)s->lost_max, (double)s->lost_max / 48.0,
+            (unsigned long long)s->late_samples, s->held_max, s->held_bytes_max >> 10,
+            (unsigned long long)s->given_up, (unsigned long long)s->tail_records);
+    return s->malformed || s->lost_samples || s->overflow_samples;
 }
 
 /* Prints the counters; returns 1 if anything is wrong (CRC errors, loss, framing). */
@@ -792,14 +815,14 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     pinnacle_status_t st;
     /* register 05 written whole every time (never a stale value): flag select 0 = FLAGB, both
      * endpoints or EP2 only */
-    uint8_t fx2 = (uint8_t)(o->ep2_only ? PIN_FPKT_FX2_EP2_ONLY : 0);
+    uint8_t fx2 = (uint8_t)(o->ep2_only || o->audio_route == 2 ? PIN_FPKT_FX2_EP2_ONLY : 0);
     if (rs_wr(d, PIN_FPKT_REG_FX2, fx2) != 0)
         return EXIT_DEVICE;
 
     pin_fpkt_config_t pc;
     memset(&pc, 0, sizeof(pc));
     pc.expect_design = d->f.design;
-    pc.endpoints = o->ep2_only ? 1 : 2;
+    pc.endpoints = o->ep2_only || o->audio_route == 2 ? 1 : 2;
     pc.timeout_ms = o->timeout_ms;
     pc.on_record = on_record;
     pc.user = c;
@@ -821,6 +844,16 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
         fprintf(stderr, "warning: dv stream: reads of 512 B, not %u (the FX2 firmware does not advertise ZEROLENIN: "
                 "larger reads lose data at idle)\n", o->transfer_bytes ? o->transfer_bytes : o->transfer_kb * 1024);
     u.cfg.ep2_only = o->ep2_only;
+    if (o->audio_route == 1) {
+        pinnacle_usbq_t aq;
+        pinnacle_mode_usbq(PINNACLE_MODE_ACAP, pinnacle_platform_build(), 0, 0, &aq);
+        u.cfg.audio_transfers = aq.audio_transfers;
+    } else if (o->audio_route == 2) {
+        /* the video on EP 0x82 alone: both endpoints' reads there; EP 0x86: one read per USB packet of audio */
+        u.cfg.transfers *= 2;
+        u.cfg.ep6_transfers = 128;
+        u.cfg.ep6_transfer_bytes = 512;
+    }
     u.cfg.stall_ms = o->stall_ms;
     u.cfg.stall_every_ms = o->stall_every;
     u.cfg.tick = on_tick;
@@ -830,6 +863,16 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
             u.cfg.transfer_bytes, u.cfg.transfers * (double)u.cfg.transfer_bytes * (o->ep2_only ? 1 : 2) / 21600.0,
             o->ring_mb ? "parsing and writing on a worker thread" : "parsing and writing ON THE USB THREAD (--ring-mb 0)");
     g_stop = 0;
+    if (o->audio_route == 1) {
+        /* before the streams (04 b0) and after SET_INTERFACE 3; its packets need the reads queued below */
+        pinnacle_fx2fw_err_t ae = pinnacle_fx2fw_audio(d->fw, FX2FW_AUDIO_ON, NULL);
+        if (ae != PINNACLE_FX2FW_OK) {
+            fprintf(stderr, "error: the FX2 firmware's audio path (AUDIO on): %s (%s)\n", pinnacle_fx2fw_strerror(ae),
+                    pinnacle_fx2fw_status_name(d->fw->last_status));
+            pinnacle_fx2fw_audio(d->fw, FX2FW_AUDIO_OFF, NULL);   /* only the reply may have been lost */
+            return EXIT_DEVICE;
+        }
+    }
     pthread_t ut;
     pthread_create(&ut, NULL, usb_main, &u);
     sleep_ms(100);   /* the reads are queued before the image starts sending */
@@ -879,6 +922,14 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     double elapsed = (mono_ms() - t0) / 1000.0;
     /* the test source off first (the image flushes what it holds within 1 ms), then the streams
      * off, then give the last packets a moment to arrive */
+    if (o->audio_route == 1) {
+        /* first of all: a stream that stops while the FX2 reads a packet leaves garbage (pinnacle_fx2fw.h) */
+        pinnacle_fx2fw_audio_t as;
+        if (pinnacle_fx2fw_audio(d->fw, FX2FW_AUDIO_OFF, &as) != PINNACLE_FX2FW_OK)
+            fprintf(stderr, "warning: AUDIO off: no answer\n");
+        else if (as.max > g_audio_ring_max)
+            g_audio_ring_max = as.max;
+    }
     if (ctrl & PIN_FPKT_CTRL_TEST) {
         rs_wr(d, PIN_FPKT_REG_CTRL, (uint8_t)(ctrl & ~PIN_FPKT_CTRL_TEST));
         sleep_ms(50);
@@ -892,6 +943,8 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
         code = EXIT_DEVICE;
     }
     pin_fpkt_flush(c->p);
+    if (c->j)
+        pin_ajoin_flush(c->j);
     const pin_fpkt_stats_t *s = pin_fpkt_stats(c->p);
     uint64_t total = s->bytes[0] + s->bytes[1];
     fprintf(stderr, "\n%.1f s, %.2f MB on the USB (%.2f MB/s), %.2f MB of record payload (%.2f MB/s)\n", elapsed,
@@ -900,12 +953,17 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     fprintf(stderr, "transfers: EP 0x82 %llu, EP 0x86 %llu; forced stalls %llu; longest time with no read queued: "
             "%u / %u ms\n", (unsigned long long)u.stats.transfers[0], (unsigned long long)u.stats.transfers[1],
             (unsigned long long)u.stats.stalls, u.stats.max_queue_empty_ms[0], u.stats.max_queue_empty_ms[1]);
-    char th[512];
+    char th[700];
     fprintf(stderr, "%s\n", pinnacle_fpkt_loop_summary(&u.stats, th, sizeof(th)));
-    if (u.stats.queued_at_start[0] + u.stats.queued_at_start[1] < u.cfg.transfers * (o->ep2_only ? 1u : 2u))
+    if (u.stats.queued_at_start[0] + u.stats.queued_at_start[1] < u.cfg.transfers * (o->ep2_only || o->audio_route == 2 ? 1u : 2u))
         fprintf(stderr, "warning: only %u + %u reads could be queued\n", u.stats.queued_at_start[0],
                 u.stats.queued_at_start[1]);
     int bad = print_stats(s, stderr);
+    if (c->j && print_join(pin_ajoin_stats(c->j), stderr))
+        bad = 1;
+    if (o->audio_route == 1)
+        fprintf(stderr, "FX2 audio ring: at most %u of %u packets held (%.1f ms)\n", g_audio_ring_max, FX2FW_AUDIO_RING,
+                g_audio_ring_max * 15 / 48.0);
     if (u.stats.ring_dropped_transfers) {
         fprintf(stderr, "error: the worker fell behind: %llu transfer(s) thrown away on the host (ring full)\n",
                 (unsigned long long)u.stats.ring_dropped_transfers);
@@ -1102,6 +1160,11 @@ static int cmd_stream(devctx_t *d, const opts_t *o)
 
 /* ------------------------------------------------------------------ parse (offline) */
 
+static void parse_to_join(void *ctx, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
+{
+    pin_ajoin_on_record(ctx, stream, rtype, p, len);
+}
+
 static int cmd_parse(const char *path, const opts_t *o)
 {
     FILE *fp = fopen(path, "rb");
@@ -1120,12 +1183,16 @@ static int cmd_parse(const char *path, const opts_t *o)
     pc.on_record = on_record;
     pc.user = &c;
     c.p = pin_fpkt_new(&pc);
+    c.j = pin_ajoin_new(NULL);   /* used once there is an audio packet or an analog image's one */
+    c.on_record_extra = parse_to_join;
+    c.extra_ctx = c.j;
+    int analog = 0;
     uint8_t h[8], *buf = NULL;
     size_t cap = 0;
     int code = EXIT_OK;
     while (fread(h, 1, 8, fp) == 8) {
         size_t len = (size_t)h[4] | (size_t)h[5] << 8 | (size_t)h[6] << 16 | (size_t)h[7] << 24;
-        if ((h[0] != 0x82 && h[0] != 0x86) || len > (64u << 20)) {
+        if ((h[0] != 0x82 && h[0] != 0x86 && h[0] != 0x81) || len > (64u << 20)) {
             fprintf(stderr, "error: %s is not a --raw file\n", path);
             code = EXIT_USAGE;
             break;
@@ -1138,12 +1205,24 @@ static int cmd_parse(const char *path, const opts_t *o)
             fprintf(stderr, "warning: %s ends in the middle of a transfer\n", path);
             break;
         }
-        pin_fpkt_feed(c.p, h[0] == 0x86, buf, len, 0);
+        if (h[0] != 0x81 && len >= PIN_FPKT_SIZE) {
+            pin_fpkt_header_t ph;
+            analog |= pin_fpkt_parse_header(buf, 0, &ph) == PIN_FPKT_OK &&
+                      (ph.design == PIN_FPKT_DESIGN_ACAP || ph.design == PIN_FPKT_DESIGN_ARAW);
+        }
+        if (h[0] == 0x81 || analog)
+            pin_ajoin_feed(c.j, c.p, h[0] == 0x81 ? PIN_AJOIN_EP_AUDIO : h[0] == 0x86, buf, len, 0);
+        else
+            pin_fpkt_feed(c.p, h[0] == 0x86, buf, len, 0);
     }
     fclose(fp);
     free(buf);
     pin_fpkt_flush(c.p);
-    int bad = print_stats(pin_fpkt_stats(c.p), stdout);
+    pin_ajoin_flush(c.j);
+    int bad = code == EXIT_OK && print_stats(pin_fpkt_stats(c.p), stdout);
+    if (code == EXIT_OK && analog && print_join(pin_ajoin_stats(c.j), stdout))
+        bad = 1;
+    pin_ajoin_free(c.j);
     if (c.out)
         fclose(c.out);
     pin_fpkt_free(c.p);
@@ -2404,19 +2483,20 @@ out:
 /* Analog capture with the acap (BT.656) or araw (raw ADC + line coder) image through our firmware, in
  * one process (docs/reference/fpga-acap.md): the image loaded (or the running one), alt 3, PA3 low, the SAA7113 set
  * up over I2C (BT.656, or ADC bypass VIPB = 1 for araw; S-Video or composite), the codec out of reset
- * and set up through 2c-2f, the image registers, then the stream through pin_fpkt -> pin_acap ->
- * pin_acapout. araw S-Video: the coder starts off; once pin_acap knows the Y / C phase (the sync
+ * and set up through 2c-2f, the image registers, then the stream through pin_fpkt / pin_ajoin (records + audio packets) ->
+ * pin_acap -> pin_acapout. araw S-Video: the coder starts off; once pin_acap knows the Y / C phase (the sync
  * tips, ~0.25 ms) register 2a = pin_acap_coder_reg(3, ntsc, phase) switches it on (after 0.5 s
  * without a phase: on with Y taken as the 1st byte, rewritten if the phase shows up later). The
  * records are parsed and written on the read loop's worker thread (under sctx_t.mu; the USB thread
  * only copies); the coder control and the status run in the main thread (run_stream's poll). */
 typedef struct {
     pin_acap_t *a;
+    pin_ajoin_t *j;
+    int cpu_audio;              /* the audio comes through the FX2 (EP 0x81) */
     pin_acapout_tally_t tally;
     pin_acapout_raw_t *raw;
     pin_wav_t wav;
     FILE *fwav, *fu8, *fyuv;
-    FILE *facd;                 /* acap_acd: --acd-out (the worker thread writes it) */
     avi_writer_t *avi;
     int16_t *abuf;              /* audio for the AVI since the last frame */
     size_t an, acap;
@@ -2447,7 +2527,7 @@ static void ac_on_record(void *ctx, unsigned stream, unsigned rtype, const uint8
     acapcap_t *x = ctx;
     if (stream == 3 && rtype == PIN_ACAP_REC_LINE)
         pin_acapout_tally(&x->tally, p, len);
-    pin_acap_on_record(x->a, stream, rtype, p, len);
+    pin_ajoin_on_record(x->j, stream, rtype, p, len);
 }
 
 static void ac_on_audio(void *user, uint64_t first, const int16_t *pcm, unsigned n)
@@ -2497,19 +2577,6 @@ static void ac_on_diag(void *user, const uint8_t *rec, unsigned len, const uint8
 {
     acapcap_t *x = user;
     pin_acapdiag_feed(&x->dg, rec, len, tr);
-}
-
-/* acap_acd (register 3d b6): the record's first sample index, its samples and the AC-link trailer */
-static void ac_on_acd(void *user, const uint8_t *rec, unsigned len, const uint8_t *tr)
-{
-    acapcap_t *x = user;
-    unsigned n = rec[5] & 7;
-    if (!x->facd || len < 7 + 4 * n)
-        return;
-    uint8_t h[3] = { rec[3], rec[4], rec[5] };   /* first sample index, n + audio flags (byte 5) */
-    if (fwrite(h, 1, 3, x->facd) != 3 || fwrite(rec + len - 4 * n, 1, 4 * n, x->facd) != 4 * n ||
-        fwrite(tr, 1, PIN_ACAP_DIAG_TRAILER, x->facd) != PIN_ACAP_DIAG_TRAILER)
-        x->write_error = 1;
 }
 
 static void ac_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t *data, unsigned len)
@@ -2572,6 +2639,11 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
         g_up_t = t;
         if (rs_rd(d, 0x14, ub, 4) == 0)
             pin_u32_unwrap_feed(&g_up, ub[0] | ub[1] << 8 | ub[2] << 16 | (uint32_t)ub[3] << 24);
+    }
+    if (second && x->cpu_audio) {
+        pinnacle_fx2fw_audio_t as;
+        if (pinnacle_fx2fw_audio(d->fw, FX2FW_AUDIO_STATUS, &as) == PINNACLE_FX2FW_OK && as.max > g_audio_ring_max)
+            g_audio_ring_max = as.max;
     }
     /* I2C as an aggressor (A/B, --i2c-load): reads of the image's read-only registers 30-37 */
     for (unsigned i = 0; i < x->i2c_load; i++) {
@@ -2641,10 +2713,11 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
                    s.raw_coded_bytes ? (double)s.raw_coded_raw / (double)s.raw_coded_bytes : 0.0, ph,
                    (unsigned long long)s.audio_samples, (unsigned long long)s.audio_fill);
         else
-            printf("%6.1f s  lines %llu, fields %llu, video %llu, VDROP %llu, SYNTH %llu, slots %llu (good %llu) | "
+            printf("%6.1f s  lines %llu, fields %llu, video %llu (coded %.2fx, bad %llu), VDROP %llu, SYNTH %llu, slots %llu (good %llu) | "
                    "audio %llu, fill %llu\n", t, (unsigned long long)ty.line_records,
                    (unsigned long long)ty.field_starts, (unsigned long long)s.lines_ok + s.lines_flagged,
-                   (unsigned long long)s.lines_vdrop, (unsigned long long)s.synth, (unsigned long long)s.slots,
+                   s.lines_coded_bytes ? (double)s.lines_coded * 1440 / (double)s.lines_coded_bytes : 0.0,
+                   (unsigned long long)s.lines_badcode, (unsigned long long)s.lines_vdrop, (unsigned long long)s.synth, (unsigned long long)s.slots,
                    (unsigned long long)s.slots_good, (unsigned long long)s.audio_samples,
                    (unsigned long long)s.audio_fill);
         if (x->diag)
@@ -2704,6 +2777,12 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
             snprintf(why, sizeof(why), "the running image is %s; this needs acap (design 2) or araw (design 4)", t);
             r = PIN_RUNNING_OTHER_DESIGN;
         }
+        if (r == PIN_RUNNING_OK && id[2] != PIN_FPKT_VERSION_ANALOG) {
+            pin_image_design_text(id[1], t, sizeof(t));
+            snprintf(why, sizeof(why), "the running image is %s of another build (HDL revision %u, format %u; this "
+                     "build reads %u)", t, id[3], id[2], PIN_FPKT_VERSION_ANALOG);
+            r = PIN_RUNNING_OTHER_DESIGN;
+        }
         if (r != PIN_RUNNING_OK) {
             printf("error: fw-acap-capture refused: %s: pass the image (fw-acap-capture fpga/acap/out/acap.rbf, or "
                    "fpga/acap/out/araw.rbf for raw samples)\n", why);
@@ -2726,11 +2805,6 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         return EXIT_USAGE;
     }
     int diag = !is_raw && (b3d & PIN_ACAPDIAG_3D_DIAG);
-    int acd = !is_raw && (b3d & 0x40);   /* acap_acd: AC-link diagnostics trailer (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk) */
-    if (o->acd_out && !acd) {
-        printf("error: --acd-out needs the acap_acd image (register 3d b6; 3d = %02x)\n", b3d);
-        return EXIT_USAGE;
-    }
     if (!diag && (o->diag_inject >= 0 || o->diag_thresh >= 0 || o->diag_trace)) {
         printf("error: --diag-* need the acap_diag image (register 3d b4; 3d = %02x)\n", b3d);
         return EXIT_USAGE;
@@ -2754,13 +2828,16 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     if (is_raw && !coder_lanes && o->coder && !strcmp(o->coder, "on"))
         printf("Note: this araw image codes two-lane S-Video records only (register 3d b5 = 0): composite stays "
                "uncoded\n");
-    if (!is_raw && o->coder && !strcmp(o->coder, "on"))
-        printf("Note: acap has no line coder (araw only): --coder ignored\n");
+    if (!is_raw && o->coder)
+        printf("Note: --coder is araw's (acap's lines are always coded): ignored\n");
+    /* the audio's way: through the FX2 where its firmware can, else (or asked for) straight to EP 0x86 */
+    int cpu_audio = pinnacle_fx2fw_has_audio(c) && !o->audio_direct && !o->ep2_only;
+    printf("Audio: %s\n", cpu_audio ? "through the FX2 (EP 0x81)" : "direct (EP 0x86; the video on EP 0x82 alone)");
     if (coder_on && b3e != 1)
         printf("Warning: register 3e = %u, not the line coder (1)\n", b3e);
 
     /* 4. streams off, coder off */
-    if (ac_wr(d, PIN_FPKT_REG_CTRL, 0) || ac_wr(d, 0x2a, 0))
+    if (ac_wr(d, PIN_FPKT_REG_CTRL, 0) || (is_raw && ac_wr(d, 0x2a, 0)))
         return EXIT_DEVICE;
 
     /* 5. SAA7113: chip reset (CE), the bring-up's set-up; araw: ADC bypass (0x11 VIPB + OEYC), 0x13 ADLSB 0 */
@@ -2861,7 +2938,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
             if (ac_ac97_wr(d, (uint8_t)pin_acapout_ac97_init[i][0], pin_acapout_ac97_init[i][1]))
                 return EXIT_DEVICE;
     } else {
-        printf("Warning: no audio (the records will say \"codec not ready\"); `fw-power cycle` recovers a codec "
+        printf("Warning: no audio (the codec does not answer); `fw-power cycle` recovers a codec "
                "that does not start\n");
     }
     if (o->aclink_off || o->codec_hold) {
@@ -2901,6 +2978,8 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     x->is_raw = is_raw;
     x->ntsc = ntsc;
     x->coder_on = coder_on;
+    x->cpu_audio = cpu_audio;
+    g_audio_ring_max = 0;
     x->one_lane = coder_lanes == 1;
     x->coder_reg = -1;
     x->coder_ph = -1;
@@ -2924,7 +3003,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     pc.on_audio = ac_on_audio;
     pc.on_raw = ac_on_raw;
     pc.on_frame = ac_on_frame;
-    pc.on_diag = diag ? ac_on_diag : acd ? ac_on_acd : NULL;
+    pc.on_diag = diag ? ac_on_diag : NULL;
     pc.user = x;
     pin_acapout_tally_init(&x->tally);
     char path[1200];
@@ -2933,6 +3012,15 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     int bad = 0;
     double secs = 0;
     if (!(x->a = pin_acap_new(&pc))) {
+        code = EXIT_DEVICE;
+        goto out;
+    }
+    pin_ajoin_config_t jc;
+    memset(&jc, 0, sizeof(jc));
+    jc.on_record = pin_acap_on_record;
+    jc.on_audio = pin_acap_on_audio;
+    jc.user = x->a;
+    if (!(x->j = pin_ajoin_new(&jc))) {
         code = EXIT_DEVICE;
         goto out;
     }
@@ -2964,22 +3052,20 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
             }
         }
     }
-    if (o->acd_out && !(x->facd = pin_fs_fopen(o->acd_out, "wb"))) {
-        perror(o->acd_out);
-        code = EXIT_USAGE;
-        goto out;
-    }
 
     /* 9. stream (run_stream: reads queued, FIFORESET, 04 = 01; ac_poll each 100 ms) */
     g_ac = x;
     sc.on_record_extra = ac_on_record;
     sc.extra_ctx = x;
+    sc.j = x->j;
     if (o->raw && !(sc.raw = pin_fs_fopen(o->raw, "wb"))) {
         perror(o->raw);
         code = EXIT_USAGE;
         goto out;
     }
     opts_t so = *o;
+    so.ep2_only = 0;   /* the direct route: EP 0x86 is read for its audio */
+    so.audio_route = cpu_audio ? 1 : 2;
     if (so.secs <= 0)
         so.secs = 10;
     secs = so.secs;
@@ -3034,7 +3120,8 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     int pll_ok = rs_rd(d, 0x35, &pll35, 1) == 0;
     uint8_t glitch3f = 0;
     int glitch_ok = d->f.revision >= 5 && rs_rd(d, 0x3f, &glitch3f, 1) == 0;
-    ac_wr(d, 0x2a, 0);
+    if (is_raw)
+        ac_wr(d, 0x2a, 0);
     uint8_t dgr[7] = { 0 };
     int dgr_ok = 0;
     static uint8_t tbytes[PIN_ACAPDIAG_TRACE_N * 4];
@@ -3061,14 +3148,13 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     {
         const pin_acap_stats_t *s = pin_acap_stats(x->a);
         const pin_acapout_tally_t *t = &x->tally;
-        printf("\nRecords: %llu (malformed %llu, other %llu); audio samples carried %llu = %.4f per record",
-               (unsigned long long)s->records, (unsigned long long)s->malformed, (unsigned long long)s->unknown,
-               (unsigned long long)t->samples, t->records ? (double)t->samples / (double)t->records : 0.0);
-        printf(" (0-7: %llu %llu %llu %llu %llu %llu %llu %llu)\n", (unsigned long long)t->by_samples[0],
-               (unsigned long long)t->by_samples[1], (unsigned long long)t->by_samples[2],
-               (unsigned long long)t->by_samples[3], (unsigned long long)t->by_samples[4],
-               (unsigned long long)t->by_samples[5], (unsigned long long)t->by_samples[6],
-               (unsigned long long)t->by_samples[7]);
+        const pin_ajoin_stats_t *js = pin_ajoin_stats(x->j);
+        printf("\nRecords: %llu (malformed %llu, other %llu)\n", (unsigned long long)js->records,
+               (unsigned long long)s->malformed, (unsigned long long)js->unknown);
+        print_join(js, stdout);
+        if (cpu_audio)
+            printf("  the FX2's audio ring held %u of %u packets at most (%.1f ms)\n", g_audio_ring_max, FX2FW_AUDIO_RING,
+                   g_audio_ring_max * 15 / 48.0);
         if (!is_raw) {
             printf("BT.656: %llu field starts; lines per field F=0 %u..%u (%llu fields), F=1 %u..%u (%llu fields); "
                    "missing line records %llu\n", (unsigned long long)t->field_starts,
@@ -3080,9 +3166,15 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    (unsigned long long)s->lines_flagged, (unsigned long long)s->stubs, (unsigned long long)s->lines_vdrop,
                    (unsigned long long)s->synth, (unsigned long long)s->resyncs, (unsigned long long)s->lines_outside,
                    (unsigned long long)s->lines_unplaced);
+            if (s->lines_coded)
+                printf("  coded lines %llu: %.3fx (%.0f bytes a line), not decodable %llu\n",
+                       (unsigned long long)s->lines_coded,
+                       (double)s->lines_coded * pc.line_len / (double)s->lines_coded_bytes,
+                       (double)s->lines_coded_bytes / (double)s->lines_coded, (unsigned long long)s->lines_badcode);
             printf("  samples per line %.4f; frames %llu (good %llu, flagged %llu, incomplete %llu); slots %llu: "
                    "good %llu, damaged %llu, repeated %llu, black %llu (no video %llu)\n",
-                   t->line_records ? (double)t->samples / (double)t->line_records : 0.0, (unsigned long long)s->frames,
+                   t->line_records ? (double)s->audio_received / (double)t->line_records : 0.0,
+                   (unsigned long long)s->frames,
                    (unsigned long long)s->frames_good, (unsigned long long)s->frames_flagged,
                    (unsigned long long)s->frames_incomplete, (unsigned long long)s->slots,
                    (unsigned long long)s->slots_good, (unsigned long long)s->slots_damaged,
@@ -3168,7 +3260,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
             printf("\n");
         if (glitch_ok)
             printf("AC-link: %u%s BIT_CLK runt(s) %s (register 3f)\n", glitch3f, glitch3f == 255 ? "+" : "",
-                   acd ? "seen beside the BIT_CLK-clocked receiver" : "rejected by the sampled receiver");
+                   "rejected by the sampled receiver");
         if (s->clk_records)
             printf("CLK records (the LLC side restarted after a PLL1 lock loss): %llu\n", (unsigned long long)s->clk_records);
         if (o->i2c_load)
@@ -3214,12 +3306,10 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         if (x->stall.stalls)
             printf("STALL: the stream delivered no records for %.2f s (first at %.2f s, %llu stalls)\n",
                    x->stall.longest, x->stall.first_t, (unsigned long long)x->stall.stalls);
-        printf("Audio: %llu samples (%.2f s) received %llu, silence filled %llu in %llu gaps, jumps %llu; "
-               "records with SOVF %llu, codec not ready %llu, invalid %llu\n", (unsigned long long)s->audio_samples,
+        printf("Audio: %llu samples (%.2f s) received %llu, silence filled %llu in %llu gaps, jumps %llu\n",
+               (unsigned long long)s->audio_samples,
                s->audio_samples / 48000.0, (unsigned long long)s->audio_received, (unsigned long long)s->audio_fill,
-               (unsigned long long)s->audio_gaps, (unsigned long long)s->audio_jumps,
-               (unsigned long long)s->audio_sovf, (unsigned long long)s->audio_not_ready,
-               (unsigned long long)s->audio_invalid);
+               (unsigned long long)s->audio_gaps, (unsigned long long)s->audio_jumps);
         if (x->raw) {
             if (pin_acapout_raw_finish(x->raw) != 0)
                 x->write_error = 1;
@@ -3263,7 +3353,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         int input = pin_acapout_input_ok(is_raw, o->test_pattern, &x->level, saa0, saa1, nowhy, sizeof nowhy);
         if (!input)
             printf("NO INPUT: %s\n", nowhy);
-        int fault = bad || s->malformed || s->raw_badcode || s->audio_jumps || x->stall.stalls;
+        int fault = bad || s->malformed || s->raw_badcode || s->lines_badcode || s->audio_jumps || x->stall.stalls;
         printf("RESULT: %s%s\n", !input ? "CHECK (no input signal: see above)" :
                fault ? "CHECK (losses, malformed or undecodable records, or a stall: see above)" : "OK",
                x->write_error ? ", WRITE ERROR" : "");
@@ -3284,8 +3374,6 @@ out:
     }
     if (x->fu8)
         fclose(x->fu8);
-    if (x->facd && fclose(x->facd) != 0 && code == EXIT_OK)
-        code = EXIT_CHECK;
     if (x->fyuv)
         fclose(x->fyuv);
     if (sc.raw)
@@ -3293,6 +3381,7 @@ out:
     if (sc.p)
         pin_fpkt_free(sc.p);
     pin_acapout_raw_free(x->raw);
+    pin_ajoin_free(x->j);
     if (x->a)
         pin_acap_free(x->a);
     free(x->abuf);

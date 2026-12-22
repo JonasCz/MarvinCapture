@@ -89,12 +89,12 @@ static void stats_peak(pin_analog_stats_t *peak, const pin_analog_stats_t *now)
 #undef PK
 }
 
-static void count_packet(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+static void count_packet(void *user, unsigned ep, const uint8_t *pkt, unsigned len, uint64_t now_ms)
 {
-    (void)ep;
     (void)pkt;
+    (void)len;
     (void)now_ms;
-    ++*(uint64_t *)user;
+    *(uint64_t *)user += ep != PIN_AJOIN_EP_AUDIO;   /* the video's */
 }
 
 /* USB packets in one frame of a stream, to place losses by frame */
@@ -127,12 +127,14 @@ static void write_dump(const char *path)
         s.fl[s.nfl++] = (asyn_ev_t){ l0 + 101, 0, PIN_ACAP_LINE_LONG };
     }
     /* a second kind of fault, 12 frames later each (the capture is 2.5 s of the 3.6 s loop: it sees
-     * at least two): packets lost in transport (a few lines and audio samples gone), and a record
-     * dropped by the FPGA */
+     * at least two): packets lost in transport (a few lines gone), audio packets lost on their own way
+     * (30 samples: the picture is not touched), and a record dropped by the FPGA */
     uint64_t ppf = packets_per_frame(0);
     for (int fr = 32; fr <= 82; fr += 25) {
         s.lose_pkt[s.nlose++] = ppf * (uint64_t)fr + ppf / 2;
         s.lose_pkt[s.nlose++] = ppf * (uint64_t)fr + ppf / 2 + 1;
+        s.lose_aud[s.nlose_aud++] = 128u * (uint64_t)fr + 64;   /* 128 packets of 15 samples a frame */
+        s.lose_aud[s.nlose_aud++] = 128u * (uint64_t)fr + 65;
         s.rd[s.nrd++] = 25 + 625 * (int64_t)(fr + 3) + 300;
     }
     asyn_start(&s);
@@ -181,7 +183,10 @@ static void write_dump_araw(const char *path)
     s.user = f;
     uint64_t ppf = packets_per_frame(1);
     for (int fr = 7; fr <= 58; fr += 13)   /* half a second apart: any 1.4 s of it holds some */
+    {
         s.lose_pkt[s.nlose++] = ppf * (uint64_t)fr + ppf / 3;
+        s.lose_aud[s.nlose_aud++] = 128u * (uint64_t)fr + 40;
+    }
     int64_t rpf = (int64_t)625 * 864 / s.raw_pairs;   /* raw records a frame */
     for (int fr = 8; fr <= 50; fr += 14)
         for (int i = 0; i < 3; i++)
@@ -326,7 +331,13 @@ int main(void)
     pin_analog_stats_t as;
     memset(&as, 0, sizeof(as));
     as.size = sizeof(as);
-    CHECK(pin_get_analog_stats(s, &as) == PIN_OK);
+    /* live counters: they start again at 0 with every pass of the dump, until its first slots */
+    for (int t = 0; t < 1000; t++) {
+        CHECK(pin_get_analog_stats(s, &as) == PIN_OK);
+        if (as.valid && as.slots > 0 && as.slots_good > 0)
+            break;
+        pin_test_sleep_ms(5);
+    }
     CHECK(as.valid && as.image == PIN_CAPTURE_IMAGE_ACAP);
     CHECK(as.slots > 0 && as.slots_good > 0);
     /* the losses: counted, the audio filled with silence to the sample (no slot short), the rows

@@ -78,6 +78,9 @@ typedef struct {
     int nack_next;          /* next I2C op: NACK */
     int power;              /* FX2FW_PWR_* (power.c), NA on the Deluxe */
     int power_ops, power_ups;
+    int audio_on;           /* AUDIO op (audio.c): audio packets come between the replies */
+    int audio_fill;         /* ... this many in front of each reply */
+    unsigned audio_sent;
     int probe_len;          /* != 0: PROBE answers this many bytes (another build of ours, e.g. 0.3: 23) */
     int ops[256];           /* EP1 requests received, by opcode */
 } fw_t;
@@ -333,6 +336,18 @@ static uint8_t dispatch(fw_t *f, const uint8_t *req, int len, uint8_t *rep, int 
         *n = FX2FW_STAMP_REPLY_LEN;
         return st;
     }
+    case FX2FW_OP_AUDIO:                            /* audio.c audio_op */
+        if (BOARD != 0)
+            return FX2FW_ST_NOT_BUILT;
+        if (req[2] > FX2FW_AUDIO_STATUS)
+            return FX2FW_ST_BAD_ARG;
+        if (req[2] == FX2FW_AUDIO_ON && f->alt != 3)
+            return FX2FW_ST_STATE;
+        if (req[2] != FX2FW_AUDIO_STATUS)
+            f->audio_on = req[2] == FX2FW_AUDIO_ON;
+        rep[3] = (uint8_t)f->audio_on; rep[4] = 2; rep[5] = 9;
+        *n = FX2FW_AUDIO_REPLY_LEN;
+        return 0;
     case FX2FW_OP_POWER:                            /* power.c power_op */
         if (BOARD != 0)
             return FX2FW_ST_NOT_BUILT;
@@ -411,6 +426,12 @@ static int fw_in(void *user, uint8_t *buf, int cap, int *got, unsigned to)
 {
     (void)to;
     fw_t *f = user;
+    if (f->audio_on && f->audio_sent++ % (unsigned)(f->audio_fill + 1) != (unsigned)f->audio_fill) {
+        memset(buf, 0, (size_t)cap);
+        buf[0] = FX2FW_AUDIO_MARK;
+        *got = 64;
+        return 0;
+    }
     if (f->qh == f->qt)
         return 1;
     int n = f->qlen[f->qh % 32];
@@ -468,6 +489,12 @@ static void test_guard(void)
         uint8_t r[4] = { ours[i], 0x11, 0, 0 };
         CHECK(!pinnacle_fx2fw_request_forbidden(r, 4));
     }
+    /* AUDIO: its three forms and nothing else */
+    for (int a = 0; a < 256; a++) {
+        uint8_t r[4] = { FX2FW_OP_AUDIO, 0x11, (uint8_t)a, 0 };
+        CHECK(pinnacle_fx2fw_request_forbidden(r, 3) == (a > FX2FW_AUDIO_STATUS));
+        CHECK(pinnacle_fx2fw_request_forbidden(r, 2) && pinnacle_fx2fw_request_forbidden(r, 4));
+    }
     for (int a = 0; a < 256; a++) {
         uint8_t w[4] = { FX2FW_OP_I2C_WRITE, 0x11, (uint8_t)a, 0 }, rd[4] = { FX2FW_OP_I2C_READ, 0x11, (uint8_t)a, 1 };
         int allowed = (a & 0xfe) == 0x4a || (a & 0xfe) == 0x54 || (a & 0xfe) == 0xf0;
@@ -478,7 +505,7 @@ static void test_guard(void)
     }
     /* vendor ops, unknown ops, lengths */
     const uint8_t bad_ops[] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0c, 0x80, 0x81, 0xe0, 0x46,
-                                0x53, 0x66, 0x00, 0xff };   /* 0x65 = FPGA_STAMP since 1.4 */
+                                0x53, 0x66, 0x6f, FX2FW_AUDIO_MARK, 0x72, 0x00, 0xff };   /* 0x65 = FPGA_STAMP since 1.4 */
     for (unsigned i = 0; i < sizeof(bad_ops); i++) {
         uint8_t r[5] = { bad_ops[i], 0x11, 0x4a, 1, 0 };
         CHECK(pinnacle_fx2fw_request_forbidden(r, 5));
@@ -1100,6 +1127,56 @@ static void test_power(void)
 }
 
 /* IFCLK / PRST# per IMAGE (manifest), not per design id */
+/* the AUDIO op, and audio packets a crashed program's stream left behind: read past, never a stale reply,
+ * AUDIO off at the open */
+static void test_audio(void)
+{
+    fw_t f;
+    pinnacle_fx2fw_t c;
+    pinnacle_fx2fw_audio_t a;
+    fw_new(&f, M_OURS, 1);
+    client(&c, &f);
+    c.sleep_ms = fake_sleep;
+    CHECK(!pinnacle_fx2fw_has_audio(&c));     /* not known before a PROBE */
+    pinnacle_fx2fw_probe_t p;
+    f.alt = 3;
+    CHECK(pinnacle_fx2fw_open(&c, 20, &p) == PINNACLE_FX2FW_OK);
+    CHECK(pinnacle_fx2fw_has_audio(&c) == (BOARD == 0));
+    if (BOARD != 0) {
+        CHECK(f.ops[FX2FW_OP_AUDIO] == 0);    /* never sent to a Deluxe */
+        CHECK(pinnacle_fx2fw_audio(&c, FX2FW_AUDIO_ON, &a) != PINNACLE_FX2FW_OK);
+        return;
+    }
+    CHECK(f.ops[FX2FW_OP_AUDIO] == 1 && !f.audio_on);
+    CHECK(pinnacle_fx2fw_audio(&c, 3, &a) == PINNACLE_FX2FW_ERR_REFUSED && f.ops[FX2FW_OP_AUDIO] == 1);
+    f.alt = 0;
+    CHECK(pinnacle_fx2fw_audio(&c, FX2FW_AUDIO_ON, &a) == PINNACLE_FX2FW_ERR_STATUS && c.last_status == FX2FW_ST_STATE);
+    f.alt = 3;
+    f.audio_fill = 60;
+    CHECK(pinnacle_fx2fw_audio(&c, FX2FW_AUDIO_ON, &a) == PINNACLE_FX2FW_OK && a.on == 1 && a.used == 2 && a.max == 9);
+    uint8_t ports[7];
+    unsigned stale = c.stale_seen;
+    for (int i = 0; i < 20; i++)
+        CHECK(pinnacle_fx2fw_port_read(&c, ports) == PINNACLE_FX2FW_OK);
+    CHECK(c.stale_seen == stale && c.audio_seen >= 20 * 59);
+    /* a real stale reply between them still counts */
+    f.stale_next = 1;
+    CHECK(pinnacle_fx2fw_port_read(&c, ports) == PINNACLE_FX2FW_OK && c.stale_seen == stale + 1);
+    /* the next program: opens in the middle of it */
+    pinnacle_fx2fw_t c2;
+    pinnacle_fx2fw_io_t io = c.io;
+    pinnacle_fx2fw_init(&c2, &io);
+    c2.power_settle_ms = 0;
+    int offs = f.ops[FX2FW_OP_AUDIO];
+    CHECK(pinnacle_fx2fw_open(&c2, 20, &p) == PINNACLE_FX2FW_OK && !f.audio_on);
+    CHECK(f.ops[FX2FW_OP_AUDIO] == offs + 1 && c2.stale_seen == 0 && c2.audio_seen > 0);
+    CHECK(f.violations == 0);
+    /* a firmware that sends nothing but audio: an end, not a hang */
+    f.audio_on = 1;
+    f.audio_fill = 1 << 30;
+    CHECK(pinnacle_fx2fw_port_read(&c2, ports) != PINNACLE_FX2FW_OK);
+}
+
 static void test_image_clock(void)
 {
     int rel = -1;
@@ -1646,6 +1723,7 @@ int main(void)
 {
     test_image_id();
     test_identify_passive();
+    test_audio();
     if (eeprom_dumps_missing())
         return failures ? 1 : 77;
     printf("board %d\n", BOARD);

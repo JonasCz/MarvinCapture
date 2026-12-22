@@ -166,7 +166,7 @@ transport, and WinUSB/libusb support is straightforward.
 | 0 | 0x01 OUT, 0x81 IN, 0x02 OUT | idle / config channel and bitstream upload |
 | 1 | 0x01, 0x81, 0x02, **0x84 IN, 0x06 OUT, 0x88 IN** | **DV/HDV**: the operational setting for the OHCI design |
 | 2 | 0x01, 0x81, 0x02, 0x06 OUT | **analog playout** with the Render design: video on bulk EP 0x02, audio on bulk EP 0x06 (see [fpga-aplay.md](fpga-aplay.md#vendor-render-design-notes)); DV/HDV is not sent here (the vendor transmits it on EP 0x06 in alt 1; see [playout.md](playout.md)) |
-| 3 | 0x01, 0x81, **0x82 IN, 0x86 IN** | **analog capture**: video on 0x82, audio on 0x86 |
+| 3 | 0x01, 0x81, **0x82 IN, 0x86 IN** | **analog capture**: video on 0x82, audio on 0x86 (our images and firmware: [audio routes](stream-format.md#audio-routes)) |
 
 The endpoint numbers 1, 2, 4, 6, 8 are exactly the FX2's endpoint set (EP1 plus
 the four large slave-FIFO endpoints), consistent with the FX2 doing plain FIFO

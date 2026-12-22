@@ -23,6 +23,10 @@ static uint8_t wait_done(void)
 {
     uint16_t t = I2C_TIMEOUT;
     while (!(I2CS & bmI2C_DONE)) {
+#if BOARD_HAS_AUDIO
+        if (audio_poll(1)) /* no reply waits while a command runs; a copy lasts ~100 of these polls */
+            t = (t > 100) ? t - 100 : 1;
+#endif
         if (!--t)
             return FX2FW_ST_BUS;
     }

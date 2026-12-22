@@ -15,21 +15,25 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pin_acap against a generator of the acap image's record stream (format version 2,
+/* pin_acap against a generator of the acap image's streams (format version 2,
  * docs/reference/fpga-acap.md#what-it-does, #record-format): a BT.656 raster (PAL 625 x 864 pairs or NTSC 525 x 858)
  * with the image's test pattern, one record per line period (video lines with payload, VBI stubs,
- * VDROP stubs, synthetic lines during sync loss with RESYNC after), each carrying the samples whose
- * LLC pair (floor(k * 281.25) + phase) falls in its period; or raw records every raw_pairs pairs.
- * Cut into 512-byte packets (records spanning packets, 1 ms padding, drop counts) and fed through
- * pin_fpkt into pin_acap, with lost packets, whole-record drops, flagged lines and video gaps.
+ * VDROP stubs, synthetic lines during sync loss with RESYNC after), each carrying the index of the first
+ * sample whose LLC pair (floor(k * 281.25) + phase) falls in its period, the video coded (pin_acapline);
+ * or raw records every raw_pairs pairs. Cut into 512-byte packets (records spanning packets, 1 ms
+ * padding, drop counts); the samples in 64-byte audio packets. Both go through pin_fpkt / pin_ajoin into
+ * pin_acap, with lost packets on either path, whole-record drops, flagged lines and video gaps.
  *
  * This file covers pin_acap's own frame policy (reject / repeat / tolerate flagged rows, long_ok,
  * novideo_black), its line and record accounting, and the raw and coded-raw paths; the capture
  * session on top of it (slot grid, concealment, losses, sync loss) is test_pin_anacap. The packet
  * file reader for the HDL benches is the tool acap_packets (acap_packets.c). */
 
+#include "acap_inline.h"
 #include "pin_acap.h"
+#include "pin_acapline.h"
 #include "pin_acapdiag.h"
+#include "pin_ajoin.h"
 #include "pin_codec.h"
 #include "pin_fpkt.h"
 
@@ -139,10 +143,13 @@ typedef struct {
     unsigned nflag;
     int64_t drop_rec[MAXEV];   /* more records of lines dropped whole */
     unsigned ndrop_rec;
+    int64_t ad_from[4], ad_to[4];   /* audio packets whose first sample is in [from, to) are lost */
+    unsigned nad;
     unsigned loss_pcm;         /* packets lost per 100000 */
     int64_t loss_until;        /* no random loss after this pair */
     unsigned burst_from, burst_len;
     pin_fpkt_t *f;
+    pin_ajoin_t *j;
     /* state */
     uint8_t buf[PIN_FPKT_PAYLOAD];
     unsigned n;
@@ -152,6 +159,7 @@ typedef struct {
     int64_t since;
     uint64_t npk;
     uint64_t knext;            /* next sample */
+    uint64_t apk;              /* first sample of the next audio packet */
     /* results */
     uint64_t packets_lost, records, records_dropped, samples_dropped, window_vdrop, synth;
 } gen_t;
@@ -174,7 +182,7 @@ static void gen_packet(gen_t *g, int64_t now)
     memset(&h, 0, sizeof(h));
     h.stream = PIN_FPKT_ST_VIDEO;
     h.design = PIN_FPKT_DESIGN_ACAP;
-    h.version = PIN_FPKT_VERSION;
+    h.version = PIN_FPKT_VERSION_ANALOG;
     h.seq = g->seq++;
     h.offset = g->boundary < 0 ? PIN_FPKT_NO_BOUNDARY : (unsigned)g->boundary;
     h.dropped = g->dropped > 63 ? 63 : g->dropped;
@@ -196,7 +204,7 @@ static void gen_packet(gen_t *g, int64_t now)
         return;
     }
     if (g->f)
-        pin_fpkt_feed(g->f, ep, pkt, PIN_FPKT_SIZE, (uint64_t)(now / 13500));
+        pin_ajoin_feed(g->j, g->f, ep, pkt, PIN_FPKT_SIZE, (uint64_t)(now / 13500));
 }
 
 static void gen_byte(gen_t *g, uint8_t b, int boundary, int64_t now)
@@ -221,43 +229,51 @@ static int64_t sample_pair(uint64_t k)
     return (int64_t)(k * 1125 / 4) + PHASE;
 }
 
-/* Closes the record [.., end): header h[0..6] (byte 3-5 filled here), payload, the samples. */
+/* the audio packets whose samples are all there */
+static void gen_audio(gen_t *g)
+{
+    for (; g->apk + PIN_AJOIN_PACKET_SAMPLES <= g->knext; g->apk += PIN_AJOIN_PACKET_SAMPLES) {
+        uint8_t p[PIN_AJOIN_PACKET] = { PIN_AJOIN_MARK, 0, (uint8_t)g->apk, (uint8_t)(g->apk >> 8) };
+        for (unsigned i = 0; i < PIN_AJOIN_PACKET_SAMPLES; i++) {
+            uint16_t l = (uint16_t)sample_l(g->apk + i), r = (uint16_t)sample_r(g->apk + i);
+            p[4 + 4 * i] = (uint8_t)l;
+            p[5 + 4 * i] = (uint8_t)(l >> 8);
+            p[6 + 4 * i] = (uint8_t)r;
+            p[7 + 4 * i] = (uint8_t)(r >> 8);
+        }
+        int lost = 0;
+        for (unsigned i = 0; i < g->nad; i++)
+            lost |= (int64_t)g->apk >= g->ad_from[i] && (int64_t)g->apk < g->ad_to[i];
+        if (lost)
+            g->samples_dropped += PIN_AJOIN_PACKET_SAMPLES;
+        else
+            pin_ajoin_feed(g->j, g->f, PIN_AJOIN_EP_AUDIO, p, sizeof(p), 0);
+    }
+}
+
+/* Closes the record [.., end): header h[0..6] (byte 3-4 filled here), payload; the samples so far. */
 static void gen_record(gen_t *g, uint8_t *h, const uint8_t *payload, unsigned plen, int64_t end, int drop)
 {
     uint64_t k0 = g->knext;
-    unsigned n = 0;
-    while (sample_pair(g->knext) < end) {
+    while (sample_pair(g->knext) < end)
         g->knext++;
-        n++;
-    }
-    if (n > 7) {
-        printf("generator: %u samples in one record\n", n);
-        exit(1);
-    }
     g->records++;
     if (drop) {
         g->records_dropped++;
-        g->samples_dropped += n;
         g->dropped++;
+        gen_audio(g);
         return;
     }
     h[3] = (uint8_t)k0;
     h[4] = (uint8_t)(k0 >> 8);
-    h[5] = (uint8_t)n;
-    unsigned len = PIN_ACAP_HEADER + plen + 4 * n;
+    unsigned len = PIN_ACAP_HEADER + plen;
     gen_byte(g, (uint8_t)(PIN_ACAP_REC_LINE << 4 | len >> 8), 1, end);
     gen_byte(g, (uint8_t)len, 0, end);
     for (unsigned i = 0; i < PIN_ACAP_HEADER; i++)
         gen_byte(g, h[i], 0, end);
     for (unsigned i = 0; i < plen; i++)
         gen_byte(g, payload[i], 0, end);
-    for (unsigned i = 0; i < n; i++) {
-        int16_t l = sample_l(k0 + i), r = sample_r(k0 + i);
-        gen_byte(g, (uint8_t)l, 0, end);
-        gen_byte(g, (uint8_t)((uint16_t)l >> 8), 0, end);
-        gen_byte(g, (uint8_t)r, 0, end);
-        gen_byte(g, (uint8_t)((uint16_t)r >> 8), 0, end);
-    }
+    gen_audio(g);
     if (g->n && end - g->since >= 13500)
         gen_pad(g, end);
 }
@@ -354,6 +370,15 @@ static void gen_run(gen_t *g)
                     h[0] |= PIN_ACAP_H_PAYLOAD;
                     h[6] = (uint8_t)flags;
                     plen = c->line_len;
+                    static uint8_t code[PIN_ACAPLINE_BOUND(2048)];
+                    size_t cl = 0;
+                    if (pin_acapline_encode(payload, plen, code, sizeof(code), &cl) != 0 || cl > sizeof(payload)) {
+                        printf("generator: line encoder\n");
+                        exit(1);
+                    }
+                    memcpy(payload, code, cl);
+                    plen = (unsigned)cl;
+                    h[5] = PIN_ACAP_5_CODED;
                 }
             }
             drop = in_range(gl, g->rd_from, g->rd_to);
@@ -521,6 +546,7 @@ typedef struct {
     pin_acap_config_t cfg;
     recv_t rv;
     pin_acap_t *a;
+    pin_ajoin_t *j;
     pin_fpkt_t *f;
 } run_t;
 
@@ -552,17 +578,21 @@ static void run_go(run_t *t, unsigned frames, unsigned slots)
     t->cfg.on_raw = on_raw;
     t->cfg.user = &t->rv;
     t->a = pin_acap_new(&t->cfg);
-    pin_fpkt_config_t fc = { PIN_FPKT_DESIGN_ACAP, 2, 4096, 1000, pin_acap_on_record, t->a };
+    pin_ajoin_config_t jc = { 0, 0, 0, pin_acap_on_record, pin_acap_on_audio, t->a };
+    t->j = t->g.j = pin_ajoin_new(&jc);
+    pin_fpkt_config_t fc = { PIN_FPKT_DESIGN_ACAP, 2, 4096, 1000, pin_ajoin_on_record, t->j };
     t->f = pin_fpkt_new(&fc);
     t->g.f = t->f;
     gen_run(&t->g);
     pin_fpkt_flush(t->f);
+    pin_ajoin_flush(t->j);
     pin_acap_flush(t->a);
 }
 
 static void run_free(run_t *t)
 {
     pin_acap_free(t->a);
+    pin_ajoin_free(t->j);
     pin_fpkt_free(t->f);
     free(t->rv.lastpix);
     free(t->rv.black);
@@ -572,7 +602,9 @@ static void check_common(const char *what, run_t *t)
 {
     const pin_acap_stats_t *s = pin_acap_stats(t->a);
     char m[256];
-    uint64_t total = t->g.knext;
+    /* the stream's end: only whole audio packets are sent, and the last record's period is not known */
+    uint64_t total = s->audio_samples;
+    CHECK(total <= t->g.knext && total + PIN_AJOIN_PACKET_SAMPLES + 4 > t->g.knext, "all audio but the end");
     snprintf(m, sizeof(m), "%s: slots = audio / samples per slot", what);
     CHECKEQ(s->slots, total * t->cfg.spf_den / t->cfg.spf_num, m);
     CHECKEQ(t->rv.nslots, s->slots, m);
@@ -596,7 +628,7 @@ static void check_common(const char *what, run_t *t)
     CHECKEQ(s->audio_received + s->audio_fill, total, m);
     snprintf(m, sizeof(m), "%s: malformed", what);
     CHECKEQ(s->malformed, 0, m);
-    CHECKEQ(s->unknown, 0, m);
+    CHECKEQ(pin_ajoin_stats(t->j)->unknown + pin_ajoin_stats(t->j)->malformed + pin_ajoin_stats(t->j)->stray, 0, m);
     CHECKEQ(s->audio_jumps, 0, m);
     CHECKEQ(s->slots, s->slots_good + s->slots_damaged + s->slots_repeated + s->slots_black, m);
     const pin_fpkt_stats_t *fs = pin_fpkt_stats(t->f);
@@ -607,8 +639,9 @@ static void check_common(const char *what, run_t *t)
     if (!t->g.packets_lost) {
         snprintf(m, sizeof(m), "%s: records", what);
         CHECKEQ(s->records, t->g.records - t->g.records_dropped, m);
-        CHECKEQ(s->audio_fill, t->g.samples_dropped, m);
     }
+    CHECKEQ(s->audio_fill, t->g.samples_dropped, m);   /* whatever happened to the video */
+    CHECKEQ(pin_ajoin_stats(t->j)->lost_samples, t->g.samples_dropped, m);
 }
 
 /* ------------------------------------------------------------------ tests */
@@ -636,6 +669,8 @@ static void test_clean(const char *what, int ntsc, unsigned frames)
     snprintf(m, sizeof(m), "%s: lines", what);
     unsigned h = pin_acap_height(t.a);
     CHECKEQ(s->lines_ok, (uint64_t)frames * h, m);
+    CHECKEQ(s->lines_coded, (uint64_t)frames * h, m);
+    CHECKEQ(s->lines_badcode + s->record_gaps, 0, m);
     CHECKEQ(s->lines_flagged + s->lines_outside + s->lines_unplaced + s->lines_late + s->lines_vdrop, 0, m);
     CHECKEQ(s->records_missing + s->fields_inferred + s->synth, 0, m);
     CHECK(s->stubs > 0 && s->field_starts >= 2u * frames, m);
@@ -662,7 +697,7 @@ static void test_loss(const char *what, unsigned loss, unsigned burst_from, unsi
     char m[200];
     snprintf(m, sizeof(m), "%s: losses", what);
     CHECK(t.g.packets_lost > 0, m);
-    CHECK(s->audio_gaps > 0 && s->audio_fill > 0, m);
+    CHECK(s->audio_gaps == 0 && s->audio_fill == 0, m);   /* the audio has its own path */
     unsigned not_shown = 0;
     for (unsigned k = 0; k < 12; k++) {
         not_shown += t.rv.src[k] != k;
@@ -686,12 +721,21 @@ static void test_record_drops(int plain)
     t.g.rd_to = 3 * 625 + 110;
     t.g.drop_rec[t.g.ndrop_rec++] = 5 * 625;        /* FSTART of frame 5 (F = 0) */
     t.g.drop_rec[t.g.ndrop_rec++] = 6 * 625 + 312;  /* FSTART of frame 6's F = 1 field */
+    /* audio packets lost: one, two in a row, and 40 (600 samples: 12.5 ms) */
+    static const int64_t ad[3][2] = { { 3000, 3015 }, { 6000, 6030 }, { 9000, 9600 } };
+    for (unsigned i = 0; i < 3; i++) {
+        t.g.ad_from[i] = ad[i][0];
+        t.g.ad_to[i] = ad[i][1];
+    }
+    t.g.nad = 3;
     run_go(&t, 8, 9);
     check_common("record drops", &t);
     const pin_acap_stats_t *s = pin_acap_stats(t.a);
     CHECKEQ(s->records_missing, 12, "record drops: line gaps");
     CHECKEQ(s->audio_gaps, 3, "record drops: audio gaps");
-    CHECK(s->audio_fill == t.g.samples_dropped && s->audio_fill > 30, "record drops: fill exact");
+    CHECKEQ(s->audio_fill, 645, "record drops: fill exact");
+    CHECKEQ(s->audio_gaps_interp, plain ? 0 : 2, "record drops: the short gaps bridged");
+    CHECKEQ(s->record_gaps, 1, "record drops: 10 records in a row show in the sample index");
     CHECKEQ(s->fields_inferred, 2, "record drops: fields inferred");
     CHECK(t.rv.flags[3] == PIN_ACAP_FRAME_REPEATED && t.rv.src[3] == 2, "record drops: slot 3 repeats 2");
     CHECK(t.rv.flags[5] == 0 && t.rv.src[5] == 5 && !t.rv.pos_exact[5], "record drops: frame 5 placed by estimate");
@@ -762,7 +806,7 @@ static const pin_acap_stats_t *ac_run(pin_acap_t **pa, ac_recv_t *r, int plain, 
             rec[11 + 4 * i] = (uint8_t)rr;
             rec[12 + 4 * i] = (uint8_t)((uint16_t)rr >> 8);
         }
-        pin_acap_on_record(a, 3, PIN_ACAP_REC_LINE, rec, sizeof(rec));
+        acap_inline(a, rec, sizeof(rec));
     }
     pin_acap_flush(a);
     *pa = a;
@@ -1013,7 +1057,7 @@ static void test_raw(int dec)
     CHECKEQ(s->raw_next, t.g.records, what);
     CHECKEQ(s->raw_decimated, dec ? sent : 0, what);
     CHECKEQ(t.rv.raw_bytes, sent * (dec ? 432 : 864), what);
-    CHECKEQ(s->audio_gaps, 2, what);
+    CHECKEQ(s->audio_gaps, 0, what);
     CHECKEQ(s->slots_black, s->slots, what);
     run_free(&t);
 
@@ -1068,7 +1112,7 @@ static void test_counter_wrap(void)
             rec[11 + 4 * i] = (uint8_t)r;
             rec[12 + 4 * i] = (uint8_t)((uint16_t)r >> 8);
         }
-        pin_acap_on_record(a, 3, PIN_ACAP_REC_LINE, rec, 9 + 12);
+        acap_inline(a, rec, 9 + 12);
         k += 3;
     }
     pin_acap_flush(a);
@@ -1111,10 +1155,10 @@ static void test_clk_diag(void)
     buf[1] = 0xff;
     buf[2] = 0x07;                                              /* line unknown */
     buf[6] = PIN_ACAP_LINE_CLK;
-    pin_acap_on_record(a, 3, 1, buf, 7);                       /* BT.656 stub after an LLC restart */
+    acap_inline(a, buf, 7);                       /* BT.656 stub after an LLC restart */
     buf[0] = PIN_ACAP_H_RAW | PIN_ACAP_H_PAYLOAD;
     buf[1] = buf[2] = 0;
-    pin_acap_on_record(a, 3, 1, buf, 7 + 864);                 /* raw record with CLK */
+    acap_inline(a, buf, 7 + 864);                 /* raw record with CLK */
     const pin_acap_stats_t *s = pin_acap_stats(a);
     CHECKEQ(s->malformed, 0, "clk: CLK records are not malformed");
     CHECKEQ(s->clk_records, 2, "clk: counted");
@@ -1125,18 +1169,81 @@ static void test_clk_diag(void)
     buf[1] = 0xff;
     buf[2] = 0x07;
     buf[3] = 3;                                                 /* first sample index 3 */
-    buf[5] = PIN_ACAP_A_DIAG | 1;
+    buf[5] = PIN_ACAP_5_DIAG | 1;
     buf[7] = 0x11;
     for (unsigned i = 0; i < PIN_ACAP_DIAG_TRAILER; i++)
         buf[11 + i] = (uint8_t)(0xa0 + i);
-    pin_acap_on_record(a, 3, 1, buf, 7 + 4 + PIN_ACAP_DIAG_TRAILER);
+    acap_inline(a, buf, 7 + 4 + PIN_ACAP_DIAG_TRAILER);
     CHECKEQ(s->malformed, 0, "diag: record accepted");
     CHECKEQ(s->diag_records, 1, "diag: counted");
     CHECKEQ(dg_calls, 1, "diag: on_diag called");
-    CHECKEQ(dg_len, 11, "diag: record length without the trailer");
+    CHECKEQ(dg_len, 7, "diag: record length without the trailer");
     CHECKEQ(dg_tr[0], 0xa0, "diag: trailer first byte");
     CHECKEQ(dg_tr[11], 0xab, "diag: trailer last byte");
     CHECKEQ(s->audio_received, 1, "diag: the sample taken, not the trailer");
+    pin_acap_free(a);
+}
+
+/* acap_diag has no line coder: with its trailer a line comes as its line_len bytes; every other length, and
+ * any uncoded line without the trailer, is refused */
+static unsigned dl_frames, dl_good;
+static uint8_t dl_px[4];
+static void dl_on_frame(void *user, uint64_t slot, const uint8_t *frame, unsigned line_len, unsigned h, unsigned flags,
+                        const pin_acap_frame_info_t *info)
+{
+    (void)user;
+    (void)slot;
+    (void)line_len;
+    (void)h;
+    dl_frames++;
+    if (!(flags & (PIN_ACAP_FRAME_REPEATED | PIN_ACAP_FRAME_BLACK)) && info && info->rows_missing == 575) {
+        dl_good++;
+        memcpy(dl_px, frame, 4);
+    }
+}
+
+static void test_diag_uncoded(void)
+{
+    pin_acap_config_t c;
+    pin_acap_config_pal(&c);
+    c.on_diag = on_diag_t;
+    c.on_frame = dl_on_frame;
+    c.max_bad_rows = 1u << 20;
+    pin_acap_t *a = pin_acap_new(&c);
+    static uint8_t b[PIN_ACAP_HEADER + 1440 + PIN_ACAP_DIAG_TRAILER + 1];
+    static const int16_t pcm[2 * 1920];
+    const pin_acap_stats_t *s = pin_acap_stats(a);
+    dg_calls = 0;
+    b[0] = PIN_ACAP_H_V | PIN_ACAP_H_FSTART;                    /* F = 0, line 0: a frame starts */
+    b[5] = PIN_ACAP_5_DIAG;
+    pin_acap_on_record(a, b, PIN_ACAP_HEADER + PIN_ACAP_DIAG_TRAILER, 0);
+    b[0] = PIN_ACAP_H_PAYLOAD;
+    b[1] = 22;                                                  /* the first active line */
+    for (unsigned i = 0; i < 1440; i++)
+        b[PIN_ACAP_HEADER + i] = (uint8_t)(i * 7 + 1);
+    b[PIN_ACAP_HEADER + 1440] = 0xc3;
+    pin_acap_on_record(a, b, PIN_ACAP_HEADER + 1440 + PIN_ACAP_DIAG_TRAILER, 3);
+    CHECKEQ(s->malformed, 0, "diag: an uncoded line of line_len bytes");
+    CHECKEQ(dg_calls, 2, "diag: on_diag for every record");
+    CHECKEQ(dg_len, PIN_ACAP_HEADER + 1440, "diag: the line without its trailer");
+    CHECKEQ(dg_tr[0], 0xc3, "diag: the trailer");
+    CHECKEQ(s->lines_ok, 1, "diag: the line taken");
+    CHECKEQ(s->lines_coded + s->lines_badcode, 0, "diag: not coded");
+    pin_acap_on_record(a, b, PIN_ACAP_HEADER + 1439 + PIN_ACAP_DIAG_TRAILER, 6);
+    pin_acap_on_record(a, b, PIN_ACAP_HEADER + 1441 + PIN_ACAP_DIAG_TRAILER, 6);
+    b[5] = 0;
+    pin_acap_on_record(a, b, PIN_ACAP_HEADER + 1440, 6);
+    CHECKEQ(s->malformed, 3, "diag: another length, or no trailer: refused");
+    CHECKEQ(dg_calls, 2, "diag: ... before on_diag");
+    /* the picture has it: row 0 of slot 0 */
+    b[0] = PIN_ACAP_H_V;
+    b[1] = 23;
+    b[5] = PIN_ACAP_5_DIAG;
+    for (uint64_t k = 0; k < 4; k++) {
+        pin_acap_on_audio(a, k * 1920, pcm, 1920);
+        pin_acap_on_record(a, b, PIN_ACAP_HEADER + PIN_ACAP_DIAG_TRAILER, (k + 1) * 1920);
+    }
+    CHECK(dl_frames > 0 && dl_good == 1 && dl_px[0] == 1 && dl_px[1] == 8, "diag: the line's bytes in the frame");
     pin_acap_free(a);
 }
 
@@ -1154,39 +1261,58 @@ static void test_garbage(void)
     pin_acap_t *a = pin_acap_new(&c);
     static uint8_t buf[4096];
     memset(buf, 0, sizeof(buf));
-    pin_acap_on_record(a, 3, 1, buf, 6);                       /* short */
+    acap_inline(a, buf, 6);                       /* short */
     buf[5] = 0x80;
-    pin_acap_on_record(a, 3, 1, buf, 7);                       /* reserved bit in byte 5 */
+    acap_inline(a, buf, 7);                       /* reserved bit in byte 5 */
     buf[5] = 0x40;
-    pin_acap_on_record(a, 3, 1, buf, 7 + 11);                  /* diag trailer (12 bytes) cut short */
+    acap_inline(a, buf, 7 + 11);                  /* diag trailer (12 bytes) cut short */
     buf[5] = 0;
     buf[5] = 3;
-    pin_acap_on_record(a, 3, 1, buf, 7 + 8);                   /* 3 samples, 2 there */
+    acap_inline(a, buf, 7 + 8);                   /* 3 samples, 2 there */
     buf[5] = 0;
     buf[0] = PIN_ACAP_H_PAYLOAD;
-    pin_acap_on_record(a, 3, 1, buf, 7 + 1000);                /* wrong line_len */
+    acap_inline(a, buf, 7 + 1000);                /* wrong line_len */
     buf[0] = PIN_ACAP_H_PAYLOAD | PIN_ACAP_H_SYNTH;
-    pin_acap_on_record(a, 3, 1, buf, 7 + 1440);                /* video on a synthetic line */
+    acap_inline(a, buf, 7 + 1440);                /* video on a synthetic line */
     buf[0] = 0;
-    pin_acap_on_record(a, 3, 1, buf, 7 + 4);                   /* stub with stray bytes */
+    acap_inline(a, buf, 7 + 4);                   /* stub with stray bytes */
     buf[0] = PIN_ACAP_H_RAW | PIN_ACAP_H_PAYLOAD;
-    pin_acap_on_record(a, 3, 1, buf, 7 + 100);                 /* raw, not raw_pairs */
+    acap_inline(a, buf, 7 + 100);                 /* raw, not raw_pairs */
     buf[0] = PIN_ACAP_H_RAW;
-    pin_acap_on_record(a, 3, 1, buf, 7);                       /* raw without payload */
-    pin_acap_on_record(a, 3, 1, NULL, 0);
-    pin_acap_on_record(a, 3, 2, buf, 100);
-    pin_acap_on_record(a, 4, 1, buf, 100);
     const pin_acap_stats_t *s = pin_acap_stats(a);
-    CHECKEQ(s->malformed, 10, "garbage: crafted malformed");
+    CHECKEQ(s->malformed, 8, "garbage: crafted malformed so far");
+    acap_inline(a, buf, 7);                                    /* raw without payload: valid (video off) */
+    buf[0] = PIN_ACAP_H_RAW | PIN_ACAP_H_VDROP;
+    buf[1] = 1;
+    acap_inline(a, buf, 7);                                    /* ... and cut by a full FIFO */
+    CHECK(s->malformed == 8 && s->raw_records == 2 && s->raw_empty == 1 && s->raw_vdrop == 1 && s->raw_lost == 0,
+          "garbage: raw records without payload are records");
+    buf[0] = PIN_ACAP_H_RAW;
+    acap_inline(a, NULL, 0);
+    acap_inline(a, buf, 7 + 3);                                /* raw without payload, stray bytes */
+    buf[0] = PIN_ACAP_H_RAW | PIN_ACAP_H_CODED;
+    acap_inline(a, buf, 7);                                    /* coded without payload */
+    buf[0] = PIN_ACAP_H_PAYLOAD;
+    buf[5] = PIN_ACAP_5_CODED;
+    acap_inline(a, buf, 7);                                    /* a coded line of no bytes */
+    buf[0] = 0;
+    acap_inline(a, buf, 7);                                    /* coded, no payload */
+    buf[0] = PIN_ACAP_H_RAW | PIN_ACAP_H_PAYLOAD;
+    acap_inline(a, buf, 7 + 864);                              /* a raw record is not coder A's */
+    buf[0] = PIN_ACAP_H_PAYLOAD | PIN_ACAP_H_VDROP;
+    buf[5] = 0;
+    acap_inline(a, buf, 7 + 1440);                             /* cut, but with video */
+    buf[0] = PIN_ACAP_H_PAYLOAD;
+    pin_acap_on_record(a, buf, 7 + 1440, 0);                   /* video that is not coded */
+    CHECKEQ(s->malformed, 16, "garbage: crafted malformed");
     CHECKEQ(s->clk_records, 0, "garbage: no CLK record");
-    CHECKEQ(s->unknown, 2, "garbage: unknown");
     CHECKEQ(s->audio_samples, 0, "garbage: no audio from malformed records");
     for (unsigned i = 0; i < 100000; i++) {
         unsigned len = rnd() % 8 ? rnd() % 40 : rnd() % 2100;
         for (unsigned j = 0; j < len; j++)
             buf[j] = (uint8_t)rnd();
         if (len > 7 && rnd() % 2) {
-            buf[5] &= 0x3f;
+            buf[5] &= 0x07;
             buf[6] &= 0x7f;
             unsigned n = buf[5] & 7;
             unsigned r = rnd() % 3;
@@ -1196,7 +1322,7 @@ static void test_garbage(void)
                 buf[0] &= (uint8_t)~(PIN_ACAP_H_SYNTH | PIN_ACAP_H_VDROP);
             len = 7 + 4 * n + (r == 0 ? 1440 : r == 1 ? 864 : 0);
         }
-        pin_acap_on_record(a, 3, rnd() % 50 ? 1 : rnd() % 16, buf, len);
+        acap_inline(a, buf, len);
         if (i % 1000 == 0)
             pin_acap_poll(a);
     }
@@ -1279,7 +1405,7 @@ static void feed_coded(pin_acap_t *a, const pin_acap_code_cfg_t *c, const uint8_
         for (unsigned i = 0; i < nflip; i++)
             rec[7 + rnd() % len] ^= (uint8_t)(1u << (rnd() % 8));
     }
-    pin_acap_on_record(a, 3, PIN_ACAP_REC_LINE, rec, (unsigned)(7 + len + 8));
+    acap_inline(a, rec, (unsigned)(7 + len + 8));
 }
 
 /* ---- one-lane (decimated composite) coded records (docs/reference/fpga-acap.md#composite-coding) ---- */
@@ -1558,7 +1684,7 @@ static void feed_raw(pin_acap_t *a, const uint8_t *pairs, unsigned n, unsigned k
     rec[5] = 0;
     rec[6] = 0;
     memcpy(rec + 7, pairs, 2 * n);
-    pin_acap_on_record(a, 3, PIN_ACAP_REC_LINE, rec, 7 + 2 * n);
+    acap_inline(a, rec, 7 + 2 * n);
 }
 
 static void test_phase(void)
@@ -1622,7 +1748,7 @@ static void test_phase(void)
 /* one BT.656 stub record (no payload) of field f, line li, with n samples from index idx */
 static void feed_stub(pin_acap_t *a, unsigned f, unsigned li, unsigned fstart, unsigned idx, unsigned n)
 {
-    uint8_t rec[7 + 4 * PIN_ACAP_MAX_SAMPLES];
+    uint8_t rec[7 + 4 * 7];
     rec[0] = (uint8_t)((f & 1) | PIN_ACAP_H_V | (fstart ? PIN_ACAP_H_FSTART : 0));
     rec[1] = (uint8_t)li;
     rec[2] = (uint8_t)(li >> 8);
@@ -1631,7 +1757,7 @@ static void feed_stub(pin_acap_t *a, unsigned f, unsigned li, unsigned fstart, u
     rec[5] = (uint8_t)n;
     rec[6] = 0;
     memset(rec + 7, 0x11, 4 * n);
-    pin_acap_on_record(a, 3, PIN_ACAP_REC_LINE, rec, 7 + 4 * n);
+    acap_inline(a, rec, 7 + 4 * n);
 }
 
 static void test_lead_in(void)
@@ -1831,7 +1957,7 @@ static void vs_line(vs_t *v, unsigned F, int V, int fstart, int payload, uint32_
     }
     memset(rec + len, 0, 4 * n);
     len += 4 * n;
-    pin_acap_on_record(v->a, 3, PIN_ACAP_REC_LINE, rec, len);
+    acap_inline(v->a, rec, len);
     v->pairs = pairs;
     v->samples = s_end;
 }
@@ -2011,6 +2137,7 @@ int main(void)
     test_counter_wrap();
     test_garbage();
     test_clk_diag();
+    test_diag_uncoded();
     test_lead_in();
     test_vsync_stuck(0, 30, 2);
     test_vsync_stuck(0, 30, 8);     /* 2500 lines: the FPGA's line number saturates */

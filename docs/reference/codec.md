@@ -1,7 +1,8 @@
-# The araw lossless line coder (codec format version 1)
+# The lossless line coders (araw codec format version 1, acap's coder A)
 
-The lossless coder for raw analog samples: the FPGA coder in the `araw` image
-([fpga-acap.md](fpga-acap.md#the-line-coder-in-araw)) and the decoder every host app uses. Reference model
+Two lossless coders: the one for raw analog samples (the FPGA coder in the `araw` image,
+[fpga-acap.md](fpga-acap.md#the-line-coder-in-araw), and the decoder every host app uses; this page down to
+[Decoder speed](#decoder-speed) and its study) and [coder A](#coder-a-acap) for acap's BT.656 lines. Reference model
 and decoder: `src/engine/pin_codec.{c,h}` (in `pinnacle_engine_pure`; test `tests/engine/test_pin_codec.c`);
 record level: `pin_acap` (`pin_acap_code_raw`, the reference encoder for whole records) and `pin_rawdec`
 (multi-threaded decode). Tools: `decode/codec/` (`codec_bench`, golden vectors;
@@ -172,7 +173,8 @@ coded size (block flag excluded) is greater than 8 x its sample count. Ties code
   n, **as the host will have it**: the encoder uses a 1-D predictor (3, 7, 9, 11, or 0 for MED) for the
   first line of each field and for the line after any line it dropped or that might not reach the host.
   The decoder answers `ENOREF` when it lacks the line; the host conceals until the next 1-D line. (araw:
-  2-D only after gap-free coded records, 1-D restart every 64 records.)
+  2-D only after records committed coded without a break (not uncoded, cut or dropped), 1-D restart every 64
+  records.)
 - Lanes: raw S-Video: Y and C (even / odd bytes of the pair, whichever is Y); composite (decimated): one
   lane; BT.656: Y (even bytes), Cb, Cr (bytes 1 and 3 of each 4).
 - The decoder needs n and the chunk's byte length; the length comes from the record.
@@ -210,6 +212,8 @@ records instead.
 buffer, one byte packer. Pass 1 computes p, class, k, z and the coded length and writes `x, z, k` into the
 block buffer; pass 2 emits the codes or the raw bytes. Lossless has no feedback except the A / R / E
 accumulators, so it pipelines freely and the state never depends on the pass-2 decision.
+
+Fitted in HDL revision 7:
 
 | Configuration | coder LEs (fitted) | image | fits? |
 |---|---|---|---|
@@ -293,6 +297,47 @@ Phone (**guess**, scaling only): a Cortex-A76/A78 big core is ~2-2.5x slower tha
 little core ~5-6x: Y on a big core ~30 ns (2.4x headroom), on a little core ~70-80 ns (none). araw records
 decode in parallel across threads (`pin_rawdec`); not yet measured on a phone
 ([analog-engine.md](analog-engine.md)).
+
+## Coder A (acap)
+
+The lossless coder of the `acap` image's video lines ([fpga-acap.md](fpga-acap.md#the-line-coder-in-acap),
+`fpga/acap/acap_rice.v`); reference encoder and decoder `src/engine/pin_acapline.{c,h}`. No header: the line
+length n is the image's register 21-22 (`line_len`), the coded length is the record's. Every line stands
+alone. **Normative:**
+
+- **Input:** the line's bytes in wire order, Cb Y Cr Y ... (byte i is Y if i is odd, Cb if i mod 4 = 0, Cr if
+  i mod 4 = 2).
+- **Prediction:** pred = the previous byte of the same component in this line, 128 at the line start.
+  e = (x - pred) mod 256 as a signed 8-bit value; z = 2e (e >= 0) or -2e - 1 (0..255; in hardware
+  `z = {e[6:0], 0} ^ {8{e[7]}}`).
+- **State:** two, A_Y and A_C (Cb and Cr together), both 512 at the line start. k = 0 if A < 256, else
+  floor(log2 A) - 7, at most 7 (A's top set bit 8 -> 1, ... 14 -> 7).
+- **Code** (MSB first): q = z >> k. q < 12: q zeros, a one, the k low bits of z. q >= 12: 12 zeros, then the
+  8 bits of z (at most 20 bits).
+- **Update:** A += 16 z - (A >> 3), the state of that component (15 bits, never overflows).
+- **Stream:** starts at the first payload byte's bit 7 and is padded with zeros to a byte.
+
+A decoder must produce exactly n bytes and use exactly all payload bytes (padding under 8 bits, all zero);
+anything else is a damaged line. The worst case is n x 20 bits (every byte an escape).
+
+### Coder A ratios
+
+Measured with the reference encoder (`python -I decode/codec/acap_line_bench.py FILE`) on PAL composite
+recorded through the SAA7113 on a 510-USB; the image codes the same bytes. One tape only; not covered: NTSC,
+S-Video, worn tapes, tuner snow.
+
+| Input | Ratio | Mean line | Largest line |
+|---|---|---|---|
+| VHS tape, from 22 s | 2.45x | 587 B | 899 B |
+| the same file from 0 s (blue screen, no-signal stretches), every 21st frame | 2.47x, lowest frame 1.90x | 584 B | 909 B |
+| test DVD | 3.01x | 479 B | 683 B |
+| Gaussian noise, sigma 20 / 40 / 60 | 1.14 / 1.00 / 0.95x | | 1,283 / 1,453 / 1,526 B |
+| uniform noise 0-255 | 0.94x | 1,536 B | 1,552 B |
+
+On the worst noise it grows ~7 % over raw. Alternatives measured the same way: one Rice state for all 2.30x
+VHS / 2.58x DVD; coder A with a raw fallback per 32 samples 2.43 / 2.97x (larger and needs a block RAM); MED
+(2-D) with a raw fallback 2.66 / 3.15x (needs ~3 M4K of line history, which costs more stall time than the
+lower rate gains). The single Rice state is the fallback if logic is short.
 
 ## Compression study
 

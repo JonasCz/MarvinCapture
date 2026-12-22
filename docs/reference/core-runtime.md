@@ -215,20 +215,26 @@ the decoder library and its `mcd_config_t`), `set_input`, `set_standard`, `set_p
 `pin_asrc_anacap` (`src/engine/pin_asrc_anacap.{c,h}`), registered by `pin_api.c` at library init. The
 capture assembly itself (`pin_anacap`, slots, rings, counters): [analog-engine.md](analog-engine.md).
 
-**Open** (the sequence of `fw-acap-capture`): alt 3, PA3 low, registers 00-03 (magic, design 2 / 4), 3e;
-streams and coder (2a) off; SAA7113 CE pulsed (5 + 60 ms) and `pinnacle_analog_decoder_regs`; araw:
+**Open** (the sequence of `fw-acap-capture`): alt 3, PA3 low, registers 00-03 (magic, design 2 / 4, packet
+format version 2: an image of another build is refused), 3e, 33 (the record FIFO's size); streams off (araw:
+its coder, 2a, too; acap's lines are always coded); the audio route (through the FX2 to EP 0x81, or direct to
+EP 0x86 when the firmware has no AUDIO op, as on the Deluxe, or with the developer switch `PIN_AUDIO_DIRECT=1`); SAA7113 CE pulsed (5 + 60 ms) and `pinnacle_analog_decoder_regs`; araw:
 0x11 | 0a (ADC bypass), 0x13 = 0, a fixed front-end gain (-3 dB to start; the software decoder's
 `gain_step_db10` steers it with "Automatic video gain" on, else `PIN_CTL_VIDEO_GAIN`);
 `pin_acapout_image_regs`; the codec (`pin_acapout_codec_next`: no reset when BIT_CLK runs and it answers,
 else RESET# pulsed with the AC-link gate closed); `pin_acapout_ac97_init`; line-in gain (AC'97 0x10,
 +12 .. -34.5 dB in 1.5 dB steps = `PIN_CTL_AUDIO_GAIN`'s range).
 
-**Run:** a USB reader thread (`pinnacle_fpkt_read_loop`, the queue from `session_usbq`) into a byte ring;
-the session's worker drains it into `pin_anacap_feed`; each slot goes out as YUYV
-(`pin_acapout_swap_pairs`) + its PCM; every 20 ms `pin_anacap_poll`, the araw coder register, the
-decoder's gain request, counters, the session's tick. No data at all for 2 s = the stream stopped
-(`stream_failed`). Stop: 04 = 0, the reader joined, what arrived drained, `pin_anacap_finish`, the summary
-logged.
+**Run:** AUDIO ON (CPU route), register 05 (b4 = the direct route), a USB reader thread
+(`pinnacle_fpkt_read_loop`, the queue from `session_usbq`, [EP 0x81](#ep-0x81-commands-and-audio)) into a byte
+ring, then the streams on; the session's worker drains the ring into `pin_anacap_feed`; each slot goes out as
+YUYV (`pin_acapout_swap_pairs`) + its PCM; every 20 ms `pin_anacap_poll`, the araw coder register, the
+decoder's gain request, counters, the session's tick. No **video record** for 2 s = the stream stopped
+(`stream_failed`; audio may go on alone, so bytes do not count). Records whose sample index stands still for
+2 s (and at least 1,000 of them): the codec's BIT_CLK is not running, so no frame can be timed; one warning
+("video arrives, but the audio codec's clock stands still ... Unplug the unit and plug it in again"). Stop:
+**AUDIO OFF first** (the FX2's ring peak is logged), 04 = 0, the reader joined, what arrived drained,
+`pin_anacap_finish`, the summary logged.
 
 **Slot -> frame:** REPEATED = a dropped frame; BLACK (before the first frame) = black, not a drop; DAMAGED
 (patched or passed) = a frame with errors (`frames_error`); `A_FILLED` audio = padded
@@ -263,14 +269,15 @@ BLACK / PASS; defaults = the owner's rule; settings `[Analog] conceal_heavy_perc
 read at session open; a set while READY restarts the stream, during a capture it applies at the next
 start). `pin_get_analog_stats`: slots good / damaged / patched / repeated / black / no video / unlocked,
 rows, lines LONG / SHORT / missing / VDROP, sync losses, CLK, araw records / slips / decoder frames, audio
-fill / gaps, USB packets lost and cut, speed (copied by the worker each tick). The source logs
+fill / gaps, coded and undecodable lines, USB packets lost and cut, speed (copied by the worker each tick). The source logs
 `pin_anacap_summary` at every stop.
 
 ### Analog replay
 
 A `MarvinFpgaTool fw-acap-capture --raw` dump opened as the device (`pin_open(path)`,
 `MarvinCaptureCLI -d DUMP -i composite`) runs through the same source: registers modelled, real-time
-pacing by the audio count, looped at the end. DV on such a dump is refused with the reason. araw dumps need
+pacing by the audio count, looped at the end. DV on such a dump is refused with the reason, and so is a dump
+of another packet format version (recorded by another build: record it again). araw dumps need
 the decoder library. Check: a synthetic 6 s acap dump -> CLI -> AVI = 78 frames + 149,760 samples
 (78 x 1920).
 
@@ -321,16 +328,19 @@ line, help text and exit codes are in the core (`pin_playout_parse_args`, `pin_p
 
 `pinnacle_mode_usbq(mode, platform, transfer_bytes, queued_ms, &q)` (`src/core/pinnacle_mode.c`): per mode
 a transfer size and the host stall the queue must cover. The images put whole 512-byte packets on EP2 and
-EP6 (whichever has room), so per endpoint = rate x time / 2.
+EP6 (whichever has room), so per endpoint = rate x time / 2. acap / araw also keep 640 reads of 512 B on EP
+0x81 for the audio packets (`q.audio_transfers`: every 64-byte packet ends one, 3,200 a second, so 200 ms).
 
 | Mode | Transfer size | Covers | Rate sized for | Per endpoint (desktop) |
 |---|---|---|---|---|
 | dv | 4 KiB (512 B without ZEROLENIN firmware) | 500 ms | 3.7 MB/s | 226 x 4 KiB (or 1807 x 512 B) |
 | dvout (OUT) | 16 KiB | 250 ms | 3.7 MB/s | row exists; `pin_dvout` keeps 4 x 16 KiB in flight + 2 waiting per endpoint |
-| acap | 8 KiB | 250 ms | 21.6 MB/s | 330 x 8 KiB (5.4 MB in all) |
-| araw | 8 KiB | 400 ms | 11 MB/s coded (uncoded 28: ~160 ms) | 269 x 8 KiB |
+| acap | 8 KiB | 500 ms | 9 MB/s coded (pure noise 20-24: ~40 % of the time) | 275 x 8 KiB (4.5 MB in all), + 640 x 512 B on EP 0x81 |
+| araw | 8 KiB | 400 ms | 11 MB/s coded (uncoded 28: ~160 ms) | 269 x 8 KiB, + 640 x 512 B on EP 0x81 |
 | aplay (OUT) | 16 KiB | 250 ms | 21.6 MB/s | 165 x 16 KiB |
 
+- **Direct audio route** (acap / araw): the video is on EP 0x82 alone, so both endpoints' reads go there (acap
+  550 x 8 KiB, the same time), and EP 0x86 gets 128 reads of 512 B (400 USB packets of audio a second: 0.3 s).
 - **DV reads end early by a zero-length packet.** Packets are fixed 512 bytes with a CRC, so the image cannot
   end one short. dv revision 5 pads a waiting stream after 0.55-1.1 ms and, after another 0.55-1.1 ms
   without a packet, sends a zero-length packet (PKTEND) on each endpoint that got data: a lone event record
@@ -367,6 +377,25 @@ Owner rule: **the USB thread is only for USB**: no file I/O, encoding, logging f
 can block there. Why: on the 510 (Mac, acap composite 300 s) a capture without files had 0 losses, with
 `--out` + `--raw` written on the USB thread 189 FPGA drops, 141 VDROP and 20,618 samples filled; no packet
 was ever lost on USB.
+
+### EP 0x81: commands and audio
+
+While acap / araw stream on the CPU audio route, EP 0x81 has two users: the replies of EP1 commands and the
+audio packets (first byte 0x71, [audio path](fx2-firmware.md#audio-path)). The read loop owns the endpoint
+then (`src/core/pinnacle_ep1.{c,h}`): it keeps 640 reads of 512 B queued, delivers audio like any stream data
+and hands every other packet to the waiting command (`pinnacle_ep1_put`; the command waits in
+`pinnacle_ep1_in`; up to 32 unclaimed replies are kept, the oldest dropped).
+
+- **Hand-over:** `pinnacle_ep1_begin` waits until no command's synchronous read is under way; after the loop
+  ends (`pinnacle_ep1_end`, at the latest 100 ms after the cancel) queued replies are read first and a waiting
+  command goes on with a synchronous read, so a loop that dies never strands a command. A command sent from
+  the loop's own thread pumps the events itself.
+- **Lock order:** the read loop's mutex, then the EP1 queue's; the EP1 mutex is never held across a libusb
+  call or while taking another lock.
+- **Stop order:** AUDIO OFF, then register 04 b0 = 0, then cancel the reads (they are there for the replies).
+- **Stray audio:** a program that crashed with AUDIO on leaves packets behind: `pinnacle_fx2fw_open` sends
+  AUDIO OFF, and the EP1 client reads past 0x71 packets (up to 2,000 per request) without counting them as
+  stale replies.
 
 ### What runs on which thread
 

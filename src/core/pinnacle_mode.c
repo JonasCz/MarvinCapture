@@ -64,7 +64,7 @@ const char *pinnacle_mode_name(pinnacle_mode_t mode)
 }
 
 /* The USB queue per mode (docs/reference/core-runtime.md#usb-stream-queue-policy). Rates: DV 25 Mbit/s with framing ~3.7 MB/s
- * (HDV less); acap ~21.6 MB/s with packets (docs/reference/fpga-acap.md); araw coded ~11 MB/s (docs/reference/analog-engine.md;
+ * (HDV less); acap coded ~9 MB/s (VHS 2.45x; uncoded, or pure noise, 20-24 MB/s, so ~40 % of the time then); araw coded ~11 MB/s (docs/reference/analog-engine.md;
  * uncoded 28 MB/s, so a noisy picture gets ~40 % of the time); dvout OUT the DV rate, aplay OUT ~21 MB/s.
  * Sizes: DV 4 KiB: the dv image pads a packet after 1 ms (never a short data packet: fixed 512-byte
  * packets with a CRC) and, once the streams have been idle for 0.55-1.1 ms more, ends the host's transfer
@@ -90,7 +90,7 @@ typedef struct {
 static const usbq_row_t usbq_rows[] = {
     { PINNACLE_MODE_DV,    4096,  500, 3700,  0 },   /* 512 B without ZEROLENIN: pinnacle_mode_usbq_fw */
     { PINNACLE_MODE_DVOUT, 16384, 250, 3700,  1 },
-    { PINNACLE_MODE_ACAP,  8192,  250, 21600, 0 },
+    { PINNACLE_MODE_ACAP,  8192,  500, 9000,  0 },
     { PINNACLE_MODE_ARAW,  8192,  400, 11000, 0 },
     { PINNACLE_MODE_APLAY, 16384, 250, 21600, 1 },
 };
@@ -119,6 +119,7 @@ int pinnacle_mode_usbq(pinnacle_mode_t mode, pinnacle_platform_t platform, unsig
     out->target_ms = ms;
     out->rate_kBps = r->rate_kBps;
     out->out = r->out;
+    out->audio_transfers = mode == PINNACLE_MODE_ACAP || mode == PINNACLE_MODE_ARAW ? 640 : 0;
     /* per endpoint: rate (kB/s = bytes/ms) x ms / 2 */
     uint64_t per_ep = (uint64_t)r->rate_kBps * ms / out->endpoints;
     uint64_t n = (per_ep + bytes - 1) / bytes;

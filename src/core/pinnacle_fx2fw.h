@@ -104,6 +104,7 @@ typedef struct {
     int variant;               /* -1 unknown, else PINNACLE_FX2FW_MINIMAL / FULL */
     uint8_t last_status;       /* status byte of the last reply (0xff = none) */
     unsigned stale_seen;       /* replies read past so far (diagnostics, tests) */
+    unsigned audio_seen;       /* audio packets (FX2FW_AUDIO_MARK) read past: no replies, not counted stale */
     /* last known device state, from replies (PROBE: IFCONFIG; port/line ops: the ports), for the
      * host mirror of the PRST# / IFCLK interlock */
     int ifc_known, ports_known;
@@ -167,7 +168,9 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_probe(pinnacle_fx2fw_t *c, unsigned vendor_w
  * SET_CONFIGURATION itself (docs/reference/fx2-firmware.md#pa3-policy), so the host guarantees it; callers that
  * stream lower it afterwards (LINE fpga-blk low). Not raised by the minimal image (no ports) or
  * while the FPGA / analog power is off (nothing is driven into the unpowered FPGA; the firmware's
- * own reset rule latches it). Returns the probe's result. */
+ * own reset rule latches it). Before PA3: AUDIO off (pinnacle_fx2fw_audio), if the firmware has it: a crashed
+ * program may have left it on, and its packets then come between the replies (they are read past). Returns
+ * the probe's result. */
 pinnacle_fx2fw_err_t pinnacle_fx2fw_open(pinnacle_fx2fw_t *c, unsigned vendor_wait_ms, pinnacle_fx2fw_probe_t *p);
 /* The PA3 part of it (also the takeover's last step): 1 raised, 0 not applicable, -1 failed. */
 int pinnacle_fx2fw_raise_pa3(pinnacle_fx2fw_t *c);
@@ -183,6 +186,23 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_info(pinnacle_fx2fw_t *c, uint8_t info[32]);
  * its own op (80 03 08), which our firmware refuses (UNKNOWN_OP, a ~8 s wait on the host). A probe
  * that gets no answer returns 0 without caching, so the caller's vendor path decides. */
 int pinnacle_fx2fw_guid(pinnacle_fx2fw_t *c, int *kind, uint8_t guid[8]);
+
+/* The audio path of the acap / araw images through the FX2 (500 / 510 / 700 / 710; the CPU route,
+ * docs/reference/fpga-acap.md): ON makes the firmware copy the image's 64-byte audio packets to EP 0x81, between
+ * the replies. Only in alt 3 (else STATE), so after SET_INTERFACE and before register 04 b0; any later
+ * SET_INTERFACE ends it. While it is on something must read EP 0x81 all the time: the read loop
+ * (pinnacle_fpkt.h, audio_transfers). At the stop OFF comes FIRST, then 04 b0 = 0, then alt 0: a stream that
+ * stops while the CPU reads a packet off the bus leaves garbage behind a good header (hardware 2026-12-22, 6
+ * of 45 stops; 0 of 45 with OFF first). What the ring still holds is dropped by OFF. */
+typedef struct {
+    int on;
+    unsigned used, max;        /* packets in the firmware's ring now, and the most since the last call (of
+                                * FX2FW_AUDIO_RING) */
+} pinnacle_fx2fw_audio_t;
+/* arg FX2FW_AUDIO_OFF / _ON / _STATUS; st may be NULL. */
+pinnacle_fx2fw_err_t pinnacle_fx2fw_audio(pinnacle_fx2fw_t *c, uint8_t arg, pinnacle_fx2fw_audio_t *st);
+/* 1 if the last PROBE was a build with it (500 / 510 / 700 / 710 full; the Deluxe has only the direct route). */
+int pinnacle_fx2fw_has_audio(const pinnacle_fx2fw_t *c);
 
 /* Port ids: 0 IOA, 1 IOD, 2 OEA, 3 OED, 4 IOE, 5 OEE, 6 IOC; ports[7] in that order. */
 #define PINNACLE_FX2FW_NPORTS 7

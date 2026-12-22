@@ -106,7 +106,7 @@ int main(void)
               q.transfers > 1700 && q.transfers < 1900 && q.queued_ms >= 499,
           "dv fallback setting 512 B: ~1800 per endpoint, same time");
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.transfer_bytes == 8192 &&
-              q.queued_ms >= 249 && (uint64_t)q.transfers * q.transfer_bytes * 2 > (5u << 20), "acap: 8 KiB, ~250 ms (~5.4 MB)");
+              q.queued_ms >= 499 && q.audio_transfers == 640 && (uint64_t)q.transfers * q.transfer_bytes * 2 > (4u << 20), "acap: 8 KiB, 500 ms coded (~4.5 MB: 200 ms uncoded)");
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_PHONE, 0, 0, &q) == 0 && !q.capped,
           "acap on a phone: fits the 8 MB limit");
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_ARAW, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.rate_kBps == 11000,

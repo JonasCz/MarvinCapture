@@ -41,14 +41,14 @@ extern "C" {
 
 enum {
     PIN_DEVBUF_FX2 = 0,     /* FX2 EP2 + EP6 quad buffers (not readable) */
-    PIN_DEVBUF_REC,         /* FPGA record / stream FIFO (acap / araw rec_fifo 4 KB; dv stream 1, 4 KB) */
+    PIN_DEVBUF_REC,         /* FPGA record / stream FIFO (acap 5.5 KB, araw 4 KB: register 33; dv stream 1, 4 KB) */
     PIN_DEVBUF_CDC,         /* FPGA LLC-to-IFCLK FIFO (acap / araw, 256 words) */
     PIN_DEVBUF_IR,          /* FW3226 IR FIFO (dv, 4 KB) */
     PIN_DEVBUF_TOTAL,       /* the device buffer: analog REC; dv REC + IR */
     PIN_DEVBUF_COUNT
 };
 
-#define PIN_DEVBUF_FIFO_BYTES     4096u
+#define PIN_DEVBUF_FIFO_BYTES     4096u     /* dv's two FIFOs, araw's */
 /* the FW3226 IR FIFO's fill per 9c tick: 1024 IFCLK at 30 MHz (34.1 us) of DV / HDV at ~3.6 MB/s */
 #define PIN_DEVBUF_IR_BYTES_TICK  123u
 
@@ -96,10 +96,12 @@ void pin_devbuf_window(const pin_devbuf_t *b, pin_devbuf_obs_t out[PIN_DEVBUF_CO
 /* The window's average of o, percent rounded, -1 without samples. */
 int pin_devbuf_avg(const pin_devbuf_obs_t *o);
 
-/* acap / araw: the VDROP admission threshold in percent of the 4 KB record FIFO (4096 - record - RESERVE
- * 128): record = 7 + payload bytes + 28 (7 audio samples), payload = line_len (acap) or the uncoded raw
- * bytes (araw; coded records are smaller, so this is the lowest threshold: a safe lower bound). */
-int pin_devbuf_vdrop_pct(unsigned payload_bytes);
+/* acap / araw register 33: the record FIFO's size in bytes (b7 = 1, b6:0 x 512). 0 (a replay has no registers):
+ * PIN_DEVBUF_FIFO_BYTES. */
+unsigned pin_devbuf_fifo_bytes(uint8_t r33);
+/* acap / araw: how full the record FIFO is when a line's video is cut (VDROP), percent: the image writes
+ * video as long as the record and 64 more bytes fit (docs/reference/fpga-acap.md). */
+int pin_devbuf_vdrop_pct(unsigned fifo_bytes);
 
 /* The middle of fill quartile q (0-3), percent: 12, 37, 62, 87. */
 int pin_devbuf_quartile_pct(unsigned q);

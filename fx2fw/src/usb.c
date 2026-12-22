@@ -194,6 +194,9 @@ static void deluxe_alt_lines(uint8_t alt)
 static void apply_alt(uint8_t alt)
 {
     usb_alt = alt;
+#if BOARD_HAS_AUDIO
+    audio_stop();
+#endif
     fifocfg_manual(); /* IFCONFIG: never written here (inherited) */
     /* Every alt, alt 0 included (the vendor left alt 0 untouched: reset value
      * 0x00 after a cold start, all active-low): SLOE active-high first, so the
