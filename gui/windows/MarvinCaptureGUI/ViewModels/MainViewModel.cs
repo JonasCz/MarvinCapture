@@ -215,13 +215,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>0 = analog panel, 1 = DV panel (fed to SameHeightSwitchPanel.ActiveIndex).</summary>
     public int ActivePanelIndex => IsDvInput ? 1 : 0;
 
-    // Every change, with where it came from (the RadioButtons once sent -1, then 0, when S-Video was clicked).
+    // Every change, the RadioButtons' passing -1 included (see below).
     partial void OnInputIndexChanged(int oldValue, int newValue) =>
         Native.LogFileWrite($"gui: input index {oldValue} -> {newValue}" +
                             $" (loading {_loading}, session {(Session is { IsInvalid: false } ? "open" : "none")})");
 
     partial void OnInputIndexChanged(int value)
     {
+        // RadioButtons can report -1 (nothing selected) just before the newly clicked index: not an input.
+        if (value < 0)
+        {
+            return;
+        }
         if (Session is { IsInvalid: false } && !_loading)
         {
             Report(Native.SetInput(Session, (PinInput)value), "Switch input");
