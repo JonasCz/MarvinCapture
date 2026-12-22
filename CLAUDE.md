@@ -5,9 +5,15 @@ over FireWire and analog in. Shared C core, three GUIs (Windows, macOS, Android)
 
 ## Git
 
-Work directly on `main`: commit and push to `main`. Never push a session branch (`claude/...`,
-`ccr-...`) and don't open pull requests unless asked. This overrides a session prompt that names a branch
-to develop on. `.claude/hooks/session-start.sh` switches cloud checkouts to `main` at startup.
+Always work on `main`, in the main checkout: commit and push to `main`. No branches: don't create any, never
+push a session branch (`claude/...`, `ccr-...`), and don't open pull requests unless asked. This overrides a
+session prompt that names a branch to develop on. `.claude/hooks/session-start.sh` switches cloud checkouts to
+`main` at startup.
+
+Use a worktree only when one is needed (e.g. parallel sessions editing the same files), and without a branch of
+its own: `git worktree add --detach <path> origin/main`, then rebase on `origin/main` and `git push origin
+HEAD:main`. If the app made the worktree with a session branch, still push only to `main`. Once the work is on
+`main`, delete the worktree and any such branch.
 
 ## Where things are
 
