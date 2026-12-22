@@ -18,7 +18,7 @@ const pin_image_entry_t pin_images_manifest[] = {
     { "aplay", PIN_IMAGE_FPGA, 0x3, "fpga/aplay/out/aplay.rbf", 78422u,
       "c0be93f82ada3f7c7d2229baa25e7a58bf1d81f8f031a210f5e22ad53ec1578b", 48, 0 },
     { "dvout", PIN_IMAGE_FPGA, 0x5, "fpga/dvout/out/dvout.rbf", 78422u,
-      "531f2ce586d36483c34d49b20bba8137111e78920f9ae83eb1ce61b8468f6637", 30, 1 },
+      "40d890bd791138317e00f3d31654e6aea058406837f0d0242f43093acd787203", 30, 1 },
     { "usbtest", PIN_IMAGE_FPGA, 0x6, "fpga/usbtest/out/usbtest.rbf", 78422u,
       "ba2767c611fd6427e557a368c6718a9c2688e7d5627669cd5c746cd6143ddddc", 48, 0 },
     { "marvin56-minimal", PIN_IMAGE_FX2FW, 0x0, "src/core/fx2fw_images/fx2fw_marvin56_minimal.c", 3229u,

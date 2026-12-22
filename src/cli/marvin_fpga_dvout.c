@@ -50,7 +50,7 @@ int fw_dv_out_parse(int argc, char **argv, fw_dv_out_opts_t *o)
         } else if (!strcmp(a, "--no-fcp-batch")) {
             o->run.fcp_unbatched = 1;
         } else if (!strcmp(a, "--secs") || !strcmp(a, "--channel") || !strcmp(a, "--speed") ||
-                   !strcmp(a, "--stall-ms") || !strcmp(a, "--image")) {
+                   !strcmp(a, "--stall-ms") || !strcmp(a, "--queue-ms") || !strcmp(a, "--image")) {
             if (!v) {
                 fprintf(stderr, "error: %s needs a value\n", a);
                 return 1;
@@ -77,6 +77,13 @@ int fw_dv_out_parse(int argc, char **argv, fw_dv_out_opts_t *o)
                     fprintf(stderr, "error: --speed s100|s200|s400\n");
                     return 1;
                 }
+            } else if (!strcmp(a, "--queue-ms")) {
+                long ms = strtol(v, &e, 10);
+                if (*e || ms < 10 || ms > 500) {
+                    fprintf(stderr, "error: --queue-ms 10..500\n");
+                    return 1;
+                }
+                o->run.queue_ms = (unsigned)ms;
             } else if (!strcmp(a, "--stall-ms")) {
                 long ms = strtol(v, &e, 10);
                 if (*e || ms < 1 || ms > 900) {
@@ -100,7 +107,7 @@ int fw_dv_out_parse(int argc, char **argv, fw_dv_out_opts_t *o)
     }
     if (!o->run.nfiles) {
         fprintf(stderr, "error: fw-dv-out FILE... [--secs N] [--play] [--channel N] [--speed s100|s200|s400] "
-                        "[--stall-ms N] [--zero-len] [--no-debt] [--no-cycle-match] [--no-fcp-batch] [--image PATH]\n");
+                        "[--stall-ms N] [--queue-ms N] [--zero-len] [--no-debt] [--no-cycle-match] [--no-fcp-batch] [--image PATH]\n");
         return 1;
     }
     return 0;

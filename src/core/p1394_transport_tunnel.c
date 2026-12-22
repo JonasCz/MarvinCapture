@@ -90,6 +90,7 @@ void p1394_tunnel_config_default(p1394_tunnel_config_t *c)
     c->arreq_desc_off = 0x100;
     c->arrsp_desc_off = 0x120;
     c->atreq_pay_off = 0x140;
+    c->atreq_pay_max = 128;          /* dvout: P1394_DVOUT_ATREQ_PAY_MAX */
     c->atrsp_pay_off = 0x1c0;
     c->atrsp_pay_max = 64;
     c->selfid_off = 0x0000;
@@ -747,10 +748,12 @@ static int tun_at_send(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_l
     uint16_t ctx = rsp ? P1394_OHCI_CTX_ATRSP : P1394_OHCI_CTX_ATREQ;
     uint32_t blk = rsp ? c->atrsp_off : c->atreq_off;
     uint32_t pay = rsp ? c->atrsp_pay_off : c->atreq_pay_off;
-    unsigned pay_max = rsp ? c->atrsp_pay_max : 128;
+    unsigned pay_max = rsp ? c->atrsp_pay_max : c->atreq_pay_max;
 
-    if (plen > pay_max)
+    if (plen > pay_max) {
+        pin_logf(PIN_LOG_WARN, "1394: a %u-byte payload was not sent (at most %u with this image)\n", plen, pay_max);
         return -1;
+    }
     uint32_t ts = 0;
     if (rsp && rsp_timestamp(l, &ts) != 0)
         return -1;

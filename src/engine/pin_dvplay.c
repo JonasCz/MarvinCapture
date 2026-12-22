@@ -445,6 +445,9 @@ pin_status_t pin_dvplay_engine_start(const char *device_id, const pin_dvplay_opt
     p->o = *o;
     p->o.size = sizeof(p->o);
     pin_dvplay_opts_to_run(&p->o, &p->run);   /* files[0] points into p->o */
+    pinnacle_usbq_t uq;
+    pin_session_usbq(PINNACLE_MODE_DVOUT, &uq);   /* the settings' [USB] dvout_queued_ms */
+    p->run.queue_ms = uq.target_ms;
     pthread_mutex_init(&p->mu, NULL);
     p->st.size = sizeof(p->st);
     p->st.state = PIN_DVPLAY_PREPARING;

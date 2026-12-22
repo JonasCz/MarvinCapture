@@ -67,6 +67,7 @@ typedef struct {
     int channel;                 /* -1: wait for a controller to connect oPCR[0]; else a local broadcast connection */
     unsigned speed;              /* OHCI spd code: 0 S100, 1 S200, 2 S400 */
     unsigned stall_ms;           /* > 0: the OUT writer pauses this long once a second (forced underruns) */
+    unsigned queue_ms;           /* OUT data queued on the host, ms; 0 = the core's table (500), short with stall_ms */
     int zero_len, no_debt, no_cycle_match;
     int fcp_unbatched;           /* 1: one queue-port entry per I2C write (developer A/B; default batched) */
 } pin_dvout_opts_t;

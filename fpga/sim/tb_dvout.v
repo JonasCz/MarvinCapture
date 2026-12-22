@@ -137,7 +137,7 @@ module tb_dvout;
         i2c_read(8'h00, 4);
         if (rbuf[0] != 8'h4d || rbuf[1] != 8'h05) fail("identity: magic 4d, design 5");
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h4f || rbuf[2] != 8'h04) fail("identity: 'D' 'O' rev 4");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h4f || rbuf[2] != 8'h05) fail("identity: 'D' 'O' rev 5");
         i2c_read(8'h60, 1);
         if (rbuf[0] != 8'h00) fail("IT control power-up 00");
         if (slrd !== 1'b0 || sloe !== 1'b0) fail("SLRD / SLOE before the IT engine is on");
@@ -196,6 +196,12 @@ module tb_dvout;
             end
             i2c_read(8'h64, 2);
             if (rbuf[0][1]) begin fail("framing error"); $display("  status %02x", rbuf[0]); end
+            if (EVFULL == 0) begin                        // the host's RAM port beside the block table (AV/C while playing)
+                run(4, 0, 4'hf, 0, 32'h0000_0174, 32'hca5e0000 + fw.it_cycle);
+                if (st != 0) fail("op 4 while IT runs");
+                run(5, 0, 4'hf, 0, 32'h0000_0174, 0);
+                if (st != 0 || rd[31:16] != 16'hca5e) fail("op 5 while IT runs");
+            end
             if (EVFULL == 0 || fw.it_cycle < S + 100 || fw.it_cycle >= S + 450) ev_all;
             repeat (CYC) @(posedge clk);
         end

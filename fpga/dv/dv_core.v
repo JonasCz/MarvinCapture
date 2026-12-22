@@ -109,6 +109,13 @@ module dv_core #(
     output wire        wb_we,
     output wire        tgt_active,
     output wire        tgt_ad_oe,
+    input  wire [RAM_AW-1:0] xm_ra,        // the image's share of the target RAM (pci_core.v)
+    input  wire        xm_we,
+    input  wire [RAM_AW-1:0] xm_wa,
+    input  wire [31:0] xm_wd,
+    input  wire [3:0]  xm_be,
+    output wire [31:0] xm_q,
+    output wire        xm_free,
     // isochronous DMA runs (dv: the IR parser is on, dvout: the IT engine): a full event FIFO then drops
     // events (counted, notice kind 3) instead of answering Retry, which could hold up the FW3226's
     // isochronous DMA behind the refused write
@@ -202,6 +209,7 @@ module dv_core #(
         .p_commit(k_commit), .p_abort(k_abort),
         .syn_addr(syn_addr), .syn_data(syn_data), .ir_ready(ir_ready), .ir_we(ir_we), .wb_drop(wb_drop),
         .syn_rgn(syn_rgn), .wb_fwd(wb_fwd), .wb_we(wb_we), .tgt_active(tgt_active), .tgt_ad_oe(tgt_ad_oe),
+        .xm_ra(xm_ra), .xm_we(xm_we), .xm_wa(xm_wa), .xm_wd(xm_wd), .xm_be(xm_be), .xm_q(xm_q), .xm_free(xm_free),
         .stat_word(stat_word), .fault(fault), .ctl(ctl), .bar_in(bar_in), .dbg(dbg),
         .ad_i(ad_i), .ad_o(ad_o), .ad_oe(ad_oe), .cbe_i(cbe_i), .cbe_o(cbe_o), .cbe_oe(cbe_oe),
         .frame_i(frame_i), .frame_o(frame_o), .frame_oe(frame_oe),

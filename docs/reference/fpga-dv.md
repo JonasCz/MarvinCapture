@@ -128,7 +128,7 @@ the full form).
 
 ## Event drain over I2C
 
-Both images put their records (types 1-4) into one FIFO (`dv_core.v`: dv 512 bytes, 1 M4K; dvout 1 KB, 2 M4K) that the
+Both images put their records (types 1-4) into one FIFO (`dv_core.v`: 512 bytes, 1 M4K) that the
 host reads over I2C:
 
 | Reg | R | Meaning |
@@ -423,7 +423,7 @@ are idle (`pkt_in.v` parameters `ZLP` and `FLUSH_TICK`, 1 in dv only; HDL revisi
 
 ### Why a separate image
 
-The IT engine and its 4 KB ring do not fit next to dv's IR path and FIFO, so playout is its own image: dv's PCI layer (tunnel, parked arbiter,
+The IT engine and its 5 KB ring do not fit next to dv's IR path and FIFO, so playout is its own image: dv's PCI layer (tunnel, parked arbiter,
 target, events) + an IT engine. dv stays capture-only; the core loads the image for the mode (capture <->
 playout). **Alt 2: EP2 + EP6 quad OUT (4 KB), no IN endpoint**: alt 2 is the only alt with 4 KB of OUT
 buffer. FD is never driven (input; SLWR and PKTEND held low). Events, replies and notices go out over I2C
@@ -435,7 +435,7 @@ was needed.
 ```
 host file -> pout_cip (DV 61883-2 / HDV 61883-4 packets: CIP, DBC, SYT/SPH, empty packets, one per cycle)
           -> pin_itrec (OUT records, chunks alternating EP 0x02 / 0x06) -> USB bulk OUT -> FX2 (4 KB, AUTOOUT)
-          -> fx2_out_rd -> rec_out (magic / seq check) -> dvout_it writer -> packet ring (M4K, 4 KB)
+          -> fx2_out_rd -> rec_out (magic / seq check) -> dvout_it writer -> packet ring (M4K, 5 KB)
 FW3226 IT DMA (one context, one packet per bus cycle):
           reads descriptor block k (region 0, synthesized from the ring's next packet)
           reads the packet (region 3: the ring) -> its IT FIFO -> 1394 at the cycle
@@ -494,7 +494,7 @@ place in the window.
 
 - A block's content is decided at the FW3226's first read of the block that is next to assign: it takes the
   next packet in the ring, or, with the ring empty, becomes an underrun block. The decision is stored in a
-  16-entry block table (one M4K), so the FW3226's re-reads return the same; the first read is answered from a
+  16-entry block table (in the target RAM: 0x180-0x1bf; the template at 0x178), so the FW3226's re-reads return the same; the first read is answered from a
   bypass register. Reads of a block that is neither next nor in flight are counted (7e).
 - The status writeback of block k (offset 0x2c) with event code ack_complete (0x11) frees the ring up to
   block k's end (blocks complete in order; a missing writeback is covered by the next). A writeback with any
@@ -535,7 +535,7 @@ not stop).
 | 63 | W | b2:0 speed (OHCI spd), b7:4 sy |
 | 64 | R | b0 on, b1 framing error (sticky), b3:2 code, b4 playing (a host packet was assigned), b5 a packet pending in the ring, b6 template received, b7 block overrun (sticky: assigned while 16 in flight) |
 | 65 | R | b3:0 next block to assign, b7:4 next block to free |
-| 66-67 | R | ring free quadlets, u16 (0..1024) |
+| 66-67 | R | ring free quadlets, u16 (0..1280) |
 | 68-69 | R | data packets assigned, u16 |
 | 6c-6d | R | underrun blocks while playing, u16 |
 | 6e | R | host empties dropped for the debt, u8 |
@@ -556,14 +556,17 @@ EP1C3T144C8: 2,910 LEs, 13 M4K. Quartus 11.0 on the Linux host (`fpga/dv/build.s
 | Image | LEs | M4K | Seed | Setup / hold slack at 30 MHz | Lint |
 |---|---|---|---|---|---|
 | `fpga/dv/out/dv.rbf` (rev 9) | 2,757 (95 %) | 13 (target RAM, event FIFO, queue, IR FIFO 10) | 4 | +10.28 / +0.82 ns | PASS crc 12e812ea |
-| `fpga/dvout/out/dvout.rbf` (rev 4) | 2,801 (96 %) | 13 (target RAM, queue, event FIFO 2, block table + template 1, ring 8) | 7 | +6.90 / +0.82 ns | PASS crc 3d0860fd |
+| `fpga/dvout/out/dvout.rbf` (rev 5) | 2,850 (98 %) | 13 (target RAM with the block table and template, queue, event FIFO, ring 10) | 7 | +6.90 / +0.82 ns | PASS crc 9a9a0fa4 |
 
 - Seeds: dv works with 4, 5, 6 of 3-6 (3 stopped at the 480 s CPU cap of the sweep); dvout with 1, 2, 3, 7 of 1-3, 7. dv
   revision 8 was at 2,893 LEs and worked with 2 of 8. What freed the logic: one USB stream instead of two, no reply copy, no
   event hold / discard logic. dv has no M4K left; `dv_dbg` (the trace, 8 M4K) does not fit.
 - Judge a trim by the fitter's LE count: synthesis counts registers the fitter packs anyway.
-- dvout's event FIFO would do with 512 bytes since events are dropped while IT runs (built: 1 M4K and 10 LEs less, before
-  the drop logic); it keeps 1 KB because nothing else uses the block (a larger ring needs positions that are no power of two).
+- dvout's 5 KB ring (revision 5; 4 KB before): 1,280 quadlets, a position is {lap, index}, and a packet that would reach
+  the end starts the next lap, so nothing is computed modulo 1,280. It holds 10 DV packets of 123 quadlets (~1.25 ms; 8
+  before). The two blocks came from the event FIFO (1 KB before) and from the block table, which shares the target RAM:
+  its reads use the RAM's read port in target cycles outside region 1, its writes fall in the target's own read cycle,
+  template bytes wait for an idle target.
 - The critical path of dv is an AD pad through the readback compare into the fault code (Fmax 42-45 MHz).
 - Every PCI output and output enable is an IOE register; inputs are not (the layer reacts at the sampling
   edge). AD has a 2:1 mux (master / target) after its registers, so its Tco must fit in 33 ns (easy).
@@ -573,8 +576,7 @@ EP1C3T144C8: 2,910 LEs, 13 M4K. Quartus 11.0 on the Linux host (`fpga/dv/build.s
   test, `regs_common` u16 counters and no EP6 / test-source registers, the command queue as fixed 16-byte
   slots, the target's window compare at the address phase, keep-alive in uptime ticks.
   This reduced form is the only build (the `LEAN` parameter is gone from dv / dvout).
-- dvout fitted with: the ring and the block table as explicit M4Ks with byte enables, the template in the
-  block table's M4K, 11-bit ring positions with a wrap marker, some counters dropped (see its register list),
+- dvout fitted with: the ring as explicit M4Ks with byte enables, a wrap marker at the ring's end, some counters dropped (see its register list),
   `CYCLONE_OPTIMIZATION_TECHNIQUE AREA`. It has no free-on-fetch fallback (not needed: the FW3226 writes IT
   status).
 
@@ -628,6 +630,11 @@ On the 500-USB, 700-USB, 510-USB and the MovieBox Deluxe, 2026-12-17 to 2026-12-
   392 ms). dvout started 10 of 10 times (revision 3: 13 of 18, see [host-1394.md](host-1394.md#event-records-and-stream-loss)).
   Reads paused 5 and 20 ms once a second with 1 ms queued: 26 FW3226 overflows, each resynced by the parser at the next header, 50
   and 168 packets lost per pause.
+- **dvout revision 5 + the 500 ms host queue** (2026-12-22, Windows, 500 and 510, dv revision 9 capturing): DV PAL 13,593 frames
+  (9 minutes, half with CPU and disk load) and HDV 182,691 TS packets, 0 lost, no underrun while data was queued; the short
+  runs' frames bit-identical to the source except the one cut at the stop, in both roles and through `MarvinPlayoutDV`.
+  Writer paused 300 ms once a second: 0 underruns; with a 33 ms queue 22,480 underruns and 19.5 of 25 frames / s. 14 of 14
+  starts. A bus reset in mid-play: playing again by itself, 3 frames skipped, the frame under way cut.
 
 ## Not yet run on hardware
 

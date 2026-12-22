@@ -23,8 +23,7 @@ module dvout #(
     parameter integer GNT_CLKS   = 65535,
     parameter integer I2C_TIMEOUT = 1500000,
     parameter integer Q_AW       = 9,
-    parameter integer EV_AW      = 10,         // event FIFO 1 KB (2 M4K)
-    parameter integer RING_AW    = 10,         // IT ring 4 KB (8 M4K)
+    parameter integer EV_AW      = 9,          // event FIFO 512 bytes (1 M4K)
     parameter [7:0]   DESIGN_ID  = 8'h05
 ) (
     input  wire        ifclk,                 // 16
@@ -52,7 +51,7 @@ module dvout #(
     inout  wire        pci_par,
     input  wire        pci_inta_n             // 126: FW3226 INTA# (pin 6, open drain): input only, never driven
 );
-    localparam [7:0]  HDL_REV  = 8'h04;          // 4: no reply copy 33-3a, event FIFO always on; 3: INTA# on pad 126 (docs/reference/fpga-dv.md#inta-interrupts); 2: soft reset (register 09)
+    localparam [7:0]  HDL_REV  = 8'h05;          // 5: IT ring 5 KB, block table in the target RAM, event FIFO 512 bytes; 4: no reply copy 33-3a, event FIFO always on; 3: INTA# on pad 126 (docs/reference/fpga-dv.md#inta-interrupts); 2: soft reset (register 09)
     localparam [31:0] TGT_BASE = 32'h0100_0000;
 
     reg [4:0] por;
@@ -87,15 +86,18 @@ module dvout #(
     wire        x_wr;
     wire [7:0]  x_addr, x_wdata, x_ptr, x_rd;
 
+    wire [6:0]  xm_ra, xm_wa; wire xm_we, xm_free; wire [31:0] xm_wd, xm_q; wire [3:0] xm_be;
+
     reg tgt_ad_oe_d;
     always @(posedge ifclk) tgt_ad_oe_d <= tgt_ad_oe;
     wire rd_start = tgt_ad_oe && !tgt_ad_oe_d;
 
-    dvout_it #(.TGT_BASE(TGT_BASE), .RING_AW(RING_AW)) u_it (
+    dvout_it #(.TGT_BASE(TGT_BASE)) u_it (
         .clk(ifclk), .rst(rst), .pa3_blk(pa3_blk),
         .fd_in(fd), .ef(flagc), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
         .syn_addr(syn_addr), .syn_rgn(syn_rgn), .tgt_active(tgt_active), .rd_start(rd_start),
         .syn_data(syn_data), .wb_we(wb_we), .ad_i(pci_ad), .wb_fwd(wb_fwd), .it_on(it_on),
+        .xm_ra(xm_ra), .xm_we(xm_we), .xm_wa(xm_wa), .xm_wd(xm_wd), .xm_be(xm_be), .xm_q(xm_q), .xm_free(xm_free),
         .x_wr(x_wr), .x_addr(x_addr), .x_wdata(x_wdata), .x_ptr(x_ptr), .x_rd(x_rd));
 
     dv_core #(.HDL_REV(HDL_REV), .ILOCK(ILOCK), .LEASE_BITS(LEASE_BITS), .WD_CLKS(WD_CLKS), .IDLE_MIN(IDLE_MIN),
@@ -117,6 +119,7 @@ module dvout #(
         .gnt_i(pci_gnt_n), .gnt_o(gnt_o), .gnt_oe(gnt_oe),
         .syn_addr(syn_addr), .syn_data(syn_data), .ir_ready(1'b0), .ir_we(), .wb_drop(1'b0),
         .syn_rgn(syn_rgn), .wb_fwd(wb_fwd), .wb_we(wb_we), .tgt_active(tgt_active), .tgt_ad_oe(tgt_ad_oe), .ev_lossy(it_on),
+        .xm_ra(xm_ra), .xm_we(xm_we), .xm_wa(xm_wa), .xm_wd(xm_wd), .xm_be(xm_be), .xm_q(xm_q), .xm_free(xm_free),
         .x_start(1'b0), .x_len(13'd0), .x_ok(), .x_en(1'b0), .x_data(8'd0), .x_commit(1'b0), .x_abort(1'b0),
         .x_drop(), .x_clr(), .x_wr(x_wr), .x_addr(x_addr), .x_wdata(x_wdata), .x_ptr(x_ptr), .x_rd_data(x_rd),
         .uptime(), .layer_on(), .fault());

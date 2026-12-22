@@ -10,14 +10,14 @@
 // OUT records: tag 1 = one iso packet (CIP + data, a multiple of 4 bytes, 0..1024; flags = the DBC an
 // empty packet after it would carry), tag 2 = the underrun template (8 bytes), others read and dropped.
 //
-// Ring: 2^RING_AW quadlets; positions have one bit more (the lap), the ring index is the low RING_AW
-// bits and the data address in region 3 is the index (0x000-0xfff for 4 KB). Per packet: a header
-// quadlet {b31 wrap marker, b23:16 flags, b8:0 quadlets} and the data. A packet never crosses the
-// ring's end: the writer puts a wrap marker there and starts the next lap at index 0.
+// Ring: 1,280 quadlets (5 KB, 10 M4K); a position is {lap, index 0-1279} and the data address in region 3 is the
+// index (0x0000-0x13ff). Per packet: a header quadlet {b31 wrap marker, b23:16 flags, b8:0 quadlets} and the
+// data. A packet never crosses nor touches the ring's end: one that would reach index 1280 goes to the next lap
+// at index 0, behind a wrap marker, so plain increments of a position never leave the index range.
 //
 // Blocks: K = 16 descriptor blocks, assigned in order at the FW3226's first read of the next block
 // (`asg`): the next packet in the ring (data or a host empty packet), or an underrun block (an empty
-// packet from the template, or zero-length). The block table (one M4K) keeps each block's choice:
+// packet from the template, or zero-length). The block table (16 quadlets of the target RAM) keeps each block's choice:
 // {data, quadlets, position}: the packet's data for a data block, the ring position after everything
 // taken so far (the block's end) for an underrun block. The first read is answered through a bypass.
 // Debt: an underrun while playing adds one; while it is above 0 the next host empty packet at the
@@ -27,8 +27,7 @@
 // (pci_target IT_SRC). FX2 side: SLRD / SLOE / FIFOADR as fx2_out_rd (reader held in reset while
 // the engine is off or FX2 PA3 is high); FD is an input.
 module dvout_it #(
-    parameter [31:0]  TGT_BASE = 32'h0100_0000,
-    parameter integer RING_AW  = 10             // 2^10 quadlets = 4 KB (8 M4K)
+    parameter [31:0]  TGT_BASE = 32'h0100_0000
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -49,6 +48,14 @@ module dvout_it #(
     input  wire [31:0] ad_i,
     output wire        wb_fwd,                  // reg 60 b4: writebacks as events (debug)
     output wire        it_on,                   // reg 60 b0 (dv_core ev_lossy)
+    // the image's share of the target RAM (pci_target xm_*): quadlets 60-6f the block table, 5e-5f the template
+    output wire [6:0]  xm_ra,
+    output wire        xm_we,
+    output wire [6:0]  xm_wa,
+    output wire [31:0] xm_wd,
+    output wire [3:0]  xm_be,
+    input  wire [31:0] xm_q,
+    input  wire        xm_free,                 // the RAM's write port is free (no target cycle, no op 4)
     // registers 60-81 (dv_core x window)
     input  wire        x_wr,
     input  wire [7:0]  x_addr,
@@ -56,8 +63,9 @@ module dvout_it #(
     input  wire [7:0]  x_ptr,
     output reg  [7:0]  x_rd
 );
-    localparam integer RQ = 1 << RING_AW;
-    localparam integer PW = RING_AW + 1;        // position width (index + lap)
+    localparam integer RQ = 1280;               // ring quadlets
+    localparam integer IW = 11;                 // index width
+    localparam integer PW = IW + 1;             // position width (lap + index)
     // ------------------------------------------------------------------ registers 60-63
     reg [7:0] ctl, chunk, ich, ispd;
     wire on      = ctl[0];
@@ -108,7 +116,7 @@ module dvout_it #(
     wire        ring_we;
     wire [31:0] ring_wd;
     wire [3:0]  ring_be;
-    wire [RING_AW-1:0] ring_ra;
+    wire [IW-1:0] ring_ra;
 
     // ------------------------------------------------------------------ writer
     localparam W_IDLE = 3'd0, W_WAIT = 3'd1, W_MARK = 3'd2, W_HDR = 3'd3, W_DATA = 3'd4, W_TMPL = 3'd5, W_SKIP = 3'd6;
@@ -123,12 +131,15 @@ module dvout_it #(
     reg         tmpl_ok, err3;
     reg  [2:0]  tb;
     wire        w_commit;
-    wire [PW-1:0] used = wpc - rp;
-    wire [PW-1:0] freeq = RQ - used;
+    // free = the index distance from wpc on to rp, plus the ring when both are in the same lap (1280 = 5 << 8)
+    wire          same = wpc[IW] == rp[IW];
+    wire [PW-1:0] dist = {1'b0, rp[IW-1:0]} - {1'b0, wpc[IW-1:0]};
+    wire [PW-1:0] freeq = {dist[PW-1:8] + {1'b0, same, 1'b0, same}, dist[7:0]};
     assign go = err3 || wst == W_IDLE || wst == W_DATA || wst == W_TMPL || wst == W_SKIP;
     wire [PW-1:0] w_nq1 = {{(PW-9){1'b0}}, hdr_len[10:2]} + 1'b1;     // header + data quadlets
-    wire [PW-1:0] w_end = {1'b0, wpos[RING_AW-1:0]} + w_nq1;           // > RQ: does not fit before the end
-    wire [PW-1:0] w_tail = RQ - {1'b0, wpos[RING_AW-1:0]};              // quadlets left before the end
+    wire [PW-1:0] w_end = {1'b0, wpos[IW-1:0]} + w_nq1;
+    wire          w_over = w_end[11] || (w_end[10] && (w_end[9] || w_end[8]));   // >= RQ: reaches the ring's end
+    wire [PW-1:0] w_tail = RQ - {1'b0, wpos[IW-1:0]};                   // quadlets left before the end (never 0)
     reg  [7:0] last_flags;
     reg        playing;
     // counters (cleared with the engine)
@@ -139,14 +150,14 @@ module dvout_it #(
     reg        first_seen, overrun;
     assign w_commit = (wst == W_HDR && w_nq == 9'd0) || (wst == W_DATA && r_valid && w_bc == 2'd3 && r_last);
 
-    wire        assign_now;                     // the block table's write port is busy (blocks below)
+    wire        assign_now;
     always @(*) begin
-        r_ready = err3 || wst == W_DATA || (wst == W_TMPL && !assign_now) || wst == W_SKIP;
+        r_ready = err3 || wst == W_DATA || (wst == W_TMPL && xm_free) || wst == W_SKIP;
     end
     assign ring_we = (wst == W_MARK) || (wst == W_HDR) || (wst == W_DATA && r_valid);
     assign ring_wd = (wst == W_MARK) ? 32'h8000_0000 : (wst == W_HDR) ? {8'd0, w_flags, 7'd0, w_nq} : {4{r_data}};
     assign ring_be = (wst == W_DATA) ? (4'b0001 << w_bc) : 4'b1111;
-    dvout_ram #(.AW(RING_AW)) u_ring (.clk(clk), .we(ring_we && !clr), .wa(wpos[RING_AW-1:0]), .wd(ring_wd),
+    dvout_ring u_ring (.clk(clk), .we(ring_we && !clr), .wa(wpos[IW-1:0]), .wd(ring_wd),
         .be(ring_be), .ra(ring_ra), .q(ring_q));
 
     always @(posedge clk) begin
@@ -160,8 +171,8 @@ module dvout_it #(
                 if (hdr_tag == 4'd1) begin
                     if (hdr_len[1:0] != 2'd0 || hdr_len > 12'd1024) err3 <= 1'b1;
                     else begin
-                        w_wrap <= w_end > RQ;
-                        w_need <= (w_end > RQ) ? w_tail + w_nq1 : w_nq1;
+                        w_wrap <= w_over;
+                        w_need <= w_over ? w_tail + w_nq1 : w_nq1;
                         wst <= W_WAIT;
                     end
                 end else if (hdr_tag == 4'd2) begin
@@ -171,7 +182,7 @@ module dvout_it #(
             end
             W_WAIT: if (freeq >= w_need) wst <= w_wrap ? W_MARK : W_HDR;
             W_MARK: begin
-                wpos <= {wpos[PW-1] ^ 1'b1, {RING_AW{1'b0}}}; wst <= W_HDR;
+                wpos <= {!wpos[IW], {IW{1'b0}}}; wst <= W_HDR;
             end
             W_HDR: begin
                 wpos <= wpos + 1'b1; w_bc <= 2'd0;
@@ -186,7 +197,7 @@ module dvout_it #(
                 end
             end
             W_TMPL: if (r_valid && r_ready) begin
-                tb <= tb + 3'd1;                // the byte goes into the block table's words 16-17
+                tb <= tb + 3'd1;                // the byte goes into the target RAM
                 if (r_last) begin tmpl_ok <= 1'b1; wst <= W_IDLE; end
             end
             default: if (r_valid && r_last) wst <= W_IDLE;   // W_SKIP
@@ -205,11 +216,11 @@ module dvout_it #(
     // counter wrapped with 341 empty packets in the ring (review B1)
     wire        pend_any = ap != wpc;
     wire        hf_go = !r3_rd && !hv && !hf_cap && pend_any;   // one read in flight (a marker moves ap)
-    assign ring_ra = r3_rd ? syn_addr[RING_AW+1:2] : ap[RING_AW-1:0];   // registered in the M4K
+    assign ring_ra = r3_rd ? syn_addr[IW+1:2] : ap[IW-1:0];   // registered in the M4K
     always @(posedge clk) hf_cap <= hf_go && !clr;
 
     // ------------------------------------------------------------------ blocks
-    wire [31:0] tbl_q32;
+    wire [31:0] tbl_q32 = xm_q;                 // read in target cycles only (address phase + 1)
     wire [PW+9:0] tbl_q = tbl_q32[PW+9:0];
 
     wire        in_it = syn_rgn == 2'd0 && syn_addr[15:10] == 6'b000100;   // 0x1000-0x13ff
@@ -229,14 +240,14 @@ module dvout_it #(
     // underrun: CIP-only from the template, or zero-length (reg 60 b2, and always before a template
     // arrived: never send a CIP of zeros)
     wire [15:0] e_len = e_data ? {5'd0, e_nq, 2'b00} : ((zl || !tmpl_ok) ? 16'd0 : 16'd8);
-    // words 0-15: the blocks {data, quadlets, position}; 16-17: the underrun template (PCI order)
+    // target RAM quadlets 60-6f: the blocks {data, quadlets, position}; 5e-5f: the underrun template (PCI order).
+    // assign_now is in the target's own read cycle, the template waits for xm_free: no collision
     wire        tmpl_rd = syn_rgn == 2'd3 && syn_addr[15];
-    wire        tbl_we = assign_now || (wst == W_TMPL && r_valid && r_ready && !clr);
-    wire [4:0]  tbl_wa = assign_now ? {1'b0, asg} : {4'b1000, tb[2]};
-    wire [31:0] tbl_wd = assign_now ? {{(22-PW){1'b0}}, e_new} : {4{r_data}};
-    wire [3:0]  tbl_be = assign_now ? 4'b1111 : (4'b0001 << tb[1:0]);
-    dvout_ram #(.AW(5)) u_tbl (.clk(clk), .we(tbl_we), .wa(tbl_wa), .wd(tbl_wd), .be(tbl_be),
-        .ra(tmpl_rd ? {4'b1000, syn_addr[2]} : {1'b0, syn_addr[9:6]}), .q(tbl_q32));
+    assign xm_we = assign_now || (wst == W_TMPL && r_valid && r_ready && !clr);
+    assign xm_wa = assign_now ? {3'b110, asg} : {6'b101111, tb[2]};
+    assign xm_wd = assign_now ? {{(22-PW){1'b0}}, e_new} : {4{r_data}};
+    assign xm_be = assign_now ? 4'b1111 : (4'b0001 << tb[1:0]);
+    assign xm_ra = tmpl_rd ? {6'b101111, syn_addr[2]} : {3'b110, syn_addr[9:6]};
     wire        skip_now = hv && h_nq <= 9'd2 && repay && debt != 8'd0 && !assign_now;
 
     wire [3:0] wb_n = blk - done;               // blocks freed by this writeback, minus one
@@ -257,7 +268,7 @@ module dvout_it #(
         end else begin
             // the head: fetch, wrap markers
             if (hf_cap) begin
-                if (ring_q[31]) ap <= {ap[PW-1] ^ 1'b1, {RING_AW{1'b0}}};
+                if (ring_q[31]) ap <= {!ap[IW], {IW{1'b0}}};
                 else begin hv <= 1'b1; h_nq <= ring_q[8:0]; h_flags <= ring_q[23:16]; end
             end
             // the template's own DBC until a packet has been taken (wire byte 3)
@@ -311,7 +322,7 @@ module dvout_it #(
         4'd4:  syn_data = {13'd0, ispd[2:0], ich[7:6], ich[5:0], 4'ha, ispd[7:4]};
         4'd5:  syn_data = {e_len, 16'd0};                                    // dataLength
         4'd8:  syn_data = 32'h180c_0000 | {16'd0, e_len};                    // OUTPUT_LAST, s, b = 3
-        4'd9:  syn_data = TGT_BASE | 32'h0003_0000 | (e_data ? {{(30-RING_AW){1'b0}}, e_off[RING_AW-1:0], 2'b00} : 32'h0000_8000);
+        4'd9:  syn_data = TGT_BASE | 32'h0003_0000 | (e_data ? {{(30-IW){1'b0}}, e_off[IW-1:0], 2'b00} : 32'h0000_8000);
         4'd10: syn_data = next_addr | 32'd3;                                 // branch, Z = 3
         default: syn_data = 32'd0;
         endcase
@@ -341,31 +352,32 @@ module dvout_it #(
 
     // synthesis translate_off
     initial begin wst = W_IDLE; hf_cap = 1'b0; hv = 1'b0; end
-    always @(posedge clk) if (!clr && w_commit && used > RQ) begin
-        $display("ERROR dvout_it: ring overfilled at %0t: wpc %0d rp %0d wpos %0d ap %0d asg %0d done %0d infl %0d", $time, wpc, rp, wpos, ap, asg, done, infl); $stop;
+    always @(posedge clk) if (!clr && (freeq > RQ || wpos[IW-1:0] >= RQ || ap[IW-1:0] >= RQ || rp[IW-1:0] >= RQ)) begin
+        $display("ERROR dvout_it: ring overfilled or a position out of range at %0t: wpc %0d rp %0d wpos %0d ap %0d asg %0d done %0d infl %0d", $time, wpc, rp, wpos, ap, asg, done, infl); $stop;
     end
     // synthesis translate_on
 endmodule
 
-// dvout_ram: simple dual-port M4K, x32 with byte enables, read address registered, output not
-// registered (as pci_target's RAM; Quartus 11.0 does not infer byte enables from Verilog-2001, and the
-// explicit instance has no read-during-write pass-through logic: never needed here).
-module dvout_ram #(parameter integer AW = 10) (
+// dvout_ring: 1,280 x 32 with byte enables, simple dual port, read address registered, output not registered (as
+// pci_target's RAM; explicit instances: Quartus 11.0 does not infer byte enables from Verilog-2001, and there is
+// no read-during-write logic: never needed here). Quadlets 0-1023 in 8 M4K, 1024-1279 in 2 M4K.
+module dvout_ring (
     input  wire          clk,
     input  wire          we,
-    input  wire [AW-1:0] wa,
+    input  wire [10:0]   wa,
     input  wire [31:0]   wd,
     input  wire [3:0]    be,
-    input  wire [AW-1:0] ra,
+    input  wire [10:0]   ra,
     output wire [31:0]   q
 );
 `ifdef __ICARUS__
-    reg [31:0] mem [0:(1 << AW) - 1];
-    reg [AW-1:0] ra_q;
+    reg [31:0] mem [0:1279];
+    reg [10:0] ra_q;
     integer i;
-    initial for (i = 0; i < (1 << AW); i = i + 1) mem[i] = 32'd0;
+    initial for (i = 0; i < 1280; i = i + 1) mem[i] = 32'd0;
     always @(posedge clk) begin
         if (we) begin
+            if (wa >= 11'd1280) begin $display("ERROR dvout_ring: write at %0d at %0t", wa, $time); $stop; end
             if (be[0]) mem[wa][7:0]   <= wd[7:0];
             if (be[1]) mem[wa][15:8]  <= wd[15:8];
             if (be[2]) mem[wa][23:16] <= wd[23:16];
@@ -375,14 +387,27 @@ module dvout_ram #(parameter integer AW = 10) (
     end
     assign q = mem[ra_q];
 `else
+    wire [31:0] q0, q1;
+    reg         hi;
+    always @(posedge clk) hi <= ra[10];
+    assign q = hi ? q1 : q0;
     altsyncram #(
         .operation_mode("DUAL_PORT"), .intended_device_family("Cyclone"), .ram_block_type("M4K"),
-        .width_a(32), .widthad_a(AW), .numwords_a(1 << AW), .width_byteena_a(4),
-        .width_b(32), .widthad_b(AW), .numwords_b(1 << AW),
+        .width_a(32), .widthad_a(10), .numwords_a(1024), .width_byteena_a(4),
+        .width_b(32), .widthad_b(10), .numwords_b(1024),
         .address_reg_b("CLOCK0"), .outdata_reg_b("UNREGISTERED"),
         .read_during_write_mode_mixed_ports("DONT_CARE"), .lpm_type("altsyncram")
-    ) u_ram (
-        .clock0(clk), .wren_a(we), .address_a(wa), .data_a(wd), .byteena_a(be),
-        .address_b(ra), .q_b(q));
+    ) u_lo (
+        .clock0(clk), .wren_a(we && !wa[10]), .address_a(wa[9:0]), .data_a(wd), .byteena_a(be),
+        .address_b(ra[9:0]), .q_b(q0));
+    altsyncram #(
+        .operation_mode("DUAL_PORT"), .intended_device_family("Cyclone"), .ram_block_type("M4K"),
+        .width_a(32), .widthad_a(8), .numwords_a(256), .width_byteena_a(4),
+        .width_b(32), .widthad_b(8), .numwords_b(256),
+        .address_reg_b("CLOCK0"), .outdata_reg_b("UNREGISTERED"),
+        .read_during_write_mode_mixed_ports("DONT_CARE"), .lpm_type("altsyncram")
+    ) u_hi (
+        .clock0(clk), .wren_a(we && wa[10]), .address_a(wa[7:0]), .data_a(wd), .byteena_a(be),
+        .address_b(ra[7:0]), .q_b(q1));
 `endif
 endmodule

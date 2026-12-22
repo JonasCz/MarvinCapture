@@ -378,22 +378,22 @@ int pin_itrec_drain_feed(pin_itrec_drain_t *d, const uint8_t *rd, size_t n)
 
 /* Mirrors fpga/dvout/dvout_it.v, including its register widths (review B1: an 8-bit packet counter
  * wrapped there with 341 empty packets in the ring; the model now keeps the HDL's positions):
- *   - ring positions in quadlets, PW = RING_AW + 1 = 11 bits (the index + the lap): write position,
- *     committed position wpc, freed-up-to rp, head ap; used = (wpc - rp) mod 2^PW; a packet is pending
- *     when ap != wpc;
- *   - per packet a header quadlet + data quadlets; a packet never crosses the ring's end (the rest of
- *     the lap is a wrap marker, freed with the packet after it);
+ *   - ring positions in quadlets, index + lap (here counted modulo two rings): write position,
+ *     committed position wpc, freed-up-to rp, head ap; used = wpc - rp modulo two rings; a packet is
+ *     pending when ap != wpc;
+ *   - per packet a header quadlet + data quadlets; a packet never crosses nor touches the ring's end
+ *     (the rest of the lap is a wrap marker, freed with the packet after it);
  *   - blocks: infl (5 bits, saturating at 31) assigned and not freed; only a status writeback with
  *     event ack_complete frees (rp = the block's end) and advances `done`; others count in 71;
  *   - underruns before a template arrived are zero-length (as reg 60 b2);
  *   - counters u16 / u8 as in the image; registers the image reads as 0 read 0 here too. */
-#define RING_Q       (PIN_ITREC_RING_BYTES / 4u)   /* 1024 quadlets */
-#define POS_MASK     (2u * RING_Q - 1u)            /* PW = 11 bits */
-#define RING_ENTRIES 1024          /* at most this many packets (an empty packet costs 3 quadlets) */
+#define RING_Q       (PIN_ITREC_RING_BYTES / 4u)   /* 1280 quadlets */
+#define POS_DIFF(a, b) (((a) + 2u * RING_Q - (b)) % (2u * RING_Q))
+#define RING_ENTRIES RING_Q        /* at most this many packets (a zero-length one costs 1 quadlet) */
 
 typedef struct {
     unsigned len;                  /* wire bytes */
-    uint32_t end;                  /* ring position after the packet (PW bits) */
+    uint32_t end;                  /* ring position after the packet (modulo two rings) */
     uint8_t flags;
     long host_index;
     uint8_t data[PIN_ITREC_MAX_PACKET];
@@ -422,7 +422,7 @@ struct pin_itrec_model {
     unsigned tag, plen, got;
     uint8_t pay[PIN_ITREC_MAX_PAYLOAD];
     int err, err_code;
-    /* ring (positions PW bits, as the HDL) */
+    /* ring */
     ring_ent_t *ring;
     long r_head, r_pend, r_tail;   /* entry indices: freed below head, taken below pend, written below tail */
     uint32_t wpos, wpc, rp, ap;
@@ -494,14 +494,14 @@ void pin_itrec_model_reset(pin_itrec_model_t *m, uint8_t control)
 
 static uint32_t ring_used_q(const pin_itrec_model_t *m)
 {
-    return (m->wpc - m->rp) & POS_MASK;
+    return POS_DIFF(m->wpc, m->rp);
 }
 
 /* the writer's W_IDLE / W_WAIT: quadlets this packet needs (+ the wrap marker's rest of the lap) */
 static uint32_t ring_need(const pin_itrec_model_t *m, unsigned len, int *wrap)
 {
-    uint32_t nq1 = 1u + len / 4u, idx = m->wpos & (RING_Q - 1u);
-    *wrap = idx + nq1 > RING_Q;
+    uint32_t nq1 = 1u + len / 4u, idx = m->wpos % RING_Q;
+    *wrap = idx + nq1 >= RING_Q;
     return *wrap ? (RING_Q - idx) + nq1 : nq1;
 }
 
@@ -516,8 +516,8 @@ static void ring_push(pin_itrec_model_t *m)
     ring_ent_t *e = &m->ring[m->r_tail % RING_ENTRIES];
     int wrap;
     ring_need(m, m->plen, &wrap);
-    if (wrap) m->wpos = ((m->wpos & RING_Q) ^ RING_Q) & POS_MASK;   /* the next lap, index 0 */
-    m->wpos = (m->wpos + 1u + m->plen / 4u) & POS_MASK;
+    if (wrap) m->wpos = m->wpos < RING_Q ? RING_Q : 0;   /* the next lap, index 0 */
+    m->wpos += 1u + m->plen / 4u;
     m->wpc = m->wpos;
     e->len = m->plen;
     e->end = m->wpc;
@@ -743,7 +743,7 @@ void pin_itrec_model_cycle(pin_itrec_model_t *m, pin_itrec_wire_t *out)
             if (n < m->infl) {
                 m->infl -= n + 1u;
                 m->rp = b.end;
-                while (m->r_head < m->r_pend && ((m->rp - m->ring[m->r_head % RING_ENTRIES].end) & POS_MASK) < RING_Q)
+                while (m->r_head < m->r_pend && POS_DIFF(m->rp, m->ring[m->r_head % RING_ENTRIES].end) < RING_Q)
                     m->r_head++;        /* entries up to rp freed (their slots reusable) */
                 m->done = (m->done + n + 1u) % PIN_ITREC_BLOCKS;
                 if (!b.underrun && !m->first_seen) {   /* the first block that took a host packet (e_data) */

@@ -18,7 +18,10 @@
 // write to region 0 at offset >= 0x1000 (the IT descriptors' status writebacks) is taken at once
 // (TRDY#, never Retry) and goes out on the writeback port (wb_we with the data on ad_i, the address in
 // syn_addr) instead of becoming an event, unless wb_fwd (debug: then it is an event as before). Region-3
-// writes are events. IT_SRC = 0 (default): exactly the behaviour above.
+// writes are events. The image shares the RAM (the IT block table and template, xm_*): while the address is
+// outside region 1 its read port follows xm_ra (data on loc_rdata one clock later, the timing of syn_data); xm_we
+// writes one quadlet, allowed only in a claimed read of region 0 / 3 or while neither `active` nor loc_we is high.
+// IT_SRC = 0 (default): exactly the behaviour above.
 // Every data phase is the last one: TRDY# and STOP# are asserted together (disconnect with data),
 // so a burst becomes a series of single-quadlet transactions. A write is accepted only when the
 // event slot is free (else Retry: STOP# without TRDY#, nothing lost); the slot is emptied by the
@@ -83,6 +86,12 @@ module pci_target #(
     // IT writebacks (IT_SRC = 1): wb_we pulses at the data transfer of a region-0 write at >= 0x1000
     input  wire        wb_fwd,
     output wire        wb_we,
+    // the image's share of the RAM (IT_SRC = 1; see above)
+    input  wire [RAM_AW-1:0] xm_ra,
+    input  wire        xm_we,
+    input  wire [RAM_AW-1:0] xm_wa,
+    input  wire [31:0] xm_wd,
+    input  wire [3:0]  xm_be,
     // counters
     output reg  [15:0] n_reads,
     output reg  [15:0] n_writes,
@@ -106,14 +115,16 @@ module pci_target #(
     reg [31:0] ram_q;
     wire       t_xfer  = (st == T_DATA) && !irdy_n && !trdy_o;
     wire       t_ramwr = t_xfer && wr && (addr[17:16] == 2'd1);
-    wire [RAM_AW-1:0] wa = loc_we ? loc_addr : addr[RAM_AW+1:2];
-    wire [31:0]       wd = loc_we ? loc_wdata : ad_i;
-    wire [3:0]        wb = loc_we ? 4'hf : ~cbe_i;
-    wire [RAM_AW-1:0] ra = loc_re ? loc_addr : addr[RAM_AW+1:2];
+    wire       x_we    = (IT_SRC != 0) && xm_we;
+    wire       ram_we  = loc_we || t_ramwr || x_we;
+    wire [RAM_AW-1:0] wa = loc_we ? loc_addr : x_we ? xm_wa : addr[RAM_AW+1:2];
+    wire [31:0]       wd = loc_we ? loc_wdata : x_we ? xm_wd : ad_i;
+    wire [3:0]        wb = loc_we ? 4'hf : x_we ? xm_be : ~cbe_i;
+    wire [RAM_AW-1:0] ra = loc_re ? loc_addr : ((IT_SRC != 0) && addr[17:16] != 2'd1) ? xm_ra : addr[RAM_AW+1:2];
 `ifdef __ICARUS__
     // simulation model of the M4K below
     always @(posedge clk) begin
-        if (loc_we || t_ramwr) begin
+        if (ram_we) begin
             if (wb[0]) ram[wa][7:0]   <= wd[7:0];
             if (wb[1]) ram[wa][15:8]  <= wd[15:8];
             if (wb[2]) ram[wa][23:16] <= wd[23:16];
@@ -133,7 +144,7 @@ module pci_target #(
         .address_reg_b("CLOCK0"), .outdata_reg_b("UNREGISTERED"),
         .read_during_write_mode_mixed_ports("DONT_CARE"), .lpm_type("altsyncram")
     ) u_ram (
-        .clock0(clk), .wren_a(loc_we || t_ramwr), .address_a(wa), .data_a(wd), .byteena_a(wb),
+        .clock0(clk), .wren_a(ram_we), .address_a(wa), .data_a(wd), .byteena_a(wb),
         .address_b(ra), .q_b(ram_qw));
 `endif
     assign loc_rdata = ram_q;
@@ -149,6 +160,9 @@ module pci_target #(
     assign syn_rgn = addr[17:16];
 
     // synthesis translate_off
+    always @(posedge clk) if (!rst && x_we && (loc_we || t_ramwr)) begin
+        $display("ERROR pci_target: the image's RAM write collides at %0t", $time); $stop;
+    end
     initial begin
         st = T_IDLE; ad_oe = 1'b0; trdy_oe = 1'b0; devsel_oe = 1'b0; stop_oe = 1'b0;
         trdy_o = 1'b1; devsel_o = 1'b1; stop_o = 1'b1; ev_valid = 1'b0; frame_q = 1'b1; irdy_q = 1'b1;

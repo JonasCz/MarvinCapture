@@ -89,7 +89,7 @@ typedef struct {
 
 static const usbq_row_t usbq_rows[] = {
     { PINNACLE_MODE_DV,    4096,  500, 3700,  0 },   /* 512 B without ZEROLENIN: pinnacle_mode_usbq_fw */
-    { PINNACLE_MODE_DVOUT, 16384, 250, 3700,  1 },
+    { PINNACLE_MODE_DVOUT, 16384, 500, 3700,  1 },   /* as dv; pin_dvout tells its deck about the delay */
     { PINNACLE_MODE_ACAP,  8192,  500, 9000,  0 },
     { PINNACLE_MODE_ARAW,  8192,  400, 11000, 0 },
     { PINNACLE_MODE_APLAY, 16384, 250, 21600, 1 },

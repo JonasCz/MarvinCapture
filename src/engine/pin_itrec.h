@@ -24,7 +24,7 @@
  *  - the decoder of the status block (registers 60-81);
  *  - the drain parser: the bytes of one I2C read from 9d (fill level, pop count, record bytes) ->
  *    whole stream-0 records, kept across reads, pads skipped, pop-count gaps detected;
- *  - pin_itrec_model_*: a C model of the FPGA's IT engine (OUT parser with back-pressure, 4 KB packet
+ *  - pin_itrec_model_*: a C model of the FPGA's IT engine (OUT parser with back-pressure, 5 KB packet
  *    ring, block assignment some blocks ahead of the transmission, underrun template / zero-length
  *    packets, debt repay) that turns the writer's chunks into the packets on the wire, one per cycle.
  *
@@ -61,7 +61,7 @@ extern "C" {
 #define PIN_ITREC_MAX_CHUNK     256      /* reg 61 is 8 bits */
 #define PIN_ITREC_EP_A          0x02
 #define PIN_ITREC_EP_B          0x06
-#define PIN_ITREC_RING_BYTES    4096     /* the FPGA's packet ring (M4K) */
+#define PIN_ITREC_RING_BYTES    5120     /* the FPGA's packet ring (M4K) */
 #define PIN_ITREC_BLOCKS        16       /* IT descriptor blocks */
 
 /* registers (I2C 0xf0) */
@@ -158,7 +158,7 @@ typedef struct {
     unsigned channel, tag, speed, sy;
     int on, framing_error, err_code, playing, pending, template_ok, block_overrun;
     unsigned next_assign, next_free;     /* reg 65 b3:0, b7:4 */
-    unsigned ring_free_quadlets;         /* 0..1024 */
+    unsigned ring_free_quadlets;         /* 0..1280 */
     uint16_t data_packets, host_empties, underruns, skipped;
     uint8_t debt, wb_errors;             /* writebacks whose event code != 0x11 (sat) */
     uint32_t last_wb, first_wb;          /* 72-75 (read 0 in the image); 76-79: timeStamp of the first block that took a host packet, 78 b0 = it came (0 = none) */

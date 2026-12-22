@@ -59,6 +59,7 @@
 
 #include "pin_itrec.h"
 #include "pin_log.h"
+#include "pinnacle_mode.h"
 #include "pin_thread_boost.h"
 #include "pinnacle_winusb.h"
 #include "pinnacle_1394.h"
@@ -88,7 +89,10 @@
 
 #define FDO_CHUNK_PACKETS  PIN_ITREC_DEF_CHUNK                    /* 32 x 512 = 16 KB (reg 61 = 1f) */
 #define FDO_CHUNK_BYTES    ((size_t)FDO_CHUNK_PACKETS * PIN_ITREC_PACKET)
-#define FDO_XFERS          4u      /* bulk OUT transfers in flight per endpoint: 8 x 16 KB = ~33 ms of DV */
+#define FDO_XFERS_MAX      64u     /* bulk OUT transfers in flight per endpoint: pinnacle_mode_usbq's dvout row (57: ~500 ms
+                                    * of DV over both, as the capture queues), at most this many */
+#define FDO_PREFILL        12u     /* the context is started with this many chunks in (~50 ms of DV); the rest of the queue
+                                    * fills while S comes up and the stream runs: a start does not wait for 500 ms of data */
 #define FDO_XFERS_STALL    1u      /* with --stall-ms: less queued, so a pause reaches the FPGA's ring */
 #define FDO_QUEUE          2u      /* chunks waiting per endpoint behind the transfers */
 #define FDO_XFER_TIMEOUT   3000u   /* ms; a bulk OUT transfer not accepted by then: fatal */
@@ -146,6 +150,7 @@ typedef struct {
     uint8_t *buf;
     int e;                       /* 0 EP 0x02, 1 EP 0x06 */
     int busy;
+    unsigned cyc;                /* bus cycles (packets) in it */
 } fdo_xfer_t;
 
 /* one IT run (reset .. stop): the FPGA's counters are cleared by each IT reset */
@@ -200,9 +205,14 @@ struct fdo {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     uint8_t *q[2][FDO_QUEUE];
+    unsigned qcyc[2][FDO_QUEUE];  /* bus cycles (packets) in the chunk */
+    unsigned cyc_out, cyc_max;    /* cycles queued and in flight; the producer waits above cyc_max: bytes alone do not
+                                   * bound the time (a chunk of blank tape is 157 ms, one of DV 4.4 ms) */
+    uint64_t cyc_seen;            /* the writer's packet count at the last chunk (producer) */
     unsigned qh[2], qn[2];
-    fdo_xfer_t xf[2][FDO_XFERS];
+    fdo_xfer_t xf[2][FDO_XFERS_MAX];
     unsigned nx;
+    unsigned prefill;            /* chunks of this run handed to the queue (producer) */
     unsigned inflight;
     int wquit, cancelling;
     int wdead;                   /* the writer thread ended on an event-handling error */
@@ -351,6 +361,7 @@ static void LIBUSB_CALL fdo_cb(struct libusb_transfer *t)
     pthread_mutex_lock(&x->mu);
     x->inflight--;
     xf->busy = 0;
+    x->cyc_out -= xf->cyc < x->cyc_out ? xf->cyc : x->cyc_out;
     if (t->status == LIBUSB_TRANSFER_COMPLETED && t->actual_length == t->length) {
         x->sent[xf->e] += (uint64_t)t->length;
     } else {
@@ -398,6 +409,7 @@ static void *fdo_writer_main(void *arg)
                     if (xf->busy || !x->qn[e])
                         continue;
                     memcpy(xf->buf, x->q[e][x->qh[e]], FDO_CHUNK_BYTES);
+                    xf->cyc = x->qcyc[e][x->qh[e]];
                     x->qh[e] = (x->qh[e] + 1) % FDO_QUEUE;
                     x->qn[e]--;
                     libusb_fill_bulk_transfer(xf->t, x->h->dev->handle, e ? PIN_ITREC_EP_B : PIN_ITREC_EP_A,
@@ -456,7 +468,7 @@ static void fdo_cancel_out(fdo_t *x)
     pthread_mutex_lock(&x->mu);
     x->cancelling = 1;
     x->writer_live = 0;
-    struct libusb_transfer *list[2 * FDO_XFERS];
+    struct libusb_transfer *list[2 * FDO_XFERS_MAX];
     unsigned n = 0;
     for (int e = 0; e < 2; e++)
         for (unsigned k = 0; k < x->nx; k++)
@@ -476,6 +488,7 @@ static void fdo_cancel_out(fdo_t *x)
         say(x, "fw-dv-out: %u bulk OUT transfer(s) did not complete after their cancellation\n", x->inflight);
     x->qn[0] = x->qn[1] = 0;
     x->qh[0] = x->qh[1] = 0;
+    x->cyc_out = 0;
     x->cancelling = 0;
     x->stall_until = 0;
     x->next_stall = 0;
@@ -707,6 +720,8 @@ static int fdo_it_reset(fdo_t *x, unsigned ch, unsigned sp)
     pthread_mutex_lock(&x->mu);
     x->qn[0] = x->qn[1] = 0;
     x->qh[0] = x->qh[1] = 0;
+    x->cyc_out = 0;
+    x->cyc_seen = 0;
     x->writer_live = 1;
     x->stall_until = 0;
     x->next_stall = 0;
@@ -716,6 +731,7 @@ static int fdo_it_reset(fdo_t *x, unsigned ch, unsigned sp)
     x->sp = sp;
     x->armed = 1;
     x->start_tried = x->started = 0;
+    x->prefill = 0;
     x->discard = 0;
     x->need_template = 1;
     say(x, "fw-dv-out: step 3: IT reset: 60 = 00, alt 3 and 2 (FIFO reset), 61 = %02x, 62 = %02x (tag 1, channel %u), "
@@ -859,8 +875,8 @@ static void fdo_it_stop(fdo_t *x, int drain)
 
 /* ------------------------------------------------------------------ the output (pout_out_t) */
 
-/* pin_itrec's chunk callback (main thread): into the queue; waits for room (back-pressure). The first
- * wait of a run is the end of the prefill: the context is started there. */
+/* pin_itrec's chunk callback (main thread): into the queue; waits for room (back-pressure). The
+ * context is started after FDO_PREFILL chunks, or at the first wait (--stall-ms: a short queue). */
 static void fdo_on_chunk(void *user, int ep, const uint8_t *data, size_t len)
 {
     fdo_t *x = user;
@@ -871,9 +887,14 @@ static void fdo_on_chunk(void *user, int ep, const uint8_t *data, size_t len)
         fdo_fatal(x, "internal: OUT chunk of an unexpected size");
         return;
     }
+    if (++x->prefill > FDO_PREFILL && !x->started && !x->start_tried) {
+        fdo_try_start(x);
+        if (x->discard || x->fatal)
+            return;
+    }
     uint64_t t0 = fdo_ms();
     pthread_mutex_lock(&x->mu);
-    while (x->qn[e] >= FDO_QUEUE && !x->werr && !x->discard && !fdo_stopped(x)) {
+    while ((x->qn[e] >= FDO_QUEUE || x->cyc_out > x->cyc_max) && !x->werr && !x->discard && !fdo_stopped(x)) {
         if (!x->started && !x->start_tried) {
             pthread_mutex_unlock(&x->mu);
             fdo_try_start(x);
@@ -892,7 +913,11 @@ static void fdo_on_chunk(void *user, int ep, const uint8_t *data, size_t len)
         pthread_cond_timedwait(&x->cv, &x->mu, &ts);
     }
     if (!x->werr && !x->discard && x->qn[e] < FDO_QUEUE) {
-        memcpy(x->q[e][(x->qh[e] + x->qn[e]) % FDO_QUEUE], data, len);
+        unsigned at = (x->qh[e] + x->qn[e]) % FDO_QUEUE;
+        memcpy(x->q[e][at], data, len);
+        x->qcyc[e][at] = (unsigned)(x->w.packets - x->cyc_seen);
+        x->cyc_seen = x->w.packets;
+        x->cyc_out += x->qcyc[e][at];
         x->qn[e]++;
         pthread_cond_broadcast(&x->cv);
     }
@@ -1293,6 +1318,7 @@ static int fdo_link_up(fdo_t *x)
     cfg.ident[0] = PIN_ITREC_IDENT0;
     cfg.ident[1] = PIN_ITREC_IDENT1;
     cfg.it_context = FDO_IT_CTX;
+    cfg.atreq_pay_max = P1394_DVOUT_ATREQ_PAY_MAX;
     /* Isochronous transmit needs cycle starts, which only the root sends (as cycle master). Round 13
      * step 4: the capturing 500 was root with its link not yet up, so the IT context never fetched. */
     cfg.root_holdoff = 1;
@@ -1338,9 +1364,22 @@ static void fdo_link_down(fdo_t *x)
            it_was_running ? "60 NOT written (the IT context was not stopped)" : "60 = 00");
 }
 
+/* how long the full queue lasts: bounded by its bytes (DV: ~3.7 MB/s with the records' headers) and by its cycles */
+static unsigned fdo_queue_ms(const fdo_t *x)
+{
+    unsigned ms = (unsigned)((uint64_t)(x->nx + FDO_QUEUE) * 2 * FDO_CHUNK_BYTES / 3700u);
+    return ms < x->cyc_max / 8u ? ms : x->cyc_max / 8u;
+}
+
 static int fdo_writer_start(fdo_t *x)
 {
-    x->nx = x->o->stall_ms ? FDO_XFERS_STALL : FDO_XFERS;
+    pinnacle_usbq_t uq;
+    pinnacle_mode_usbq(PINNACLE_MODE_DVOUT, pinnacle_platform_build(), (unsigned)FDO_CHUNK_BYTES, x->o->queue_ms, &uq);
+    x->nx = x->o->stall_ms && !x->o->queue_ms ? FDO_XFERS_STALL
+          : uq.transfers > FDO_XFERS_MAX ? FDO_XFERS_MAX : uq.transfers;
+    x->cyc_max = uq.target_ms * 8u;
+    say(x, "fw-dv-out: OUT queue: %u x 16 KB in flight + %u waiting per endpoint, at most %u ms\n", x->nx, FDO_QUEUE,
+        fdo_queue_ms(x));
     for (int e = 0; e < 2; e++) {
         for (unsigned k = 0; k < FDO_QUEUE; k++)
             if (!(x->q[e][k] = malloc(FDO_CHUNK_BYTES)))
@@ -1372,7 +1411,7 @@ static void fdo_writer_end(fdo_t *x)
     for (int e = 0; e < 2; e++) {
         for (unsigned k = 0; k < FDO_QUEUE; k++)
             free(x->q[e][k]);
-        for (unsigned k = 0; k < FDO_XFERS; k++) {
+        for (unsigned k = 0; k < FDO_XFERS_MAX; k++) {
             fdo_xfer_t *xf = &x->xf[e][k];
             if (xf->t && !xf->busy)
                 libusb_free_transfer(xf->t);
@@ -1500,6 +1539,12 @@ int pin_dvout_run(const pin_dvout_host_t *h, const pin_dvout_opts_t *o, char *wh
     x->sc.speed = o->speed == 2 ? 400 : o->speed == 1 ? 200 : 100;
     x->sc.virtual_deck = 1;
     pout_deck_timing_defaults(&x->sc.timing);
+    /* what the deck gives now goes out after the queue: its timecode allows for that, and the queue is part of
+     * the time a deck takes to start or stop the picture */
+    double lag = fdo_queue_ms(x) / 1000.0;
+    x->sc.timing.output_lag = lag;
+    x->sc.timing.play_delay = x->sc.timing.play_delay > lag ? x->sc.timing.play_delay - lag : 0;
+    x->sc.timing.pause_delay = x->sc.timing.pause_delay > lag ? x->sc.timing.pause_delay - lag : 0;
     x->out.start = out_start;
     x->out.packet = out_packet;
     x->out.stop = out_stop;

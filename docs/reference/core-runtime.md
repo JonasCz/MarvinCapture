@@ -334,7 +334,7 @@ EP6 (whichever has room), so per endpoint = rate x time / 2. acap / araw also ke
 | Mode | Transfer size | Covers | Rate sized for | Per endpoint (desktop) |
 |---|---|---|---|---|
 | dv | 4 KiB (512 B without ZEROLENIN firmware) | 500 ms | 3.7 MB/s | 226 x 4 KiB (or 1807 x 512 B) |
-| dvout (OUT) | 16 KiB | 250 ms | 3.7 MB/s | row exists; `pin_dvout` keeps 4 x 16 KiB in flight + 2 waiting per endpoint |
+| dvout (OUT) | 16 KiB | 500 ms | 3.7 MB/s | 57 x 16 KiB, + 2 waiting per endpoint; also at most 500 ms of bus cycles ([playout.md](playout.md)) |
 | acap | 8 KiB | 500 ms | 9 MB/s coded (pure noise 20-24: ~40 % of the time) | 275 x 8 KiB (4.5 MB in all), + 640 x 512 B on EP 0x81 |
 | araw | 8 KiB | 400 ms | 11 MB/s coded (uncoded 28: ~160 ms) | 269 x 8 KiB, + 640 x 512 B on EP 0x81 |
 | aplay (OUT) | 16 KiB | 250 ms | 21.6 MB/s | 165 x 16 KiB |

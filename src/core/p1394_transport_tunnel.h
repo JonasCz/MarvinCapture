@@ -97,6 +97,7 @@ typedef struct {
 #define P1394_DVOUT_R_IT_CHAN   0x62   /* RW: b5:0 channel, b7:6 tag */
 #define P1394_DVOUT_R_IT_SPEED  0x63   /* RW: b2:0 speed (0 S100, 1 S200, 2 S400), b7:4 sy */
 #define P1394_DVOUT_R_IT_STATUS 0x64   /* R: 64-81 status (decoded by src/engine/pin_itrec) */
+#define P1394_DVOUT_ATREQ_PAY_MAX 56    /* the target RAM's 0x178-0x1bf belong to the IT engine: longer AV/C frames are not sent */
 #define P1394_DVOUT_IT_REGS     0x22   /* registers 60-81 as p1394_tunnel_it_status returns them */
 #define P1394_DVOUT_IT_ON       0x01   /* 60 b0: on (0 = IT reset) */
 #define P1394_DVOUT_IT_REPAY    0x02   /* 60 b1: underrun debt repaid by dropping host empty packets */
@@ -152,7 +153,9 @@ typedef struct {
     uint32_t atrsp_off;       /* AT response descriptor block (48 bytes) */
     uint32_t arreq_desc_off;  /* AR request: two INPUT_MORE descriptors (32 bytes) */
     uint32_t arrsp_desc_off;  /* AR response: two INPUT_MORE descriptors (32 bytes) */
-    uint32_t atreq_pay_off;   /* AT request payload (128 bytes) */
+    uint32_t atreq_pay_off;   /* AT request payload (atreq_pay_max bytes; dvout's IT engine keeps its underrun
+                               * template and block table at 0x178-0x1bf) */
+    uint32_t atreq_pay_max;
     uint32_t atrsp_pay_off;   /* AT response payload (up to 128 bytes; may be smaller, see the doc) */
     uint32_t atrsp_pay_max;
     /* region 2 (write-through, byte offsets) */

@@ -285,13 +285,13 @@ setup / hold slack in ns):
 | Image | Logic elements | M4K | PLL | Setup slack | Hold |
 |---|---|---|---|---|---|
 | dv (revision 9, 2026-12-22) | 2,757 (95 %) | 13 / 13 | - | ifclk +10.28 | +0.82 |
-| dvout (revision 4, 2026-12-22) | 2,801 (96 %) | 13 / 13 | - | ifclk +6.90 | +0.82 |
+| dvout (revision 5, 2026-12-22) | 2,850 (98 %) | 13 / 13 | - | ifclk +6.90 | +0.82 |
 | acap | 2,408 (83 %) | 9 / 13 | - | ifclk +4.03, llc +7.51 | +0.84 |
 | araw | 2,866 (98 %) | 13 / 13 | - | ifclk +3.32, llc +7.51 | +0.82 |
 | acap_pll / araw_pll | 2,399 / 2,856 | 9 / 13 | 1 | - | - |
 | aplay | 2,812 (97 %) | 13 / 13 | 1 (SLRD) | ifclk +0.19, llc +4.04 | +0.82 |
 
-araw and aplay are full, dv and dvout have ~100-150 LEs but no M4K left: anything new there needs a trim first. aplay's +0.19 ns is the SLRD output
+araw and aplay are full, dv has ~150 LEs and dvout 60, both no M4K left: anything new there needs a trim first. aplay's +0.19 ns is the SLRD output
 launched from the PLL clock (its phase was chosen for it); the next ifclk path has +3.2 ns.
 
 ## Board pin map

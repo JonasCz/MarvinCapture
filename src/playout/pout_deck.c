@@ -32,6 +32,7 @@ void pout_deck_timing_defaults(pout_deck_timing_t *tm)
     tm->search_settle = 1.5;
     tm->rsearch_speed = 0;
     tm->rsearch_fastest = 0x4f;
+    tm->output_lag = 0;
 }
 
 void pout_deck_init(pout_deck_t *d, const pout_tape_ops_t *ops, const pout_deck_timing_t *tm, double now)
@@ -114,6 +115,7 @@ static void update(pout_deck_t *d, double now)
                 d->pos = floor(d->pos);     /* a wind can leave a fraction */
             d->settling = 0;
             d->last_out = -1;
+            d->play_from = (int64_t)floor(d->pos);
             break;
         case EV_REACHED:
             d->pos = limit;
@@ -257,7 +259,11 @@ int pout_deck_timecode(pout_deck_t *d, double now, pin_tc_t *tc)
 {
     if (!d->ops.tc_of_frame || d->ops.frames <= 0)
         return -1;
-    return d->ops.tc_of_frame(d->ops.ctx, pout_deck_position(d, now), tc) == 0 ? 0 : -1;
+    int64_t f = pout_deck_position(d, now);
+    int64_t lag = (int64_t)(d->tm.output_lag * d->ops.fps + 0.5);
+    if (d->eff == POUT_DECK_PLAY && lag > 0 && f > d->play_from)
+        f = f - lag > d->play_from ? f - lag : d->play_from;
+    return d->ops.tc_of_frame(d->ops.ctx, f, tc) == 0 ? 0 : -1;
 }
 
 pout_out_kind_t pout_deck_next_output(pout_deck_t *d, double now, int64_t *frame)

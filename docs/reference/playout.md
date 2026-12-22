@@ -35,7 +35,7 @@ FireWire), 5 nothing sent (no recorder connected), 130 Ctrl+C. The command line 
 core (`pin_dvplay_parse_args`, `pin_dvplay_help`; test `test_pin_dvplay`).
 
 The developer tool `MarvinFpgaTool fw-dv-out FILE...` runs the same engine with more options: several
-files as one tape, `--secs`, `--stall-ms` (forced underruns), `--zero-len`, `--no-debt`,
+files as one tape, `--secs`, `--stall-ms` (forced underruns), `--queue-ms`, `--zero-len`, `--no-debt`,
 `--no-cycle-match`, `--no-fcp-batch` ([fpga-tool.md](fpga-tool.md)).
 
 ## What it does
@@ -79,8 +79,12 @@ its progress into `pin_dvplay_status_t`.
    bytes = 5 x 12 per write). Measured: AV/C answers mean 52.5 ms, max 58 ms, none over 100 ms (unbatched:
    mean 76 ms, max 85 ms).
 4. **OUT stream:** 16 KiB chunks (32 x 512-byte packets, register 61 = 1f) alternated between EP 0x02 and
-   EP 0x06, 4 transfers in flight + 2 chunks waiting per endpoint (~33 ms of DV), a 3000 ms OUT transfer
-   timeout (fatal). The writer thread (`fdo_writer_main`) is boosted and only does USB; a libusb event
+   EP 0x06, ~500 ms queued as for the capture (`pinnacle_mode_usbq`'s dvout row: 57 transfers in flight + 2 chunks
+   waiting per endpoint; settings `[USB] dvout_queued_ms`), a 3000 ms OUT transfer timeout (fatal). The queue is
+   bounded in bus cycles too (`cyc_max`): a chunk of blank tape lasts 157 ms, one of DV 4.4 ms. The context starts
+   after 12 chunks or 500 ms of blanks, not after a full queue. What the deck gives goes out ~500 ms later, so
+   `pin_dvout` takes that off the deck's play and pause delays and off the timecode it reports while playing
+   (`output_lag`): PLAY to picture stays 1.0 s, PAUSE and STOP take ~0.5 s instead of 0.3 s. The writer thread (`fdo_writer_main`) is boosted and only does USB; a libusb event
    error ends the run with the reason, an unplugged unit = `PIN_ERR_UNPLUGGED`.
 5. Start / stop of the IT context (reset, template, prefill, cycleMatch start, stop):
    [fpga-dv.md](fpga-dv.md).

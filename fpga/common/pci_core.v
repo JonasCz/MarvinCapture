@@ -83,6 +83,14 @@ module pci_core #(
     output wire        wb_we,
     output wire        tgt_active,
     output wire        tgt_ad_oe,       // the target drives AD (read data), rises at A+1 of a claimed read
+    // the image's share of the target RAM (pci_target xm_*); xm_free = a write outside a claimed read may go
+    input  wire [RAM_AW-1:0] xm_ra,
+    input  wire        xm_we,
+    input  wire [RAM_AW-1:0] xm_wa,
+    input  wire [31:0] xm_wd,
+    input  wire [3:0]  xm_be,
+    output wire [31:0] xm_q,
+    output wire        xm_free,
     // status
     output wire [31:0] stat_word,
     output reg         fault,
@@ -193,6 +201,7 @@ module pci_core #(
         .ev_valid(ev_valid), .ev_take(ev_take), .ev_addr(ev_addr), .ev_be(ev_be), .ev_data(ev_data),
         .ir_ready((IR_SINK != 0) ? ir_ready : 1'b0), .ir_we(ir_we), .wb_drop((IR_SINK != 0) ? wb_drop : 1'b0),
         .wb_fwd((IT_SRC != 0) ? wb_fwd : 1'b0), .wb_we(wb_we),
+        .xm_ra(xm_ra), .xm_we(xm_we), .xm_wa(xm_wa), .xm_wd(xm_wd), .xm_be(xm_be), 
         .n_reads(n_reads), .n_writes(n_writes), .n_retries(n_retries), .active(t_active));
     end else begin : g_notgt
         assign t_ad_o = 32'd0; assign t_ad_oe = 1'b0;
@@ -205,6 +214,8 @@ module pci_core #(
         assign ir_we = 1'b0; assign syn_rgn = 2'd0; assign wb_we = 1'b0;
     end endgenerate
     assign tgt_active = t_active;
+    assign xm_q = loc_rdata;
+    assign xm_free = !t_active && !loc_we;
     assign tgt_ad_oe = t_ad_oe;
 
     // AD is the only pin with two possible drivers inside the FPGA; the arbiter keeps them apart

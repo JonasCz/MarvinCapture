@@ -164,7 +164,7 @@ the background.
   reset between two runs"), still to do: the new alt 3 / alt 2 order on Linux and macOS and on the Deluxe.
 - `fw-dv-capture` counts the frame cut by a bus reset as damage (`RESULT: CHECK`, one partial frame) when the player's
   node number (SID) changes with the reset: the new CIP counts as a format change, not as a gap after the reset.
-- dv revision 9 and dvout revision 4 ([fpga-dv.md](../reference/fpga-dv.md)), still to do: a real camera or deck (only
+- dv revision 9 and dvout revision 5 ([fpga-dv.md](../reference/fpga-dv.md)), still to do: a real camera or deck (only
   dvout has been the source), an hour of DV and HDV with an analog capture on the same USB controller (9 minutes with CPU and
   disk load: the IR FIFO never passed a quarter), macOS, Linux and Android hosts, the MovieBox Deluxe and the 700.
 

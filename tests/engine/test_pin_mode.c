@@ -112,7 +112,7 @@ int main(void)
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_ARAW, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.rate_kBps == 11000,
           "araw: sized by its coded rate");
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DVOUT, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.out &&
-              q.transfer_bytes == 16384, "dvout OUT: the 16 KiB chunk");
+              q.transfer_bytes == 16384 && q.queued_ms >= 499 && q.queued_ms < 520, "dvout OUT: the 16 KiB chunk, 500 ms as dv");
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_APLAY, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.out, "aplay OUT");
     /* overrides (settings [USB]): the A/B of round 13 at the same queued time */
     pinnacle_usbq_t a, b;

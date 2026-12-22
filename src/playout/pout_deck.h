@@ -80,6 +80,9 @@ typedef struct {
     double rsearch_speed;   /* reverse search (PLAY 49..4F), times real time; 0 = none (0) */
     unsigned rsearch_fastest; /* the fastest reverse search operand taken, 0x49..0x4F; faster
                                  ones (higher) are NOT IMPLEMENTED (0x4F: all) */
+    double output_lag;      /* a frame goes out this long after pout_deck_next_output() gave it (the host's
+                               queue): the timecode reported while playing is that much earlier, never
+                               before the frame PLAY started at (0) */
 } pout_deck_timing_t;
 
 /* What a controller sees. A search is reported as FF or REW. */
@@ -113,6 +116,7 @@ typedef struct {
     double settle_until;
     int64_t last_out;           /* frame sent last in PLAY, -1 none */
     unsigned rs_op;             /* the reverse search operand given */
+    int64_t play_from;          /* the position PLAY started at */
 } pout_deck_t;
 
 void pout_deck_timing_defaults(pout_deck_timing_t *tm);

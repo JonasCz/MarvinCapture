@@ -367,8 +367,46 @@ static void test_search(void)
     CHECK(pout_deck_state(&d, 1.4) == POUT_DECK_FF && pout_deck_state(&d, 1.6) == POUT_DECK_PAUSE, "no settle");
 }
 
+static int same_tc(const pin_tc_t *a, const pin_tc_t *b)
+{
+    return a->h == b->h && a->m == b->m && a->s == b->s && a->f == b->f;
+}
+
+/* The host queues ~0.5 s of output (pin_dvout): the timecode of PLAY follows what goes out. */
+static void test_output_lag(void)
+{
+    pout_deck_t d;
+    pout_deck_timing_t tm;
+    pout_deck_timing_defaults(&tm);
+    tm.play_delay = 0;
+    tm.pause_delay = 0;
+    pout_tape_ops_t ops;
+    fake_ops(&ops);
+    tm.output_lag = 10.0 / ops.fps;
+    pout_deck_init(&d, &ops, &tm, 0);
+    pin_tc_t tc, want;
+    int64_t f = 0;
+    pout_deck_search_frame(&d, 0, 20);
+    CHECK(pout_deck_state(&d, 60.0) == POUT_DECK_PAUSE, "paused at frame 20");
+    pout_deck_play(&d, 60.0);
+    for (int i = 0; i < 5; i++)
+        pout_deck_next_output(&d, 60.0, &f);
+    fake_tc_of_frame(NULL, 20, &want);
+    CHECK(f == 24 && pout_deck_timecode(&d, 60.0, &tc) == 0 && same_tc(&tc, &want),
+          "queue filling: the frame PLAY started at");
+    for (int i = 0; i < 15; i++)
+        pout_deck_next_output(&d, 60.0, &f);
+    fake_tc_of_frame(NULL, 30, &want);
+    CHECK(pout_deck_position(&d, 60.0) == 40 && pout_deck_timecode(&d, 60.0, &tc) == 0 &&
+              same_tc(&tc, &want), "playing: 10 frames behind the position");
+    pout_deck_pause(&d, 60.0);
+    fake_tc_of_frame(NULL, 39, &want);
+    CHECK(pout_deck_timecode(&d, 60.0, &tc) == 0 && same_tc(&tc, &want), "paused: the frame sent last");
+}
+
 int main(void)
 {
+    test_output_lag();
     test_play_pause();
     test_commands_cancel();
     test_wind();

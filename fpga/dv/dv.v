@@ -145,6 +145,7 @@ module dv #(
         .gnt_i(pci_gnt_n), .gnt_o(gnt_o), .gnt_oe(gnt_oe),
         .syn_addr(syn_addr), .syn_data(syn_data), .ir_ready(ir_ready), .ir_we(ir_we), .wb_drop(wb_drop),
         .syn_rgn(), .wb_fwd(1'b0), .wb_we(), .tgt_active(), .tgt_ad_oe(), .ev_lossy(ir_on),
+        .xm_ra(7'd0), .xm_we(1'b0), .xm_wa(7'd0), .xm_wd(32'd0), .xm_be(4'd0), .xm_q(), .xm_free(),
         .x_start(x_start), .x_len(x_len), .x_ok(x_ok), .x_en(x_en), .x_data(x_data), .x_commit(x_commit), .x_abort(1'b0),
         .x_drop(), .x_clr(x_clr), .x_wr(x_wr), .x_addr(x_addr), .x_wdata(x_wdata), .x_ptr(x_ptr), .x_rd_data(x_rd), .x_rd_stb(x_rd_stb),
         .uptime(uptime), .layer_on(), .fault());

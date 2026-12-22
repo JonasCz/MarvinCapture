@@ -295,7 +295,7 @@ static void roundtrip_p(const char *name, int fmt, pkt_t *p, unsigned n, int chu
     (void)empt;                        /* 6a-6b read 0 in the image */
     CHECKEQ(r.st.skipped, 0, "nothing skipped");
     CHECK(r.st.on && r.st.playing && r.st.template_ok && !r.st.framing_error, "status flags");
-    CHECKEQ(r.st.ring_free_quadlets, 1024, "ring empty at the end");
+    CHECKEQ(r.st.ring_free_quadlets, PIN_ITREC_RING_BYTES / 4, "ring empty at the end");
     CHECK(pin_itrec_wb_is_cycle(r.st.first_wb, 1000), "the first host packet's writeback (76-78) = the start cycle");
     CHECKEQ(r.st.wb_errors, 0, "no writeback with a bad event code");
     CHECK(r.st.in_flight <= (unsigned)fa + 1, "blocks in flight (81) at most the fetch depth + 1");
@@ -640,19 +640,27 @@ static void test_drain(void)
     CHECKEQ(g.n, 1, "first-read sync");
 }
 
-/* The ring holds 4096 bytes and a block's packet is freed only when it was transmitted: with DV
- * (492 ring bytes per packet) at most 8 packets fit, so a FW3226 that fetches 7 or more blocks ahead
- * underruns all the time. Documented here as a limit the hardware round must check (reg 65: asg - free). */
+/* The ring holds 5120 bytes and a block's packet is freed only when it was transmitted: with DV (492 ring
+ * bytes per packet) 10 packets fit. A FW3226 that fetches 8 blocks ahead is still served without an
+ * underrun; one that fetches 11 ahead underruns all the time (reg 65: asg - free). */
 static void test_fetch_depth_limit(void)
 {
-    run_cfg_t rc = { FMT_PAL, 640, PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY, 32, -1, -1, 8, 0, 0, 0 };
-    pkt_t *p = make_stream(FMT_PAL, 640, 0);
-    run_res_t r;
-    run_stream(&rc, p, &r);
-    CHECK(r.st.underruns > 50 + 8, "DV with 8 blocks fetched ahead underruns in steady state");
-    printf("fetch depth 8, DV: %u underruns in %ld cycles (ring too small for that depth)\n", (unsigned)r.st.underruns, r.n);
-    free(r.w);
-    free(p);
+    static const int depth[2] = { 8, 11 };
+    for (int k = 0; k < 2; k++) {
+        run_cfg_t rc = { FMT_PAL, 640, PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY, 32, -1, -1, depth[k], 0, 0, 0 };
+        pkt_t *p = make_stream(FMT_PAL, 640, 0);
+        run_res_t r;
+        run_stream(&rc, p, &r);
+        long tail = r.n - 640 + depth[k];      /* cycles after the stream + the blocks assigned ahead */
+        printf("fetch depth %d, DV: %u underruns in %ld cycles (%ld after the end)\n", depth[k],
+               (unsigned)r.st.underruns, r.n, tail);
+        if (k == 0)
+            CHECKEQ(r.st.underruns, tail, "DV with 8 blocks fetched ahead: no underrun in the stream");
+        else
+            CHECK(r.n > 2 * 640, "DV with 11 blocks fetched ahead underruns all along: far more cycles than packets");
+        free(r.w);
+        free(p);
+    }
 }
 
 /* Review S3 / S6: writebacks with another event code free nothing (counted in 71); no writebacks at
