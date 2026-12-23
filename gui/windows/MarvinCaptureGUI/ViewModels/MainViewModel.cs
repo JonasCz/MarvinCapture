@@ -1130,6 +1130,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Report(Native.Deck(Session, cmd), "Deck command");
     }
 
+    // what the open session was told about the Play button (pin_set_half_speed_play)
+    private object? _halfSpeedSession;
+    private bool _halfSpeedPlay;
+
     // the status snapshot's camera_name ("Vendor Model", "" without one), shown before the deck state
     private string _cameraName = "";
 
@@ -1183,6 +1187,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // the retry winds the deck: only for "Play and capture" (the core ignores it otherwise too)
         o.Retry = !analog && startDeck && kind.Retry && kind.RetryEnabled ? 1 : 0;
         RetryOptions.ApplyTo(ref o);
+        o.DoubleSpeed = !analog && DvSettings.HalfSpeedOn ? 1 : 0; // the core ignores it for HDV
         o.StartDeck = startDeck ? 1 : 0;
         o.RewindFirst = rewindFirst ? 1 : 0; // "Play and capture": start of tape, then play
 
@@ -1434,6 +1439,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // Deck buttons have nothing to talk to without a camera (analog inputs report -1).
         DeckAvailable = !IsDvInput || st.CameraPresent != 0;
         DeckCanEject = IsDvInput ? st.DeckCanEject : 0;
+        DvSettings.DeckHalfSpeed = IsDvInput ? st.DeckHalfSpeed : -1;
+        if (Session is { IsInvalid: false } &&
+            (!ReferenceEquals(_halfSpeedSession, Session) || _halfSpeedPlay != DvSettings.HalfSpeedOn))
+        {
+            _halfSpeedSession = Session;
+            _halfSpeedPlay = DvSettings.HalfSpeedOn;
+            Native.SetHalfSpeedPlay(Session, _halfSpeedPlay); // the Play button
+        }
 
         WindowTitle = Native.FormatWindowTitle(in st, SelectedDevice?.DisplayName);
     }
@@ -1661,6 +1674,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         SaveSetting($"gui.split_{p}", k.SplitIntoScenes ? "1" : "0");
         SaveSetting($"gui.retry_{p}", k.Retry ? "1" : "0");
+        SaveSetting($"gui.half_speed_{p}", k.HalfSpeed ? "1" : "0");
         SaveSetting($"gui.idle_{p}", ((int)k.IdleStopMinutes).ToString(CultureInfo.InvariantCulture));
         SaveSetting($"gui.duration_{p}", ((int)k.MaxDurationMinutes).ToString(CultureInfo.InvariantCulture));
         SaveSetting($"gui.aspect_{p}", k.AspectIndex.ToString(CultureInfo.InvariantCulture));
@@ -1734,6 +1748,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 }
                 k.SplitIntoScenes = LoadInt($"gui.split_{p}", 1) != 0;
                 k.Retry = LoadInt($"gui.retry_{p}", 0) != 0;
+                k.HalfSpeed = LoadInt($"gui.half_speed_{p}", 0) != 0;
                 k.IdleStopMinutes = Math.Max(0, LoadInt($"gui.idle_{p}", 5));
                 k.MaxDurationMinutes = Math.Max(0, LoadInt($"gui.duration_{p}", 0));
                 k.AspectIndex = Math.Clamp(LoadInt($"gui.aspect_{p}", 0), 0, 2);

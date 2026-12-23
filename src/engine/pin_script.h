@@ -134,6 +134,7 @@ typedef struct {
     int retry_storage;          /* pin_retry_storage_t */
     int retry_ignore_s;         /* --retry-ignore: seconds, 0 = off */
     int retry_wind;             /* --retry-wind: pin_retry_back_t */
+    int double_speed;           /* --double-speed */
 } pin_script_capture_t;
 
 typedef struct {

@@ -22,6 +22,7 @@
 add_library(pinnacle_engine_pure STATIC
     dv_subcode.c
     dv_audio.c
+    dv_half.c
     hdv_aux.c
     dv_error.c
     dv_blank.c
@@ -107,6 +108,7 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_script_eval)
     pinnacle_engine_test(test_pin_audio_resample)
     pinnacle_engine_test(test_dv_error)
+    pinnacle_engine_test(test_dv_half)
     pinnacle_engine_test(test_hdv_error)
     pinnacle_engine_test(test_pin_estimate)
     pinnacle_engine_test(test_pin_freeprobe)

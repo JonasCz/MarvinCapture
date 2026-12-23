@@ -987,6 +987,7 @@ void pin_format_quality_hint(pin_format_t f, int video_quality, int deinterlace,
 #define CAPTURE_OPTS_SIZE_V4 offsetof(pin_capture_opts_t, aspect_hdv)
 #define CAPTURE_OPTS_SIZE_V5 offsetof(pin_capture_opts_t, retry_attempts)
 #define CAPTURE_OPTS_SIZE_V6 offsetof(pin_capture_opts_t, retry_ignore_s)
+#define CAPTURE_OPTS_SIZE_V7 offsetof(pin_capture_opts_t, double_speed)
 
 static void opts_full_defaults(pin_capture_opts_t *o)
 {
@@ -1020,7 +1021,8 @@ static void opts_full_defaults(pin_capture_opts_t *o)
 static size_t opts_caller_size(const pin_capture_opts_t *o)
 {
     return o->size == CAPTURE_OPTS_SIZE_V3 || o->size == CAPTURE_OPTS_SIZE_V4 ||
-                   o->size == CAPTURE_OPTS_SIZE_V5 || o->size == CAPTURE_OPTS_SIZE_V6
+                   o->size == CAPTURE_OPTS_SIZE_V5 || o->size == CAPTURE_OPTS_SIZE_V6 ||
+                   o->size == CAPTURE_OPTS_SIZE_V7
                ? o->size
                : sizeof(*o);
 }
@@ -1086,6 +1088,7 @@ int pin_capture_opts_normalize(pin_capture_opts_t *o)
     o->retry_ignore_s = clamp_or_default(o->retry_ignore_s, 0, PIN_RETRY_IGNORE_MAX, PIN_RETRY_IGNORE_DEFAULT);
     if (o->retry_wind != PIN_RETRY_BACK_REWIND && o->retry_wind != PIN_RETRY_BACK_SEARCH)
         o->retry_wind = PIN_RETRY_BACK_AUTO;
+    o->double_speed = o->double_speed ? 1 : 0;
     return memcmp(&before, o, sizeof(*o)) != 0;
 }
 
@@ -1102,6 +1105,18 @@ void pin_retry_setting_range(int which, int *min, int *max, int *def)
     if (min) *min = lo;
     if (max) *max = hi;
     if (def) *def = d;
+}
+
+int pin_half_speed_allowed(pin_kind_t kind, int deck_half_speed)
+{
+    return kind == PIN_KIND_DV && deck_half_speed != 0;
+}
+
+const char *pin_stop_minutes_label(int which, int half_speed)
+{
+    if (which == 0)
+        return half_speed ? "Stop after (tape mins)" : "Stop after (mins)";
+    return half_speed ? "St. no signal (tape mins)" : "Stop no signal (mins)";
 }
 
 const char *pin_retry_setting_help(int which)
@@ -1153,6 +1168,18 @@ const char *pin_retry_setting_help(int which)
                "closer. The search speeds are tried fastest first, and those the camera does not "
                "have are left out; without one it rewinds. Automatic: search, rewind when that is "
                "much quicker (a long way back).";
+    case 10:
+        return "When the camera reads damaged tape, wind back, read the section again and keep the best "
+               "of every read. Works with \"Automatic rewind & capture\".";
+    case 11:
+        return "Some decks track certain tapes better at half speed. The file still comes out at normal "
+               "speed, picture and sound; capturing takes twice as long.";
+    case 12:
+        return "Decks may not report errors in slow play mode, so using this may make retries not work.";
+    case 13:
+        return "This deck has no half speed play (AV/C slow forward 1).";
+    case 14:
+        return "DV only: HDV tapes cannot be played at half speed.";
     default:
         return "";
     }
@@ -2604,6 +2631,8 @@ int pin_player_audio_read(pin_player_t *p, int16_t *out, int max_frames, double 
 void pin_preview_enable(pin_session_t *s, int enabled) { if (s) pin_previewer_enable(s->preview, enabled); }
 
 void pin_set_aspect(pin_session_t *s, pin_aspect_t aspect) { WATCHED_VOID(pin_session_set_aspect(s, aspect)); }
+
+void pin_set_half_speed_play(pin_session_t *s, int on) { WATCHED_VOID(pin_session_set_half_speed_play(s, on)); }
 
 pin_status_t pin_set_raw_samples(pin_session_t *s, const char *base) { WATCHED(pin_status_t, pin_session_set_raw_samples(s, base)); }
 

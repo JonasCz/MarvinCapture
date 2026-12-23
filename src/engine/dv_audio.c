@@ -227,3 +227,93 @@ int dv_audio_extract(const uint8_t *frame, size_t frame_len, dv_audio_pcm_t *pcm
 
     return 0;
 }
+
+int dv_audio_sample_range(int pal, int sample_rate, int bits, int *min, int *max)
+{
+    for (int i = 0; i < 3; i++) {
+        if (dv_audio_frequency[i] != sample_rate)
+            continue;
+        int lo = pal ? dv_audio_min_samples_625[i] : dv_audio_min_samples_525[i];
+        /* what the audio blocks have room for: 36 samples a block, or 24 of one pair */
+        int room = (bits == 12 ? 24 : 36) * (pal ? 108 : 90) / 2;
+        int hi = lo + 63;   /* the 6-bit count in the AAUX pack */
+        *min = lo;
+        *max = hi < room ? hi : room;
+        return 0;
+    }
+    return -1;
+}
+
+/* The 12-bit code whose value is nearest to v (dv_audio_12to16() rises with the signed code);
+ * never 0x800, the error code. */
+static uint16_t dv_audio_16to12(int v)
+{
+    int lo = -2047, hi = 2047;
+    while (lo < hi) {   /* the first code with a value >= v */
+        int mid = lo + (hi - lo) / 2;
+        if ((int16_t)dv_audio_12to16((uint16_t)(mid & 0xfff)) >= v)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    if (lo > -2047) {
+        int above = (int16_t)dv_audio_12to16((uint16_t)(lo & 0xfff));
+        int below = (int16_t)dv_audio_12to16((uint16_t)((lo - 1) & 0xfff));
+        if (v - below < above - v)
+            lo--;
+    }
+    return (uint16_t)(lo & 0xfff);
+}
+
+int dv_audio_insert(uint8_t *frame, size_t frame_len, const dv_audio_pcm_t *pcm)
+{
+    dv_frame_info_t info;
+    if (!frame || !pcm || !pcm->valid || dv_subcode_parse_frame(frame, frame_len, &info) != 0 ||
+        !info.audio.valid || info.audio.sample_rate != pcm->sample_rate)
+        return -1;
+    int nseq = (int)(frame_len / DV_SEQ_SIZE);
+    int pal = nseq == DV_SEQ_COUNT_PAL;
+    int quant = info.audio.bits == 12;
+    int four = quant && info.audio.channels == 4;
+    int lo, hi;
+    if (four != (pcm->four_channel != 0) ||
+        dv_audio_sample_range(pal, pcm->sample_rate, info.audio.bits, &lo, &hi) != 0 ||
+        pcm->pair1_samples < lo || pcm->pair1_samples > hi ||
+        (four && pcm->pair2_samples != pcm->pair1_samples))
+        return -1;
+
+    const uint8_t (*shuffle)[9] = pal ? dv_audio_shuffle_625 : dv_audio_shuffle_525;
+    int stride = pal ? 108 : 90, half_ch = nseq / 2, slots = pcm->pair1_samples * 2;
+    for (int i = 0; i < nseq; i++) {
+        for (int j = 0; j < 9; j++) {
+            uint8_t *blk = frame + (size_t)i * DV_SEQ_SIZE + (size_t)(6 + j * 16) * DV_BLOCK_SIZE;
+            uint8_t *d = blk + 8;
+            if (blk[3] == DV_PACK_AAUX_SOURCE)
+                blk[4] = (uint8_t)((blk[4] & 0xC0) | (pcm->pair1_samples - lo));
+            if (!quant) {
+                for (int g = 0; g < 36; g++) {
+                    int of = shuffle[i][j] + g * stride;
+                    int v = of < slots ? pcm->pair1[of] : 0;
+                    if (v == -32768)
+                        v = -32767;
+                    d[g * 2] = (uint8_t)((unsigned)v >> 8);
+                    d[g * 2 + 1] = (uint8_t)v;
+                }
+                continue;
+            }
+            if (!four && i >= half_ch)
+                continue;
+            const int16_t *in = i >= half_ch ? pcm->pair2 : pcm->pair1;
+            int row = i % half_ch;
+            for (int g = 0; g < 24; g++) {
+                int ol = shuffle[row][j] + g * stride, or_ = shuffle[row + half_ch][j] + g * stride;
+                uint16_t l = ol < slots ? dv_audio_16to12(in[ol]) : 0;
+                uint16_t r = or_ < slots ? dv_audio_16to12(in[or_]) : 0;
+                d[g * 3] = (uint8_t)(l >> 4);
+                d[g * 3 + 1] = (uint8_t)(r >> 4);
+                d[g * 3 + 2] = (uint8_t)(((l & 15) << 4) | (r & 15));
+            }
+        }
+    }
+    return 0;
+}

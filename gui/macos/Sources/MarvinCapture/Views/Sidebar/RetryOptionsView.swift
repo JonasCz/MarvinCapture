@@ -16,9 +16,9 @@
 
 import SwiftUI
 
-/// The gear next to "Retry bad sections": opens the retry settings in a popover.
+/// The gear of "DV/HDV error repair...": opens its settings in a popover.
 struct RetryOptionsButton: View {
-    let options: RetryOptionsModel
+    let kind: KindSettingsModel
     let accessibilityName: String
     @State private var shown = false
 
@@ -26,29 +26,47 @@ struct RetryOptionsButton: View {
         Button { shown = true } label: {
             Image(systemName: "gearshape").frame(width: 18)
         }
-        .help("Retry settings")
+        .help("Error repair settings")
         .accessibilityLabel(accessibilityName)
-        .accessibilityHint("Attempts per section and the ignored start")
+        .accessibilityHint("Retry of errors, and playing the tape at half speed")
         .popover(isPresented: $shown, arrowEdge: .bottom) {
-            RetryOptionsView(options: options)
+            RetryOptionsView(kind: kind, options: kind.retryOptions)
         }
     }
 }
 
-/// The retry of bad sections, in the gear's popover: attempts and the ignored start. Shared by the DV and HDV
-/// tabs; ranges and help texts from the core. Locked while capturing. Port of RetryOptionsView.xaml.
+/// DV/HDV error repair, in the gear's popover: the retry of bad sections (the toggle per tab, its numbers
+/// shared by both), and playing a DV tape at half speed. Texts, ranges and what is allowed come from the
+/// core. Locked while capturing. Port of RetryOptionsView.xaml.
 struct RetryOptionsView: View {
+    @Bindable var kind: KindSettingsModel
     @Bindable var options: RetryOptionsModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            NumberField(title: "Attempts per section", value: $options.attempts, range: options.attemptsRange,
-                        help: options.attemptsHelp, width: 52)
-            NumberField(title: "Ignore damage at start/end/scene changes (seconds, 0 = off)", value: $options.ignoreStartSeconds,
-                        range: options.ignoreStartRange, help: options.ignoreStartHelp, width: 52)
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Retry errors", isOn: $kind.retry)
+                .help(kind.retryHelp)
+                .disabled(!kind.retryEnabled)
+            note(kind.retryText)
+            Group {
+                NumberField(title: "Attempts per section", value: $options.attempts, range: options.attemptsRange,
+                            help: options.attemptsHelp, width: 52)
+                NumberField(title: "Ignore damage at start/end/scene changes (seconds)", value: $options.ignoreStartSeconds,
+                            range: options.ignoreStartRange, help: options.ignoreStartHelp, width: 52)
+            }
+            .disabled(!kind.retry)
+            Divider().padding(.vertical, 4)
+            Toggle("Play tape at 0.5x", isOn: $kind.halfSpeedChecked)
+                .disabled(!kind.halfSpeedEnabled)
+            note(kind.halfSpeedText)
+            note(kind.halfSpeedNote, color: .orange)
         }
         .disabled(!options.isEditable)
         .padding(16)
         .frame(width: 320)
+    }
+
+    private func note(_ text: String, color: Color = .secondary) -> some View {
+        Text(text).font(.caption).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
     }
 }

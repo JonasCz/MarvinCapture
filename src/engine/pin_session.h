@@ -105,6 +105,7 @@ void pin_session_script_shutdown(pin_session_t *s);
 int pin_session_capture_busy(pin_session_t *s);
 
 void pin_session_set_aspect(pin_session_t *s, pin_aspect_t aspect);
+void pin_session_set_half_speed_play(pin_session_t *s, int on);
 
 /* pin_set_raw_samples (pin_api.h). */
 pin_status_t pin_session_set_raw_samples(pin_session_t *s, const char *base);

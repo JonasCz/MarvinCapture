@@ -150,6 +150,7 @@ const pin_deck_probe_t *pin_deck_probe(int i);
 void pin_deck_probe_answer(int i, int ok, const uint8_t *resp, int resp_len, char *out, size_t cap);
 /* Probe index of LOAD MEDIUM eject (its answer is the status's deck_can_eject). */
 #define PIN_DECK_PROBE_EJECT 0
+#define PIN_DECK_PROBE_HALF_SPEED 1   /* PLAY slow forward 1 (dv_half.h) */
 
 int pin_deck_rewind_finished(pin_deck_state_t deck, int cmd_in_flight, double cmd_done_s,
                              double rewind_start_s, double now_s);

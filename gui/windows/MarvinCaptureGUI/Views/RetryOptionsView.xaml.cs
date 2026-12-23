@@ -3,14 +3,18 @@ using PinnacleCapture.ViewModels;
 
 namespace PinnacleCapture.Views;
 
-/// <summary>The Flyout content of the retry check box's gear button: how the retry works.</summary>
+/// <summary>The Flyout content of the "DV/HDV error repair..." gear: retry, and half speed play.</summary>
 public sealed partial class RetryOptionsView : UserControl
 {
-    public RetryOptionsView(RetryOptionsViewModel options)
+    public RetryOptionsView(KindSettingsViewModel kind)
     {
-        Options = options;
+        Kind = kind;
+        Options = kind.RetryOptions;
         InitializeComponent();
     }
 
+    public KindSettingsViewModel Kind { get; }
     public RetryOptionsViewModel Options { get; }
+
+    public bool Both(bool a, bool b) => a && b;
 }

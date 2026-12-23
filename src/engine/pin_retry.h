@@ -124,6 +124,8 @@ typedef struct {
                            re-read and counts as clean: the capture's start, where the signal
                            ends or comes back, and a scene change (a confirmed jump of the
                            timecode / HDV DTS or the DV recording date and time); 0 = off */
+    int audio_whole;    /* DV: the audio of two reads of a frame differs even where both are good (half
+                           speed, dv_half.h): mend a frame's audio all or not at all */
     char spool_dir[1024]; /* folder of the temporary file ("" = the current one) */
 } pin_retry_cfg_t;
 

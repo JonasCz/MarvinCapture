@@ -23,7 +23,7 @@ import CMarvinCore
 /// tabs: `retryOptions`), aspect. Port of KindSettingsViewModel.
 @MainActor @Observable
 final class KindSettingsModel: Identifiable {
-    enum Field { case format, split, idle, duration, retry, aspect }
+    enum Field { case format, split, idle, duration, retry, halfSpeed, aspect }
 
     let kind: pin_kind_t
     let tabHeader: String
@@ -52,7 +52,11 @@ final class KindSettingsModel: Identifiable {
     var maxDurationMinutes = 0 { didSet { onChanged?(self, .duration) } }
     /// "Retry bad sections": re-read damaged stretches of tape and keep the best of every read.
     var retry = false { didSet { onChanged?(self, .retry) } }
-    /// How the retry works (the gear next to the toggle); one object shared by the DV and HDV tabs.
+    /// "Play tape at 0.5x" (DV only): the user's choice, kept while the deck cannot.
+    var halfSpeed = false { didSet { onChanged?(self, .halfSpeed) } }
+    /// The status' deck_half_speed: 1 the deck has it, 0 not, -1 not known.
+    var deckHalfSpeed: Int32 = -1
+    /// How the retry works (the error repair settings); one object shared by the DV and HDV tabs.
     let retryOptions: RetryOptionsModel
     /// Aspect override (pin_aspect_t order: Auto, 4:3, 16:9): the user's choice, kept (and saved) while the
     /// picker is disabled, so it comes back with a format that stores an aspect.
@@ -97,6 +101,20 @@ final class KindSettingsModel: Identifiable {
     var retryEnabled: Bool { selectedFormat?.supportsRetry ?? false }
     /// The toggle's tooltip, from the core.
     var retryHelp: String { Pin.retrySettingHelp(4) }
+
+    var halfSpeedEnabled: Bool { Pin.halfSpeedAllowed(kind: kind, deck: deckHalfSpeed) }
+    /// What applies: the choice, off while it cannot be chosen.
+    var halfSpeedOn: Bool { halfSpeed && halfSpeedEnabled }
+    var halfSpeedChecked: Bool {
+        get { halfSpeedOn }
+        set { if halfSpeedEnabled { halfSpeed = newValue } }
+    }
+    var retryText: String { Pin.retrySettingHelp(10) }
+    var halfSpeedText: String { Pin.retrySettingHelp(11) }
+    /// The note under it: retries may not work, or why it is greyed out.
+    var halfSpeedNote: String { Pin.retrySettingHelp(halfSpeedEnabled ? 12 : kind == PIN_KIND_DV ? 13 : 14) }
+    var stopAfterLabel: String { Pin.stopMinutesLabel(0, halfSpeed: halfSpeedOn) }
+    var stopNoSignalLabel: String { Pin.stopMinutesLabel(1, halfSpeed: halfSpeedOn) }
 
     /// "dv" / "hdv": the settings key suffix.
     var settingsPrefix: String { kind == PIN_KIND_DV ? "dv" : "hdv" }

@@ -51,6 +51,7 @@ unsigned pin_deck_build_cmd(pin_deck_cmd_t cmd, uint8_t *out)
 #define INQ(op, a) { 0x02, 0x20, (op), (a) }, 4
 static const pin_deck_probe_t PROBES[] = {
     { "LOAD MEDIUM eject (c1 60)", INQ(0xc1, 0x60) },
+    { "PLAY slow forward 1 (c3 37)", INQ(0xc3, 0x37) },
     { "PLAY forward (c3 75)", INQ(0xc3, 0x75) },
     { "PLAY forward pause (c3 7d)", INQ(0xc3, 0x7d) },
     { "PLAY reverse, x1 (c3 65)", INQ(0xc3, 0x65) },

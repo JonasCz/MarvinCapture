@@ -77,6 +77,17 @@ typedef struct {
  * buffer. */
 int dv_audio_extract(const uint8_t *frame, size_t frame_len, dv_audio_pcm_t *pcm);
 
+/* The other way: writes pcm into the frame's audio blocks, in the layout (rate, 16 or 12 bit, 2 or 4
+ * channels) its AAUX SOURCE pack says, and the sample count into every AAUX SOURCE pack. What the
+ * layout does not use stays as it was. dv_audio_extract() of the result gives pcm back (12 bit:
+ * rounded to the nearest code; 16 bit: -32768, the error code, becomes -32767). pcm->sample_rate and
+ * four_channel must agree with the frame and pair1_samples be in dv_audio_sample_range(). Returns 0,
+ * or -1 with the frame unchanged. */
+int dv_audio_insert(uint8_t *frame, size_t frame_len, const dv_audio_pcm_t *pcm);
+
+/* The sample counts (per channel) a frame of this layout can hold. 0, or -1 for no such layout. */
+int dv_audio_sample_range(int pal, int sample_rate, int bits, int *min, int *max);
+
 #ifdef __cplusplus
 }
 #endif

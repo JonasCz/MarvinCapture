@@ -247,7 +247,7 @@ MarvinCaptureGUI/
                 KindSettingsViewModel (DV / HDV tab), FormatOptionsViewModel
                 (+ FormatChoices: the format settings), ControlSliderViewModel,
                 DeviceItemViewModel
-  Views/        KindSettingsView (format, aspect, split, idle, retry), RetryOptionsView (the retry gear),
+  Views/        KindSettingsView (format, aspect, split, idle, retry), RetryOptionsView (the error repair gear),
                 FormatOptionsView (the format gear's Flyout)
   Controls/     SameHeightSwitchPanel, DeviceComboBox, TaskbarButton + TaskbarIcons (ITaskbarList3), DbThumbConverter,
                 MarvinIdle (the animated logo on the no-signal screen, XAML shapes)
@@ -285,7 +285,10 @@ MarvinCaptureGUI/
   no-signal timeout counts), for an automatic capture "Stopping capture and tape
   in ..."; the analog "Stop capture" shows
   "Stopping in ...". Idle, the analog button says "Capture S-Video input to file".
-- "Retry errors" (per kind, `gui.retry_dv` / `gui.retry_hdv`) with a gear: the
+- "DV/HDV error repair..." has a gear with two things. "Play tape at 0.5x" (`gui.half_speed_dv`;
+  `KindSettingsViewModel.HalfSpeedOn` is what applies): `DoubleSpeed` in the capture options and
+  `pin_set_half_speed_play` for the Play button, see `docs/half-speed.md`. And
+  "Retry errors" (per kind, `gui.retry_dv` / `gui.retry_hdv`) with the
   retry settings (attempts per section, ignore damage at start/end/scene changes; the rest is automatic in the core),
   one `RetryOptionsViewModel` shared by both tabs, ranges and help texts from the core
   (`pin_retry_setting_range`, `pin_retry_setting_help`). It goes into the capture options

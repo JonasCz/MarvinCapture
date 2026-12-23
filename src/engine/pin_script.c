@@ -376,6 +376,7 @@ const char *pin_script_help_text(void)
         "  --aspect auto|4:3|16:9   (default auto) sets the display aspect ratio flag in the output file, for the formats that store one: avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv, and the analog NUT stream on stdout. Raw .dv (dv) and .ts/.m2t (hdv-ts) files have no such flag and are unchanged: players take the aspect from the video itself. auto = from the stream for DV, 16:9 for HDV, 4:3 for analog.\n"
         "  --split                  scene split (DV/HDV): a confirmed timecode or recording-date break (HDV: or a jump of the camera's clock) starts a new file. Always on for hdv-mov and hdv-mkv. Files are named NAME-0001.EXT, NAME-0002.EXT, ... (NAME is the --capture path without its extension). A new file is only started once the new scene is at least 1 s and 1 MB long; shorter scraps are appended to the previous file.\n"
         "  --title T                metadata title, stored by avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv and the analog NUT stream on stdout, and by raw .ts/.m2t (hdv-ts, also on stdout) as the DVB service name (ffprobe: the program's service_name; MediaInfo: \"Service name\"). Raw .dv (dv) files have no title. A tape that switches between DV and HDV gets it in each file whose format stores one.\n"
+        "  --double-speed           Speed up audio and discard every other frame in the output file, intended for use with --play-mode slow-fwd-1, some decks track certain tapes better in half speed play mode, this allows outputting a corrected speed file. DV only.\n"
         "  --keep-raw               keep the raw .dv/.ts next to a rewrapped file\n"
         "\n"
         "DV / HDV: retrying bad sections (before the first action; every capture):\n"
@@ -519,6 +520,7 @@ typedef struct {
     int overwrite;
     int deinterlace;
     int video_quality;
+    int double_speed;
     int retry, retry_attempts, retry_window_s, retry_preroll_s, retry_trigger, retry_mode, retry_storage, retry_ignore_s, retry_wind;
     int started;
     int capture_open;
@@ -744,12 +746,12 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
                 FAIL("%s needs a value", name);
         }
         int is_setting = takes_value || strcmp(name, "--split") == 0 || strcmp(name, "--keep-raw") == 0 ||
-                         strcmp(name, "--overwrite") == 0 || strcmp(name, "--retry") == 0;
+                         strcmp(name, "--double-speed") == 0 || strcmp(name, "--overwrite") == 0 || strcmp(name, "--retry") == 0;
         if (is_setting && p.capture_open)
             FAIL("%s comes after --capture %s, but a setting only applies to the --capture after it: "
                  "put %s before --capture %s", name, p.open_path, name, p.open_path);
         int is_flag = strcmp(name, "--split") == 0 || strcmp(name, "--keep-raw") == 0 ||
-                      strcmp(name, "--retry") == 0 ||
+                      strcmp(name, "--double-speed") == 0 || strcmp(name, "--retry") == 0 ||
                       strcmp(name, "--overwrite") == 0 || strcmp(name, "--debug") == 0 ||
                       strcmp(name, "--exit-when-done") == 0;
         if (is_flag && inl)
@@ -855,6 +857,8 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             else FAIL("--deinterlace: expected yes or no, got \"%s\"", val);
             p.deinterlace = d;
             if (!p.started) { sc->initial.has_deinterlace = 1; sc->initial.deinterlace = d; }
+        } else if (strcmp(name, "--double-speed") == 0) {
+            p.double_speed = 1;
         } else if (strcmp(name, "--retry") == 0) {
             /* on, with the default number of re-reads (unless --retry-attempts gives one) */
             p.retry = 1;
@@ -1085,6 +1089,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             c->overwrite = p.overwrite;
             c->deinterlace = p.deinterlace;
             c->video_quality = p.video_quality;
+            c->double_speed = p.double_speed;
             c->retry = p.retry;
             c->retry_attempts = p.retry_attempts;
             c->retry_window_s = p.retry_window_s;

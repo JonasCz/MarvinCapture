@@ -922,6 +922,7 @@ static void uncount_frame(pin_session_t *s);
 static void count_lost_frames(pin_session_t *s, uint64_t n);
 static void log_drop(pin_session_t *s, pin_drop_cause_t cause, uint64_t n, const char *where,
                      const char *detail);
+static int capture_active(const pin_session_t *s);
 #define DROP_LOG_MAX 200        /* lines about dropped frames per capture; the summary counts all */
 
 static void writer_commit(void *user, const uint8_t *data, size_t len)
@@ -1116,7 +1117,9 @@ static void rate_sample(pin_session_t *s)
     if (s->state != PIN_STATE_CAPTURING || s->capture_start_s <= 0)
         return;
     double now = pin_session_now();
-    pin_rate_add(&s->rate_win, now, s->bytes_closed + s->bytes_written);
+    /* half speed: bytes per second of tape, like the time shown */
+    pin_rate_add(&s->rate_win, s->capture_opts.double_speed ? now - s->capture_start_s : now,
+                 s->bytes_closed + s->bytes_written);
     if (s->stream_kind == PIN_KIND_ANALOG && s->active_format == PIN_FMT_ANALOG_FFV1_MKV &&
         now - s->rate_saved_s > 60.0) {
         s->rate_saved_s = now;
@@ -2221,6 +2224,7 @@ typedef struct {
     unsigned units_out;            /* frames / pictures handed to dv_on_unit() (replay pacing) */
     pin_kind_t unit_kind;          /* the kind of the last unit (DV <-> HDV resets the above) */
     pin_dvunits_t *units;          /* the stream's unit assembler (NULL for a frame / TS file replay) */
+    int half_out;                  /* the unit comes from dv_half: preview and monitor had it */
 } dv_ctx_t;
 
 /* A pass or capture that ends on its own: the frame (or HDV picture) the reassembler still
@@ -2228,10 +2232,12 @@ typedef struct {
  * stream (it must not push that frame out into the next file, nor be glued to a half
  * frame). The frame is emitted into the open file, then the reassembler starts afresh.
  * Without the session lock: the reassembler's callbacks take it. */
+static void half_flush(dv_ctx_t *ctx, int at_end);
 static void dv_reasm_restart(dv_ctx_t *ctx)
 {
     if (ctx->units)
         pin_dvunits_restart(ctx->units);
+    half_flush(ctx, 1);
     /* black+silent frames still held are no part of the file that ends (dv_blank.h) */
     dv_blank_gate_reset(&ctx->s->blank_gate);
 }
@@ -2244,6 +2250,32 @@ static void dv_reasm_discard(dv_ctx_t *ctx)
     if (ctx->units)
         pin_dvunits_discard(ctx->units);
     dv_blank_gate_reset(&ctx->s->blank_gate);
+}
+
+/* The capture makes normal-speed DV of a tape that plays at half speed (dv_half.h). Caller holds
+ * the lock. */
+static int half_on(const pin_session_t *s)
+{
+    return s->capture_opts.double_speed && s->input == PIN_INPUT_DV && capture_active(s) &&
+           !(s->stream_kind_known && s->stream_kind == PIN_KIND_HDV);
+}
+
+/* A capture's minute limit in real seconds without a signal: the minutes are of the tape. */
+static double idle_limit_s(const pin_session_t *s)
+{
+    return s->capture_opts.idle_stop_minutes * (half_on(s) ? 120.0 : 60.0);
+}
+
+/* elapsed_s, the time limit: they are of the tape, which runs at half speed. Called each tick
+ * while capturing; moves the start on by the part of the time that was no tape. A retry's wind has
+ * its own way of stopping the clock (retry_tick()). Caller holds the lock. */
+static void half_clock(pin_session_t *s, double now)
+{
+    int run = s->state == PIN_STATE_CAPTURING && s->capture_start_s > 0 && half_on(s) &&
+              dv_half_slow(&s->half) && !(s->retry && pin_retry_busy(s->retry));
+    if (run && s->half_tick_s > 0)
+        s->capture_start_s += (now - s->half_tick_s) / 2;
+    s->half_tick_s = run ? now : 0;
 }
 
 /* Forward decls: defined further down (near handle_inline_commands()), but
@@ -2514,6 +2546,19 @@ static void dv_on_loss(unsigned long blocks, unsigned long frames, void *user)
     dv_ctx_t *ctx = user;
     pin_session_t *s = ctx->s;
     pin_session_lock(s);
+    int half = half_on(s) && dv_half_slow(&s->half);
+    pin_session_unlock(s);
+    if (half)
+        half_flush(ctx, 0);     /* before the hole */
+    pin_session_lock(s);
+    if (half && frames) {
+        /* every tape frame comes twice: one of two lost leaves its twin (counted there, its audio is
+         * damaged) */
+        if (frames == 1)
+            pin_logf(PIN_LOG_INFO, "session: one of the two copies of a frame was lost in transit after %s "
+                     "(half speed play)\n", s->timecode[0] ? s->timecode : "the last frame");
+        frames /= 2;
+    }
     if (counting(s))
         s->lost_blocks += blocks;
     if (frames && s->retry && retry_routes(s) && pin_retry_busy(s->retry)) {
@@ -2732,6 +2777,31 @@ static void log_drop(pin_session_t *s, pin_drop_cause_t cause, uint64_t n, const
              pin_drop_hint(cause, s->dv_prev_tape_err), retry);
 }
 
+/* A DV frame to the preview, the meters and the monitor. Caller holds the lock.
+ * Audio (see dv_audio.h for what this is/isn't bit-exact to): cheap enough to run inline, right
+ * here on whatever thread dv_on_unit() is called from (the USB read loop, or a replay thread) --
+ * no queue/thread of its own needed, unlike HDV's mp2 decode below. Only pair 1 (CH1/CH2) feeds
+ * the monitor. */
+static void dv_show(pin_session_t *s, const uint8_t *data, size_t len, int is_pal)
+{
+    pin_previewer_push_dv(s->preview, data, len, is_pal);
+    dv_audio_pcm_t apcm;
+    if (dv_audio_extract(data, len, &apcm) != 0 || !apcm.valid || apcm.pair1_samples <= 0)
+        return;
+    if (apcm.sample_rate == 48000 || apcm.sample_rate <= 0) {
+        feed_audio_locked(s, apcm.pair1, (unsigned)apcm.pair1_samples);
+        return;
+    }
+    int16_t rs_out[DV_AUDIO_MAX_PAIR_SAMPLES * 2];
+    size_t n = pin_resample_s16_stereo(&s->dv_audio_rs, apcm.pair1, (size_t)apcm.pair1_samples,
+                                       apcm.sample_rate, rs_out, sizeof(rs_out) / sizeof(rs_out[0]) / 2,
+                                       48000);
+    if (n)
+        feed_audio_locked(s, rs_out, (unsigned)n);
+}
+
+static void deck_play(pin_session_t *s, uint16_t node, int half);
+
 static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, void *user)
 {
     dv_ctx_t *ctx = user;
@@ -2812,28 +2882,8 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
             uc.audio = derr.audio_err + derr.audio_mute;
             uc.missing = derr.missing_blocks;
 
-            pin_previewer_push_dv(s->preview, data, len, is_pal);
-
-            /* Audio (see dv_audio.h for what this is/isn't bit-exact to):
-             * cheap enough to run inline, right here on whatever thread
-             * dv_on_unit() is called from (the USB read loop, or a replay
-             * thread) -- no queue/thread of its own needed, unlike HDV's
-             * mp2 decode below. Only pair 1 (CH1/CH2) feeds the monitor. */
-            dv_audio_pcm_t apcm;
-            if (dv_audio_extract(data, len, &apcm) == 0 && apcm.valid && apcm.pair1_samples > 0) {
-                if (apcm.sample_rate == 48000 || apcm.sample_rate <= 0) {
-                    feed_audio_locked(s, apcm.pair1, (unsigned)apcm.pair1_samples);
-                } else {
-                    int16_t rs_out[DV_AUDIO_MAX_PAIR_SAMPLES * 2];
-                    size_t n = pin_resample_s16_stereo(&s->dv_audio_rs, apcm.pair1,
-                                                        (size_t)apcm.pair1_samples,
-                                                        apcm.sample_rate, rs_out,
-                                                        sizeof(rs_out) / sizeof(rs_out[0]) / 2,
-                                                        48000);
-                    if (n)
-                        feed_audio_locked(s, rs_out, (unsigned)n);
-                }
-            }
+            if (!ctx->half_out)
+                dv_show(s, data, len, is_pal);
 
             /* the scene record (scene split, capture_unit()) */
             have_rec = 1;
@@ -2861,6 +2911,11 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
             uc.unparsed = 1;
         }
     } else { /* HDV */
+        if (s->half_play_sent && s->dev.camera_node) {
+            /* the slow PLAY went out before the tape said it is HDV */
+            pin_logf(PIN_LOG_INFO, "session: HDV: no half speed play, playing at normal speed\n");
+            deck_play(s, s->dev.camera_node, 0);
+        }
         if (!ctx->hdv_map_init) {
             memset(&ctx->hdv_map, 0, sizeof(ctx->hdv_map));
             ctx->hdv_map.pmt_pid = -1; ctx->hdv_map.video_pid = -1;
@@ -3100,12 +3155,40 @@ static void dv_on_unit_blank_gate(pin_dvunits_fmt_t fmt, const uint8_t *data, si
 }
 #endif
 
+/* dv_half_out_fn: a frame of the tape. */
+static void half_unit(void *user, const uint8_t *data, size_t len)
+{
+    dv_ctx_t *ctx = user;
+    ctx->half_out = 1;
+    dv_unit_arrived(PIN_DVUNITS_FMT_DV, data, len, ctx);
+    ctx->half_out = 0;
+}
+
 /* pin_dvunits_out_t.on_unit: every frame / picture. */
 static void dv_on_unit(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, void *user)
 {
     dv_ctx_t *ctx = user;
+    pin_session_t *s = ctx->s;
     ctx->units_out++;
-    dv_unit_arrived(fmt, data, len, ctx);
+    pin_session_lock(s);
+    int half = fmt == PIN_DVUNITS_FMT_DV && half_on(s);
+    if (half) {
+        /* what is seen and heard is what the deck plays, at its speed; the capture gets it at the
+         * tape's */
+        dv_show(s, data, len, len == DV_SEQ_COUNT_PAL * DV_SEQ_SIZE);
+        s->last_data_s = pin_session_now();
+    }
+    pin_session_unlock(s);
+    if (half)
+        dv_half_push(&s->half, data, len, half_unit, ctx);
+    else
+        dv_unit_arrived(fmt, data, len, ctx);
+}
+
+/* What dv_half holds has no twin to come: a hole in the stream, or its end. Without the lock. */
+static void half_flush(dv_ctx_t *ctx, int at_end)
+{
+    dv_half_flush(&ctx->s->half, at_end, half_unit, ctx);
 }
 
 static void dv_flush_pending(pin_session_t *s)
@@ -3158,7 +3241,21 @@ static void deck_send(pin_session_t *s, uint16_t node, pin_deck_cmd_t cmd)
 {
     uint8_t b[8];
     unsigned len = pin_deck_build_cmd(cmd, b);
+    s->half_play_sent = 0;
     deck_send_bytes(s, node, b, len, 0);
+}
+
+/* PLAY, at half speed if asked for and neither the deck nor the tape (HDV) is known not to do it.
+ * A deck that refuses it gets the normal PLAY (dv_tick()). Caller holds the lock. */
+static void deck_play(pin_session_t *s, uint16_t node, int half)
+{
+    if (!half || s->deck_half_speed == 0 || (s->stream_kind_known && s->stream_kind == PIN_KIND_HDV)) {
+        deck_send(s, node, PIN_DECK_CMD_PLAY);
+        return;
+    }
+    static const uint8_t b[4] = { 0x00, 0x20, 0xc3, DV_HALF_PLAY_OPERAND };
+    deck_send_bytes(s, node, b, sizeof(b), 0);
+    s->half_play_sent = 1;
 }
 
 /* ========================================================================
@@ -3355,6 +3452,7 @@ static void retry_start(pin_session_t *s, uint16_t camera_node)
     /* the temporary file goes next to the output (the drive the disk checks look at) */
     dir_of(s->naming_base[0] ? s->naming_base : s->capture_opts.path, cfg.spool_dir,
            sizeof(cfg.spool_dir));
+    cfg.audio_whole = half_on(s);
     pin_retry_cfg_clamp(&cfg);
     s->retry = pin_retry_new(&cfg, retry_release, s);
     if (!s->retry)
@@ -3822,7 +3920,7 @@ static void start_capture_now(pin_session_t *s, uint16_t camera_node)
         /* PLAY was already sent by maybe_begin_capture() (before the stream
          * kind was known); this only covers a caller that skipped that. */
         if (s->capture_opts.start_deck && camera_node && !s->start_play_sent)
-            deck_send(s, camera_node, PIN_DECK_CMD_PLAY);
+            deck_play(s, camera_node, s->capture_opts.double_speed);
     }
 }
 
@@ -3875,7 +3973,7 @@ static void maybe_begin_capture(pin_session_t *s, uint16_t camera_node)
     if (with_deck && !s->start_play_sent) {
         s->start_play_sent = 1;
         s->start_play_s = pin_session_now();
-        deck_send(s, camera_node, PIN_DECK_CMD_PLAY);
+        deck_play(s, camera_node, s->capture_opts.double_speed);
     }
     if (!s->stream_kind_known)
         return; /* still waiting; dv_on_unit()/analog_video_cb() will call back */
@@ -3975,6 +4073,8 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
             s->capture_opts.retry = 0;
             s->capture_opts.first_number = 0;
         }
+        dv_half_reset(&s->half);
+        s->half_tick_s = 0;
         s->stop_reason = PIN_STOP_NONE;
         s->stop_no_video = 0;
         s->units_total = 0;
@@ -4025,7 +4125,10 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
             s->raw_len = cmd.deck_raw_len;
             s->raw_resp_len = 0;
             s->raw_waiting = 1;
+            s->half_play_sent = 0;
             deck_send_bytes(s, node, cmd.deck_raw, cmd.deck_raw_len, cmd.deck_raw_retries);
+        } else if (cmd.deck_cmd == PIN_DECK_CMD_PLAY) {
+            deck_play(s, node, s->half_speed_play);
         } else {
             deck_send(s, node, cmd.deck_cmd);
         }
@@ -4072,7 +4175,10 @@ static void retry_tick(pin_session_t *s, uint16_t node, double now)
     } else if (a != PIN_RETRY_ACT_NONE && node) {
         pin_deck_cmd_t cmd = a == PIN_RETRY_ACT_REW ? PIN_DECK_CMD_REW
                            : a == PIN_RETRY_ACT_PLAY ? PIN_DECK_CMD_PLAY : PIN_DECK_CMD_STOP;
-        deck_send(s, node, cmd);
+        if (cmd == PIN_DECK_CMD_PLAY)
+            deck_play(s, node, half_on(s));
+        else
+            deck_send(s, node, cmd);
         s->retry_cmd_inflight = 1;
         s->retry_rew_s = a == PIN_RETRY_ACT_REW ? now : 0;
         pin_logf(PIN_LOG_INFO, "session: retry: %s\n",
@@ -4259,7 +4365,16 @@ static void dv_tick(void *user)
                     pin_logf(PIN_LOG_INFO, "session: the deck answers the TRANSPORT STATE poll again, "
                              "after %d failed poll%s\n", -r, r == -1 ? "" : "s");
             }
-            if (s->deck_async.cmd[0] == 0x00 && s->retry_cmd_inflight) {
+            const int half_refused = st == PIN_DECK_ASYNC_FAILED && s->half_play_sent && !s->deck_q_valid &&
+                                     s->deck_async.cmd[0] == 0x00 && s->deck_async.cmd[2] == 0xc3 &&
+                                     s->deck_async.cmd[3] == DV_HALF_PLAY_OPERAND;
+            if (half_refused) {
+                pin_logf(PIN_LOG_WARN, "session: the deck did not take the half speed PLAY; playing at "
+                         "normal speed\n");
+                if (s->deck_async.resp_len > 0)
+                    s->deck_half_speed = 0;    /* it said so: not asked again */
+            }
+            if (s->deck_async.cmd[0] == 0x00 && s->retry_cmd_inflight && !half_refused) {
                 /* the retry's REW / PLAY / STOP: refused or not answered, it must know */
                 s->retry_cmd_inflight = 0;
                 if (st == PIN_DECK_ASYNC_FAILED)
@@ -4286,6 +4401,12 @@ static void dv_tick(void *user)
                 if (i >= 0 && i < (int)(sizeof(s->probe_res) / sizeof(s->probe_res[0])))
                     pin_deck_probe_answer(i, st == PIN_DECK_ASYNC_DONE, s->deck_async.resp,
                                           s->deck_async.resp_len, s->probe_res[i], sizeof(s->probe_res[i]));
+                if (i == PIN_DECK_PROBE_HALF_SPEED && s->deck_async.resp_len >= 4 &&
+                    (s->deck_async.resp[0] == 0x0c || s->deck_async.resp[0] == 0x08)) {
+                    s->deck_half_speed = s->deck_async.resp[0] == 0x0c;
+                    pin_logf(PIN_LOG_INFO, "session: the deck %s at half speed\n",
+                             s->deck_half_speed ? "plays" : "does not play");
+                }
                 if (i == PIN_DECK_PROBE_EJECT) {
                     s->deck_can_eject = st == PIN_DECK_ASYNC_DONE && s->deck_async.resp_len >= 4 &&
                                         s->deck_async.resp[0] == 0x0c;
@@ -4338,6 +4459,8 @@ static void dv_tick(void *user)
             if (s->deck_q_valid) {
                 s->deck_q_valid = 0;
                 deck_send_bytes(s, node, s->deck_q_cmd, s->deck_q_len, s->deck_q_retries);
+            } else if (half_refused) {
+                deck_play(s, node, 0);
             }
         }
     } else if (node && (!s->eject_asked || s->eject_node != node ||
@@ -4349,6 +4472,7 @@ static void dv_tick(void *user)
             s->eject_asked = 1;
             s->eject_node = node;
             s->deck_can_eject = -1;
+            s->deck_half_speed = -1;
             s->probe_next = 0;
         }
         const pin_deck_probe_t *p = pin_deck_probe(s->probe_next++);
@@ -4384,6 +4508,7 @@ static void dv_tick(void *user)
 
     if (s->retry && s->state == PIN_STATE_CAPTURING)
         retry_tick(s, node, tnow);
+    half_clock(s, tnow);
 
     /* the capture time: it stands still while the deck winds back and re-reads for a retry
      * (retry_tick() moves capture_start_s on by that time) */
@@ -4426,13 +4551,12 @@ static void dv_tick(void *user)
      * winds back and re-reads (retry_tick()). */
     int duration_stop = s->capture_opts.max_duration_minutes > 0 &&
                          s->elapsed_s > s->capture_opts.max_duration_minutes * 60.0;
-    int idle_stop = s->capture_opts.idle_stop_minutes > 0 &&
-                    s->idle_s > s->capture_opts.idle_stop_minutes * 60.0;
+    int idle_stop = s->capture_opts.idle_stop_minutes > 0 && s->idle_s > idle_limit_s(s);
     /* a capture that pressed PLAY itself and still waits for its first frame (black tape,
      * dv_blank.h, or none at all) gives up after the same no-signal timeout */
     if (waiting_first_frame(s) && idle_stop) {
         char mins[32], detail[PIN_TEXT_MAX];
-        minutes_text(s->capture_opts.idle_stop_minutes, mins, sizeof(mins));
+        minutes_text((int)(idle_limit_s(s) / 60), mins, sizeof(mins));
         snprintf(detail, sizeof(detail), "there was no camera or deck signal for %s", mins);
         capture_end(s, PIN_STOP_NO_SIGNAL, detail, auto_stop_node(s, node));
         set_state(s, PIN_STATE_READY);
@@ -4467,7 +4591,7 @@ static void dv_tick(void *user)
     if (s->state == PIN_STATE_CAPTURING && (idle_stop || duration_stop)) {
         char mins[32], detail[PIN_TEXT_MAX];
         if (idle_stop) {
-            minutes_text(s->capture_opts.idle_stop_minutes, mins, sizeof(mins));
+            minutes_text((int)(idle_limit_s(s) / 60), mins, sizeof(mins));
             snprintf(detail, sizeof(detail), "there was no camera or deck signal for %s", mins);
         } else {
             minutes_text(s->capture_opts.max_duration_minutes, mins, sizeof(mins));
@@ -5799,6 +5923,7 @@ static void replay_stats(pin_session_t *s, double *last)
     if (now - *last < 0.1)
         return;
     *last = now;
+    half_clock(s, now);
     if (s->state == PIN_STATE_CAPTURING && s->capture_start_s > 0)
         s->elapsed_s = now - s->capture_start_s;
     s->idle_s = now - idle_since(s);
@@ -6129,6 +6254,7 @@ static int replay_run(pin_session_t *s)
                  * starts afresh (no half frame from the end glued to the start) */
                 pin_dvunits_restart(units);
             }
+            half_flush(&ctx, 1);
             replay_handle_eot(s);
             /* Loop the source file either way (the plan's "and loops"),
              * whether or not a capture is/was attached, so the preview
@@ -6440,6 +6566,7 @@ static void session_free_parts(pin_session_t *s)
     pin_closer_destroy(s->closer);
     pin_previewer_destroy(s->preview);
     pin_hdv_audio_destroy(s->hdv_audio);
+    dv_half_free(&s->half);
     free(s->mon_buf);
     pin_freeprobe_release(s->free_status);
     pin_freeprobe_release(s->free_guard);
@@ -6606,6 +6733,7 @@ void pin_session_close(pin_session_t *s)
     pinnacle_lock_release(s->lock);
     pin_previewer_destroy(s->preview);
     pin_hdv_audio_destroy(s->hdv_audio);
+    dv_half_free(&s->half);
     free(s->mon_buf);
     free(s->hdv_unit_buf);
     pthread_mutex_destroy(&s->mtx);
@@ -7464,7 +7592,7 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     if (capture_active(s) || s->state == PIN_STATE_STOPPING) {
         out->capture_with_deck = s->capture_opts.start_deck != 0;
         if (s->capture_opts.idle_stop_minutes > 0)
-            out->capture_idle_stop_s = s->capture_opts.idle_stop_minutes * 60.0;
+            out->capture_idle_stop_s = idle_limit_s(s);
         if (s->capture_opts.max_duration_minutes > 0)
             out->capture_duration_s = s->capture_opts.max_duration_minutes * 60.0;
     }
@@ -7495,6 +7623,9 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         out->deck_can_eject = s->is_replay ? 1   /* the replay's deck takes every command */
                             : s->dev.camera_node && s->eject_asked &&
                               s->eject_node == s->dev.camera_node ? s->deck_can_eject : -1;
+        out->deck_half_speed = s->is_replay ? 1
+                             : s->dev.camera_node && s->eject_asked &&
+                               s->eject_node == s->dev.camera_node ? s->deck_half_speed : -1;
         /* the ROM's vendor name, else the brand of its company id (a ROM without text leaves) */
         const char *vendor = s->dev.camera_vendor[0] ? s->dev.camera_vendor
                                                      : pin_ui_camera_vendor_name(s->dev.camera_vendor_id);
@@ -7510,13 +7641,13 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->idle_stop_remaining_s = -1;
     out->duration_remaining_s = -1;
     if (waiting_first_frame(s) && s->capture_opts.idle_stop_minutes > 0) {
-        double rem = s->capture_opts.idle_stop_minutes * 60.0 - (pin_session_now() - idle_since(s));
+        double rem = idle_limit_s(s) - (pin_session_now() - idle_since(s));
         out->idle_stop_remaining_s = rem > 0 ? rem : 0;
     }
     if (s->state == PIN_STATE_CAPTURING) {
         double now = pin_session_now();
         if (s->capture_opts.idle_stop_minutes > 0) {
-            double rem = s->capture_opts.idle_stop_minutes * 60.0 - (now - s->last_data_s);
+            double rem = idle_limit_s(s) - (now - s->last_data_s);
             out->idle_stop_remaining_s = rem > 0 ? rem : 0;
         }
         if (s->capture_opts.max_duration_minutes > 0 && s->capture_start_s > 0) {
@@ -7745,6 +7876,14 @@ void pin_session_set_aspect(pin_session_t *s, pin_aspect_t aspect)
     s->aspect_override = aspect;
     pin_session_unlock(s);
     pin_previewer_set_aspect_override(s->preview, aspect);
+}
+
+void pin_session_set_half_speed_play(pin_session_t *s, int on)
+{
+    if (!s) return;
+    pin_session_lock(s);
+    s->half_speed_play = on != 0;
+    pin_session_unlock(s);
 }
 
 void pin_session_monitor_enable(pin_session_t *s, int enabled)

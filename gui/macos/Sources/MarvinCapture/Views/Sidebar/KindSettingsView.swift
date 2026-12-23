@@ -17,7 +17,7 @@
 import SwiftUI
 
 /// One kind's (DV or HDV) file options: format (its settings and display aspect ratio behind the gear), scene split, the two
-/// minute limits, the retry of bad sections (its settings behind the gear). Port of KindSettingsView.xaml.
+/// error repair settings (retry, half speed play; behind the gear), the two minute limits. Port of KindSettingsView.xaml.
 /// The caller disables the whole view while capturing.
 struct KindSettingsView: View {
     @Bindable var settings: KindSettingsModel
@@ -50,31 +50,23 @@ struct KindSettingsView: View {
             if !settings.formatOptions.warning.isEmpty {
                 InfoBannerContent(severity: .warning, title: "", message: settings.formatOptions.warning)
             }
-            // Split into scenes | Retries (its settings behind the gear, shared by DV and HDV), in the same
-            // columns as the two stops below
-            HStack(alignment: .center, spacing: 8) {
-                Toggle("Split into scenes", isOn: $settings.splitChecked)
-                    .disabled(!settings.splitEnabled)
-                    .help(settings.splitHelp)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 4) {
-                    Toggle("Retry errors", isOn: $settings.retry)
-                        .help(settings.retryHelp)
-                        .accessibilityLabel("\(settings.tabHeader): retry bad sections")
-                        .lineLimit(1)
-                    Spacer(minLength: 4)   // the gear right-aligned with the column's edge
-                    RetryOptionsButton(options: settings.retryOptions,
-                                       accessibilityName: "\(settings.tabHeader) retry settings")
-                }
-                .disabled(!settings.retryEnabled)
+            Toggle("Split into scenes", isOn: $settings.splitChecked)
+                .disabled(!settings.splitEnabled)
+                .help(settings.splitHelp)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            // Error repair: retry and half speed play, behind the gear. The text starts where the toggle's
+            // text above does.
+            HStack(spacing: 4) {
+                Text("DV/HDV error repair...").padding(.leading, 20)
+                Spacer(minLength: 4)
+                RetryOptionsButton(kind: settings, accessibilityName: "\(settings.tabHeader) error repair settings")
             }
             // The two stops, half the width each: Stop after left, Stop no signal right (same in all GUIs).
             HStack(alignment: .top, spacing: 12) {
-                NumberField(title: "Stop after (mins)", value: $settings.maxDurationMinutes,
+                NumberField(title: settings.stopAfterLabel, value: $settings.maxDurationMinutes,
                             help: "Ends the capture and stops the tape after this many minutes of capture, whether or not signal is present. The time a retry spends winding back and re-reading does not count. 0 disables it.", width: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                NumberField(title: "Stop no signal (mins)", value: $settings.idleStopMinutes,
+                NumberField(title: settings.stopNoSignalLabel, value: $settings.idleStopMinutes,
                             help: "Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically).",
                             width: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)

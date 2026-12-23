@@ -7,6 +7,7 @@
   from a quiet camera, proving nothing was dropped, diagnostics and the log.
 - [cli.md](cli.md): MarvinCaptureCLI, every option (generated from its `--help`); MarvinPlayoutAnalog (analog playout) and MarvinPlayoutDV (DV / HDV playout over FireWire), the separate playout programs.
 - [retry.md](retry.md): retry of bad sections (DV / HDV).
+- [half-speed.md](half-speed.md): playing a DV tape at 0.5x, writing it at normal speed.
 - [windows-driver.md](windows-driver.md): Windows, the USB driver the setup installs.
 - The GUIs: [Windows](../gui/windows/README.md) (and its command line), [macOS](../gui/macos/README.md),
   [Android](../gui/android/README.md).

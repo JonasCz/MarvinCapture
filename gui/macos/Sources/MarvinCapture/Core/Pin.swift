@@ -338,7 +338,18 @@ enum Pin {
         return (Int(lo), Int(hi), Int(def))
     }
 
-    /// The core's help text of a retry setting (0-2 as above, 3 the trigger) or the retry toggle (4).
+    /// "Play tape at 0.5x" can be chosen: DV, and not on a deck without it (status deck_half_speed).
+    static func halfSpeedAllowed(kind: pin_kind_t, deck: Int32) -> Bool { pin_half_speed_allowed(kind, deck) != 0 }
+    /// The Play button plays the tape at half speed.
+    static func setHalfSpeedPlay(_ s: Session, _ on: Bool) { pin_set_half_speed_play(s, on ? 1 : 0) }
+    /// The label of "Stop after" (0) or "Stop no signal" (1): the minutes are tape time at half speed.
+    static func stopMinutesLabel(_ which: Int, halfSpeed: Bool) -> String {
+        guard let p = pin_stop_minutes_label(Int32(which), halfSpeed ? 1 : 0) else { return "" }
+        return String(cString: p)
+    }
+
+    /// The core's help text of a retry setting (0-2 as above, 3 the trigger) or the retry toggle (4);
+    /// 10-14 the short texts of the error repair settings (pin_api.h).
     static func retrySettingHelp(_ which: Int) -> String {
         guard let p = pin_retry_setting_help(Int32(which)) else { return "" }
         return String(cString: p)

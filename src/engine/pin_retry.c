@@ -1532,9 +1532,20 @@ static void merge_into(pin_retry_t *r, int i, slot_t *n)
     if (!sd)
         return;
     size_t nb = s->u[0].len / 80;
-    int changed = 0, worst = 0;
+    int changed = 0, worst = 0, aud = 1;
+    if (r->cfg.audio_whole) {
+        /* fewer bad audio blocks than the frame has: all of them from the re-read, else none */
+        int as = 0, an = 0;
+        for (size_t b = 0; b < nb; b++)
+            if (b % 150 >= 6 && (b % 150 - 6) % 16 == 0) {
+                as += s->map[b] > DV_BLOCK_SUSPECT;
+                an += n->map[b] > DV_BLOCK_SUSPECT;
+            }
+        aud = an < as ? 2 : 0;
+    }
     for (size_t b = 0; b < nb; b++) {
-        if (n->map[b] < s->map[b]) {
+        int is_audio = b % 150 >= 6 && (b % 150 - 6) % 16 == 0;
+        if (is_audio && aud != 1 ? aud == 2 : n->map[b] < s->map[b]) {
             memcpy(sd + b * 80, nd + b * 80, 80);
             s->map[b] = n->map[b];
             changed = 1;

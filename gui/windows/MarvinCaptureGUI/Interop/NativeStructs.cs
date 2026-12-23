@@ -131,6 +131,8 @@ public unsafe struct PinCaptureOpts
     public int RetryIgnoreS;
     // Appended later: how a retry winds back, a PinRetryBack (0 = automatic).
     public int RetryWind;
+    // Appended later: DV played at half speed, written at normal speed.
+    public int DoubleSpeed;
 
     public string Path
     {
@@ -406,6 +408,8 @@ public unsafe struct PinStatusSnapshot
     // the device buffer over the last 5 minutes (pin_api.h): peak / average percent, -1 not known
     public int DeviceBufferPeak;
     public int DeviceBufferAvg;
+    // Appended later: the deck plays at half speed: 1 yes, 0 no, -1 not known yet.
+    public int DeckHalfSpeed;
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 

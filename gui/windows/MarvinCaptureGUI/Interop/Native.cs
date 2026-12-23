@@ -571,7 +571,8 @@ public static unsafe partial class Native
     private static partial nint pin_retry_setting_help(int which);
 
     /// <summary>Which retry setting: the order pin_retry_setting_range() / _help() number them.</summary>
-    public enum RetrySetting { Attempts = 0, WindowSeconds = 1, PrerollSeconds = 2, Trigger = 3, Checkbox = 4, Mode = 5, Storage = 6, WholeTapeNote = 7, IgnoreStartSeconds = 8, Wind = 9 }
+    public enum RetrySetting { Attempts = 0, WindowSeconds = 1, PrerollSeconds = 2, Trigger = 3, Checkbox = 4, Mode = 5, Storage = 6, WholeTapeNote = 7, IgnoreStartSeconds = 8, Wind = 9,
+        RetryText = 10, HalfSpeedText = 11, HalfSpeedRetryNote = 12, HalfSpeedNoDeck = 13, HalfSpeedDvOnly = 14 }
 
     /// <summary>Range and default of a retry setting (attempts, window, preroll), from the core.</summary>
     public static (int Min, int Max, int Default) RetrySettingRange(RetrySetting which)
@@ -1320,6 +1321,21 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial void pin_set_aspect(SafeHandle s, PinAspect aspect);
     public static void SetAspect(SafeHandle s, PinAspect aspect) => pin_set_aspect(s, aspect);
+
+    [LibraryImport(Lib)]
+    private static partial void pin_set_half_speed_play(SafeHandle s, int on);
+    /// <summary>The Play button plays the tape at half speed ("Play tape at 0.5x").</summary>
+    public static void SetHalfSpeedPlay(SafeHandle s, bool on) => pin_set_half_speed_play(s, on ? 1 : 0);
+
+    [LibraryImport(Lib)]
+    private static partial int pin_half_speed_allowed(PinKind kind, int deckHalfSpeed);
+    /// <summary>Whether "Play tape at 0.5x" can be chosen (DV, and not on a deck without it).</summary>
+    public static bool HalfSpeedAllowed(PinKind kind, int deckHalfSpeed) => pin_half_speed_allowed(kind, deckHalfSpeed) != 0;
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_stop_minutes_label(int which, int halfSpeed);
+    /// <summary>The label of "Stop after" (0) or "Stop no signal" (1): the minutes are tape time at half speed.</summary>
+    public static string StopMinutesLabel(int which, bool halfSpeed) => PtrToUtf8(pin_stop_minutes_label(which, halfSpeed ? 1 : 0));
 
     [LibraryImport(Lib)]
     private static partial void pin_fit_rect(int darNum, int darDen, int w, int h, out int x, out int y, out int rw, out int rh);

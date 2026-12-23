@@ -5,7 +5,7 @@
     xmlns:vm="using:PinnacleCapture.ViewModels">
 
     <!-- One "Settings for: DV | HDV" page: format (its settings and display aspect ratio behind the gear), scene split,
-         the two stops, the retry of bad sections (its settings behind the gear). -->
+         error repair (retry, half speed play) behind its gear, the two stops. -->
     <StackPanel Spacing="10">
         <Grid ColumnSpacing="4">
             <Grid.ColumnDefinitions>
@@ -55,50 +55,33 @@
                  IsOpen="{x:Bind ViewModel.FormatOptions.HasWarning, Mode=OneWay}"
                  Message="{x:Bind ViewModel.FormatOptions.Warning, Mode=OneWay}" />
 
-        <!-- Split into scenes | Retries (its settings behind the gear, shared by DV and HDV), in the same
-             columns as the two stops below. The Grids carry the tooltips: a disabled CheckBox shows none
-             (HDV MOV / MKV always split). -->
-        <Grid ColumnSpacing="12">
+        <!-- The Grid carries the tooltip: a disabled CheckBox shows none (HDV MOV / MKV always split). -->
+        <Grid Background="Transparent" HorizontalAlignment="Left"
+              ToolTipService.ToolTip="{x:Bind ViewModel.SplitHelp, Mode=OneWay}">
+            <CheckBox
+                Content="Split into scenes"
+                IsChecked="{x:Bind ViewModel.SplitChecked, Mode=TwoWay}"
+                IsEnabled="{x:Bind Both(ViewModel.SplitEnabled, IsEditable), Mode=OneWay}"
+                AutomationProperties.HelpText="{x:Bind ViewModel.SplitHelp, Mode=OneWay}" />
+        </Grid>
+
+        <!-- Error repair: retry and half speed play, behind the gear. The text starts where the check
+             box's text above does (20 box + 8 gap). -->
+        <Grid ColumnSpacing="4">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Grid Background="Transparent" HorizontalAlignment="Left" VerticalAlignment="Center"
-                  ToolTipService.ToolTip="{x:Bind ViewModel.SplitHelp, Mode=OneWay}">
-                <CheckBox
-                    Content="Split into scenes"
-                    IsChecked="{x:Bind ViewModel.SplitChecked, Mode=TwoWay}"
-                    IsEnabled="{x:Bind Both(ViewModel.SplitEnabled, IsEditable), Mode=OneWay}"
-                    AutomationProperties.HelpText="{x:Bind ViewModel.SplitHelp, Mode=OneWay}" />
-            </Grid>
-            <!-- the gear right-aligned with the column's edge. CheckBox MinWidth 0: its default 120 pushed
-                 the gear past that edge. -->
-            <Grid Grid.Column="1" ColumnSpacing="4" VerticalAlignment="Center">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Grid Background="Transparent" HorizontalAlignment="Left"
-                      ToolTipService.ToolTip="{x:Bind ViewModel.RetryHelp}">
-                    <CheckBox
-                        MinWidth="0"
-                        Content="Retry errors"
-                        IsChecked="{x:Bind ViewModel.Retry, Mode=TwoWay}"
-                        IsEnabled="{x:Bind Both(ViewModel.RetryEnabled, IsEditable), Mode=OneWay}"
-                        AutomationProperties.Name="{x:Bind RetryAutomationName}"
-                        AutomationProperties.HelpText="{x:Bind ViewModel.RetryHelp}" />
-                </Grid>
-                <Button Grid.Column="1" VerticalAlignment="Center" Width="36" Height="32" Padding="0"
-                        IsEnabled="{x:Bind Both(ViewModel.RetryEnabled, IsEditable), Mode=OneWay}"
-                        AutomationProperties.Name="{x:Bind RetrySettingsAutomationName}"
-                        AutomationProperties.HelpText="Attempts, memory window, preroll and what damage asks for a re-read"
-                        ToolTipService.ToolTip="Retry settings">
-                    <FontIcon Glyph="&#xE713;" FontSize="14" />
-                    <Button.Flyout>
-                        <Flyout x:Name="RetryFlyout" Placement="BottomEdgeAlignedLeft" />
-                    </Button.Flyout>
-                </Button>
-            </Grid>
+            <TextBlock Text="DV/HDV error repair..." Margin="28,0,0,0" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Width="36" Height="32" Padding="0"
+                    AutomationProperties.Name="{x:Bind RepairSettingsAutomationName}"
+                    AutomationProperties.HelpText="Retry of errors, and playing the tape at half speed"
+                    ToolTipService.ToolTip="Error repair settings">
+                <FontIcon Glyph="&#xE713;" FontSize="14" />
+                <Button.Flyout>
+                    <Flyout x:Name="RetryFlyout" Placement="BottomEdgeAlignedRight" />
+                </Button.Flyout>
+            </Button>
         </Grid>
 
         <!-- The two stops, half the width each: Stop after left, Stop no signal right (same in all GUIs). -->
@@ -108,7 +91,7 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <NumberBox
-                Header="Stop after (mins)"
+                Header="{x:Bind ViewModel.StopAfterLabel, Mode=OneWay}"
                 Minimum="0" Maximum="600" SmallChange="1" LargeChange="5"
                 SpinButtonPlacementMode="Compact"
                 Value="{x:Bind ViewModel.MaxDurationMinutes, Mode=TwoWay}"
@@ -118,7 +101,7 @@
                 ToolTipService.ToolTip="Ends the capture and stops the tape after this many minutes of capture, whether or not signal is present. The time a retry spends winding back and re-reading does not count. 0 disables it." />
             <NumberBox
                 Grid.Column="1"
-                Header="Stop no signal (mins)"
+                Header="{x:Bind ViewModel.StopNoSignalLabel, Mode=OneWay}"
                 Minimum="0" Maximum="600" SmallChange="1" LargeChange="5"
                 SpinButtonPlacementMode="Compact"
                 Value="{x:Bind ViewModel.IdleStopMinutes, Mode=TwoWay}"

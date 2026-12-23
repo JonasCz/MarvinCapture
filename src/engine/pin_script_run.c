@@ -700,6 +700,7 @@ static int do_capture(run_t *r, const pin_script_capture_t *c)
     o.aspect = c->aspect;          /* --aspect: DV, analog and HDV files alike */
     o.aspect_hdv = c->aspect;
     o.scene_split = c->split;
+    o.double_speed = c->double_speed;
     o.keep_raw = c->keep_raw;
     o.deinterlace = c->deinterlace;
     o.video_quality = c->video_quality;

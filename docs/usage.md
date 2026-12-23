@@ -95,7 +95,7 @@ Both run on the same core library:
   the end of the tape): the capture stops at once ("the end of the tape was
   reached") and the camera is left alone. A section still being retried there is
   re-read first. Not tested on a camera yet.
-  "Retry errors" (DV / HDV tab, settings behind the gear next to it)
+  "Retry errors" (DV / HDV tab, behind the gear of "DV/HDV error repair...")
   makes "Automatic rewind & capture" wind back over damaged stretches of tape,
   read them again and keep the best of every read: a lone bad spot at once, a
   damaged stretch in longer goes, on a very poor tape the whole recording first
@@ -103,6 +103,10 @@ Both run on the same core library:
   per section and how many seconds at the start to leave alone; how far and how
   to wind back is learned as it goes: see [retry.md](retry.md).
   The time a retry spends winding back counts towards neither limit.
+- **Play tape at 0.5x** (DV only, same gear; greyed out on a deck without it) plays the tape at half
+  speed, which some decks track better, and still writes a normal-speed file. The two stop fields then
+  count minutes of tape. See [half-speed.md](half-speed.md); in the CLI: `--double-speed
+  --play-mode slow-fwd-1`.
   How this works inside: [deck-control.md](reference/deck-control.md#capture-flow-in-the-session-engine).
   The "Name and title" field is the files' name and also their title, stored in each file
   whose format has one (AVI, MOV, MKV, and HDV `.m2t` as its DVB service name; raw `.dv`
