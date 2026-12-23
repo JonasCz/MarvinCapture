@@ -5,7 +5,7 @@
     xmlns:vm="using:PinnacleCapture.ViewModels">
 
     <!-- One "Settings for: DV | HDV" page: format (its settings and display aspect ratio behind the gear), scene split,
-         error repair (retry, half speed play) behind its gear, the two stops. -->
+         the two stops, error repair (retry, half speed play) behind its gear. -->
     <StackPanel Spacing="10">
         <Grid ColumnSpacing="4">
             <Grid.ColumnDefinitions>
@@ -65,25 +65,6 @@
                 AutomationProperties.HelpText="{x:Bind ViewModel.SplitHelp, Mode=OneWay}" />
         </Grid>
 
-        <!-- Error repair: retry and half speed play, behind the gear. The text starts where the check
-             box's text above does (20 box + 8 gap). -->
-        <Grid ColumnSpacing="4">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <TextBlock Text="DV/HDV error repair..." Margin="28,0,0,0" VerticalAlignment="Center" />
-            <Button Grid.Column="1" Width="36" Height="32" Padding="0"
-                    AutomationProperties.Name="{x:Bind RepairSettingsAutomationName}"
-                    AutomationProperties.HelpText="Retry of errors, and playing the tape at half speed"
-                    ToolTipService.ToolTip="Error repair settings">
-                <FontIcon Glyph="&#xE713;" FontSize="14" />
-                <Button.Flyout>
-                    <Flyout x:Name="RetryFlyout" Placement="BottomEdgeAlignedRight" />
-                </Button.Flyout>
-            </Button>
-        </Grid>
-
         <!-- The two stops, half the width each: Stop after left, Stop no signal right (same in all GUIs). -->
         <Grid ColumnSpacing="12">
             <Grid.ColumnDefinitions>
@@ -109,6 +90,24 @@
                 AutomationProperties.Name="Stop when no signal for this many minutes"
                 AutomationProperties.HelpText="Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically)."
                 ToolTipService.ToolTip="Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically)." />
+        </Grid>
+
+        <!-- Error repair: retry and half speed play, behind the gear. -->
+        <Grid ColumnSpacing="4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="DV/HDV error repair..." VerticalAlignment="Center" />
+            <Button Grid.Column="1" Width="36" Height="32" Padding="0"
+                    AutomationProperties.Name="{x:Bind RepairSettingsAutomationName}"
+                    AutomationProperties.HelpText="Retry of errors, and playing the tape at half speed"
+                    ToolTipService.ToolTip="Error repair settings">
+                <FontIcon Glyph="&#xE713;" FontSize="14" />
+                <Button.Flyout>
+                    <Flyout x:Name="RetryFlyout" Placement="BottomEdgeAlignedRight" />
+                </Button.Flyout>
+            </Button>
         </Grid>
     </StackPanel>
 </UserControl>

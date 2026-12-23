@@ -17,7 +17,7 @@
 import SwiftUI
 
 /// One kind's (DV or HDV) file options: format (its settings and display aspect ratio behind the gear), scene split, the two
-/// error repair settings (retry, half speed play; behind the gear), the two minute limits. Port of KindSettingsView.xaml.
+/// the two minute limits, error repair (retry, half speed play; behind the gear). Port of KindSettingsView.xaml.
 /// The caller disables the whole view while capturing.
 struct KindSettingsView: View {
     @Bindable var settings: KindSettingsModel
@@ -54,13 +54,6 @@ struct KindSettingsView: View {
                 .disabled(!settings.splitEnabled)
                 .help(settings.splitHelp)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            // Error repair: retry and half speed play, behind the gear. The text starts where the toggle's
-            // text above does.
-            HStack(spacing: 4) {
-                Text("DV/HDV error repair...").padding(.leading, 20)
-                Spacer(minLength: 4)
-                RetryOptionsButton(kind: settings, accessibilityName: "\(settings.tabHeader) error repair settings")
-            }
             // The two stops, half the width each: Stop after left, Stop no signal right (same in all GUIs).
             HStack(alignment: .top, spacing: 12) {
                 NumberField(title: settings.stopAfterLabel, value: $settings.maxDurationMinutes,
@@ -70,6 +63,12 @@ struct KindSettingsView: View {
                             help: "Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically).",
                             width: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // Error repair: retry and half speed play, behind the gear.
+            HStack(spacing: 4) {
+                Text("DV/HDV error repair...")
+                Spacer(minLength: 4)
+                RetryOptionsButton(kind: settings, accessibilityName: "\(settings.tabHeader) error repair settings")
             }
         }
     }
