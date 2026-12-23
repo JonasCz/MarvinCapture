@@ -1,0 +1,76 @@
+# Slow motion play (DV)
+
+Some decks read certain tapes much better in slow motion. The tape plays slowly and the file still comes out at
+normal speed, in every DV format, raw `.dv` included.
+
+- GUI (Windows, macOS): **Play tape in slow motion** under "DV/HDV error repair...". The Play button and
+  "Automatic rewind & capture" then play slowly. Greyed out for HDV and on a deck that says it has no slow
+  motion (`deck_slow_play` in the status, asked once per camera).
+- CLI: `--double-speed --play-mode slow --capture tape.dv --wait captured=00:10:00 --stop`. The flag corrects
+  the file, `--play-mode slow` finds the deck's best slow mode; `slow-fwd-1` etc. ask for one. Retries play slowly too.
+- API: `pin_capture_opts_t.slow_play`, `pin_set_slow_play()`, `pin_slow_play_allowed()`.
+
+## What it is good for
+
+PAL LP tape, Panasonic NV-GS17, the same 7.5 s twice at each speed, at two places (2026-12-23):
+
+| damaged audio blocks | normal | 1/5 speed |
+|---|---|---|
+| 00:00:11 | 81 %, 79 % | 0.0 %, 0.0 % |
+| 00:31:56 | 80 %, 80 % | 0.2 %, 0.4 % |
+
+The video was clean in both. At normal speed every second track lost all its audio, the others more than half: probably
+the head meets the track badly where it enters, and in slow motion it passes each track several times. Two
+normal passes merged, as a retry does, still had 74 %.
+
+## What decks send
+
+Measured 2026-12-23. The video is never encoded again: bit for bit the tape's, each frame several times.
+
+| | Sony (700-USB) | Canon ZR85 | Panasonic NV-GS17 |
+|---|---|---|---|
+| slow-fwd-1 | 1/2 | 1/3 | 1/5 (4 to 6 copies) |
+| slower ones | not measured | slow 2, 4, slowest: 1/3 | slow 2: 1/5; slow 4, 6, slowest: 1/15, most frames damaged |
+| sound | slowed down | repeated with the frame | repeated with the frame |
+| AAUX speed | `90` (normal `a0`) | `ff` | `ff` |
+| VAUX SOURCE CONTROL PC3 | `7d` / `fd` (normal `fd`) | `3c` (normal `fc`) | `7d` (normal `fd`) |
+
+All answer IMPLEMENTED for every slow mode, so that says nothing about the speed.
+
+The Sony's slowed sound is a linear interpolation: every other sample is the tape's, the ones between are
+means. It comes late against the picture: left 2881 and right 1921 samples of the tape (60 and 40 ms) when slow
+play starts from pause or stop (11 of 12 runs, two tapes), 3392 / 2432 when it starts from play, 4486 / 3526 once. The delay is **left in the file**.
+
+## What goes into the file (`src/engine/dv_slow.[ch]`)
+
+- Each tape frame once, its compressed video untouched; a block damaged in one copy comes from another.
+- Repeated sound as it is. Of slowed sound, the tape's samples: which of two is the mean is found from the
+  samples themselves.
+- Speed, FF / FS flags, recording and audio mode as in a normal play.
+
+Checked with the captures above against normal speed: Panasonic, video and sound identical; Canon the same but for
+a few frames whose timecode the camera gets wrong; Sony, video identical and every sample (at its
+delay). Camera data packs (VAUX 70, 71) are missing: the decks leave them out in slow motion.
+
+Copies are told by timecode and video, not by counting, so the speed may vary. Frames that come once pass
+unchanged. With slowed sound, a frame of which a copy was lost has its audio marked as error.
+
+## Which slow mode (`src/engine/pin_slowtry.[ch]`)
+
+Tried from slow-fwd-1 on, while the tape plays (what arrives is good for the capture at any speed), about 5 s
+each: one that is refused, stands still or plays at normal speed is out, one with at most 2 % damaged blocks
+is taken. If none is that clean, the least damaged. The result holds until another camera is attached. The log has
+the lines (`slow motion: ...`).
+
+## Time
+
+Preview, meters and monitor show what the deck plays. Everything in the capture is tape time, by the measured
+speed: elapsed time, time limit, no-signal timeout, scene split, `captured=`. At 1/5, 5 minutes without signal are 25 real ones.
+
+The Panasonic does flag errors in slow motion; whether the Sony does is not known. The slowed sound of two
+reads differs, so a retry mends a frame's audio whole then (`pin_retry_cfg_t.audio_whole`).
+
+## Tests
+
+`test_dv_slow`, `test_pin_slowtry`, `test_replay_slow`; live on the Canon with `--play-mode slow`. Not tested on hardware:
+slow play started by "Automatic rewind & capture" or by a retry, a deck whose slow-fwd-1 does not work, 32 kHz tapes.

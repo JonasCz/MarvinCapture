@@ -338,13 +338,13 @@ enum Pin {
         return (Int(lo), Int(hi), Int(def))
     }
 
-    /// "Play tape at 0.5x" can be chosen: DV, and not on a deck without it (status deck_half_speed).
-    static func halfSpeedAllowed(kind: pin_kind_t, deck: Int32) -> Bool { pin_half_speed_allowed(kind, deck) != 0 }
-    /// The Play button plays the tape at half speed.
-    static func setHalfSpeedPlay(_ s: Session, _ on: Bool) { pin_set_half_speed_play(s, on ? 1 : 0) }
-    /// The label of "Stop after" (0) or "Stop no signal" (1): the minutes are tape time at half speed.
-    static func stopMinutesLabel(_ which: Int, halfSpeed: Bool) -> String {
-        guard let p = pin_stop_minutes_label(Int32(which), halfSpeed ? 1 : 0) else { return "" }
+    /// "Play tape in slow motion" can be chosen: DV, and not on a deck without it (status deck_slow_play).
+    static func slowPlayAllowed(kind: pin_kind_t, deck: Int32) -> Bool { pin_slow_play_allowed(kind, deck) != 0 }
+    /// The Play button plays the tape in slow motion.
+    static func setSlowPlayPlay(_ s: Session, _ on: Bool) { pin_set_slow_play(s, on ? 1 : 0) }
+    /// The label of "Stop after" (0) or "Stop no signal" (1): the minutes are tape time in slow motion.
+    static func stopMinutesLabel(_ which: Int, slowPlay: Bool) -> String {
+        guard let p = pin_stop_minutes_label(Int32(which), slowPlay ? 1 : 0) else { return "" }
         return String(cString: p)
     }
 

@@ -3,7 +3,7 @@ using PinnacleCapture.ViewModels;
 
 namespace PinnacleCapture.Views;
 
-/// <summary>The Flyout content of the "DV/HDV error repair..." gear: retry, and half speed play.</summary>
+/// <summary>The Flyout content of the "DV/HDV error repair..." gear: retry, and slow motion.</summary>
 public sealed partial class RetryOptionsView : UserControl
 {
     public RetryOptionsView(KindSettingsViewModel kind)

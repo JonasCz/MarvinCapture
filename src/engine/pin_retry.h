@@ -124,8 +124,8 @@ typedef struct {
                            re-read and counts as clean: the capture's start, where the signal
                            ends or comes back, and a scene change (a confirmed jump of the
                            timecode / HDV DTS or the DV recording date and time); 0 = off */
-    int audio_whole;    /* DV: the audio of two reads of a frame differs even where both are good (half
-                           speed, dv_half.h): mend a frame's audio all or not at all */
+    int audio_whole;    /* DV: the audio of two reads of a frame differs even where both are good (slowed
+                           sound, dv_slow.h): mend a frame's audio all or not at all */
     char spool_dir[1024]; /* folder of the temporary file ("" = the current one) */
 } pin_retry_cfg_t;
 
@@ -260,6 +260,8 @@ typedef struct pin_retry pin_retry_t;
 
 pin_retry_t *pin_retry_new(const pin_retry_cfg_t *cfg, pin_retry_release_fn release, void *user);
 void pin_retry_free(pin_retry_t *r);
+/* pin_retry_cfg_t.audio_whole, once it is known. */
+void pin_retry_set_audio_whole(pin_retry_t *r, int on);
 
 /* Rewind speed and cycle cost learned earlier (from another capture of this session, or the
  * settings for this camera model); 0 = unknown. */

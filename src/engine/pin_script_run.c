@@ -425,6 +425,13 @@ static int deck_ask(run_t *r, const uint8_t *cmd, unsigned len, int retries, uin
 
 static int do_mode(run_t *r, uint8_t opcode, uint8_t operand)
 {
+    if (!opcode) {
+        /* --play-mode slow: PLAY as with a GUI's "Play tape in slow motion" (pin_slowtry.h) */
+        pin_session_set_slow_play(r->s, 1);
+        int src = do_transport(r, PIN_DECK_CMD_PLAY);
+        pin_session_set_slow_play(r->s, 0);
+        return src;
+    }
     int rc = close_capture(r, PIN_STOP_DECK_NO);
     if (rc)
         return rc;
@@ -698,7 +705,7 @@ static int do_capture(run_t *r, const pin_script_capture_t *c)
     o.aspect = c->aspect;          /* --aspect: DV, analog and HDV files alike */
     o.aspect_hdv = c->aspect;
     o.scene_split = c->split;
-    o.double_speed = c->double_speed;
+    o.slow_play = c->slow_play;
     o.keep_raw = c->keep_raw;
     o.deinterlace = c->deinterlace;
     o.video_quality = c->video_quality;

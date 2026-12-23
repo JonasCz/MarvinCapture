@@ -376,7 +376,7 @@ const char *pin_script_help_text(void)
         "  --aspect auto|4:3|16:9   (default auto) sets the display aspect ratio flag in the output file, for the formats that store one: avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv, and the analog NUT stream on stdout. Raw .dv (dv) and .ts/.m2t (hdv-ts) files have no such flag and are unchanged: players take the aspect from the video itself. auto = from the stream for DV, 16:9 for HDV, 4:3 for analog.\n"
         "  --split                  scene split (DV/HDV): a confirmed timecode or recording-date break (HDV: or a jump of the camera's clock) starts a new file. Always on for hdv-mov and hdv-mkv. Files are named NAME-0001.EXT, NAME-0002.EXT, ... (NAME is the --capture path without its extension). A new file is only started once the new scene is at least 1 s and 1 MB long; shorter scraps are appended to the previous file.\n"
         "  --title T                metadata title, stored by avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv and the analog NUT stream on stdout, and by raw .ts/.m2t (hdv-ts, also on stdout) as the DVB service name (ffprobe: the program's service_name; MediaInfo: \"Service name\"). Raw .dv (dv) files have no title. A tape that switches between DV and HDV gets it in each file whose format stores one.\n"
-        "  --double-speed           Speed up audio and discard every other frame in the output file, intended for use with --play-mode slow-fwd-1, some decks track certain tapes better in half speed play mode, this allows outputting a corrected speed file. DV only.\n"
+        "  --double-speed           Write a DV tape that plays in slow motion at normal speed: each frame once (a deck repeats it 2 to 16 times), its original sound, or every other sample where the deck slows the sound down (such decks may also delay it a little). Intended for use with --play-mode slow (or slow-fwd-1 ...): some decks read certain tapes much better in slow motion. The speed is measured from the frames; captured= and the times shown are of the tape. DV only.\n"
         "  --keep-raw               keep the raw .dv/.ts next to a rewrapped file\n"
         "\n"
         "DV / HDV: retrying bad sections (before the first action; every capture):\n"
@@ -447,10 +447,11 @@ const char *pin_script_help_text(void)
         "                             forward:  next-frame slowest-fwd slow-fwd-6 .. slow-fwd-1 x1 ff-1 .. ff-6 fastest-fwd\n"
         "                             reverse:  prev-frame slowest-rev slow-rev-6 .. slow-rev-1 x1-rev fr-1 .. fr-6 fastest-rev\n"
         "                             also:     forward forward-pause reverse reverse-pause (PLAY c3 75 / 7d / 65 / 6d: forward = --play, forward-pause = --pause)\n"
+        "                             slow:     tries slow-fwd-1 to slow-fwd-6 and slowest-fwd while the tape plays, until one works and reads cleanly (the log says which and how fast)\n"
         "                             WIND:     wind-ff wind-rew wind-hs-rew wind-stop (c4 75 / 65 / 45 / 60: = --ff, --rew, high speed rewind, --stop)\n"
         "  --avc-play OP, --avc-wind OP\n"
         "                           the same with the operand byte in hex (0x00 to 0xff): PLAY 00 20 c3 OP / WIND 00 20 c4 OP, also for operands without a name\n"
-        "  --seek HH:MM:SS:FF       winds the tape to this timecode and leaves the deck paused there (within a few frames): FF or REW to a few seconds before it (watching the deck's timecode while it winds), then PLAY up to it and PAUSE. --play --capture FILE after it captures from there. Closes an open capture first. Fails with exit 3 when the tape ends first or the deck shows no timecode (blank tape). DV/HDV input only.\n"
+        "  --seek HH:MM:SS:FF       winds the tape to this timecode and leaves the deck paused there (within a few frames): FF or REW to a few seconds before it (watching the deck's timecode while it winds), then PLAY up to it and PAUSE. --play --capture FILE after it captures from there. Closes an open capture first. Fails with exit 3 when the tape ends first, the deck shows no timecode (blank tape) or it pauses more than 2 s away. DV/HDV input only.\n"
         "  --where                  prints where the tape is: the deck's state, its timecode and the camera's name. Moves nothing; an open capture stays open (its state and timecode come from the capture then). DV/HDV input only.\n"
         "  --list-play-modes        asks the deck which of the modes above it has (AV/C SPECIFIC INQUIRY, answered without moving the tape) and prints one line per mode: IMPLEMENTED, NOT IMPLEMENTED, REJECTED or no answer. DV/HDV input only.\n"
         "\n"
@@ -520,7 +521,7 @@ typedef struct {
     int overwrite;
     int deinterlace;
     int video_quality;
-    int double_speed;
+    int slow_play;
     int retry, retry_attempts, retry_window_s, retry_preroll_s, retry_trigger, retry_mode, retry_storage, retry_ignore_s, retry_wind;
     int started;
     int capture_open;
@@ -858,7 +859,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             p.deinterlace = d;
             if (!p.started) { sc->initial.has_deinterlace = 1; sc->initial.deinterlace = d; }
         } else if (strcmp(name, "--double-speed") == 0) {
-            p.double_speed = 1;
+            p.slow_play = 1;
         } else if (strcmp(name, "--retry") == 0) {
             /* on, with the default number of re-reads (unless --retry-attempts gives one) */
             p.retry = 1;
@@ -989,7 +990,9 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             if (!list && !inl && i + 1 < argc && !(argv[i + 1][0] == '-' && argv[i + 1][1] == '-'))
                 inl = argv[++i];
             uint8_t opcode = strcmp(name, "--avc-wind") == 0 ? 0xc4 : 0xc3, operand = 0;
-            if (strcmp(name, "--play-mode") == 0) {
+            if (strcmp(name, "--play-mode") == 0 && inl && ieq(inl, "slow")) {
+                opcode = 0;
+            } else if (strcmp(name, "--play-mode") == 0) {
                 const pin_deck_mode_t *m = inl ? pin_deck_modes_find(inl) : NULL;
                 if (!m)
                     FAIL("--play-mode: %s \"%s\" (see --help for the names, or --list-play-modes)",
@@ -1089,7 +1092,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             c->overwrite = p.overwrite;
             c->deinterlace = p.deinterlace;
             c->video_quality = p.video_quality;
-            c->double_speed = p.double_speed;
+            c->slow_play = p.slow_play;
             c->retry = p.retry;
             c->retry_attempts = p.retry_attempts;
             c->retry_window_s = p.retry_window_s;
@@ -1265,6 +1268,10 @@ pin_status_t pin_script_step_description(const pin_script_t *sc, int step, char 
         case PIN_SSTEP_STOP: snprintf(out, cap, "stop"); break;
         case PIN_SSTEP_EJECT: snprintf(out, cap, "eject"); break;
         case PIN_SSTEP_MODE: {
+            if (!it->mode_opcode) {
+                snprintf(out, cap, "play-mode slow (the slow motion this deck does best)");
+                break;
+            }
             const pin_deck_mode_t *m = pin_deck_modes_by_code(it->mode_opcode, it->mode_operand);
             if (m)
                 snprintf(out, cap, "play-mode %s (%s, %02x %02x)", m->name, m->label, it->mode_opcode,

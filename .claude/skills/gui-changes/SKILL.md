@@ -54,7 +54,7 @@ only a thin wrapper in `Core/Pin.swift`, if any). Prefer reusing an existing cal
 - `ViewModels/KindSettingsViewModel.cs` + `Views/KindSettingsView.xaml`: the
   per-kind (DV, HDV) format / aspect / split / idle / retry options (the retry settings behind
   the gear are one `RetryOptionsViewModel` shared by both tabs, keys `gui.retry_attempts`,
-  `gui.retry_ignore`; window, preroll, storage, mode, trigger and wind are automatic, CLI only; the check box `gui.retry_<kind>`; next to them "Play tape at 0.5x", `HalfSpeedOn`, docs/half-speed.md). Aspect and title are
+  `gui.retry_ignore`; window, preroll, storage, mode, trigger and wind are automatic, CLI only; the check box `gui.retry_<kind>`; next to them "Play tape in slow motion", `SlowPlayOn`, docs/slow-play.md). Aspect and title are
   per kind in the capture options too (`Aspect` = analog / DV files, `AspectHdv` = HDV
   files; the name always goes into `Title`, the core drops it where the format has none);
   split, idle, duration and retry come from the tab of the kind arriving at the start. The

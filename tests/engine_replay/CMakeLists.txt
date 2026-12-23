@@ -63,9 +63,9 @@ pin_engine_replay_test(test_replay_dv_baseline
 pin_engine_replay_test(test_replay_retry "${PIN_TRACE_PAL}" "${PIN_HDV_CAPTURE}")
 set_tests_properties(test_replay_retry PROPERTIES TIMEOUT 120)
 
-# DV played at half speed (double_speed): every frame once, the video unchanged.
-pin_engine_replay_test(test_replay_half "${PIN_TEST_DATA}/dv-pal.dv")
-set_tests_properties(test_replay_half PROPERTIES TIMEOUT 120)
+# DV played at half speed (slow_play): every frame once, the video unchanged.
+pin_engine_replay_test(test_replay_slow "${PIN_TEST_DATA}/dv-pal.dv")
+set_tests_properties(test_replay_slow PROPERTIES TIMEOUT 120)
 
 # 1e: the preview's jitter buffer (present_time on an even grid, lock_due) and the preview picture's
 # geometry (720x576, chroma shift 1,1, DAR 4:3 for PAL DV).
@@ -193,7 +193,7 @@ if(UNIX)
 endif()
 
 # All of the above replay the generated recordings.
-set_tests_properties(test_replay_dv_baseline test_replay_retry test_replay_half
+set_tests_properties(test_replay_dv_baseline test_replay_retry test_replay_slow
     test_replay_preview_pacing test_pin_script_run
     test_replay_hdv_split test_replay_hdv_mov test_replay_unplug test_replay_hwenc
     test_replay_mixed_dv test_replay_status_numbers test_replay_mixed_kind test_replay_dv_loss test_replay_hdv_loss test_replay_disk test_replay_fat32 test_cli_pipe test_replay_lifecycle

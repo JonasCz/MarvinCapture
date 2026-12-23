@@ -560,13 +560,18 @@ static void test_settings_state(void)
               strcmp(a->cap.title, "My tape") == 0, "capture a carries the settings");
     CHECK(a->cap.format[1] == PIN_FMT_DV_AVI && a->cap.format[2] == PIN_FMT_HDV_TS, "explicit --format wins");
     CHECK(b && b->cap.format[1] == PIN_FMT_DV_AVI, "format persists to the next capture");
-    CHECK(!a->cap.double_speed, "double speed is off by default");
+    CHECK(!a->cap.slow_play, "double speed is off by default");
     pin_script_destroy(sc);
 
     CHECK(PARSE(sc, err, "--double-speed", "--play-mode", "slow-fwd-1", "--capture", "a.dv", "--wait",
                 "captured=00:01:00", "--stop") == PIN_OK, "--double-speed");
     a = find_step(sc, 1);
-    CHECK(a && a->cap.double_speed, "the capture carries --double-speed");
+    CHECK(a && a->cap.slow_play, "the capture carries --double-speed");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--double-speed", "--play-mode", "slow", "--capture", "a.dv", "--wait",
+                "captured=00:01:00", "--stop") == PIN_OK, "--play-mode slow");
+    a = find_step(sc, 0);
+    CHECK(a && a->step_kind == PIN_SSTEP_MODE && a->mode_opcode == 0, "the session finds the mode");
     pin_script_destroy(sc);
     EXPECT_ERROR("--double-speed takes no value", "--double-speed=2", "--capture", "a.dv", "--wait");
     EXPECT_ERROR("put --double-speed before --capture a.dv", "--capture", "a.dv", "--wait", "--double-speed");

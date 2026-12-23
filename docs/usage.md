@@ -103,40 +103,10 @@ Both run on the same core library:
   per section and how many seconds at the start to leave alone; how far and how
   to wind back is learned as it goes: see [retry.md](retry.md).
   The time a retry spends winding back counts towards neither limit.
-- **Play tape at 0.5x** (DV only, same gear; greyed out on a deck without it) plays the tape at half
-  speed, which some decks track better, and still writes a normal-speed file. The two stop fields then
-  count minutes of tape. See [half-speed.md](half-speed.md); in the CLI: `--double-speed
-  --play-mode slow-fwd-1`.
-  How this works inside: [deck-control.md](reference/deck-control.md#capture-flow-in-the-session-engine).
-  The "Name and title" field is the files' name and also their title, stored in each file
-  whose format has one (AVI, MOV, MKV, and HDV `.m2t` as its DVB service name; raw `.dv`
-  has none); its tooltip
-  names which of the selected formats store it. The aspect drop-down next to each
-  format (analog, DV, HDV) is greyed out, with a tooltip saying why, when that format
-  stores no aspect: raw `.dv` and `.m2t` files carry no aspect flag of their own, players
-  take it from the video itself. Auto applies then, to the file and the preview; the
-  choice is kept and comes back when an AVI, MOV or MKV format is picked. "Split into
-  scenes" is checked and disabled for HDV MOV / MKV, which always split
-  (`pin_format_info_t.scene_split_forced`); the user's own choice is kept for the other
-  formats. The tooltips come from the core (`pin_format_title_help`,
-  `pin_format_aspect_help`, `pin_format_scene_split_help`).
-  The preview is paced by a small jitter buffer in the core (`pin_pace.h`):
-  each frame is shown on the first display refresh at or after a time on an
-  even grid at the source's nominal frame rate (25 / 29.97 fps, from the
-  sequence header for HDV), a few ms after it arrived (more for a jittery
-  source), and the audio monitor is held back by the same delay. On
-  Windows 10 with monitors at different refresh rates, the compositor runs at
-  the primary monitor's rate, also for windows on the other monitor: a 25 fps
-  preview on a 144 Hz monitor is then shown at 60 Hz (holds of 2 and 3
-  refreshes, 33 / 50 ms) unless the 144 Hz monitor is the primary one
-  (Windows 11 handles mixed refresh rates better).
-- **The command-line program** `MarvinCaptureCLI` in `build\windows-x86_64\dist` next to the GUI
-  (`build/<os>-<arch>/dist` on macOS and Linux)
-  does everything the GUI does from a command line: device list, deck control,
-  DV/HDV capture, streaming to stdout, in one command line
-  ([cli.md](cli.md)). It finds the FPGA images as described above (`firmware\` next
-  to `marvin-core.dll`). `--debug` prints the core's debug log (raw AV/C traffic,
-  bring-up steps) and the status as plain lines.
+- **Play tape in slow motion** (DV only, same gear; greyed out on a deck without it): some decks read certain
+  tapes much better so, and the file still comes out at normal speed. It takes 2 to 5 times as long. The two
+  stop fields then count minutes of tape. See [slow-play.md](slow-play.md); in the CLI: `--double-speed
+  --play-mode slow`.
 
 On Windows the device needs the WinUSB driver, which the setup installs:
 [windows-driver.md](windows-driver.md).

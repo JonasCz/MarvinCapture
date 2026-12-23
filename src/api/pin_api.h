@@ -940,14 +940,15 @@ typedef struct {
     /* Appended field, ABI-compatible: how a retry winds back, a pin_retry_back_t (default AUTO:
      * reverse search when the camera has one, REW for a long way). */
     int retry_wind;
-    /* Appended field, ABI-compatible: DV only (ignored for HDV and analog). The tape plays at half
-     * speed (AV/C PLAY slow-fwd-1: some decks track certain tapes better then) and the file comes
-     * out at normal speed: every tape frame once, its video as it is on the tape, the audio sped up 2:1.
+    /* Appended field, ABI-compatible: DV only (ignored for HDV and analog). The tape plays in slow
+     * motion (some decks read certain tapes better then) and the file comes out at normal speed: every
+     * tape frame once, its video and sound as on the tape (docs/slow-play.md). The speed is measured.
      * Frames that arrive at normal speed go into the file unchanged. With start_deck, and for
-     * retries, the capture sends the slow PLAY itself (the normal one if the deck refuses it);
+     * retries, the capture sends the slow PLAY itself, finding the mode this deck does best at the
+     * first one (the normal PLAY if it has none);
      * otherwise the caller plays the tape so. All times are of the tape then: idle_stop_minutes,
      * max_duration_minutes, elapsed_s. A caller compiled before it passes the old size and gets 0. */
-    int double_speed;
+    int slow_play;
 } pin_capture_opts_t;
 
 /* How a retry winds the tape back (pin_capture_opts_t.retry_wind). */
@@ -1012,18 +1013,18 @@ PIN_API void pin_retry_setting_range(int which, int *min, int *max, int *def);
  * trigger choice, 4 the retry checkbox itself, 5 the mode choice, 6 the storage choice, 7 the
  * note under "whole tape" (less deck wear), 8 the ignore-near-edges seconds, 9 the wind-back
  * choice (pin_retry_back_t). The short texts shown in the "DV/HDV error repair" settings: 10 under
- * the retry check box, 11 under "Play tape at 0.5x", 12 its note about retries, 13 why it is greyed
+ * the retry check box, 11 under "Play tape in slow motion", 12 its note about retries, 13 why it is greyed
  * out on a deck without it, 14 for HDV. Static strings, never NULL. */
 PIN_API const char *pin_retry_setting_help(int which);
 
-/* Whether "Play tape at 0.5x" can be chosen: DV, and not on a deck that said it has no such play
- * (deck_half_speed of the status snapshot; -1, not known, allows it). It has an effect only while
+/* Whether "Play tape in slow motion" can be chosen: DV, and not on a deck that said it has no such play
+ * (deck_slow_play of the status snapshot; -1, not known, allows it). It has an effect only while
  * this says 1. */
-PIN_API int pin_half_speed_allowed(pin_kind_t kind, int deck_half_speed);
+PIN_API int pin_slow_play_allowed(pin_kind_t kind, int deck_slow_play);
 
 /* The labels of the two stop fields, which 0 "Stop after (mins)", 1 "Stop no signal (mins)"; with
- * half_speed (double_speed will be on) they say that the minutes are tape time. Static strings. */
-PIN_API const char *pin_stop_minutes_label(int which, int half_speed);
+ * slow_play (slow_play will be on) they say that the minutes are tape time. Static strings. */
+PIN_API const char *pin_stop_minutes_label(int which, int slow_play);
 
 typedef struct {
     uint32_t size;
@@ -1422,10 +1423,10 @@ typedef struct {
      * in its packet headers). pin_format_frames_detail() shows them. */
     int device_buffer_peak;
     int device_buffer_avg;
-    /* Appended. Whether the deck plays at half speed (AV/C PLAY slow-fwd-1, for
-     * pin_capture_opts_t.double_speed): 1 yes, 0 no, -1 not known yet (asked once per camera, like
+    /* Appended. Whether the deck has slow motion (AV/C PLAY slow-fwd-1, for
+     * pin_capture_opts_t.slow_play): 1 yes, 0 no, -1 not known yet (asked once per camera, like
      * deck_can_eject). */
-    int deck_half_speed;
+    int deck_slow_play;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -1628,10 +1629,10 @@ PIN_API void pin_preview_enable(pin_session_t *s, int enabled);
  * resolves to). The files take theirs from pin_capture_opts_t (aspect, aspect_hdv). */
 PIN_API void pin_set_aspect(pin_session_t *s, pin_aspect_t aspect);
 
-/* on: PIN_DECK_CMD_PLAY plays the tape at half speed (a GUI's "Play tape at 0.5x", with
- * pin_capture_opts_t.double_speed). A deck that refuses it, and HDV, play normally. Default off; not
+/* on: PIN_DECK_CMD_PLAY plays the tape in slow motion (a GUI's "Play tape in slow motion", with
+ * pin_capture_opts_t.slow_play). A deck that refuses it, and HDV, play normally. Default off; not
  * for a script's --play. */
-PIN_API void pin_set_half_speed_play(pin_session_t *s, int on);
+PIN_API void pin_set_slow_play(pin_session_t *s, int on);
 
 /* Raw samples (developer option, MarvinCaptureCLI --write-raw-samples BASE): with the software
  * decoder (araw), the bytes the decoder gets are also written, one byte per sample at the

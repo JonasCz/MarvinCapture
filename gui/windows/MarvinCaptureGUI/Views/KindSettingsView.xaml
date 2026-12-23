@@ -5,7 +5,7 @@
     xmlns:vm="using:PinnacleCapture.ViewModels">
 
     <!-- One "Settings for: DV | HDV" page: format (its settings and display aspect ratio behind the gear), scene split,
-         the two stops, error repair (retry, half speed play) behind its gear. -->
+         the two stops, error repair (retry, slow motion) behind its gear. -->
     <StackPanel Spacing="10">
         <Grid ColumnSpacing="4">
             <Grid.ColumnDefinitions>
@@ -92,7 +92,7 @@
                 ToolTipService.ToolTip="Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically)." />
         </Grid>
 
-        <!-- Error repair: retry and half speed play, behind the gear. -->
+        <!-- Error repair: retry and slow motion, behind the gear. -->
         <Grid ColumnSpacing="4">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -101,7 +101,7 @@
             <TextBlock Text="DV/HDV error repair..." VerticalAlignment="Center" />
             <Button Grid.Column="1" Width="36" Height="32" Padding="0"
                     AutomationProperties.Name="{x:Bind RepairSettingsAutomationName}"
-                    AutomationProperties.HelpText="Retry of errors, and playing the tape at half speed"
+                    AutomationProperties.HelpText="Retry of errors, and playing the tape in slow motion"
                     ToolTipService.ToolTip="Error repair settings">
                 <FontIcon Glyph="&#xE713;" FontSize="14" />
                 <Button.Flyout>

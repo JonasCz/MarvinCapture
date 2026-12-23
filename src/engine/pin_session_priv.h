@@ -57,7 +57,8 @@
 #include "pin_audio_resample.h"
 #include "pin_closer.h"
 #include "dv_blank.h"
-#include "dv_half.h"
+#include "dv_slow.h"
+#include "pin_slowtry.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -422,12 +423,15 @@ struct pin_session {
     double retry_rew_s;           /* when the retry's REW went out (0: not winding) */
     double retry_busy_s;          /* last dv_tick() while it wound / re-read (time limit pause) */
     int retry_phase;              /* last phase reported (PIN_EVT_RETRY) */
-    /* DV played at half speed (pin_capture_opts_t.double_speed, dv_half.h) */
-    dv_half_t half;               /* the thread that delivers the units only */
-    int half_speed_play;          /* pin_set_half_speed_play(): the Play button plays at half speed */
-    int half_play_sent;           /* the last PLAY of ours was the half-speed one */
-    int deck_half_speed;          /* pin_status_snapshot_t.deck_half_speed */
-    double half_tick_s;           /* half_clock(): its last call, 0 none */
+    /* DV played in slow motion (pin_capture_opts_t.slow_play, dv_slow.h) */
+    dv_slow_t slow;               /* the thread that delivers the units only */
+    double slow_speed;            /* the speed it measured, 0 not known (kept for the next capture) */
+    int slow_said;                /* the speed and the kind of sound were logged for this capture */
+    pin_slowtry_t slow_try;       /* which slow motion this deck does best; kept for the camera */
+    int slow_play_button;         /* pin_set_slow_play(): the Play button plays in slow motion */
+    unsigned slow_play_sent;      /* the last PLAY of ours was a slow one: its operand, 0 not */
+    int deck_slow_play;          /* pin_status_snapshot_t.deck_slow_play */
+    double slow_tick_s;           /* slow_clock(): its last call, 0 none */
     int retry_trace;              /* units after a retry's PLAY still to log (debug) */
     double retry_rate, retry_cycle; /* learned on this deck, kept across captures */
     pin_retry_learned_t retry_learned; /* all of it, both ways of winding (reverse search, REW) */

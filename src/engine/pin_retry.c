@@ -238,6 +238,11 @@ static void rlog(const pin_retry_t *r, const char *fmt, ...)
     r->log(r->log_user, buf);
 }
 
+void pin_retry_set_audio_whole(pin_retry_t *r, int on)
+{
+    r->cfg.audio_whole = on;
+}
+
 void pin_retry_set_log(pin_retry_t *r, pin_retry_log_fn fn, void *user)
 {
     if (!r) return;

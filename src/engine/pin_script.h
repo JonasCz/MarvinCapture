@@ -96,7 +96,8 @@ void pin_script_split_ext(const char *path, char *base, size_t base_cap, char *e
 typedef enum {
     PIN_SSTEP_REW = 0, PIN_SSTEP_FF, PIN_SSTEP_PLAY, PIN_SSTEP_PAUSE, PIN_SSTEP_STOP,
     PIN_SSTEP_CAPTURE, PIN_SSTEP_WAIT, PIN_SSTEP_EJECT,
-    PIN_SSTEP_MODE,         /* --play-mode NAME, --avc-play / --avc-wind OPERAND: mode_opcode, mode_operand */
+    PIN_SSTEP_MODE,         /* --play-mode NAME, --avc-play / --avc-wind OPERAND: mode_opcode, mode_operand
+                               (opcode 0: --play-mode slow, the session finds the mode) */
     PIN_SSTEP_LIST_MODES,   /* --list-play-modes */
     PIN_SSTEP_WHERE,        /* --where: the deck's state, timecode and camera, printed */
     PIN_SSTEP_SEEK,         /* --seek TC: wind and play to seek_tc, then pause (pin_locate.h) */
@@ -134,7 +135,7 @@ typedef struct {
     int retry_storage;          /* pin_retry_storage_t */
     int retry_ignore_s;         /* --retry-ignore: seconds, 0 = off */
     int retry_wind;             /* --retry-wind: pin_retry_back_t */
-    int double_speed;           /* --double-speed */
+    int slow_play;           /* --double-speed */
 } pin_script_capture_t;
 
 typedef struct {

@@ -85,44 +85,44 @@ public sealed partial class KindSettingsViewModel : ObservableObject
     [ObservableProperty]
     private bool _retry;
 
-    /// <summary>"Play tape at 0.5x" (DV only): the user's choice, kept while the deck cannot.</summary>
+    /// <summary>"Play tape in slow motion" (DV only): the user's choice, kept while the deck cannot.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HalfSpeedOn), nameof(HalfSpeedChecked), nameof(StopAfterLabel), nameof(StopNoSignalLabel))]
-    private bool _halfSpeed;
+    [NotifyPropertyChangedFor(nameof(SlowPlayOn), nameof(SlowPlayChecked), nameof(StopAfterLabel), nameof(StopNoSignalLabel))]
+    private bool _slowPlay;
 
-    /// <summary>The status' DeckHalfSpeed: 1 the deck has it, 0 not, -1 not known.</summary>
+    /// <summary>The status' DeckSlowPlay: 1 the deck has it, 0 not, -1 not known.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HalfSpeedOn), nameof(HalfSpeedChecked), nameof(HalfSpeedEnabled), nameof(HalfSpeedNote),
+    [NotifyPropertyChangedFor(nameof(SlowPlayOn), nameof(SlowPlayChecked), nameof(SlowPlayEnabled), nameof(SlowPlayNote),
                               nameof(StopAfterLabel), nameof(StopNoSignalLabel))]
-    private int _deckHalfSpeed = -1;
+    private int _deckSlowPlay = -1;
 
-    public bool HalfSpeedEnabled => Native.HalfSpeedAllowed(Kind, DeckHalfSpeed);
+    public bool SlowPlayEnabled => Native.SlowPlayAllowed(Kind, DeckSlowPlay);
 
     /// <summary>What applies: the choice, off while it cannot be chosen.</summary>
-    public bool HalfSpeedOn => HalfSpeed && HalfSpeedEnabled;
+    public bool SlowPlayOn => SlowPlay && SlowPlayEnabled;
 
-    public bool HalfSpeedChecked
+    public bool SlowPlayChecked
     {
-        get => HalfSpeedOn;
+        get => SlowPlayOn;
         set
         {
-            if (HalfSpeedEnabled)
+            if (SlowPlayEnabled)
             {
-                HalfSpeed = value;
+                SlowPlay = value;
             }
         }
     }
 
     public string RetryText => Native.RetrySettingHelp(Native.RetrySetting.RetryText);
-    public string HalfSpeedText => Native.RetrySettingHelp(Native.RetrySetting.HalfSpeedText);
+    public string SlowPlayText => Native.RetrySettingHelp(Native.RetrySetting.SlowPlayText);
 
     /// <summary>The note under it: retries may not work, or why it is greyed out.</summary>
-    public string HalfSpeedNote => Native.RetrySettingHelp(
-        HalfSpeedEnabled ? Native.RetrySetting.HalfSpeedRetryNote
-        : Kind == PinKind.Dv ? Native.RetrySetting.HalfSpeedNoDeck : Native.RetrySetting.HalfSpeedDvOnly);
+    public string SlowPlayNote => Native.RetrySettingHelp(
+        SlowPlayEnabled ? Native.RetrySetting.SlowPlayRetryNote
+        : Kind == PinKind.Dv ? Native.RetrySetting.SlowPlayNoDeck : Native.RetrySetting.SlowPlayDvOnly);
 
-    public string StopAfterLabel => Native.StopMinutesLabel(0, HalfSpeedOn);
-    public string StopNoSignalLabel => Native.StopMinutesLabel(1, HalfSpeedOn);
+    public string StopAfterLabel => Native.StopMinutesLabel(0, SlowPlayOn);
+    public string StopNoSignalLabel => Native.StopMinutesLabel(1, SlowPlayOn);
 
     /// <summary>How the retry works (the error repair settings); one object shared by the DV and HDV tabs.</summary>
     public RetryOptionsViewModel RetryOptions { get; }

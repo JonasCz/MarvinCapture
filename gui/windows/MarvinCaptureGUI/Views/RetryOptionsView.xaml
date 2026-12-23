@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <!-- DV/HDV error repair, the Flyout of its gear: the retry of bad sections (the check box per tab, its
-         numbers shared by both), and playing a DV tape at half speed. Texts, ranges and what is allowed
+         numbers shared by both), and playing a DV tape in slow motion. Texts, ranges and what is allowed
          come from the core. Locked while capturing. -->
     <StackPanel Spacing="8" Width="320">
         <Grid Background="Transparent" HorizontalAlignment="Left" ToolTipService.ToolTip="{x:Bind Kind.RetryHelp}">
@@ -34,14 +34,14 @@
         <Rectangle Height="1" Margin="0,8" HorizontalAlignment="Stretch"
                    Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
-        <CheckBox Content="Play tape at 0.5x"
-                  IsChecked="{x:Bind Kind.HalfSpeedChecked, Mode=TwoWay}"
-                  IsEnabled="{x:Bind Both(Kind.HalfSpeedEnabled, Options.IsEditable), Mode=OneWay}"
-                  AutomationProperties.HelpText="{x:Bind Kind.HalfSpeedText}" />
-        <TextBlock Text="{x:Bind Kind.HalfSpeedText}" TextWrapping="Wrap"
+        <CheckBox Content="Play tape in slow motion"
+                  IsChecked="{x:Bind Kind.SlowPlayChecked, Mode=TwoWay}"
+                  IsEnabled="{x:Bind Both(Kind.SlowPlayEnabled, Options.IsEditable), Mode=OneWay}"
+                  AutomationProperties.HelpText="{x:Bind Kind.SlowPlayText}" />
+        <TextBlock Text="{x:Bind Kind.SlowPlayText}" TextWrapping="Wrap"
                    Style="{StaticResource CaptionTextBlockStyle}"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-        <TextBlock Text="{x:Bind Kind.HalfSpeedNote, Mode=OneWay}" TextWrapping="Wrap"
+        <TextBlock Text="{x:Bind Kind.SlowPlayNote, Mode=OneWay}" TextWrapping="Wrap"
                    Style="{StaticResource CaptionTextBlockStyle}"
                    Foreground="{ThemeResource SystemFillColorCautionBrush}" />
     </StackPanel>

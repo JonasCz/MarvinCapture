@@ -1000,7 +1000,7 @@ final class WindowModel {
         audio.detach()      // never call into a closed session
         preview.detach()
         Pin.close(s)
-        halfSpeedSession = nil
+        slowPlaySession = nil
         session = nil
         sessionState = PIN_STATE_CLOSED
         sessionStateText = "No device open"
@@ -1100,9 +1100,9 @@ final class WindowModel {
         report(Pin.deck(s, cmd.native), "Deck command")
     }
 
-    /// What the open session was told about the Play button (pin_set_half_speed_play).
-    @ObservationIgnored private var halfSpeedSession: Session?
-    @ObservationIgnored private var halfSpeedPlay = false
+    /// What the open session was told about the Play button (pin_set_slow_play).
+    @ObservationIgnored private var slowPlaySession: Session?
+    @ObservationIgnored private var slowPlayPlay = false
 
     /// The status snapshot's camera_name ("Vendor Model", "" without one), shown before the deck state.
     @ObservationIgnored private var cameraName = ""
@@ -1146,7 +1146,7 @@ final class WindowModel {
         // the retry winds the deck: only for "Play and capture" (the core ignores it otherwise too)
         o.retry = !analog && startDeck && kind.retry && kind.retryEnabled ? 1 : 0
         retryOptions.apply(to: &o)
-        o.double_speed = !analog && dvSettings.halfSpeedOn ? 1 : 0   // the core ignores it for HDV
+        o.slow_play = !analog && dvSettings.slowPlayOn ? 1 : 0   // the core ignores it for HDV
         o.start_deck = startDeck ? 1 : 0
         o.rewind_first = rewindFirst ? 1 : 0   // "Automatic rewind & capture": start of tape, then play
 
@@ -1446,12 +1446,12 @@ final class WindowModel {
         // Deck buttons have nothing to talk to without a camera (analog inputs report -1).
         set(\.deckAvailable, !isDvInput || st.camera_present != 0)
         set(\.deckCanEject, isDvInput ? st.deck_can_eject : 0)
-        let half = isDvInput ? st.deck_half_speed : -1
-        if dvSettings.deckHalfSpeed != half { dvSettings.deckHalfSpeed = half }
-        if let s = session, halfSpeedSession != s || halfSpeedPlay != dvSettings.halfSpeedOn {
-            halfSpeedSession = s
-            halfSpeedPlay = dvSettings.halfSpeedOn
-            Pin.setHalfSpeedPlay(s, halfSpeedPlay)   // the Play button
+        let slow = isDvInput ? st.deck_slow_play : -1
+        if dvSettings.deckSlowPlay != slow { dvSettings.deckSlowPlay = slow }
+        if let s = session, slowPlaySession != s || slowPlayPlay != dvSettings.slowPlayOn {
+            slowPlaySession = s
+            slowPlayPlay = dvSettings.slowPlayOn
+            Pin.setSlowPlayPlay(s, slowPlayPlay)   // the Play button
         }
 
         set(\.windowTitle, Pin.formatWindowTitle(st, deviceName: selectedDevice?.displayName))
@@ -1642,7 +1642,7 @@ final class WindowModel {
         if let f = k.selectedFormat { saveSetting("gui.format_\(p)", String(f.format.rawValue)) }
         saveSetting("gui.split_\(p)", k.splitIntoScenes ? "1" : "0")
         saveSetting("gui.retry_\(p)", k.retry ? "1" : "0")
-        saveSetting("gui.half_speed_\(p)", k.halfSpeed ? "1" : "0")
+        saveSetting("gui.slow_play_\(p)", k.slowPlay ? "1" : "0")
         saveSetting("gui.idle_\(p)", String(k.idleStopMinutes))
         saveSetting("gui.duration_\(p)", String(k.maxDurationMinutes))
         saveSetting("gui.aspect_\(p)", String(k.aspectIndex))
@@ -1701,7 +1701,7 @@ final class WindowModel {
             if f >= 0 { k.applyFormat(pin_format_t(rawValue: UInt32(clamping: f))) }
             k.splitIntoScenes = loadInt("gui.split_\(p)", 1) != 0
             k.retry = loadInt("gui.retry_\(p)", 0) != 0
-            k.halfSpeed = loadInt("gui.half_speed_\(p)", 0) != 0
+            k.slowPlay = loadInt("gui.slow_play_\(p)", 0) != 0
             k.idleStopMinutes = Swift.max(0, loadInt("gui.idle_\(p)", 5))
             k.maxDurationMinutes = Swift.max(0, loadInt("gui.duration_\(p)", 0))
             k.aspectIndex = Swift.min(Swift.max(loadInt("gui.aspect_\(p)", 0), 0), 2)

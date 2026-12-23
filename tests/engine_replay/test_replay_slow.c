@@ -17,12 +17,12 @@
  */
 
 /*
- * ctest: a tape played at half speed (every DV frame twice, dv_half.h) captured with
- * pin_capture_opts_t.double_speed: the file has every frame once with its video unchanged, with and without
+ * ctest: a tape played at half speed (every DV frame twice, dv_slow.h) captured with
+ * pin_capture_opts_t.slow_play: the file has every frame once with its video unchanged, with and without
  * the retry engine; without the option it has them all twice; and a tape played at normal speed is
  * captured as without the option.
  *
- * Usage: test_replay_half <dv-pal.dv>
+ * Usage: test_replay_slow <dv-pal.dv>
  */
 
 #include "replay_test_util.h"
@@ -65,7 +65,7 @@ static void capture(const char *src, int dbl, int retry, const char *base, pin_s
     pin_capture_opts_defaults(&o);
     snprintf(o.path, sizeof(o.path), "%s", base);
     o.format_dv = PIN_FMT_DV_RAW;
-    o.double_speed = dbl;
+    o.slow_play = dbl;
     o.retry = retry;
     pin_status_snapshot_t st = { .size = sizeof(st) };
     pin_status_t rc = PIN_ERR_STATE;

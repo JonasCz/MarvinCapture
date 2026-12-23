@@ -28,7 +28,7 @@ struct RetryOptionsButton: View {
         }
         .help("Error repair settings")
         .accessibilityLabel(accessibilityName)
-        .accessibilityHint("Retry of errors, and playing the tape at half speed")
+        .accessibilityHint("Retry of errors, and playing the tape in slow motion")
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             RetryOptionsView(kind: kind, options: kind.retryOptions)
         }
@@ -36,7 +36,7 @@ struct RetryOptionsButton: View {
 }
 
 /// DV/HDV error repair, in the gear's popover: the retry of bad sections (the toggle per tab, its numbers
-/// shared by both), and playing a DV tape at half speed. Texts, ranges and what is allowed come from the
+/// shared by both), and playing a DV tape in slow motion. Texts, ranges and what is allowed come from the
 /// core. Locked while capturing. Port of RetryOptionsView.xaml.
 struct RetryOptionsView: View {
     @Bindable var kind: KindSettingsModel
@@ -56,10 +56,10 @@ struct RetryOptionsView: View {
             }
             .disabled(!kind.retry)
             Divider().padding(.vertical, 4)
-            Toggle("Play tape at 0.5x", isOn: $kind.halfSpeedChecked)
-                .disabled(!kind.halfSpeedEnabled)
-            note(kind.halfSpeedText)
-            note(kind.halfSpeedNote, color: .orange)
+            Toggle("Play tape in slow motion", isOn: $kind.slowPlayChecked)
+                .disabled(!kind.slowPlayEnabled)
+            note(kind.slowPlayText)
+            note(kind.slowPlayNote, color: .orange)
         }
         .disabled(!options.isEditable)
         .padding(16)
