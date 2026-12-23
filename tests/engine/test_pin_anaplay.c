@@ -55,6 +55,7 @@ typedef struct {
     pin_aplay_model_t m;
     int ntsc;
     uint64_t next_tl;          /* expected */
+    int other_order;   /* pin_anaplay_set_field_order: not the standard's own */
     int order_ok;
     uint64_t lines;
     uint64_t sample;           /* next sample index expected */
@@ -122,6 +123,9 @@ static void model_line(void *user, uint32_t tl, const int16_t *lr, size_t n, con
     uint64_t f = T / lpf;
     unsigned L = (unsigned)(T % lpf) + 1;
     int row = row_of(&m->cfg, L);
+    uint64_t shown = f;   /* the frame this line's picture is from */
+    if (m->other_order && f && L >= m->cfg.win.first[0] && L <= m->cfg.win.last[0])
+        shown = f - 1;
     if (row < 0) {
         if (npix)
             m->pix_ok = 0;
@@ -136,7 +140,7 @@ static void model_line(void *user, uint32_t tl, const int16_t *lr, size_t n, con
         m->luma[f] = pix[2 * 100 + 1];
     if (m->check_values && T >= m->check_from_tl) {
         /* frame_content clipped like the FPGA (no 0x00 / 0xff there anyway) */
-        if (pix[0] != (uint8_t)(f + 1) || pix[1] != (uint8_t)(row % 200 + 1) || pix[2] != (uint8_t)(row / 200 + 1))
+        if (pix[0] != (uint8_t)(shown + 1) || pix[1] != (uint8_t)(row % 200 + 1) || pix[2] != (uint8_t)(row / 200 + 1))
             m->pix_ok = 0;
     }
 }
@@ -184,13 +188,15 @@ static void push_frame_and_audio(pin_anaplay_t *p, int ntsc, uint64_t f)
 
 /* ------------------------------------------------------------------ tests */
 
-static void test_round_trip(int ntsc)
+static void test_round_trip(int ntsc, int other_order)
 {
     model_t m;
     model_init(&m, ntsc);
     m.check_values = 1;
     pin_anaplay_t *p = mk_play(&m, ntsc);
     CHECK(p != NULL, "new");
+    m.other_order = other_order;
+    pin_anaplay_set_field_order(p, other_order ? !ntsc : ntsc);
     unsigned lpf = ntsc ? 525 : 625, frames = 20;
     for (uint64_t f = 0; f < frames; f++) {
         if (f % 4 == 0)
@@ -642,8 +648,10 @@ static void test_loopback(int64_t delay)
 
 int main(void)
 {
-    test_round_trip(0);
-    test_round_trip(1);
+    test_round_trip(0, 0);
+    test_round_trip(0, 1);
+    test_round_trip(1, 0);
+    test_round_trip(1, 1);
     test_underrun();
     test_status();
     test_avsync_direct(0);

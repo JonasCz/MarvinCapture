@@ -36,6 +36,7 @@
 #include "pin_ajoin.h"
 #include "pin_codec.h"
 #include "pin_fpkt.h"
+#include "saa7113_vwin.h"
 
 #include "acap_comp_slice.h"
 
@@ -318,6 +319,7 @@ static void gen_run(gen_t *g)
         gen_run_raw(g);
         return;
     }
+    const saa_vwin_t vwin = saa_vwin(g->r.total_lines == NTSC.total_lines);
     const raster_t *r = &g->r;
     const pin_acap_config_t *c = &g->acfg;
     static uint8_t payload[2048];
@@ -349,7 +351,8 @@ static void gen_run(gen_t *g)
             h[0] = (uint8_t)(F | PIN_ACAP_H_SYNTH);
             g->synth++;
         } else {
-            int window = li != 0x7ff && li >= c->field_first[F] && li < c->field_first[F] + c->field_lines[F];
+            /* video where the chip has V = 0, whatever rows the host takes */
+            int window = li != 0x7ff && saa_vwin_active(&vwin, F, li);
             int von = k >= 0 && k < (int64_t)g->frames && !(k >= g->off_from && k < g->off_to);
             h[0] = (uint8_t)(F | (window ? 0 : PIN_ACAP_H_V) | (fstart ? PIN_ACAP_H_FSTART : 0) |
                              (resync ? PIN_ACAP_H_RESYNC : 0));
@@ -668,10 +671,13 @@ static void test_clean(const char *what, int ntsc, unsigned frames)
     CHECKEQ(wrong, 0, m);
     snprintf(m, sizeof(m), "%s: lines", what);
     unsigned h = pin_acap_height(t.a);
-    CHECKEQ(s->lines_ok, (uint64_t)frames * h, m);
-    CHECKEQ(s->lines_coded, (uint64_t)frames * h, m);
+    /* lines with video outside the rows: NTSC 21, 22, 284 and 525 */
+    unsigned out = ntsc ? 4 : 0;
+    CHECKEQ(s->lines_outside, (uint64_t)frames * out, m);
+    CHECKEQ(s->lines_ok, (uint64_t)frames * (h + out), m);
+    CHECKEQ(s->lines_coded, (uint64_t)frames * (h + out), m);
     CHECKEQ(s->lines_badcode + s->record_gaps, 0, m);
-    CHECKEQ(s->lines_flagged + s->lines_outside + s->lines_unplaced + s->lines_late + s->lines_vdrop, 0, m);
+    CHECKEQ(s->lines_flagged + s->lines_unplaced + s->lines_late + s->lines_vdrop, 0, m);
     CHECKEQ(s->records_missing + s->fields_inferred + s->synth, 0, m);
     CHECK(s->stubs > 0 && s->field_starts >= 2u * frames, m);
     CHECKEQ(s->frames_good, frames, m);
@@ -1846,7 +1852,7 @@ static void test_lead_in(void)
 
 /* A field-level model of the SAA7113 on a bad tape, record by record straight into pin_acap (no
  * packets): physical fields alternate (PAL F0 313 lines with active 22..309, F1 312 with 23..310;
- * NTSC from the config), each active line carries (source field, line) in its payload. Per field:
+ * NTSC 262 / 263 lines; V = 0 as the chip has it, saa7113_vwin.h), each active line carries (source field, line) in its payload. Per field:
  * the decoder's F may stop toggling (no field start; its line number runs on, saturating at 0x7fe,
  * then 0x7ff), the field may have another length (an unlocked decoder), or no V blanking at all. */
 typedef struct {
@@ -1894,9 +1900,10 @@ static void vs_on_frame(void *user, uint64_t slot, const uint8_t *frame, unsigne
         uint32_t fld = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16;
         unsigned ln = (unsigned)p[3] | (unsigned)p[4] << 8;
         unsigned par = (r & 1) ^ v->c.top_f;   /* the parity of the field on this row */
+        unsigned late = par < v->c.first_f ? 2 : 0;   /* this field is the frame's second */
         if (m < 0)
-            m = (int64_t)(fld >> 1);
-        if (fld != 2 * (uint32_t)m + par || ln != r / 2)
+            m = (int64_t)((fld - par - late) >> 1);
+        if (fld != 2 * (uint32_t)m + par + late || ln != r / 2)
             ok = 0;
     }
     if (!ok) {
@@ -1973,6 +1980,7 @@ static void vs_field(vs_t *v, uint32_t k, unsigned total, unsigned flags)
     if (!total)
         total = c->field_total[p];
     unsigned first = c->field_first[p], lines = c->field_lines[p];
+    const saa_vwin_t vwin = saa_vwin(c->pairs_per_line == 858);
     int stuck = (flags & VS_STUCK) && v->started;
     if (!stuck) {
         if (v->started)
@@ -1982,8 +1990,8 @@ static void vs_field(vs_t *v, uint32_t k, unsigned total, unsigned flags)
         v->started = 1;
     }
     for (unsigned j = 0; j < total; j++) {
-        int act = (flags & VS_NOV) || (j >= first && j < first + lines);
-        unsigned ln = j >= first ? j - first : 0;
+        int act = (flags & VS_NOV) || saa_vwin_active(&vwin, p, j);
+        unsigned ln = j >= first && j < first + lines ? j - first : 0xffff;   /* 0xffff: no row of the frame */
         vs_line(v, v->hwF, !act, !stuck && j == 0, act, k, ln);
         if (v->li != 0x7ff)
             v->li = v->li < 0x7fe ? v->li + 1 : 0x7ff;   /* saturates at 0x7fe, then unknown */
@@ -2036,6 +2044,25 @@ static void test_vsync_stuck(int ntsc, unsigned from, unsigned stuck)
 
 /* no V blanking and no field start for a while: the field is dead after dead_lines, its slots no
  * video; nothing grows; then fields come back */
+/* The field order (first_f): each frame pairs the fields so that the top or the bottom one is the
+ * earlier. */
+static void test_field_order(void)
+{
+    for (int ntsc = 0; ntsc < 2; ntsc++)
+        for (unsigned bff = 0; bff < 2; bff++) {
+            vs_t v;
+            vs_init(&v, ntsc);
+            pin_acap_free(v.a);
+            v.c.first_f = v.c.top_f ^ bff;
+            v.a = pin_acap_new(&v.c);
+            for (uint32_t k = 0; k < 12; k++)
+                vs_field(&v, k, 0, 0);
+            CHECK(v.good >= 4, "field order: frames come out");
+            CHECK(v.mixed == 0 && v.wrong_order == 0, "field order: the pairing asked for");
+            pin_acap_free(v.a);
+        }
+}
+
 static void test_vsync_dead(void)
 {
     vs_t v;
@@ -2120,6 +2147,7 @@ static void test_vsync_long(void)
 int main(void)
 {
     test_clean("clean PAL", 0, 8);
+    test_clean("clean NTSC", 1, 8);
     test_loss("heavy loss + burst", 3000, 1500, 400);
     test_record_drops(0);
     test_record_drops(1);
@@ -2142,6 +2170,7 @@ int main(void)
     test_vsync_stuck(0, 30, 2);
     test_vsync_stuck(0, 30, 8);     /* 2500 lines: the FPGA's line number saturates */
     test_vsync_stuck(1, 30, 9);
+    test_field_order();
     test_vsync_dead();
     test_vsync_unlock();
     test_vsync_long();

@@ -30,6 +30,8 @@ struct pin_anaplay {
     uint8_t **q;               /* frame queue (ring) */
     unsigned qh, qn;
     uint8_t *cur, *black;
+    uint8_t *prev;             /* the frame before cur (other_order: field 0 comes from it) */
+    int other_order;           /* the source's field order is not the standard's own */
     int have_cur;
     int16_t *aq;               /* audio ring, stereo */
     size_t ah, an;
@@ -87,8 +89,9 @@ pin_anaplay_t *pin_anaplay_new(const pin_anaplay_config_t *cfg)
     p->q = calloc(cfg->frames_max, sizeof(*p->q));
     p->cur = malloc(p->fsize);
     p->black = malloc(p->fsize);
+    p->prev = malloc(p->fsize);
     p->aq = malloc((size_t)cfg->audio_max * 4);
-    if (!p->q || !p->cur || !p->black || !p->aq || pin_aplay_init(&p->w, &wc) != 0) {
+    if (!p->q || !p->cur || !p->black || !p->prev || !p->aq || pin_aplay_init(&p->w, &wc) != 0) {
         pin_anaplay_free(p);
         return NULL;
     }
@@ -112,6 +115,7 @@ void pin_anaplay_free(pin_anaplay_t *p)
     free(p->q);
     free(p->cur);
     free(p->black);
+    free(p->prev);
     free(p->aq);
     if (p->w.buf)
         pin_aplay_free(&p->w);
@@ -126,6 +130,11 @@ void pin_anaplay_start(pin_anaplay_t *p)
     p->ah = p->an = 0;
     p->audio_debt = 0;
     p->have_cur = 0;
+}
+
+void pin_anaplay_set_field_order(pin_anaplay_t *p, int bff)
+{
+    p->other_order = (bff != 0) != (p->c.ntsc != 0);
 }
 
 int pin_anaplay_push_frame(pin_anaplay_t *p, const uint8_t *uyvy, unsigned stride)
@@ -199,6 +208,9 @@ unsigned pin_anaplay_produce(pin_anaplay_t *p, unsigned max_lines, int allow_und
             int have_f = p->qn > 0, have_a = p->an >= need;
             if ((!have_f || !have_a) && !allow_underrun)
                 break;
+            const int had = p->have_cur;
+            if (p->other_order && had)
+                memcpy(p->prev, p->cur, p->fsize);
             if (have_f) {
                 uint8_t *t = p->cur;
                 p->cur = p->q[p->qh];
@@ -212,6 +224,8 @@ unsigned pin_anaplay_produce(pin_anaplay_t *p, unsigned max_lines, int allow_und
             } else {
                 s->frames_repeated++;
             }
+            if (p->other_order && !had)
+                memcpy(p->prev, p->cur, p->fsize);
             s->frames++;
         }
         uint64_t a0 = pin_aplay_sample_index(ntsc, tl);
@@ -233,7 +247,9 @@ unsigned pin_anaplay_produce(pin_anaplay_t *p, unsigned max_lines, int allow_und
         const uint8_t *pix = NULL;
         size_t npix = 0;
         if (row >= 0) {
-            pix = p->cur + (size_t)row * p->c.width * 2;
+            const unsigned L = line + 1;
+            const int field0 = L >= p->c.win.first[0] && L <= p->c.win.last[0];
+            pix = (p->other_order && field0 ? p->prev : p->cur) + (size_t)row * p->c.width * 2;
             npix = (size_t)p->c.width * 2;
             if (npix > PIN_APLAY_LINE_BYTES)
                 npix = PIN_APLAY_LINE_BYTES;

@@ -96,6 +96,9 @@ typedef struct {
     int locked;         /* horizontal PLL locked: a signal is present */
     int is_60hz;        /* the decoder sees a 60 Hz field rate */
     int interlaced;
+    int colour;         /* the chroma loop holds too, with the colour system set (RDCAP) */
+    int sw_std;         /* the software decoder: the standard it decodes now (pinnacle_std_t; its own
+                         * detection with Auto), -1 = not known (no picture yet, the hardware decoder) */
 } pinnacle_analog_status_t;
 
 /* The register writes of pinnacle_analog_decoder_setup after its chip reset, in order, as

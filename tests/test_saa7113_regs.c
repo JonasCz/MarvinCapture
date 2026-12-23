@@ -17,9 +17,10 @@
  */
 
 /* The SAA7113 register values for a configuration (pinnacle_saa7113_reg): the defaults are the
- * vendor driver's writes, and each option lands in its bits. Hardware-free. */
+ * vendor driver's writes (but NTSC 0x10, below), and each option lands in its bits. Hardware-free. */
 
 #include "../src/core/pinnacle_analog.h"
+#include "engine/saa7113_vwin.h"
 #include <stdio.h>
 
 static int g_failures = 0;
@@ -48,12 +49,16 @@ int main(void)
     expect(&cfg, 0x0b, 0x40, "contrast");
     expect(&cfg, 0x0e, 0x81, "PAL chroma");
     expect(&cfg, 0x0f, 0x2a, "chroma AGC");
-    expect(&cfg, 0x10, 0x00, "PAL format");
+    expect(&cfg, 0x10, SAA_VWIN_REG10_PAL, "PAL format");
     expect(&cfg, 0x11, 0x0c, "outputs on");
 
     cfg.standard = PINNACLE_STD_NTSC;
     expect(&cfg, 0x0e, 0x89, "NTSC chroma, comb off");
-    expect(&cfg, 0x10, 0x40, "NTSC V flag from VREF");
+    /* VRLN: without it line 262, a row of the picture, has V = 1 and comes without video */
+    expect(&cfg, 0x10, SAA_VWIN_REG10_NTSC, "NTSC V flag from the long VREF");
+    cfg.picture.luma_delay = -4;
+    expect(&cfg, 0x10, SAA_VWIN_REG10_NTSC | 4, "NTSC, luma delay -4");
+    cfg.picture.luma_delay = 0;
     expect(&cfg, 0x08, 0xe8, "60 Hz");
     cfg.fixed_field_rate = 1;
     expect(&cfg, 0x08, 0x68, "fixed 60 Hz: AUFD off, FSEL on");

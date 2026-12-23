@@ -13,9 +13,9 @@ What it does (src/decoder.rs has the details):
   ~150 samples, then the PLL settles with lines ~877 long for a dozen lines) is followed: a wide
   search after a miss, a jump starts the next line at its edge.
 - **Field and frame timing.** Broad pulses give the vertical sync and the field; without them the
-  fields coast at 312 / 313 lines and frames keep coming, on a fixed grid of the pair counter
-  (625 x 864 pairs a frame): repeats fill gaps, early frames are dropped. Audio needs nothing: its
-  clock is derived from the same LLC (1920 audio frames a frame).
+  fields coast at 312 / 313 lines and frames keep coming, each once, with the pair position it
+  starts at. Repeats fill gaps of whole frames; a part of a frame (under half) is dropped. The audio's
+  clock is derived from the same LLC; the capture engine fits it to the frame starts.
 - **PAL S-Video chroma.** Demodulated in raw sample time, not in the TBC'd grid: a VCR's colour
   carrier is crystal-stable and the line-locked clock follows the tape only slowly, so the burst is
   steady there, while in the grid every line's timing error (0.1 sample = 12 degrees) becomes hue
@@ -220,8 +220,21 @@ both inputs; a tape-like carrier 0.15 % off and jittery; thread invariance), `Sy
 On hardware (the 700's aplay 75 % bars in NTSC into the 500, araw, 2026-12-20; build/hw-tests-comb-2026-12-20):
 composite bars within 1-2 codes of BT.601 (hue -0.5 degrees, saturation 1.002), S-Video -0.4 degrees,
 0.985; the PAL run the same way +0.4 degrees, 0.990. The core now takes araw for NTSC-M too
-(`pin_asrc_use_raw`; PAL-M, PAL-N, PAL-60, NTSC 4.43, NTSC-J and SECAM stay on acap: the decoder does
-not do them; before, PAL-N went to araw and was decoded as PAL).
+(`pin_asrc_use_raw`; PAL-M, PAL-N, NTSC-J and SECAM stay on acap: the decoder does not do them; before,
+PAL-N went to araw and was decoded as PAL).
+
+**NTSC 4.43 and PAL-60** (2026-12-23; `--ntsc443`, `--pal60`, C `standard = 2 / 3`, decoder ABI 5): NTSC's
+lines with PAL's 4.43361875 MHz carrier (281.78 cycles a line). NTSC 4.43 has NTSC's levels (7.5 IRE
+setup: a VCR passes the tape's on) and no V switch; PAL-60 PAL's levels, V switch and swinging burst.
+The carrier is not locked to the lines, so the 2-D filter takes the frequency the FLL measured (the
+vertical mirror follows it, nominal 25 of 16) and there is no 3-D comb; a tape goes through the tape comb.
+Detection (`--auto`, `MCD_AUTO_COLOUR`; 525 lines only), line by line, also while running, applied at the
+next field: the burst's amplitude at 3.58 against 4.43 MHz over the 30-sample window (a VCR tape: 1.2
+against 13.4 codes), then the second difference of the burst's phase from line to line, 180 degrees with
+PAL's swing, 0 without (that tape: median 3). Both must hold for ~80 lines. A black and white source
+changes nothing. On hardware (bars from the 700 into the 500, composite): NTSC and NTSC 4.43 with setup
+within 1-2 codes of BT.601, found within a field, also when the source changed during a capture. PAL-60 is
+tested on synthetic signals only (`tests/sys443.rs`). Without setup in the source, black is at 1, not 16.
 
 
 `YCDEC_VDEBUG=1`: one line per field (lines, syncs found where expected, vertical sync seen or

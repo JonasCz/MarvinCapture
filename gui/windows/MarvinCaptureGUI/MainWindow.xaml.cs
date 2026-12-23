@@ -1269,6 +1269,7 @@ public sealed partial class MainWindow : Window
             VM.ShowInfo("Could not save the label", Native.StrError(status), 3);
             return;
         }
+        MainViewModel.UpdateJumpList();
         VM.RefreshDevices();
     }
 
@@ -1364,7 +1365,7 @@ public sealed partial class MainWindow : Window
     private async void About_Click(object sender, RoutedEventArgs e)
     {
         var appVersion = Native.AppVersion();
-        var text = $"MarvinCapture {appVersion}\n" +
+        var text = $"MarvinCapture {appVersion} (built {Native.AppBuildDate()})\n" +
                    $"{Native.VersionString()} (API {Native.ApiVersion()})\n\n" +
                    $"{Native.AppAbout()}\n" +
                    "Licensed under the GNU Affero General Public License v3.0.";

@@ -75,8 +75,8 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
     [PIN_CTL_DECODER] = { "Decoder", 0, 1, 1, 0, PIN_CTL_KIND_CHOICE, "decoder",
                           "Hardware: the video decoder chip makes the picture. Software: the raw samples "
                           "come over USB and this program decodes them, with line and frame time base "
-                          "correction, also through a tape's damaged or missing vertical sync. Software does PAL "
-                          "(S-Video and composite) for now; the picture restarts when it changes." },
+                          "correction, also through a tape's damaged or missing vertical sync. Software does PAL, "
+                          "NTSC, NTSC 4.43 and PAL-60 (S-Video and composite); the picture restarts when it changes." },
     [PIN_CTL_SW_AUTO_GAIN] = { "Automatic video gain", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, "auto-gain",
                                "The decoder sets the input gain from what it measures, slowly: sync tips "
                                "clear of the bottom of the converter, white peaks clear of the top. Turn it "
@@ -97,12 +97,19 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
                            "new recording until the decoder locks. Pass through keeps what the decoder "
                            "made; Repeat last frame hides it. Real pictures on a damaged stretch "
                            "of tape are kept either way." },
+    [PIN_CTL_FIELD_ORDER] = { "Field order", 0, 1, 1, 0, PIN_CTL_KIND_CHOICE, "field-order",
+                              "Which of the two fields of an interlaced frame comes first. The picture's "
+                              "frames are built this way and the file is marked to match. Use Bottom field "
+                              "first for DV material (a DV camera or deck on the analog input). The "
+                              "picture restarts when it changes." },
 };
 
 static const char *const g_decoder[] = { "Hardware", "Software" };
 static const char *const g_unlocked[] = { "Pass through", "Repeat last frame" };
 static const char *const g_unlocked_words[] = { "pass", "repeat" };
 static const char *const g_decoder_words[] = { "hardware", "software" };
+static const char *const g_field[] = { "Top field first", "Bottom field first" };
+static const char *const g_field_words[] = { "tff", "bff" };
 
 static const char *const g_bandwidth[] = { "Narrow (620 kHz)", "Nominal (800 kHz)", "Medium (920 kHz)",
                                           "Wide (1000 kHz)" };
@@ -144,6 +151,7 @@ static const char *const *choice_names(pin_control_t c, int words)
     case PIN_CTL_PEAKING_CENTRE:   return words ? g_centre_words : g_centre;
     case PIN_CTL_DECODER:          return words ? g_decoder_words : g_decoder;
     case PIN_CTL_UNLOCKED:         return words ? g_unlocked_words : g_unlocked;
+    case PIN_CTL_FIELD_ORDER:      return words ? g_field_words : g_field;
     default:                       return NULL;
     }
 }
@@ -220,6 +228,7 @@ const char *pin_controls_choice_words(pin_control_t c)
     case PIN_CTL_PEAKING_CENTRE:   return "4.1|3.8|2.9|2.6";
     case PIN_CTL_DECODER:          return "hardware|software";
     case PIN_CTL_UNLOCKED:         return "pass|repeat";
+    case PIN_CTL_FIELD_ORDER:      return "tff|bff";
     default:                       return "";
     }
 }
@@ -227,11 +236,13 @@ const char *pin_controls_choice_words(pin_control_t c)
 static const pin_control_t g_hw_list[] = {
     PIN_CTL_DECODER, PIN_CTL_VIDEO_AGC, PIN_CTL_VIDEO_GAIN, PIN_CTL_WHITE_PEAK, PIN_CTL_COLOUR_AGC,
     PIN_CTL_COLOUR_GAIN, PIN_CTL_FORCE_COLOUR, PIN_CTL_COLOUR_BANDWIDTH, PIN_CTL_COLOUR_LOCK,
-    PIN_CTL_COMB_FILTER, PIN_CTL_LUMA_DELAY, PIN_CTL_PREFILTER, PIN_CTL_PEAKING_CENTRE, PIN_CTL_UNLOCKED,
+    PIN_CTL_COMB_FILTER, PIN_CTL_LUMA_DELAY, PIN_CTL_PREFILTER, PIN_CTL_PEAKING_CENTRE, PIN_CTL_FIELD_ORDER,
+    PIN_CTL_UNLOCKED,
 };
 static const pin_control_t g_sw_list[] = {
     PIN_CTL_DECODER, PIN_CTL_SW_AUTO_GAIN, PIN_CTL_VIDEO_GAIN, PIN_CTL_FORCE_COLOUR,
-    PIN_CTL_SW_DELAY_LINE, PIN_CTL_SW_CHROMA_DELAY, PIN_CTL_SW_H_POSITION, PIN_CTL_UNLOCKED,
+    PIN_CTL_SW_DELAY_LINE, PIN_CTL_SW_CHROMA_DELAY, PIN_CTL_SW_H_POSITION, PIN_CTL_FIELD_ORDER,
+    PIN_CTL_UNLOCKED,
 };
 
 int pin_controls_option_list(int software, pin_control_t *out, int cap)
@@ -250,6 +261,7 @@ const char *pin_controls_group(pin_control_t c, int software)
         case PIN_CTL_SW_AUTO_GAIN: return "Video level";
         case PIN_CTL_FORCE_COLOUR: return "Colour";
         case PIN_CTL_SW_H_POSITION: return "Picture";
+        case PIN_CTL_FIELD_ORDER:  return "Frames";
         case PIN_CTL_UNLOCKED:     return "Lost sync";
         default:                   return "";
         }
@@ -258,6 +270,7 @@ const char *pin_controls_group(pin_control_t c, int software)
     case PIN_CTL_VIDEO_AGC:  return "Video level";
     case PIN_CTL_COLOUR_AGC: return "Colour";
     case PIN_CTL_LUMA_DELAY: return "Luma";
+    case PIN_CTL_FIELD_ORDER: return "Frames";
     case PIN_CTL_UNLOCKED:   return "Lost sync";
     default:                 return "";
     }
@@ -267,6 +280,8 @@ const char *pin_controls_disabled_text(pin_control_t c)
 {
     if (c == PIN_CTL_DECODER)
         return "Can be changed when the capture has ended: the picture restarts with the other decoder.";
+    if (c == PIN_CTL_FIELD_ORDER)
+        return "Can be changed when the capture has ended: the picture restarts with the other order.";
     return "";
 }
 

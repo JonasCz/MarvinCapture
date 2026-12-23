@@ -49,6 +49,12 @@ public static unsafe partial class Native
     public static string AppVersion() => PtrToUtf8(pin_app_version());
 
     [LibraryImport(Lib)]
+    private static partial nint pin_app_build_date();
+
+    /// <summary>The day the core was built ("2026-12-23").</summary>
+    public static string AppBuildDate() => PtrToUtf8(pin_app_build_date());
+
+    [LibraryImport(Lib)]
     private static partial nint pin_app_about();
 
     /// <summary>What the app is, for the About box (the core's text, the same in every GUI).</summary>
@@ -233,6 +239,43 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial nint pin_std_name(PinStd std);
     public static string StdName(PinStd std) => PtrToUtf8(pin_std_name(std));
+
+    [LibraryImport(Lib)]
+    private static partial int pin_std_list(PinStd* out_, int cap);
+    /// <summary>The standards a GUI offers, in display order (Auto first).</summary>
+    public static PinStd[] StdList()
+    {
+        const int cap = (int)PinStd.Count;
+        PinStd* buf = stackalloc PinStd[cap];
+        int n = pin_std_list(buf, cap);
+        return new System.ReadOnlySpan<PinStd>(buf, System.Math.Min(n, cap)).ToArray();
+    }
+
+    [LibraryImport(Lib)]
+    private static partial int pin_format_std_item(PinStd std, int software, byte* out_, nuint cap);
+    /// <summary>A standard's list entry with that decoder chosen; false: grey it out (the text says why).</summary>
+    public static bool StdItem(PinStd std, bool software, out string text)
+    {
+        const int cap = 96;
+        byte* buf = stackalloc byte[cap];
+        buf[0] = 0;
+        int ok = pin_format_std_item(std, software ? 1 : 0, buf, (nuint)cap);
+        text = Utf8Fixed.Get(buf, cap);
+        return ok != 0;
+    }
+
+    [LibraryImport(Lib)]
+    private static partial int pin_format_decoder_item(int decoder, PinStd std, byte* out_, nuint cap);
+    /// <summary>A decoder's list entry with that standard chosen; false: grey it out (the text says why).</summary>
+    public static bool DecoderItem(int decoder, PinStd std, out string text)
+    {
+        const int cap = 96;
+        byte* buf = stackalloc byte[cap];
+        buf[0] = 0;
+        int ok = pin_format_decoder_item(decoder, std, buf, (nuint)cap);
+        text = Utf8Fixed.Get(buf, cap);
+        return ok != 0;
+    }
 
     [LibraryImport(Lib)]
     private static partial PinStatus pin_set_standard(SafeHandle s, PinStd std);
@@ -1045,6 +1088,43 @@ public static unsafe partial class Native
         pin_device_remember_value(in d, buf, (nuint)cap);
         return Utf8Fixed.Get(buf, cap);
     }
+
+    // ---- recent devices (pin_device_recent*) ---------------------------------------
+
+    [LibraryImport(Lib)]
+    private static partial void pin_device_recent_add(in PinDeviceInfo d);
+
+    /// <summary>Puts an opened device first in the core's list of recent devices.</summary>
+    public static void DeviceRecentAdd(in PinDeviceInfo d) => pin_device_recent_add(in d);
+
+    [LibraryImport(Lib)]
+    private static partial int pin_device_recent(int index, byte* value, nuint valueCap, byte* text, nuint textCap);
+
+    /// <summary>The recent devices, newest first (value for --device, menu text); empty with fewer than two.</summary>
+    public static System.Collections.Generic.List<(string Value, string Text)> DeviceRecents()
+    {
+        const int valueCap = 128;
+        const int textCap = 384;
+        byte* value = stackalloc byte[valueCap];
+        byte* text = stackalloc byte[textCap];
+        var list = new System.Collections.Generic.List<(string Value, string Text)>();
+        while (pin_device_recent(list.Count, value, (nuint)valueCap, text, (nuint)textCap) != 0)
+        {
+            list.Add((Utf8Fixed.Get(value, valueCap), Utf8Fixed.Get(text, textCap)));
+        }
+        return list;
+    }
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_device_recent_heading();
+
+    public static string DeviceRecentHeading() => PtrToUtf8(pin_device_recent_heading());
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial uint pin_device_holder_pid(string want);
+
+    /// <summary>The process that has this device open, 0 if none. Enumerates: waits for USB.</summary>
+    public static uint DeviceHolderPid(string want) => pin_device_holder_pid(want);
 
     [LibraryImport(Lib)]
     private static partial int pin_device_open_problem(in PinDeviceInfo d, byte* out_, nuint cap);

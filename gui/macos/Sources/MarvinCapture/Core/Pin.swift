@@ -70,6 +70,9 @@ enum Pin {
     /// The app version the core reports (e.g. "1.0").
     static var appVersion: String { String(cString: pin_app_version()) }
 
+    /// The day the core was built (e.g. "2026-12-23").
+    static var appBuildDate: String { String(cString: pin_app_build_date()) }
+
     /// What the app is, for the About panel (the core's text, the same in every GUI).
     static var appAbout: String { String(cString: pin_app_about()) }
 
@@ -177,6 +180,27 @@ enum Pin {
     // MARK: analog controls
 
     static func stdName(_ std: pin_std_t) -> String { String(cString: pin_std_name(std)) }
+
+    /// The standards a GUI offers, in display order (Auto first).
+    static func stdList() -> [pin_std_t] {
+        var list = [pin_std_t](repeating: PIN_STD_AUTO, count: Int(PIN_STD_COUNT.rawValue))
+        let n = Int(pin_std_list(&list, Int32(list.count)))
+        return Array(list.prefix(n))
+    }
+
+    /// A standard's menu entry with that decoder chosen; not ok: grey it out (the text says why).
+    static func stdItem(_ std: pin_std_t, software: Bool) -> (text: String, ok: Bool) {
+        var buf = [CChar](repeating: 0, count: 96)
+        let ok = pin_format_std_item(std, software ? 1 : 0, &buf, buf.count) != 0
+        return (String(cString: buf), ok)
+    }
+
+    /// A decoder's menu entry with that standard chosen; not ok: grey it out (the text says why).
+    static func decoderItem(_ decoder: Int, std: pin_std_t) -> (text: String, ok: Bool) {
+        var buf = [CChar](repeating: 0, count: 96)
+        let ok = pin_format_decoder_item(Int32(decoder), std, &buf, buf.count) != 0
+        return (String(cString: buf), ok)
+    }
 
     @discardableResult
     static func setStandard(_ s: Session, _ std: pin_std_t) -> pin_status_t { pin_set_standard(s, std) }
@@ -489,6 +513,20 @@ enum Pin {
     static func deviceRememberValue(_ d: pin_device_info_t) -> String {
         withUnsafePointer(to: d) { p in format { pin_device_remember_value(p, $0, $1) } }
     }
+    static func deviceRecentAdd(_ d: pin_device_info_t) {
+        withUnsafePointer(to: d) { pin_device_recent_add($0) }
+    }
+    /// The recent devices, newest first (value for --device, menu text); empty with fewer than two.
+    static func deviceRecents() -> [(value: String, text: String)] {
+        var out: [(value: String, text: String)] = []
+        var value = [CChar](repeating: 0, count: 128)
+        var text = [CChar](repeating: 0, count: 384)
+        while pin_device_recent(Int32(out.count), &value, value.count, &text, text.count) != 0 {
+            out.append((String(cString: value), String(cString: text)))
+        }
+        return out
+    }
+    static func deviceRecentHeading() -> String { String(cString: pin_device_recent_heading()) }
     static func deviceLabelTitle() -> String { String(cString: pin_device_label_title()) }
     static func deviceLabelHelp() -> String { String(cString: pin_device_label_help()) }
     static func deviceLabelResetHelp() -> String { String(cString: pin_device_label_reset_help()) }

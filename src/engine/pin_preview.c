@@ -89,6 +89,7 @@ struct pin_preview {
     int out_skipped;      /* source frames dropped before the next decoded one */
 
     pin_aspect_t aspect_override;
+    int analog_bff;
 
     const AVCodec *dv_codec, *hdv_codec;
     AVCodecContext *dv_ctx, *hdv_ctx;
@@ -164,6 +165,15 @@ void pin_previewer_enable(pin_preview_t *p, int enabled)
     pthread_mutex_lock(&p->in_mtx);
     p->enabled = enabled != 0;
     pthread_mutex_unlock(&p->in_mtx);
+}
+
+void pin_previewer_set_analog_bff(pin_preview_t *p, int bff)
+{
+    if (!p)
+        return;
+    pthread_mutex_lock(&p->out_mtx);
+    p->analog_bff = bff;
+    pthread_mutex_unlock(&p->out_mtx);
 }
 
 void pin_previewer_set_aspect_override(pin_preview_t *p, pin_aspect_t aspect)
@@ -386,7 +396,7 @@ static void decode_analog(pin_preview_t *p, const uint8_t *yuyv, unsigned w, uns
     pin_aspect_t asp = p->aspect_override;
     if (asp == PIN_ASPECT_16_9) { b->dar_num = 16; b->dar_den = 9; }
     else { b->dar_num = 4; b->dar_den = 3; }
-    b->interlaced = 1; b->tff = 1;
+    b->interlaced = 1; b->tff = !p->analog_bff;
     publish_slot(p, idx, source_period(is_pal));
     pthread_mutex_unlock(&p->out_mtx);
 }

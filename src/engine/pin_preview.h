@@ -65,6 +65,8 @@ void pin_previewer_push_hdv(pin_preview_t *p, const uint8_t *ts_packets, size_t 
                            int video_pid);
 
 void pin_previewer_set_aspect_override(pin_preview_t *p, pin_aspect_t aspect);
+/* The field order of the analog frames to come (PIN_CTL_FIELD_ORDER). */
+void pin_previewer_set_analog_bff(pin_preview_t *p, int bff);
 
 /* Frame seq numbers are unique and rising across every previewer of the process, so a render
  * thread's last seq from a session closed before never hides a newer session's frames. */

@@ -140,6 +140,7 @@ struct pin_acap {
     uint64_t lead_from;        /* sample position where the lead-in's window (re)started: a gap restarts it */
     int have_limit;            /* flush: slots from `limit` on are not emitted (the cut frame's) */
     uint64_t limit;
+    int64_t cut_pos;           /* on_every: the cut frame's start, -1 none */
 };
 
 static const int16_t g_silence[FILL_FRAMES * 2];
@@ -202,18 +203,21 @@ void pin_acap_config_pal(pin_acap_config_t *c)
 void pin_acap_config_ntsc(pin_acap_config_t *c)
 {
     pin_acap_config_pal(c);
-    /* (guess) BT.656 525 as the image's generator makes it: F = 0 on lines 4-265 (F changes on the
-     * EAV of lines 4 and 266), active from line 20 (F = 0) and 283 (F = 1), 240 lines each, F = 1
-     * on the even rows. To be confirmed on hardware with the SAA7113. */
-    c->field_first[0] = 16;
-    c->field_first[1] = 17;
+    /* BT.656 525 (F changes on the EAV of lines 4 and 266), the rows of DV and of the software
+     * decoder: lines 23-262 (F = 0, the bottom field, first in time) on the odd rows, 285-524 on
+     * the even ones (BFF). The SAA7113 as set up (register 0x10: OFTS = 01, VRLN = 1; measured) has V = 0,
+     * and so video, on lines 21-262 and 284-525: skip the first two and the first one. */
+    c->field_first[0] = 19;
+    c->field_first[1] = 19;
+    c->v_skip[0] = 2;
+    c->v_skip[1] = 1;
     c->field_lines[0] = 240;
     c->field_lines[1] = 240;
     c->field_total[0] = 262;
     c->field_total[1] = 263;
     c->pairs_per_line = 858;
-    c->top_f = 1;     /* (guess) */
-    c->first_f = 0;   /* (guess) */
+    c->top_f = 1;
+    c->first_f = 0;
     c->spf_num = 8008;
     c->spf_den = 5;
     c->latency = 2402;
@@ -283,6 +287,7 @@ pin_acap_t *pin_acap_new(const pin_acap_config_t *cfg)
         pin_acap_free(a);
         return NULL;
     }
+    a->cut_pos = -1;
     a->phase = -1;
     a->ph_cand = -2;
     a->aln = 1u << 20;   /* the host line count: room below for a first field's line number */
@@ -385,6 +390,23 @@ static void frame_close(pin_acap_t *a)
         s->frames_flagged++;
     else
         s->frames_good++;
+    if (a->c.on_every) {
+        if (a->lead) {
+            s->frames_lead++;
+            return;
+        }
+        pin_acap_frame_info_t info;
+        memset(&info, 0, sizeof(info));
+        info.pos = floordiv(a->fr_posx, a->c.pps_num);
+        info.pos_exact = a->fr_exact;
+        info.field = a->fr_fc & 31;
+        info.rows_missing = missing;
+        info.rows_flagged = flagged;
+        info.row_status = a->asmb.rows;
+        info.transport_loss = transport_count(a) != a->tl_open;
+        a->c.on_every(a->c.user, a->asmb.pix, &info);
+        return;
+    }
     if (missing + flagged > a->c.max_bad_rows) {
         s->frames_rejected++;
         return;
@@ -475,6 +497,8 @@ static void emit_ready(pin_acap_t *a, int flush)
 {
     if (a->lead)
         return;   /* no slot grid yet */
+    if (a->c.on_every)
+        return;   /* no slots */
     for (;;) {
         if (a->have_limit && a->next_slot >= a->limit)
             break;
@@ -533,6 +557,11 @@ static void field_begin(pin_acap_t *a, unsigned F, uint32_t fc, int64_t startx, 
 
 static void mark_novideo(pin_acap_t *a, uint64_t q)
 {
+    if (a->c.on_every) {
+        if (a->c.on_mark)
+            a->c.on_mark(a->c.user, PIN_ACAP_MARK_NOVIDEO, (int64_t)q);
+        return;
+    }
     int64_t s = slot_of_x(a, (int64_t)q * a->c.pps_num, 0);
     if (s >= 0)
         a->novideo[(uint64_t)s % NOVIDEO_RING] = (uint64_t)s + 1;
@@ -542,6 +571,15 @@ static void mark_novideo(pin_acap_t *a, uint64_t q)
  * of its active part (x). Slots already emitted are not changed. */
 static void mark_unlocked(pin_acap_t *a, int64_t midx, int d)
 {
+    if (a->c.on_every) {
+        if (a->lead)
+            return;
+        a->st.fields_unlocked += d > 0 ? 1 : (uint64_t)-1;
+        if (a->c.on_mark)
+            a->c.on_mark(a->c.user, d > 0 ? PIN_ACAP_MARK_UNLOCKED : PIN_ACAP_MARK_RELOCKED,
+                         floordiv(midx, a->c.pps_num));
+        return;
+    }
     int64_t s = slot_of_x(a, midx, 0);
     if (s < 0 || a->lead || (uint64_t)s < a->next_slot)
         return;
@@ -625,8 +663,9 @@ static void begin_pending(pin_acap_t *a, int vend)
         a->par_miss = 0;
     }
     uint64_t row0 = a->pend_l0 + c->field_first[F];
-    if (vend && a->aln + 3 >= row0 && a->aln <= row0 + 3)
-        row0 = a->aln;
+    uint64_t seen = a->aln + c->v_skip[F];   /* the first row by where V blanking ended */
+    if (vend && seen + 3 >= row0 && seen <= row0 + 3)
+        row0 = seen;
     a->pend_fs = 0;
     field_begin(a, F, a->pend_fc, a->pend_x, a->pend_exact, a->pend_l0, row0);
 }
@@ -647,8 +686,9 @@ static void vblank_end(pin_acap_t *a, int64_t qx)
                per <= c->vcut_max) {
         unsigned F = a->cur_F ^ 1;
         s->fields_vcut++;
-        int64_t startx = qx - (int64_t)c->field_first[F] * c->pairs_per_line * c->pps_den;
-        field_begin(a, F, a->cur_fc + 1, startx, 0, a->aln - c->field_first[F], a->aln);
+        uint64_t row0 = a->aln + c->v_skip[F];
+        int64_t startx = qx - (int64_t)(c->field_first[F] - c->v_skip[F]) * c->pairs_per_line * c->pps_den;
+        field_begin(a, F, a->cur_fc + 1, startx, 0, row0 - c->field_first[F], row0);
     }
     a->have_vs = 1;
     a->vs_aln = a->aln;
@@ -1537,6 +1577,24 @@ uint64_t pin_acap_record_pos(const pin_acap_t *a)
     return a->rec_pos;
 }
 
+int pin_acap_open_frame(const pin_acap_t *a, int64_t *pos)
+{
+    if (!a->fr_open || a->lead)
+        return 0;
+    *pos = floordiv(a->fr_posx, a->c.pps_num);
+    return 1;
+}
+
+void pin_acap_close_frame(pin_acap_t *a)
+{
+    frame_close(a);
+}
+
+int64_t pin_acap_cut_pos(const pin_acap_t *a)
+{
+    return a->cut_pos;
+}
+
 void pin_acap_poll(pin_acap_t *a)
 {
     emit_ready(a, 0);
@@ -1564,6 +1622,9 @@ void pin_acap_flush(pin_acap_t *a)
         a->st.frames_cut++;
         if (video) {
             a->have_limit = 1;
+            a->cut_pos = floordiv(a->fr_posx, c->pps_num);
+            if (a->cut_pos < 0)
+                a->cut_pos = 0;
             a->limit = slot < 0 ? 0 : (uint64_t)slot;
             if (a->limit < a->next_slot)
                 a->limit = a->next_slot;

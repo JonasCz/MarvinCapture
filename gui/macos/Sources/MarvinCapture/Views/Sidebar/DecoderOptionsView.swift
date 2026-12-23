@@ -67,8 +67,10 @@ struct DecoderOptionsView: View {
             if Pin.captureImageAvailable(PIN_CAPTURE_IMAGE_ARAW) {
             Section {
                 Picker(decoder.label, selection: $decoder.value) {
-                    ForEach(Array(decoder.choices.enumerated()), id: \.offset) { i, name in
-                        Text(name).tag(decoder.min + i)
+                    // the software decoder is greyed out while a standard it does not do is chosen
+                    ForEach(decoder.choices.indices, id: \.self) { i in
+                        let item = Pin.decoderItem(decoder.min + i, std: model.selectedStandard?.std ?? PIN_STD_AUTO)
+                        Text(item.text).tag(decoder.min + i).selectionDisabled(!item.ok)
                     }
                 }
                 .disabled(!decoder.isEnabled)
@@ -88,10 +90,13 @@ struct DecoderOptionsView: View {
             }
             Section {
                 Picker("Video standard", selection: $m.selectedStandard) {
-                    ForEach(model.standards) { Text($0.name).tag(Optional($0)) }
+                    ForEach(model.standards) { s in
+                        let item = Pin.stdItem(s.std, software: model.softwareDecoder)
+                        Text(item.text).tag(Optional(s)).selectionDisabled(!item.ok)
+                    }
                 }
                 .disabled(!model.isIdle)
-                .help("Auto picks PAL or NTSC from the 50 or 60 Hz signal")
+                .help("Auto finds PAL, NTSC, NTSC 4.43 or PAL-60 from the signal")
             }
             ForEach(groups, id: \.header) { group in
                 Section(group.header) {

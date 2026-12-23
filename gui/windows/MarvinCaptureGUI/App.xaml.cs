@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using Microsoft.UI.Xaml;
 
@@ -119,8 +120,51 @@ public partial class App : Application
             return;
         }
 
+        if (BroughtDeviceWindowForward())
+        {
+            Environment.Exit(0);
+        }
+
         _window = new MainWindow();
         MainAppWindow = _window;
         _window.Activate();
+    }
+
+    /// <summary>
+    /// Started with just "--device X" (a jump list entry) while another window has that device:
+    /// brings that window forward. False: open a window as usual (also when the holder has no
+    /// window, e.g. the CLI; the new window then says the device is in use).
+    /// </summary>
+    private static bool BroughtDeviceWindowForward()
+    {
+        var args = Environment.GetCommandLineArgs();
+        if (args.Length != 3 || args[1] != "--device")
+        {
+            return false;
+        }
+        uint pid = Interop.Native.DeviceHolderPid(args[2]);
+        if (pid == 0 || pid == (uint)Environment.ProcessId)
+        {
+            return false;
+        }
+        try
+        {
+            using var other = Process.GetProcessById((int)pid);
+            using var me = Process.GetCurrentProcess();
+            nint hwnd = other.MainWindowHandle;
+            if (hwnd == 0 || other.ProcessName != me.ProcessName)
+            {
+                return false;
+            }
+            if (Interop.Win32.IsIconic(hwnd))
+            {
+                Interop.Win32.ShowWindow(hwnd, Interop.Win32.SW_RESTORE);
+            }
+            return Interop.Win32.SetForegroundWindow(hwnd);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return false; // it has just ended
+        }
     }
 }

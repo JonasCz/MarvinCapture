@@ -612,6 +612,8 @@ static void test_update_state(void)
     CHECK(pin_set_app_dirs(cfg, NULL, NULL) == PIN_OK, "update: app dirs");
 
     const char *ver = pin_app_version();
+    const char *date = pin_app_build_date();
+    CHECK(strlen(date) == 10 && date[4] == '-' && date[7] == '-', "build date is YYYY-MM-DD");
     char newer[64], same[64], file[256];
     snprintf(newer, sizeof(newer), "%s.1", ver);   /* "1.0" -> "1.0.1": newer */
     snprintf(same, sizeof(same), "%s", ver);

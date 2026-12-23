@@ -15,13 +15,13 @@ use std::ffi::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Bumped on any change of the C structs or functions.
-pub const MCD_ABI_VERSION: u32 = 4;
+pub const MCD_ABI_VERSION: u32 = 5;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct McdConfig {
     pub size: u32,
-    pub standard: c_int, // 0 PAL, 1 NTSC
+    pub standard: c_int, // 0 PAL, 1 NTSC, 2 NTSC 4.43, 3 PAL-60
     pub input: c_int,    // 0 composite, 1 S-Video
     pub y_phase: c_int,  // -1 find it, 0 / 1 the byte with Y
     pub chroma_delay: f32,
@@ -39,6 +39,9 @@ pub const MCD_FORCE_COLOUR: u32 = 4;
 pub const MCD_SEP_1D: u32 = 8;
 /// Composite: no 3-D (frame) comb on still pictures from a stable source (Transform PAL 2-D only).
 pub const MCD_SEP_2D: u32 = 16;
+pub const MCD_BFF: u32 = 32;
+/// 525 lines: find the colour system (NTSC, NTSC 4.43, PAL-60) from the signal.
+pub const MCD_AUTO_COLOUR: u32 = 64;
 
 #[repr(C)]
 pub struct McdFrame {
@@ -78,6 +81,7 @@ pub struct McdStatus {
     pub line_period: f32,
     pub tip_clip: f32,
     pub white_clip: f32,
+    pub standard: c_int, // as McdConfig's: the one decoded now
 }
 
 pub struct McdDecoder {
@@ -89,11 +93,13 @@ pub struct McdDecoder {
 
 fn to_config(c: &McdConfig) -> Config {
     Config {
-        standard: if c.standard == 1 {
-            Standard::Ntsc
-        } else {
-            Standard::Pal
+        standard: match c.standard {
+            1 => Standard::Ntsc,
+            2 => Standard::Ntsc443,
+            3 => Standard::Pal60,
+            _ => Standard::Pal,
         },
+        auto_colour: c.flags & MCD_AUTO_COLOUR != 0,
         input: if c.input == 0 {
             Input::Composite
         } else {
@@ -111,6 +117,7 @@ fn to_config(c: &McdConfig) -> Config {
         brightness: c.brightness,
         delay_line: c.flags & MCD_NO_DELAY_LINE == 0,
         force_colour: c.flags & MCD_FORCE_COLOUR != 0,
+        bff: c.flags & MCD_BFF != 0,
         threads: 0,
         sep: if c.flags & MCD_SEP_1D != 0 {
             decoder::Sep::OneD
@@ -195,7 +202,8 @@ pub unsafe extern "C" fn mcd_destroy(d: *mut McdDecoder) {
     }
 }
 
-/// Picture options while running (the standard, input and Y phase stay as created).
+/// Picture options while running (the input, the Y phase and the lines stay as created; the colour
+/// system of 525 lines follows `standard` unless MCD_AUTO_COLOUR).
 #[no_mangle]
 pub unsafe extern "C" fn mcd_set_config(d: *mut McdDecoder, cfg: *const McdConfig) -> c_int {
     if d.is_null() || cfg.is_null() || (*cfg).size as usize != std::mem::size_of::<McdConfig>() {
@@ -296,6 +304,12 @@ pub unsafe extern "C" fn mcd_get_status(d: *mut McdDecoder, out: *mut McdStatus)
         o.line_period = s.line_period;
         o.tip_clip = s.tip_clip;
         o.white_clip = s.white_clip;
+        o.standard = match s.standard {
+            Some(Standard::Ntsc) => 1,
+            Some(Standard::Ntsc443) => 2,
+            Some(Standard::Pal60) => 3,
+            _ => 0,
+        };
         0
     })
 }

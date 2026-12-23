@@ -193,12 +193,16 @@ final class OptionsPanel extends LinearLayout {
         analogBlock.addView(Ui.header(c, "Analog"));
         analogBlock.addView(Ui.label(c, "TV standard"));
         List<String> stds = new ArrayList<>();
-        stds.add("Auto (PAL or NTSC)");
-        for (int i = 1; i < Core.STD_COUNT; i++) stds.add(Core.stdName(i));
-        analogBlock.addView(lock(Ui.spinner(c, stds, Settings.standard(), i -> {
+        int[] stdIds = Core.stdList();
+        int stdPos = 0;
+        for (int i = 0; i < stdIds.length; i++) {
+            stds.add(Core.stdName(stdIds[i]));
+            if (stdIds[i] == Settings.standard()) stdPos = i;
+        }
+        analogBlock.addView(lock(Ui.spinner(c, stds, stdPos, i -> {
             CaptureService svc = host.service();
-            if (svc != null) svc.setStandard(i);
-            else Settings.setInt("gui.std", i);
+            if (svc != null) svc.setStandard(stdIds[i]);
+            else Settings.setInt("gui.std", stdIds[i]);
             handler.postDelayed(this::refreshControls, 300);   // hue is NTSC-only
         })), Ui.fillWidth());
         nameField(analogBlock, true);

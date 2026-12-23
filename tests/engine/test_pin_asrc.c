@@ -374,15 +374,16 @@ static void test_choice(void)
     CHECK(strstr(why, "not installed") != NULL, "says why (library)");
     CHECKEQ(pin_asrc_use_raw(1, 1, 1, 0, PINNACLE_STD_NTSC, why, sizeof(why)), 1, "software, composite NTSC: araw");
     CHECK(why[0] == 0, "no reason when araw is used");
-    static const int other[] = { PINNACLE_STD_PAL_M, PINNACLE_STD_PAL_N, PINNACLE_STD_PAL_60, PINNACLE_STD_NTSC_443,
-                                 PINNACLE_STD_NTSC_J, PINNACLE_STD_SECAM };
+    static const int other[] = { PINNACLE_STD_PAL_M, PINNACLE_STD_PAL_N, PINNACLE_STD_NTSC_J, PINNACLE_STD_SECAM };
     for (size_t i = 0; i < sizeof(other) / sizeof(other[0]); i++) {
         CHECKEQ(pin_asrc_use_raw(1, 1, 1, 0, other[i], why, sizeof(why)), 0, "other standards: acap");
-        CHECK(strstr(why, "NTSC (M) only") != NULL, "says why (standard)");
+        CHECK(strstr(why, "PAL-60 only") != NULL, "says why (standard)");
         CHECKEQ(pin_asrc_raw_standard(other[i]), 0, "not a raw standard");
     }
     CHECKEQ(pin_asrc_raw_standard(PINNACLE_STD_PAL), 1, "PAL raw");
     CHECKEQ(pin_asrc_raw_standard(PINNACLE_STD_NTSC), 1, "NTSC raw");
+    CHECKEQ(pin_asrc_raw_standard(PINNACLE_STD_NTSC_443), 1, "NTSC 4.43 raw");
+    CHECKEQ(pin_asrc_raw_standard(PINNACLE_STD_PAL_60), 1, "PAL-60 raw");
 }
 
 /* ---- what ends or spoils a live run */
@@ -594,6 +595,20 @@ static void test_acap(int route)
     unsigned w = 0, h = 0;
     ops->geometry(ctx, &w, &h);
     CHECK(w == 720 && h == 576, "PAL geometry");
+
+    /* another colour system: 60 Hz ones among themselves only */
+    CHECKEQ(ops->set_colour_standard(ctx, PINNACLE_STD_NTSC_443), PINNACLE_ERR_NOT_READY, "not from PAL");
+    CHECKEQ(ops->set_standard(ctx, PINNACLE_STD_NTSC), PINNACLE_OK, "NTSC");
+    uint8_t r08 = M.saa[0x08];
+    CHECKEQ(ops->set_colour_standard(ctx, PINNACLE_STD_NTSC_443), PINNACLE_OK, "NTSC -> NTSC 4.43");
+    CHECKEQ(M.saa[0x0e] & 0x70, 0x20, "CSTD 010");
+    CHECKEQ(ops->set_colour_standard(ctx, PINNACLE_STD_PAL_60), PINNACLE_OK, "-> PAL-60");
+    CHECKEQ(M.saa[0x0e] & 0x70, 0x10, "CSTD 001");
+    CHECKEQ(M.saa[0x08], r08, "the field rate stays");
+    pinnacle_analog_status_t ast;
+    CHECKEQ(ops->get_status(ctx, &ast), PINNACLE_OK, "status");
+    CHECK(ast.colour && ast.sw_std == -1, "RDCAP; no software decoder");
+    CHECKEQ(ops->set_standard(ctx, PINNACLE_STD_PAL), PINNACLE_OK, "back to PAL");
 
     /* controls */
     CHECKEQ(ops->set_audio_gain(ctx, -60), PINNACLE_OK, "audio gain");

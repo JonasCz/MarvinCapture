@@ -20,7 +20,7 @@
  *
  * Source model: a line-locked source, PAL 625 x 864 LLC pairs or NTSC 525 x 858, sample k of the
  * codec at LLC pair floor(k * 1125 / 4) + phase (281.25 pairs per sample, as measured). BT.656
- * mode: one record per line period (video lines in the geometry's window, stubs elsewhere),
+ * mode: one record per line period (video where the SAA7113 has V = 0, saa7113_vwin.h, stubs elsewhere),
  * FSTART at each F change, line numbers counted from it, the 5-bit field counter; the video coded
  * (pin_acapline_encode). Raw mode: one
  * record every raw_pairs pairs with an S-Video-like signal (Y with sync tips, C around 0x80),
@@ -47,6 +47,7 @@
 #include "pin_ajoin.h"
 #include "pin_codec.h"
 #include "pin_fpkt.h"
+#include "saa7113_vwin.h"
 
 #define ASYN_MAXEV 32
 
@@ -82,6 +83,7 @@ struct asyn {
                                 * just before audio packet pkt */
     unsigned lpf, ppl, fchg[2];
     pin_acap_config_t g;       /* geometry (field_first, field_lines, top_f, first_f, line_len) */
+    saa_vwin_t vwin;           /* the chip's V = 0 lines: the ones with video */
     unsigned raw_pairs;
     int64_t phase;             /* LLC pair of sample 0 */
     unsigned start_line;       /* frame line (1-based) the stream starts at (frame -1) */
@@ -193,6 +195,7 @@ static inline void asyn_init(asyn_t *s, int ntsc, int raw)
         s->fchg[0] = 1;
         s->fchg[1] = 313;
     }
+    s->vwin = saa_vwin(ntsc);
     s->raw_pairs = 432;
     s->phase = 37;
     s->start_line = s->lpf - 24;
@@ -503,20 +506,24 @@ static inline void asyn_line(asyn_t *s)
     unsigned li = s->li_unknown ? 0x7ff : s->li;
     /* V and the window */
     unsigned fl = F == 0 ? s->g.field_first[0] : s->g.field_first[1];
-    int in_win = !s->li_unknown && s->li >= fl && s->li < fl + s->g.field_lines[F] && L != 0;
-    rec[0] = (uint8_t)(F | (in_win ? 0 : PIN_ACAP_H_V) | (fstart ? PIN_ACAP_H_FSTART : 0) |
+    int v0 = !s->li_unknown && saa_vwin_active(&s->vwin, F, s->li) && L != 0;
+    int in_rows = s->li >= fl && s->li < fl + s->g.field_lines[F];
+    rec[0] = (uint8_t)(F | (v0 ? 0 : PIN_ACAP_H_V) | (fstart ? PIN_ACAP_H_FSTART : 0) |
                        (s->resync ? PIN_ACAP_H_RESYNC : 0));
     s->resync = 0;
     rec[1] = (uint8_t)li;
     rec[2] = (uint8_t)((li >> 8) | ((s->fc & 31) << 3));
     unsigned plen = 0;
-    if (in_win && g >= s->vd_from && g < s->vd_to) {
+    if (v0 && g >= s->vd_from && g < s->vd_to) {
         rec[0] |= PIN_ACAP_H_VDROP;
-    } else if (in_win) {
-        unsigned i = s->li - fl;
+    } else if (v0) {
+        unsigned i = s->li - fl;   /* (in_rows) */
         unsigned row = F == s->g.top_f ? 2 * i : 2 * i + 1;
         rec[0] |= PIN_ACAP_H_PAYLOAD;
-        s->row(s->cuser, s->frame, row, rec + PIN_ACAP_HEADER, s->g.line_len);
+        if (in_rows)
+            s->row(s->cuser, s->frame, row, rec + PIN_ACAP_HEADER, s->g.line_len);
+        else
+            memset(rec + PIN_ACAP_HEADER, 0xee, s->g.line_len);   /* no row of the frame: must not show up */
         plen = s->g.line_len;
         uint8_t line[2048];
         size_t cl = 0;

@@ -292,6 +292,21 @@ MJ_FN(jobjectArray, updateKnown)(JNIEnv *env, jclass c)
 
 MJ_FN(jstring, stdName)(JNIEnv *env, jclass c, jint std) { (void)c; return mj_string(env, pin_std_name((pin_std_t)std)); }
 
+/* the standards the app offers, in display order (Auto first) */
+MJ_FN(jintArray, stdList)(JNIEnv *env, jclass c)
+{
+    (void)c;
+    pin_std_t list[PIN_STD_COUNT];
+    jint v[PIN_STD_COUNT];
+    int n = pin_std_list(list, PIN_STD_COUNT);
+    for (int i = 0; i < n; i++)
+        v[i] = (jint)list[i];
+    jintArray r = (*env)->NewIntArray(env, n);
+    if (r)
+        (*env)->SetIntArrayRegion(env, r, 0, n, v);
+    return r;
+}
+
 /* ---- formats -------------------------------------------------------------------------- */
 
 MJ_FN(jintArray, formats)(JNIEnv *env, jclass c, jint kind)

@@ -149,7 +149,7 @@ final class WindowModel {
 
     private(set) var devices: [DeviceItem] = []
     /// The core's entries `devices` was made from, in the same order (for the core's pick / remember rules).
-    @ObservationIgnored private var deviceInfos: [pin_device_info_t] = []
+    @ObservationIgnored private(set) var deviceInfos: [pin_device_info_t] = []
     /// The last note pickInitialDevice showed (shown once, not on every list change).
     @ObservationIgnored private var lastPickNote = ""
     /// The picker's selection (a DeviceItem.id). Setting it loads that device's settings and opens it.
@@ -323,7 +323,7 @@ final class WindowModel {
 
     // MARK: analog
 
-    let standards: [StdItem]
+    private(set) var standards: [StdItem]
     var selectedStandard: StdItem? {
         didSet {
             guard let v = selectedStandard else { return }
@@ -690,11 +690,7 @@ final class WindowModel {
         dvSettings = KindSettingsModel(kind: PIN_KIND_DV, tabHeader: "DV", choices: choices, retry: retry)
         hdvSettings = KindSettingsModel(kind: PIN_KIND_HDV, tabHeader: "HDV", choices: choices, retry: retry)
 
-        var std = [StdItem(std: PIN_STD_AUTO, name: "Auto")]
-        for i in 1..<Int(PIN_STD_COUNT.rawValue) {
-            let s = pin_std_t(rawValue: UInt32(i))
-            std.append(StdItem(std: s, name: Pin.stdName(s)))
-        }
+        let std = Pin.stdList().map { StdItem(std: $0, name: Pin.stdName($0)) }
         standards = std
         selectedStandard = std[0]
 
@@ -968,7 +964,10 @@ final class WindowModel {
         openedDeviceID = dev.id
         if let info = deviceInfos.first(where: { $0.idString == dev.id }) {
             let remember = Pin.deviceRememberValue(info)   // "" for a replay file: keep the last unit
-            if !remember.isEmpty { saveGlobalSetting("gui.last_device", remember) }
+            if !remember.isEmpty {
+                saveGlobalSetting("gui.last_device", remember)
+                Pin.deviceRecentAdd(info)
+            }
         }
         lastPickNote = ""
 
@@ -1562,7 +1561,11 @@ final class WindowModel {
     /// script's own captures use them.
     func applyScriptSettings(_ l: pin_script_settings_t) {
         if l.has_input != 0 { inputIndex = usableInput(Int(l.input.rawValue)) }   // an input this build lacks: DV
-        if l.has_std != 0, let s = standards.first(where: { $0.std == l.std }) { selectedStandard = s }
+        if l.has_std != 0 {
+            let s = StdItem(std: l.std, name: Pin.stdName(l.std))
+            if !standards.contains(s) { standards.append(s) }   // one the menu does not offer
+            selectedStandard = s
+        }
         let analog = !isDvInput
         if l.has_format_analog != 0 { selectAnalogFormat(l.format_analog) }
         if l.has_format_dv != 0 { dvSettings.applyFormat(l.format_dv) }

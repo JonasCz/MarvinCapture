@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let w = wc.window { snapshotHook = SnapshotHook.installIfRequested(window: w) }
         model?.start()
         installSignalHandlers()
+        RecentDevices.listen { MenuController.bringForward() }
     }
 
     /// Ctrl+C / kill from a terminal quit like ⌘Q, but without asking: a running capture is stopped and its

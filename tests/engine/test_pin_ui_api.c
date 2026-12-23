@@ -470,31 +470,31 @@ static void test_counters(void)
         a.frames_lost_transfer = 12;
         a.frames_damaged = 3;
         a.frames_error = 45;
-        a.frames_rate_dropped = 18;
-        a.frames_dup_rate = 21;
+        a.frames_source_gap = 21;
         a.frames_dropped = 36;
         a.source_speed = 1.0004;
         a.audio_fill_samples = 1344;
         pin_format_frames(&a, b, sizeof(b));
-        CHECK_STR(b, "61.8k frames \xc2\xb7 45 err \xc2\xb7 18 dropped \xc2\xb7 36 duplicated", "analog bar");
+        CHECK_STR(b, "61.8k frames \xc2\xb7 36 drp", "analog bar");
         pin_format_frames_detail(&a, b, sizeof(b));
         CHECK_STR(b, "Since capture start (41:12)\n61.8k frames\n"
                      "1.2k without vsync lock, passed through\n"
                      "12 lost in transfer, previous frame repeated\n"
                      "3 more than half of the lines lost or damaged, previous frame repeated\n"
                      "45 up to half of the lines lost or damaged, those lines taken from the previous frame\n"
-                     "18 dropped to keep the frame rate steady\n"
-                     "21 duplicated to keep the frame rate steady\n\n"
+                     "21 missing in the signal, previous frame repeated\n\n"
                      "0.04 % fast (source speed)\n"
                      "28 ms of audio lost in transfer (gaps concealed)", "analog tooltip");
         /* the repeat policy for unlocked video, a slow source, a short and a long silence */
         a.frames_unlocked_repeated = 1204;
         a.source_speed = 0.9998;
+        a.frames_source_gap = 0;
         a.audio_fill_samples = 40;
         a.audio_long_gaps = 1;
         pin_format_frames_detail(&a, b, sizeof(b));
         CHECK(strstr(b, "\n1.2k without vsync lock, previous frame repeated\n") != NULL &&
               strstr(b, "passed through") == NULL, "unlocked: repeated");
+        CHECK(strstr(b, "missing in the signal") == NULL, "no gap: no line");
         CHECK(strstr(b, "\n0.02 % slow (source speed)\n0.8 ms of audio lost in transfer") != NULL, "slow, 0.8 ms");
         CHECK(strstr(b, "\n1 audio gap longer than 0.68 s, not filled") != NULL, "a long gap");
         a.source_speed = 0;
@@ -775,6 +775,27 @@ static void test_analog_api(void)
         has_choice |= list[i] == PIN_CTL_DECODER;
     CHECK(has_choice == pin_capture_image_available(PIN_CAPTURE_IMAGE_ARAW, NULL, 0),
           "the decoder choice is listed exactly where araw is offered");
+
+    /* the standards a GUI offers, and what the software decoder does not do */
+    pin_std_t stds[PIN_STD_COUNT];
+    CHECK(pin_std_list(NULL, 0) == 5 && pin_std_list(stds, PIN_STD_COUNT) == 5 && stds[0] == PIN_STD_AUTO &&
+          stds[1] == PIN_STD_PAL && stds[2] == PIN_STD_NTSC && stds[3] == PIN_STD_NTSC_443 &&
+          stds[4] == PIN_STD_PAL_60, "Auto, PAL, NTSC, NTSC 4.43, PAL-60");
+    char item[96];
+    for (int i = 0; i < 5; i++)
+        for (int sw = 0; sw < 2; sw++) {
+            CHECK(pin_format_std_item(stds[i], sw, item, sizeof(item)) == 1, "both decoders do it");
+            CHECK_STR(item, pin_std_name(stds[i]), "no note");
+            CHECK(pin_format_decoder_item(sw, stds[i], item, sizeof(item)) == 1, "either decoder");
+            CHECK_STR(item, sw ? "Software" : "Hardware", "no note");
+        }
+    CHECK(pin_format_std_item(PIN_STD_SECAM, 1, item, sizeof(item)) == 0, "SECAM: greyed out");
+    CHECK_STR(item, "SECAM (not supported by s/w decoder)", "and says why");
+    CHECK(pin_format_std_item(PIN_STD_SECAM, 0, item, sizeof(item)) == 1, "the hardware decoder does it");
+    CHECK_STR(item, "SECAM", "no note");
+    CHECK(pin_format_decoder_item(1, PIN_STD_PAL_M, item, sizeof(item)) == 0, "PAL-M chosen: software greyed out");
+    CHECK_STR(item, "Software (selected standard not supported)", "and says why");
+    CHECK(pin_format_decoder_item(0, PIN_STD_PAL_M, item, sizeof(item)) == 1, "hardware stays");
 
     pin_analog_stats_t st;
     memset(&st, 0, sizeof(st));

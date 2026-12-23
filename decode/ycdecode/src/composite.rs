@@ -65,9 +65,6 @@ pub struct CompKernels {
     xlo: usize,
     xhi: usize,
     xmir: usize,
-    /// the chroma's vertical carrier mirror: PAL's U / V at a quarter cycle a field line (mirror
-    /// y -> 8 - y), NTSC's at a half (y -> 16 - y)
-    ymir: usize,
 }
 
 fn bitrev(n: usize) -> Vec<usize> {
@@ -102,7 +99,7 @@ fn design_lpf(fc: f64, taps: usize) -> Vec<f32> {
 }
 
 impl CompKernels {
-    pub fn new(fsc: f64, ntsc: bool) -> Self {
+    pub fn new(fsc: f64) -> Self {
         let mut win = [[0f32; XT]; YT];
         for (y, r) in win.iter_mut().enumerate() {
             for (x, w) in r.iter_mut().enumerate() {
@@ -141,7 +138,6 @@ impl CompKernels {
             xlo: (fsc * XT as f64 / 2.0).floor() as usize,
             xhi: (fsc * XT as f64).floor() as usize,
             xmir: (2.0 * fsc * XT as f64).round() as usize,
-            ymir: if ntsc { YT } else { YT / 2 + YT },
         }
     }
 }
@@ -237,8 +233,15 @@ pub struct CompScratch {
     mot: Vec<f32>,
 }
 
+/// The chroma's vertical carrier mirror (y -> ymir - y, modulo 16) for a carrier of `cyc` cycles a
+/// line: PAL's U / V at a quarter cycle a field line give 24 (y -> 8 - y), NTSC's at a half 16
+/// (y -> 16 - y), NTSC 4.43 and PAL-60 (281.779 cycles) 25.
+fn vmirror(cyc: f64) -> usize {
+    (2.0 * cyc.rem_euclid(1.0) * YT as f64).round() as usize
+}
+
 /// Transform PAL over the field: chroma (modulated) out of the composite grid.
-fn transform(k: &CompKernels, grid: &[f32], n: usize, out: &mut [f32]) {
+fn transform(k: &CompKernels, ymir: usize, grid: &[f32], n: usize, out: &mut [f32]) {
     out.iter_mut().for_each(|v| *v = 0.0);
     let th2 = k.threshold * k.threshold;
     let mut fr = [[0f32; NB]; YT];
@@ -284,7 +287,7 @@ fn transform(k: &CompKernels, grid: &[f32], n: usize, out: &mut [f32]) {
             }
             // the symmetry test (x in 0.5 fsc .. fsc against its mirror fsc .. 1.5 fsc)
             for y in 0..YT {
-                let yr = (k.ymir - y) % YT;
+                let yr = (ymir + YT - y) % YT;
                 for x in k.xlo..=k.xhi {
                     let xr = k.xmir - x;
                     let m1 = fr[y][x] * fr[y][x] + fi[y][x] * fi[y][x];
@@ -725,7 +728,7 @@ fn comb3d(chunk: &Chunk, cs: &mut CompScratch, h: &History, fg: &FieldGrid) {
     // PAL: two frames (four fields) back the carrier is inverted, four frames in phase; NTSC: one
     // frame (two fields) and two (four)
     let (back, back2) = if chunk.pal { (4, 8) } else { (2, 4) };
-    if !fg.coherent || chunk.field_seq < back2 {
+    if chunk.free || !fg.coherent || chunk.field_seq < back2 {
         return;
     }
     let ok = |f: &Option<std::sync::Arc<FieldGrid>>| {
@@ -865,7 +868,7 @@ const M3D: (f32, f32) = (1.1, 2.9);
 
 /// Render a field chunk (composite) into `chunk.out` (rows for the jobs with a frame row).
 pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
-    let ck = &k.comp;
+    let ck = if chunk.free { &k.comp443 } else { &k.comp };
     let cs = &mut s.comp;
     let n = chunk.jobs.len();
     let fsc = chunk.fsc;
@@ -1014,7 +1017,7 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     } else {
         match sep_grid {
             Sep::Transform => {
-                transform(ck, &cs.grid, n, &mut cs.chroma);
+                transform(ck, vmirror(chunk.line * fsc), &cs.grid, n, &mut cs.chroma);
                 let (pseq, pep, ppar) = (fg.seq, fg.epoch, fg.parity);
                 k.hist.publish(fg);
                 if sep == Sep::Transform3d {
@@ -1179,12 +1182,20 @@ mod tests {
     }
 
     #[test]
+    fn mirrors() {
+        use crate::render::{FSC_443, NTSC_FSC};
+        assert_eq!(vmirror(864.0 * PAL_FSC), 24);
+        assert_eq!(vmirror(858.0 * NTSC_FSC), 16);
+        assert_eq!(vmirror(858.0 * FSC_443), 25);
+    }
+
+    #[test]
     fn transform_keeps_flat_chroma() {
-        let k = CompKernels::new(PAL_FSC, false);
+        let k = CompKernels::new(PAL_FSC);
         let n = 64;
         let g = flat_chroma(n, 20.0, 30.0);
         let mut out = vec![0f32; n * GN];
-        transform(&k, &g, n, &mut out);
+        transform(&k, 24, &g, n, &mut out);
         let mut e2 = 0.0;
         let mut s2 = 0.0;
         for i in 16..48 {
@@ -1207,7 +1218,7 @@ mod edge {
     /// A horizontal colour edge: the transform's error stays within a tile height of it.
     #[test]
     fn transform_edge_error_is_local() {
-        let k = CompKernels::new(PAL_FSC, false);
+        let k = CompKernels::new(PAL_FSC);
         let n = 64;
         let w = 2.0 * PI * PAL_FSC;
         let mut g = vec![0f32; n * GN];
@@ -1219,7 +1230,7 @@ mod edge {
             }
         }
         let mut out = vec![0f32; n * GN];
-        transform(&k, &g, n, &mut out);
+        transform(&k, 24, &g, n, &mut out);
         let rms = |i: usize| {
             ((250..350)
                 .map(|x| (out[i * GN + x] - g[i * GN + x]).powi(2))

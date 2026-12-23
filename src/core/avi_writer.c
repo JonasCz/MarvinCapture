@@ -65,6 +65,7 @@ struct avi_writer {
     off_t riff_at, movi_at;
     char title[256];        /* UTF-8, "" if none */
     int segment;
+    off_t vprp_first_line, vprp_second_line;   /* the two VideoYValidStartLine values */
     uint64_t seg_samples;
     ix_list_t ix[NSTREAMS];
     super_entry_t super[NSTREAMS][SUPER_ENTRIES];
@@ -226,7 +227,11 @@ static void write_headers(avi_writer_t *w)
         put32(f, 0);                /* ValidBMXOffset */
         put32(f, 0);                /* ValidBMYOffset */
         put32(f, 0);                /* VideoXOffsetInT */
-        put32(f, 0);                /* VideoYValidStartLine */
+        if (i == 0)
+            w->vprp_first_line = ftello(f);
+        else
+            w->vprp_second_line = ftello(f);
+        put32(f, (uint32_t)i);      /* VideoYValidStartLine: top field first (avi_set_bff) */
     }
     end(f, vprp);
     write_super_index(w, 0);
@@ -440,6 +445,20 @@ avi_writer_t *avi_open_titled(const char *path, unsigned width, unsigned height,
     }
     write_headers(w);
     return w;
+}
+
+int avi_set_bff(avi_writer_t *w, int bff)
+{
+    if (!w || !w->vprp_first_line)
+        return -1;
+    off_t at = ftello(w->f);
+    if (at < 0 || fseeko(w->f, w->vprp_first_line, SEEK_SET) != 0)
+        return -1;
+    put32(w->f, bff ? 1 : 0);
+    if (fseeko(w->f, w->vprp_second_line, SEEK_SET) != 0)
+        return -1;
+    put32(w->f, bff ? 0 : 1);
+    return fseeko(w->f, at, SEEK_SET) == 0 && !ferror(w->f) ? 0 : -1;
 }
 
 int avi_write_video(avi_writer_t *w, const uint8_t *frame, size_t len)

@@ -122,8 +122,8 @@ int pin_asrc_dump_design(const char *path);
 int pin_asrc_use_raw(int software_chosen, int araw_offered, int decoder_loaded, int svideo, int standard, char *why,
                      size_t cap);
 
-/* 1 if the software decoder does this analog standard (pinnacle_std_t): PAL and NTSC (M). Not PAL-M,
- * PAL-N, PAL-60, NTSC 4.43, NTSC-J (no setup), SECAM. */
+/* 1 if the software decoder does this analog standard (pinnacle_std_t): PAL, NTSC (M), NTSC 4.43 and
+ * PAL-60. Not PAL-M, PAL-N, NTSC-J (no setup), SECAM. */
 int pin_asrc_raw_standard(int standard);
 
 #ifdef __cplusplus

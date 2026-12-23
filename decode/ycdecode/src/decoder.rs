@@ -12,11 +12,11 @@
 //! - **Fields**: broad pulses mark the vertical sync and the field (they start on a line in the
 //!   first field, mid-line in the second). Without them the field counter coasts at 312 / 313
 //!   lines, so fields keep coming.
-//! - **Frames**: two fields woven into a 720 x 576 YUY2 frame, top (first) field first. Each frame
-//!   is placed on a fixed grid of the pair counter (625 x 864 pairs a frame): a frame that comes
-//!   early is dropped, a gap is filled with repeats. With the clock line-locked the grid and the
-//!   source agree, so this only acts when sync is lost or found again. The audio codec's clock is
-//!   derived from the same LLC, so audio needs nothing: 1920 audio frames per video frame.
+//! - **Frames**: two fields woven into a 720 x 576 YUY2 frame, top (first) field first. Every frame
+//!   comes out once, with the pair position it starts at (the caller fits the audio to it: the
+//!   codec's clock is derived from the same LLC). Only a part of a frame (under half its lines,
+//!   where the sync was lost or found again) is dropped, and a gap of more than half a frame is
+//!   filled with repeats.
 //! - **Chroma** (S-Video PAL): the C samples are demodulated against a local carrier whose phase
 //!   comes from each line's burst (frequency tracked from burst to burst), the PAL V switch from
 //!   the burst swing, U/V low-passed, PAL delay-line averaged, scaled by the burst amplitude (ACC).
@@ -27,7 +27,9 @@
 pub use crate::composite::Sep;
 use crate::composite::{PAD, TAIL};
 use crate::pipeline::Pipeline;
-use crate::render::{lane_rotators, Chunk, Emit, LineJob, Op, C0, C1, CHUNK_LINES, ROW_WORDS};
+use crate::render::{
+    lane_rotators, Chunk, Emit, LineJob, Op, C0, C1, CHUNK_LINES, FSC_443, NTSC_FSC, ROW_WORDS,
+};
 use crate::resample::TAPS;
 use std::collections::VecDeque;
 use std::f64::consts::PI;
@@ -39,6 +41,24 @@ pub use crate::render::WIDTH;
 pub enum Standard {
     Pal,
     Ntsc,
+    /// 525 lines, NTSC's colour on PAL's 4.43 MHz carrier (a PAL VCR playing an NTSC tape).
+    Ntsc443,
+    /// 525 lines, PAL's colour (4.43 MHz carrier, V switch) and levels.
+    Pal60,
+}
+
+impl Standard {
+    pub fn is_525(self) -> bool {
+        self != Standard::Pal
+    }
+    /// The chroma's V component alternates from line to line.
+    fn vswitch(self) -> bool {
+        matches!(self, Standard::Pal | Standard::Pal60)
+    }
+    /// The carrier is a crystal's, not locked to the lines.
+    fn free_carrier(self) -> bool {
+        matches!(self, Standard::Ntsc443 | Standard::Pal60)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +70,9 @@ pub enum Input {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub standard: Standard,
+    /// 525 lines: find the colour system (NTSC, NTSC 4.43, PAL-60) from the signal; `standard`
+    /// is what it starts with. (No effect on 625 lines.)
+    pub auto_colour: bool,
     pub input: Input,
     /// Byte of each pair that carries Y: None = find it from the sync tips.
     pub y_phase: Option<usize>,
@@ -64,6 +87,8 @@ pub struct Config {
     pub delay_line: bool,
     /// Colour even when the burst is weak or missing.
     pub force_colour: bool,
+    /// Frames start with the bottom field (the odd rows), else with the top one.
+    pub bff: bool,
     /// Rendering threads: 0 = auto (the cores but one, at most 8), 1 = all on the caller's thread.
     pub threads: usize,
     /// Composite: Y/C separation (`composite.rs`).
@@ -74,6 +99,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             standard: Standard::Pal,
+            auto_colour: false,
             input: Input::SVideo,
             y_phase: None,
             chroma_delay: 0.0,
@@ -83,6 +109,7 @@ impl Default for Config {
             brightness: 0.0,
             delay_line: true,
             force_colour: false,
+            bff: false,
             threads: 0,
             sep: Sep::Transform3d,
         }
@@ -167,6 +194,8 @@ pub struct Status {
     pub white_clip: f32,
     /// Front-end gain change the decoder asks for (dB x 10, 0 = none). Cleared once read.
     pub gain_step_db10: i32,
+    /// The colour system decoded now (with `auto_colour`: the one found).
+    pub standard: Option<Standard>,
 }
 
 struct Geometry {
@@ -181,7 +210,6 @@ struct Geometry {
     /// the back porch after the burst (the line's black clamp)
     porch: (usize, usize),
     /// the field a frame starts with (in time)
-    first: usize,
     /// the field's broad pulses start mid-line (its line 0 is half a line before)
     broad_mid: [bool; 2],
     /// the equalizing pulses' timing against the hsync after them says the other field
@@ -210,7 +238,6 @@ fn geometry(std: Standard) -> Geometry {
             blank_win: (85, 125),
             // after the burst (106), before a picture that starts early (a DVD player's at 124)
             porch: (107, 119),
-            first: 0,
             broad_mid: [false, true],
             post_flip: false,
             white_frac: (7.0, 3.0),
@@ -237,7 +264,6 @@ fn geometry(std: Standard) -> Geometry {
             blank_win: (80, 118),
             // after the burst (106), before the picture (122)
             porch: (107, 118),
-            first: 1,
             broad_mid: [true, false],
             post_flip: true,
             white_frac: (5.0, 2.0),
@@ -246,7 +272,33 @@ fn geometry(std: Standard) -> Geometry {
             burst_mv: 1000.0 / 7.0,
             chroma_mv: 0.925 * 5000.0 / 7.0,
         },
+        // NTSC's lines and levels, the carrier 281.78 cycles a line
+        Standard::Ntsc443 => Geometry {
+            fsc: FSC_443,
+            ..geometry(Standard::Ntsc)
+        },
+        // the same lines, PAL's levels
+        Standard::Pal60 => Geometry {
+            fsc: FSC_443,
+            white_frac: (7.0, 3.0),
+            white: 7.0 / 3.0,
+            setup: 0.0,
+            burst_mv: 150.0,
+            chroma_mv: 700.0,
+            ..geometry(Standard::Ntsc)
+        },
     }
+}
+
+/// The colour system's detection (525 lines, `Config::auto_colour`).
+#[derive(Clone, Copy, Default)]
+struct SysDetect {
+    /// The burst's amplitude at 3.58 and at 4.43 MHz, averaged, and which is the larger one, line
+    /// by line, averaged: -1 .. 1.
+    amp: [f64; 2],
+    carrier: f64,
+    /// The burst swings from line to line, averaged: -1 .. 1.
+    swing: f64,
 }
 
 fn wrap(a: f64) -> f64 {
@@ -339,6 +391,12 @@ pub struct Decoder {
     rows_new: [u64; ROW_WORDS],
     vdebug: bool,
 
+    // the colour system
+    std: Standard,
+    /// the one to go to at the next field's start
+    std_next: Option<Standard>,
+    det_sys: SysDetect,
+
     // chroma
     /// the oscillator's frequency, cycles a raw sample
     f: f64,
@@ -387,7 +445,7 @@ pub struct Decoder {
     // frames (decided in the serial stage)
     frame_flags: u32,
     frame_start: u64,
-    origin: Option<f64>,
+    last_end: f64,
     last_index: i64,
     emitted: bool,
     // frames (assembled from the rendered chunks, in order)
@@ -415,7 +473,8 @@ pub struct Decoder {
 impl Decoder {
     pub fn new(cfg: Config) -> Self {
         let g = geometry(cfg.standard);
-        let mut pipe = Pipeline::new(cfg.threads, cfg.standard == Standard::Ntsc);
+        let mut pipe = Pipeline::new(cfg.threads, cfg.standard.is_525());
+        let std = cfg.standard;
         let chunk = pipe.chunk();
         let height = g.act_lines * 2;
         let mut frame = vec![0u8; WIDTH * 2 * height];
@@ -427,6 +486,9 @@ impl Decoder {
         let f = g.fsc;
         let line = g.line;
         Decoder {
+            std,
+            std_next: None,
+            det_sys: SysDetect::default(),
             phase,
             phase_known: cfg.y_phase.is_some() || cfg.input == Input::Composite,
             cfg,
@@ -507,7 +569,7 @@ impl Decoder {
             h_epoch: 0,
             frame_flags: 0,
             frame_start: 0,
-            origin: None,
+            last_end: 0.0,
             last_index: -1,
             emitted: false,
             frame,
@@ -538,7 +600,8 @@ impl Decoder {
         &self.cfg
     }
 
-    /// Picture options can change while running; the standard, input and Y phase cannot.
+    /// Picture options can change while running; the input, the Y phase and the lines (625 / 525)
+    /// cannot. Without `auto_colour` the colour system goes to `standard`'s.
     pub fn set_config(&mut self, cfg: Config) {
         let (std, input, yp, th) = (
             self.cfg.standard,
@@ -547,7 +610,13 @@ impl Decoder {
             self.cfg.threads,
         );
         self.cfg = cfg;
-        self.cfg.standard = std;
+        if !(std.is_525() && self.cfg.standard.is_525()) {
+            self.cfg.standard = std;
+        }
+        self.std_next = None;
+        if !self.cfg.auto_colour && self.std != self.cfg.standard {
+            self.std_next = Some(self.cfg.standard);
+        }
         self.cfg.input = input;
         self.cfg.y_phase = yp;
         self.cfg.threads = th;
@@ -572,6 +641,7 @@ impl Decoder {
         } else {
             -1
         };
+        s.standard = Some(self.std);
         s.h_locked = self.hlock;
         s.v_locked = self.vlock;
         s.colour = self.colour;
@@ -1440,7 +1510,8 @@ impl Decoder {
 
     fn set_field(&mut self, field: usize, fline: i32) {
         self.end_field();
-        let first = self.g.first;
+        // field 0 is the one on the even (top) rows
+        let first = usize::from(self.cfg.bff);
         let entering_first = field == first && (self.field != first || self.fline > 2);
         if self.cfg.input == Input::Composite && !(entering_first && self.line_no > 1) {
             // a composite chunk is one field
@@ -1452,6 +1523,97 @@ impl Decoder {
         self.field = field;
         self.fline = fline;
         self.prev_valid = false;
+        if let Some(std) = self.std_next.take() {
+            self.set_system(std);
+        }
+    }
+
+    /// Another colour system on the same lines, from this field on.
+    fn set_system(&mut self, std: Standard) {
+        if self.debug || self.vdebug {
+            eprintln!("{:9.4} s colour system {:?} -> {:?}", self.cur / 13.5e6, self.std, std);
+        }
+        self.g = geometry(std);
+        self.std = std;
+        self.h_epoch += 1;
+        self.f = self.g.fsc;
+        self.amp = self.det_sys.amp[usize::from(std.free_carrier())];
+        self.burst_miss = 0;
+        self.det_sys.swing = 0.0;
+        self.pll_on = false;
+        self.vote = 0.0;
+        self.prev_beta = None;
+        self.prev_beta2 = None;
+        self.prev_d2 = None;
+        self.pjit = 0.0;
+        self.avg_d2 = (0.0, 0.0);
+        self.prev_seg = None;
+        self.prev_seg2 = None;
+    }
+
+    /// Which carrier a line's burst has: its amplitude at 3.58 and 4.43 MHz. The window is 30
+    /// samples, 8 and 10 cycles, so each one's amplitude at the other is small.
+    fn detect_carrier(&mut self, cur: f64, step: f64, delay: f64) {
+        const N: usize = 30;
+        let k0 = (cur + self.g.burst.0 as f64 * step + delay).round() as i64;
+        let mut x = [0f64; N];
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = self.cat(k0 + i as i64) as f64;
+        }
+        let mean = x.iter().sum::<f64>() / N as f64;
+        let amp = |f: f64| {
+            let (sj, sr) = (2.0 * PI * f).sin_cos();
+            let (mut c, mut s, mut r, mut i) = (1.0, 0.0, 0.0, 0.0);
+            for v in x {
+                r += (v - mean) * c;
+                i += (v - mean) * s;
+                (c, s) = (c * sr - s * sj, c * sj + s * sr);
+            }
+            2.0 / N as f64 * f64::hypot(r, i)
+        };
+        let a = [amp(NTSC_FSC), amp(FSC_443)];
+        if a[0].max(a[1]) < 3.0 {
+            return; // (no burst: black and white, a dropout)
+        }
+        let d = &mut self.det_sys;
+        for (avg, a) in d.amp.iter_mut().zip(a) {
+            *avg += 0.05 * (a - *avg);
+        }
+        let vote = if a[1] > 2.0 * a[0] {
+            1.0
+        } else if a[0] > 2.0 * a[1] {
+            -1.0
+        } else {
+            0.0
+        };
+        d.carrier += 0.02 * (vote - d.carrier);
+        let free = self.std.free_carrier();
+        self.std_next = match self.std_next {
+            _ if !free && d.carrier > 0.8 => Some(Standard::Ntsc443),
+            _ if free && d.carrier < -0.8 => Some(Standard::Ntsc),
+            // (what `detect_swing` asked for)
+            n => n,
+        };
+    }
+
+    /// NTSC 4.43 or PAL-60: PAL's burst swings by +-45 degrees about -U from line to line, NTSC's
+    /// does not. The second difference of its phase (a frequency error has none) is 180 degrees
+    /// with a swing, 0 without.
+    fn detect_swing(&mut self, beta: f64) {
+        if let (Some(b1), Some(b2)) = (self.prev_beta, self.prev_beta2) {
+            let v = if wrap(beta - 2.0 * b1 + b2).abs() > PI / 2.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let d = &mut self.det_sys;
+            d.swing += 0.02 * (v - d.swing);
+            if self.std == Standard::Ntsc443 && d.swing > 0.8 {
+                self.std_next = Some(Standard::Pal60);
+            } else if self.std == Standard::Pal60 && d.swing < -0.8 {
+                self.std_next = Some(Standard::Ntsc443);
+            }
+        }
     }
 
     /// A vertical sync: the broad pulses say this line is `fline` of field `field`.
@@ -1534,22 +1696,25 @@ impl Decoder {
     fn emit_frame(&mut self) {
         let pos = self.cur;
         let flen = self.g.line * (self.g.field_len[0] + self.g.field_len[1]) as f64;
-        let origin = *self.origin.get_or_insert(pos);
-        let idx = ((pos - origin) / flen).round() as i64;
+        let start = self.frame_start;
+        self.frame_start = pos.max(0.0) as u64;
         let mut flags = self.frame_flags;
         if !self.colour {
             flags |= FRAME_NO_COLOUR;
         }
         self.frame_flags = 0;
-        if idx <= self.last_index {
+        if self.emitted && pos - (start as f64) < flen / 2.0 {
             self.stats.frames_dropped += 1;
             return;
         }
+        // whole frames missing since the last one
         let repeats = if self.emitted {
-            (idx - self.last_index - 1).min(50) as u32
+            (((pos - self.last_end) / flen).round() as i64 - 1).clamp(0, 50) as u32
         } else {
             0
         };
+        self.last_end = pos;
+        let idx = self.last_index + 1 + repeats as i64;
         self.stats.frames_repeated += repeats as u64;
         self.stats.frames_out += repeats as u64 + 1;
         let height = self.g.act_lines * 2;
@@ -1573,14 +1738,13 @@ impl Decoder {
             repeats,
             repeat_from: (self.last_index + 1) as u64,
             index: idx as u64,
-            pair_pos: self.frame_start,
+            pair_pos: start,
             flags,
             stale,
         }));
         self.dispatch();
         self.emitted = true;
         self.last_index = idx;
-        self.frame_start = pos.max(0.0) as u64;
     }
 
     fn level_stats(&mut self, cur: f64) {
@@ -1777,7 +1941,7 @@ impl Decoder {
         ch: ChromaRef,
     ) {
         let (ku, kv, ky, yoff) = self.scales();
-        let pal = self.cfg.standard == Standard::Pal;
+        let pal = self.std.vswitch();
         let height = self.g.act_lines * 2;
         let job = LineJob {
             frow: row.map_or(u32::MAX, |r| (2 * r + self.field).min(height - 1) as u32),
@@ -1808,7 +1972,9 @@ impl Decoder {
         if !ch.composite {
             ch.composite = true;
             ch.sep = self.cfg.sep;
-            ch.fsc = self.g.fsc;
+            ch.free = self.std.free_carrier();
+            // (a carrier not locked to the lines: as the FLL has it)
+            ch.fsc = if ch.free { self.f } else { self.g.fsc };
             ch.delay_line = self.cfg.delay_line && pal;
             ch.parity = self.field as u8;
             ch.pal = pal;
@@ -1945,7 +2111,10 @@ impl Decoder {
         let beta = bi.atan2(br);
         let consecutive = self.prev_line_no + 1 == self.line_no;
         self.prev_line_no = self.line_no;
-        let pal = self.cfg.standard == Standard::Pal;
+        if self.cfg.auto_colour && has_burst && self.std.is_525() && self.line_hit {
+            self.detect_carrier(cur, step, delay);
+        }
+        let pal = self.std.vswitch();
         // (a burst far below the usual amplitude is a dropout's noise, not a burst)
         let valid = has_burst && amp > 2.0 && amp > 0.4 * self.amp;
         // A line whose length is off by more than a few samples (a VCR's head switch, the skew
@@ -1959,6 +2128,9 @@ impl Decoder {
             self.unsteady = self.unsteady.saturating_sub(1);
         }
         let steady = self.unsteady == 0;
+        if self.cfg.auto_colour && self.std.free_carrier() && valid && consecutive && steady {
+            self.detect_swing(beta);
+        }
         // PAL V switch: alternates line by line; the burst swing (+-45 deg, so -90 / +90 from one
         // line to the next against a continuous carrier) votes on its phase
         self.s = -self.s;

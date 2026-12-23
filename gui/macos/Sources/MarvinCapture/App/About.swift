@@ -37,6 +37,8 @@ enum About {
         } else {
             options[.applicationVersion] = "development"
         }
+        // Shown in brackets after the version.
+        options[.version] = "built \(Pin.appBuildDate)"
         NSApp.activate()
         NSApp.orderFrontStandardAboutPanel(options: options)
     }

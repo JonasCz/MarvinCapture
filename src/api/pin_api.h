@@ -107,6 +107,7 @@ typedef enum {
 PIN_API uint32_t pin_api_version(void);          /* == PIN_API_VERSION */
 PIN_API const char *pin_version_string(void);    /* "marvin-core 1.0" */
 PIN_API const char *pin_app_version(void);       /* "1.0": the "version" of the top-level VERSION file */
+PIN_API const char *pin_app_build_date(void);    /* "2026-12-23": the day the core was built (local time) */
 /* What the app is, for the About box of every GUI: one paragraph, plain text, no newline. */
 PIN_API const char *pin_app_about(void);
 PIN_API const char *pin_strerror(pin_status_t s);
@@ -402,7 +403,8 @@ PIN_API void pin_analog_conceal_defaults(pin_analog_conceal_t *out);
 
 /* The analog capture's own counters (the stream in progress, else the last one; they start again
  * at each start of the analog stream: input or standard switch, the decoder choice). Frame slots
- * are what the file gets (one per frame period, from the audio count); the rest says why. */
+ * are what the file gets, at a constant 25 / 29.97 fps: every frame received, once, and a stand-in per
+ * frame period where none came. The audio is fitted to them (pin_afit.h). The rest says why. */
 typedef struct {
     uint32_t size;              /* sizeof(pin_analog_stats_t) */
     int valid;                  /* 0: no analog stream yet */
@@ -412,7 +414,7 @@ typedef struct {
     uint64_t slots_passed;      /* damaged frames shown as received (PASS) */
     uint64_t frames_heavy;      /* frames with more than heavy_percent of their rows bad */
     uint64_t frames_missing;    /* slots without a frame (not counting sync loss) */
-    uint64_t frames_extra;      /* a second frame for a slot: dropped */
+    uint64_t frames_extra;      /* parts of frames (under half) that a jump of the source cut: not shown */
     uint64_t lines, lines_long, lines_short, lines_other_flags, lines_missing, lines_vdrop;
     uint64_t rows_missing, rows_bad, rows_patched;
     uint64_t sync_losses, resyncs, clk_restarts;
@@ -478,7 +480,7 @@ PIN_API void pin_format_device_buffers(const pin_device_buffers_t *d, char *out,
 /* ---- analog controls (live, also during capture) ----------------------- */
 
 typedef enum {
-    PIN_STD_AUTO = 0,       /* 50/60 Hz from the decoder's detector: PAL or NTSC */
+    PIN_STD_AUTO = 0,       /* found from the signal: PAL (50 Hz); NTSC, NTSC 4.43 or PAL-60 (60 Hz) */
     PIN_STD_PAL, PIN_STD_NTSC, PIN_STD_PAL_M, PIN_STD_PAL_N, PIN_STD_PAL_60,
     PIN_STD_NTSC_443, PIN_STD_NTSC_J, PIN_STD_SECAM,
     PIN_STD_COUNT
@@ -527,6 +529,10 @@ typedef enum {
                                1 repeat the last frame (a value 2 saved when 1 was black is taken as
                                repeat too). Live; default from the settings' [Analog] unlocked = pass |
                                repeat; --unlocked in the CLI */
+    PIN_CTL_FIELD_ORDER,    /* choice: which field starts an analog frame, and so what the file says:
+                               0 top field first (default), 1 bottom field first (DV's order: an NTSC
+                               or PAL DV deck). A change restarts the picture; not while capturing.
+                               --field-order in the CLI */
     PIN_CTL_COUNT
 } pin_control_t;
 
@@ -547,6 +553,16 @@ typedef struct {
 } pin_control_info_t;
 
 PIN_API const char *pin_std_name(pin_std_t std);
+/* The standards a GUI offers, in display order: Auto, PAL, NTSC, NTSC 4.43, PAL-60 (the others are
+ * for the command line). Returns the count (at most PIN_STD_COUNT; fills up to cap). */
+PIN_API int pin_std_list(pin_std_t *out, int cap);
+/* A GUI's list entry for std with the hardware (software = 0) or the software decoder chosen:
+ * "PAL-60", or "SECAM (not supported by s/w decoder)". Returns 1 if it can be chosen, 0 to grey it
+ * out. (A standard the software decoder does not do runs on the hardware one all the same.) */
+PIN_API int pin_format_std_item(pin_std_t std, int software, char *out, size_t cap);
+/* The same for the decoder drop-down (PIN_CTL_DECODER's value: 0 hardware, 1 software) while std is
+ * chosen: "Software", or "Software (selected standard not supported)" and 0. */
+PIN_API int pin_format_decoder_item(int decoder, pin_std_t std, char *out, size_t cap);
 PIN_API pin_status_t pin_set_standard(pin_session_t *s, pin_std_t std);
 PIN_API pin_status_t pin_get_control(pin_session_t *s, pin_control_t c, pin_control_info_t *out);
 PIN_API pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value);
@@ -1354,12 +1370,10 @@ typedef struct {
      *                               the rest passed through as the decoder made them
      *   frames_lost_transfer        no frame for the slot, and data was lost on the way meanwhile (the
      *                               computer did not read in time): the frame before repeated
-     *   frames_dup_rate             no frame for the slot, nothing lost on the way (the source runs slow,
-     *                               the decoder lost the frame): repeated to keep the frame rate steady
+     *   frames_source_gap           no frame for a frame period or more, nothing lost on the way (the
+     *                               signal jumped or stopped): the frame before repeated for that time
      *   frames_damaged              more than half of the frame's lines lost or damaged: repeated
      *   frames_error                up to half lost or damaged: those lines from the frame before
-     *   frames_rate_dropped         frames thrown away to keep the frame rate steady (a second frame
-     *                               for a slot, one too late); not in `frames`
      *   frames_dropped              every repeated frame (the sum of the repeat causes above)
      *   audio_fill_samples          48 kHz samples filled in for audio lost on the way
      *   audio_long_gaps             audio gaps too long to fill (more than 0.68 s)
@@ -1372,8 +1386,7 @@ typedef struct {
      * counters_age_s: seconds since the totals started (the capture start, the input switch). */
     uint64_t frames_unlocked_repeated;
     uint64_t frames_lost_transfer;
-    uint64_t frames_dup_rate;
-    uint64_t frames_rate_dropped;
+    uint64_t frames_source_gap;
     uint64_t audio_fill_samples;
     uint64_t audio_long_gaps;
     double source_speed;
@@ -1683,6 +1696,8 @@ typedef struct {
     /* the audio codec (AC'97) */
     int volume_steps;           /* line out attenuation in 1.5 dB steps, 0 (0 dB) to 31 (-46.5 dB) */
     int mute_audio;             /* line out muted */
+    int field_order;            /* 0 the file's (unknown: top first for 576 lines, bottom first for 480),
+                                   1 top field first, 2 bottom field first */
 } pin_playout_opts_t;
 
 typedef enum {
@@ -2219,14 +2234,14 @@ PIN_API int pin_preview_message(const pin_status_snapshot_t *st, int has_picture
 
 /* The status bar's frame counts, numbers first and short ("999", "1.2k", "61.8k", "123k", "1.2M"):
  *   DV / HDV  "61.8k frames · 45 err · 0 drop" (drop = frames_dropped + write_dropped)
- *   analog    "61.8k frames · 45 err · 18 dropped · 36 duplicated" (dropped = frames_rate_dropped +
- *             write_dropped, duplicated = frames_dropped: every repeated frame)
+ *   analog    "61.8k frames · 18 drp" (frames_dropped + write_dropped: every frame lost, the one before
+ *             shown again in its place; the damaged ones are in the tooltip)
  * pin_format_frames_detail(): its multi-line tooltip, the same short counts. A heading "Since capture
  * start (41:12)" / "Since the input was selected (3:05)" / "Last capture (ended 14:32, 41:12 long,
  * 3 files)" (counters_frozen), then the frames by cause (pin_status_snapshot_t "Frame counters by
  * cause"): DV / HDV with errors (percent, and the last 5 minutes while counting), lost in transfer,
  * not written (only when any), and "This file" while a capture has one open; analog the unlocked /
- * lost / damaged / rate lines, the source speed and the audio silence filled in ms. Both then the
+ * lost / damaged / signal gap lines, the source speed and the audio silence filled in ms. Both then the
  * device buffer's peak and average over the last 5 minutes ("62 % peak · 18 % average (device
  * buffer, last 5 min)", device_buffer_peak / _avg) when known. Pass a 1024-byte buffer (analog runs
  * past 512). */
@@ -2293,6 +2308,25 @@ PIN_API int pin_device_pick_initial(const pin_device_info_t *devs, int n, const 
 /* What a GUI stores as "gui.last_device" after opening d: its serial when known, else its id;
  * "" for the replay device (nothing to store: keep the previous value). */
 PIN_API void pin_device_remember_value(const pin_device_info_t *d, char *out, size_t cap);
+
+/* ---- recent devices (Windows jump list, macOS Dock menu) ---- */
+
+/* Puts d first in the stored list of recently opened units; a GUI calls it after opening d.
+ * The replay device is not stored. */
+PIN_API void pin_device_recent_add(const pin_device_info_t *d);
+
+/* Entry index (0 = newest, at most 5 are kept) of that list: 1 and value (what to pass as
+ * --device) and text ("name (label)", for the menu) filled; 0 past the end. 0 for every index
+ * while fewer than two units are stored: show no menu section then. */
+PIN_API int pin_device_recent(int index, char *value, size_t value_cap, char *text, size_t text_cap);
+
+/* The menu section's heading. Static. */
+PIN_API const char *pin_device_recent_heading(void);
+
+/* The process that has the unit want (as --device takes it) open, to bring its window forward:
+ * its pid, 0 when the unit is free, not connected or held by an unknown process. The pid may
+ * be a program without a window (the CLI). Enumerates (pin_enumerate()): waits for USB. */
+PIN_API uint32_t pin_device_holder_pid(const char *want);
 
 /* Device labels: a name the user gives a unit on this computer ("Sony DSR-11", "Canon XL1"),
  * shown in device lists in place of its serial. Stored in the settings, per device

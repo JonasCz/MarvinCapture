@@ -26,10 +26,12 @@
  * With --write-dump FILE [acap|araw] [pal|ntsc] [secs]: writes a synthetic MarvinFpgaTool --raw
  * dump with a few known faults (for the anacheck self-test) and exits. */
 
+#include "pin_afit.h"
 #include "pin_anacap.h"
 #include "pin_anacap_swdec.h"
 #include "anacap_synth.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +63,7 @@ typedef struct {
     uint64_t first_sample0;
     uint64_t first_sample[MAXSLOTS];
     int order_ok, audio_ok, rows_ok;
+    unsigned cuts, fitted;           /* slots whose audio does not go on where the one before ended / resampled */
     unsigned spf_num, spf_den;
     int64_t frame_no[MAXSLOTS];     /* row 0's frame number (-1 black / none) */
     unsigned flags[MAXSLOTS];
@@ -95,17 +98,21 @@ static void on_slot(void *user, const pin_anacap_slot_t *s)
         r->next_sample = s->first_sample;
     }
     if (s->first_sample != r->next_sample)
-        r->order_ok = 0;
+        r->cuts++;
     uint64_t want = (s->slot + 1) * r->spf_num / r->spf_den - s->slot * r->spf_num / r->spf_den;
     if (r->n < MAXSLOTS)
         r->first_sample[r->n] = s->first_sample;
     if (s->nsamples != want)
         r->audio_ok = 0;
-    r->next_sample = s->first_sample + s->nsamples;
+    r->next_sample = s->first_sample + s->ntaken;
+    if (s->flags & PIN_ANACAP_A_FITTED)
+        r->fitted++;
+    else if (s->ntaken != s->nsamples)
+        r->audio_ok = 0;
     r->audio_total += s->nsamples;
     if (s->flags & PIN_ANACAP_A_FILLED)
         r->fill_slots++;
-    if (r->check_audio && !(s->flags & PIN_ANACAP_A_FILLED)) {
+    if (r->check_audio && !(s->flags & (PIN_ANACAP_A_FILLED | PIN_ANACAP_A_FITTED))) {
         for (unsigned i = 0; i < s->nsamples; i++) {
             int16_t lr[2];
             if (s->first_sample + i < r->audio_from)
@@ -310,19 +317,18 @@ static void test_acap_flags(void)
     CHECKEQ(r.frame_no[9], 8, "... frame 8 whole");
     CHECKEQ(r.how[9], PIN_ANACAP_C_REPEAT, "repeat");
     CHECK(r.missing[9] > 288, "rows missing reported for the replaced frame");
-    /* heavy: frame 9 (VDROP) and frame 11 (cut by the CLK record, below) */
-    CHECKEQ(st->frames_heavy, 2, "two heavy frames");
+    CHECKEQ(st->frames_heavy, 1, "one heavy frame: 9 (VDROP)");
     CHECKEQ(st->clk_restarts, 1, "CLK counted");
     CHECKEQ(pin_anacap_acap_stats(c)->malformed, 0, "CLK record not malformed");
     /* A CLK record is a new time base: pin_acap closes the frame being built there (line 100 of
-     * frame 11's first field: ~78 of 576 rows), so it reaches the policy like any damaged frame:
-     * over 50 % missing -> frame 10 whole. The second field after the CLK (its first field unknown)
-     * becomes a frame one field earlier, i.e. a second frame for slot 11: dropped (frames_extra),
-     * not counted again as heavy. Frame 12 is good again. */
-    CHECKEQ(r.flags[11], PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_DAMAGED, "slot of the CLK frame: cut frame replaced");
-    CHECKEQ(r.frame_no[11], 10, "... by frame 10");
-    CHECKEQ(r.how[11], PIN_ANACAP_C_REPEAT, "repeat");
-    CHECK(st->frames_extra >= 1, "the half frame after the CLK: a second frame for slot 11, dropped");
+     * frame 11's first field: ~78 of 576 rows). The second field after the CLK (its first field
+     * unknown) becomes a frame that starts one field earlier, at the same place: two parts of one frame.
+     * The one with more rows (the second field) is shown, its other rows from frame 10. Frame 12 is
+     * good again. */
+    CHECKEQ(r.flags[11], PIN_ANACAP_V_DAMAGED, "the CLK frame: its second field");
+    CHECKEQ(r.row_frame[11][1], 11, "... that field from frame 11");
+    CHECKEQ(r.row_frame[11][0], 10, "... the other one from frame 10");
+    CHECKEQ(st->frames_extra, 1, "the part before the CLK: not a frame of its own");
     CHECKEQ(r.flags[12], 0, "frame 12 good again");
     CHECKEQ(r.frame_no[12], 12, "frame 12");
     pin_anacap_free(c);
@@ -540,10 +546,8 @@ static void test_acap_vcr_fields(void)
     s.on_audio = to_audio;
     s.user = c;
     /* trick-play-like fields: +200 lines in frame 4's first field, then -1 line in a few fields,
-     * +300 in frame 10: frames move against the slot grid (the events are at field starts: frame
-     * 10 starts 200 lines late; together 500 lines = 1536 samples, so from frame 11 on the frames
-     * take the next slot and slot 11 has none. The stream's end is not part of this: it used to give
-     * this test its repeat, the stop edge, now not delivered) */
+     * +300 in frame 10: longer frames, but none by half a frame or more: every one is shown once, no
+     * stand-in, and the audio follows (0.32 and 0.48 frame) */
     s.xl[s.nxl++] = (asyn_ev_t){ 25 + 625 * 4, 200, 0 };
     s.xl[s.nxl++] = (asyn_ev_t){ 25 + 625 * 10 + 200, 300, 0 };
     asyn_start(&s);
@@ -552,9 +556,10 @@ static void test_acap_vcr_fields(void)
     const pin_anacap_stats_t *st = pin_anacap_stats(c);
     CHECK(r.order_ok && r.audio_ok, "every slot, audio exact");
     CHECKEQ(st->audio_fill, 0, "no fill");
-    CHECK(st->slots_repeated + st->slots_patched >= 1, "a slot without a whole frame: repeated or patched");
-    CHECK(r.flags[11] == PIN_ANACAP_V_REPEATED && r.frame_no[11] == 10, "slot 11: no frame, frame 10 again");
-    CHECK(r.frame_no[10] == 10 && r.frame_no[12] == 11 && r.flags[12] == 0, "frames 10, 11 in slots 10, 12");
+    CHECKEQ(st->slots_repeated + st->slots_black + st->frames_extra + st->frames_late, 0, "no stand-in, none dropped");
+    for (unsigned k = 0; k < 20 && k < r.n; k++)
+        CHECKEQ(r.frame_no[k], k, "slot k = frame k");
+    CHECK(st->audio_fitted > 5 && r.cuts <= 1, "the audio follows (0.8 frame in all: at most one cut)");
     CHECKEQ(st->slots, r.n, "slots");
     /* frames never go backwards */
     int64_t last = -1;
@@ -614,21 +619,22 @@ static void test_acap_edges(int ntsc, int align, unsigned start_line, double sto
     CHECK(r.audio_ok, "every slot has exactly its samples, as sent");
     /* nothing is a loss */
     CHECKEQ(st->audio_fill + st->audio_gaps + st->audio_jumps, 0, "no audio fill / gaps");
-    CHECKEQ(st->slots_repeated + st->slots_damaged + st->slots_black + st->frames_heavy, 0, "no repeated / damaged");
+    /* (unaligned: the stretch before the first whole frame can be a black frame) */
+    unsigned lead = !align && r.n && (r.flags[0] & PIN_ANACAP_V_BLACK);
+    CHECKEQ(st->slots_repeated + st->slots_damaged + st->slots_black + st->frames_heavy, lead, "no repeated / damaged");
     CHECKEQ(st->frames_late + st->frames_extra, 0, "no late / extra frames");
     /* slot k = frame k, the stop's part frame not delivered */
-    CHECKEQ(st->slots, frames, "slots: the whole frames");
+    CHECKEQ(st->slots, frames + lead, "slots: the whole frames");
     unsigned good = 0;
     for (unsigned k = 0; k < r.n && k < MAXSLOTS; k++)
-        if (r.frame_no[k] == (int64_t)k && r.flags[k] == 0)
+        if (r.frame_no[k] == (int64_t)k - lead && (r.flags[k] & ~PIN_ANACAP_A_FITTED) == 0)
             good++;
     CHECKEQ(good, frames, "slot k = frame k, good");
     /* the edges */
     CHECKEQ(st->audio_start_fill, skipped, "start fill = the first record's index");
     CHECKEQ(as->frames_cut, 1, "the stop cut one frame");
-    CHECKEQ(st->frames_edge, as->frames_lead + 1, "edge frames: the start's part frame(s) + the cut one");
-    CHECK(as->frames_lead <= 1, "at most one part frame before slot 0");
-    CHECK(asyn_total_ok(&s, st->audio_lead + st->audio_samples + st->audio_tail), "lead-in + delivered + tail = generated");
+    CHECK(st->frames_edge >= 1 && st->frames_edge <= 2, "edge frames: at most one part frame at the start, the cut one");
+    CHECK(asyn_total_ok(&s, r.next_sample + st->audio_tail), "lead-in + taken + tail = generated");
     CHECKEQ(st->aligned, align, "aligned");
     if (align) {
         /* slot 0 starts at frame 0's start, and so does every slot's audio (NTSC 1601.6 per slot: +-1) */
@@ -643,6 +649,7 @@ static void test_acap_edges(int ntsc, int align, unsigned start_line, double sto
         CHECKEQ(off, 0, "each slot's audio starts with its frame");
     } else {
         CHECKEQ(r.first_sample0, 0, "unaligned: slot 0 at sample 0");
+        CHECK(st->av_offset_max <= 961, "unaligned: at most half a frame off, worked off");
         CHECKEQ(st->audio_lead, 0, "unaligned: no lead-in");
     }
     pin_anacap_free(c);
@@ -674,10 +681,10 @@ static void test_acap_edges_novideo_start(void)
     CHECKEQ(r.first_sample0, 0, "slot 0 at sample 0");
     CHECKEQ(st->audio_lead, 0, "no audio dropped");
     CHECKEQ(st->audio_fill + st->audio_gaps, 0, "no fill");
-    CHECK(asyn_total_ok(&s, st->audio_samples + st->audio_tail), "delivered + tail = generated");
+    CHECK(asyn_total_ok(&s, r.next_sample + st->audio_tail), "taken + tail = generated");
     CHECK(st->slots_novideo >= 2, "no-video slots at the start");
     CHECKEQ(as->frames_cut, 1, "the stop cut one frame");
-    CHECK(r.n > 0 && r.n <= MAXSLOTS && r.flags[r.n - 1] == 0, "the last slot is a whole frame (no repeat at the stop)");
+    CHECK(r.n > 0 && r.n <= MAXSLOTS && (r.flags[r.n - 1] & ~PIN_ANACAP_A_FITTED) == 0, "the last slot is a whole frame (no repeat at the stop)");
     pin_anacap_free(c);
 }
 
@@ -1189,7 +1196,7 @@ typedef struct {
     int aligned;
     int64_t off_min, off_max;    /* slot audio start - its frame's start, over the shown frames */
     unsigned first_frame;        /* frame shown in slot 0 */
-    unsigned shown, repeated, extra, late, lead_frames;
+    unsigned shown, repeated, extra, late, lead_frames, fitted;
     int in_order;                /* frame numbers never go back, slot k = frame k + first (no shift) */
 } align_res_t;
 
@@ -1232,9 +1239,12 @@ static void run_align(const align_case_t *ac, align_res_t *res)
     asyn_pad(&s);
     pin_anacap_finish(c);
     const pin_anacap_stats_t *st = pin_anacap_stats(c);
-    CHECK(r.order_ok && r.audio_ok, "slots in order, each with exactly its samples (the grid never jumps)");
-    CHECK(asyn_total_ok(&s, st->audio_lead + st->audio_samples + st->audio_tail), "lead-in + delivered + tail = generated");
+    CHECK(r.order_ok && r.audio_ok && !r.cuts, "slots in order, each with its samples, as sent unless fitted");
+    CHECKEQ(st->audio_fitted, r.fitted, "fitted slots flagged");
+    CHECK(asyn_total_ok(&s, r.next_sample + st->audio_tail), "lead-in + taken + tail = generated");
+    res->fitted = r.fitted;
     memset(res, 0, sizeof(*res));
+    res->fitted = r.fitted;
     res->aligned = st->aligned;
     res->off_min = INT64_MAX;
     res->off_max = INT64_MIN;
@@ -1315,8 +1325,8 @@ static void test_araw_phase(void)
     CHECK(umax - umin > 960, "the old grid's offset depends on the start (the bug this fixes)");
 }
 
-/* After the grid is set it stays: an unlocked stretch whose re-lock moves the decoder's frame start
- * by a few lines keeps every frame in its slot; a real phase jump of the source (an edit) of more
+/* Small moves are filtered: an unlocked stretch whose re-lock moves the decoder's frame start
+ * by a few lines changes nothing; a real phase jump of the source (an edit) of more
  * than half a frame shows as one repeated slot, nothing lost or doubled; the unlocked start and the
  * give-up */
 static void test_araw_relock(void)
@@ -1340,8 +1350,9 @@ static void test_araw_relock(void)
         CHECK(a.in_order, "frames in order");
         CHECKEQ(a.repeated + a.extra + a.late, 0, "no frame lost or doubled");
         CHECK(a.shown + 1 >= ac.frames - 3, "the locked frames shown");
-        /* the grid did not follow the decoder's moved start: each frame's audio still starts with it */
-        CHECK(a.off_min >= -1 && a.off_max <= 1, "the grid stays");
+        /* a start that moved by a few lines is no jump: the audio stays as received */
+        CHECKEQ(a.fitted, 0, "nothing resampled");
+        CHECK(a.off_min >= -1 && a.off_max <= 1, "the audio stays with its frames");
     }
     printf("araw: the source's phase jumps by 0.6 frames at frame 6 (an edit)\n");
     memset(&ac, 0, sizeof(ac));
@@ -1376,15 +1387,14 @@ static void test_araw_relock(void)
     ac.align_max = 4 * 1920;
     run_align(&ac, &a);
     CHECKEQ(a.aligned, 0, "unaligned");
+    CHECKEQ(a.repeated, 0, "the frames that come are shown, no stand-ins for them");
 }
 
 /* ------------------------------------------------------------------ repeated source phase jumps */
 
 /* The source's frame timing jumps again and again (a VCR / player stopped and started, an edit):
- * random phases, and ten jumps of +0.42 frame in a row. The grid stays (owner 2026-12-20: no
- * re-align), so after every jump each fresh frame's audio starts within half a frame of the frame
- * (the offset never accumulates), the audio stays continuous at exactly a slot's samples, and a jump
- * costs at most one repeated or dropped frame. acap: extra lines at a field end (the synth); araw: the
+ * random phases, and ten jumps of +0.42 frame in a row. Every frame is shown, a jump of more than half a
+ * frame puts one stand-in in the gap, every slot has a slot's samples, and the audio follows (pin_afit). acap: extra lines at a field end (the synth); araw: the
  * decoder's frames start that much later. */
 
 #define NJUMP 26
@@ -1406,6 +1416,7 @@ static void jump_plan(int ntsc, int64_t *lines, unsigned seed)
 typedef struct {
     int64_t off_min, off_max;
     unsigned fresh, lost, slots;
+    unsigned skipped;     /* frames received and not shown */
     unsigned worst_seg;   /* most repeats / drops between two jumps */
 } jump_res_t;
 
@@ -1434,6 +1445,7 @@ static void jump_eval(const rec_t *r, const pin_anacap_stats_t *st, int64_t (*fr
         }
         if (last >= 0 && n > last + 1) {
             /* frames skipped (dropped) */
+            res->skipped += (unsigned)(n - last - 1);
             int64_t seg = last < (int64_t)first_jump_frame ? 0 : 1 + (last - first_jump_frame) / JUMP_EVERY;
             seg_lost[seg > NJUMP ? NJUMP : seg] += (unsigned)(n - last - 1);
         }
@@ -1464,10 +1476,14 @@ static void jump_check(const char *what, int ntsc, const rec_t *r, const pin_ana
     int64_t half = ntsc ? 800 : 960;   /* half a slot, samples (NTSC 800.8) */
     printf("  %s: %u slots, %u fresh, %u repeated / dropped (worst %u between two jumps), audio - frame start %lld .. %lld samples\n",
            what, jr->slots, jr->fresh, jr->lost, jr->worst_seg, (long long)jr->off_min, (long long)jr->off_max);
-    CHECK(r->order_ok && r->audio_ok, "jumps: slots in order, each with exactly its samples (1920 / 8008 per 5)");
+    CHECK(r->order_ok && r->audio_ok, "jumps: slots in order, 1920 / 8008 per 5 samples each, as sent unless fitted");
+    CHECKEQ(st->audio_cuts, r->cuts, "jumps: only the counted cuts break the audio");
     CHECKEQ(st->audio_fill + st->audio_gaps + st->audio_jumps, 0, "jumps: audio continuous");
-    CHECK(jr->off_min >= -half && jr->off_max <= half + 1, "jumps: every fresh frame's audio within half a frame (not cumulative)");
-    CHECK(jr->worst_seg <= 1, "jumps: at most one repeated or dropped frame per jump");
+    /* a jump moves it by up to half a frame; this fast (7 frames apart) they add up, to the cut's limit
+     * (0.75 frame) and one more jump before it */
+    CHECK(jr->off_min >= -5 * half / 2 && jr->off_max <= 5 * half / 2, "jumps: the audio never runs away");
+    CHECKEQ(jr->skipped, 0, "jumps: every frame received is shown");
+    CHECK(jr->worst_seg <= 1, "jumps: at most one stand-in per jump");
     CHECK(jr->lost <= NJUMP, "jumps: at most one per jump in all");
     CHECK(jr->fresh + jr->lost + 2 >= jr->slots, "jumps: the other slots show fresh frames");
 }
@@ -1567,6 +1583,96 @@ static void test_araw_jumps(int ntsc, unsigned seed, unsigned lag)
     free(d.start_of);
 }
 
+/* One jump, then nothing: the offset is worked off gradually (at most 1 %) down to a sample, and from
+ * there on the audio is the source's again, bit for bit. No frame is lost. And a source whose frames are
+ * a line short or long (624 / 626 / 524 lines: consoles, trick play): every frame once, no stand-ins, the
+ * audio at its own rate. araw's timing (the scheduler and pin_afit are the same for acap). */
+static void run_follow(const char *what, int ntsc, int64_t jump_lines, int64_t every_lines, unsigned lag)
+{
+    printf("follow: %s\n", what);
+    rec_t r;
+    rec_init(&r, ntsc);
+    asyn_t s;
+    asyn_init(&s, ntsc, 1);
+    fdec_t d;
+    fdec_init(&d, &s);
+    unsigned nf = 160;
+    d.njump_frames = nf;
+    d.jump = calloc(nf, sizeof(int64_t));
+    d.start_of = calloc(nf, sizeof(int64_t));
+    for (unsigned n = 2; n < nf; n++)
+        d.jump[n] = every_lines * s.ppl;
+    d.jump[10] += jump_lines * s.ppl;
+    d.next_start = asyn_raw_frame0(&s);
+    d.lag = lag;
+    raw_tw_t tw = { &d, 0, 0, 0, lag != 0 };
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, ntsc, raw_tweak, &tw);
+    s.on_record = to_record;
+    s.on_audio = to_audio;
+    s.user = c;
+    asyn_start(&s);
+    int64_t end = d.next_start;
+    for (unsigned n = 0; n + 2 < nf; n++)
+        end += d.fp + d.jump[n];
+    asyn_run(&s, end + (int64_t)(0.3 * d.fp));
+    asyn_pad(&s);
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    araw_fs_t a = { &s, &d };
+    unsigned shown = 0, standin = 0, settled = 0, max_step = 0, late_fit = 0;
+    int64_t last = -1, last_off = 0, worst = 0;
+    int ok = 1;
+    for (unsigned k = 0; k < r.n && k < MAXSLOTS; k++) {
+        if (r.flags[k] & (PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_BLACK)) {
+            standin++;
+            continue;
+        }
+        ok &= r.frame_no[k] == last + 1;
+        last = r.frame_no[k];
+        shown++;
+        int64_t off = (int64_t)r.first_sample[k] - araw_frame_sample(&a, last);
+        if (last > 13 && (off - last_off > 25 || last_off - off > 25))
+            max_step++;
+        last_off = off;
+        if (last > 50 && every_lines && (off > worst || -off > worst))
+            worst = off < 0 ? -off : off;
+        if (!settled && last > 12 && off >= -2 && off <= 2)
+            settled = (unsigned)last;
+        if (settled && last > settled + 5 && (r.flags[k] & PIN_ANACAP_A_FITTED))
+            late_fit++;
+    }
+    printf("  %u frames shown, %u stand-ins, within 2 samples from frame %u on, %llu fitted, largest offset %.0f, worst "
+           "while following %lld\n", shown, standin, settled, (unsigned long long)st->audio_fitted, st->av_offset_max,
+           (long long)worst);
+    CHECK(ok && shown + 3 >= nf, "every frame once, in order");
+    CHECK(r.order_ok && r.audio_ok && !r.cuts, "a slot's samples each, continuous");
+    CHECKEQ(st->frames_extra + st->frames_late, 0, "none dropped");
+    if (every_lines) {
+        CHECKEQ(standin, 0, "off-length frames: no stand-ins");
+        CHECK(worst <= 60, "off-length frames: the audio follows");
+    } else {
+        CHECKEQ(standin, 2 * jump_lines > (int64_t)s.lpf ? 1 : 0, "a gap of more than half a frame: one stand-in");
+        CHECKEQ(max_step, 0, "worked off at 1 % at most");
+        CHECK(settled > 0 && settled < 100, "back in sync within 4 s");
+        CHECKEQ(late_fit, 0, "then as received again");
+    }
+    pin_anacap_free(c);
+    free(d.frame);
+    free(d.jump);
+    free(d.start_of);
+}
+
+static void test_follow(void)
+{
+    run_follow("PAL, a jump of 0.4 frame", 0, 250, 0, 0);
+    run_follow("PAL, a jump of 0.7 frame", 0, 437, 0, 6);
+    run_follow("NTSC, a jump of 0.4 frame", 1, 210, 0, 0);
+    run_follow("PAL, 624 lines a frame", 0, 0, -1, 0);
+    run_follow("PAL, 626 lines a frame", 0, 0, 1, 0);
+    run_follow("NTSC, 524 lines a frame", 1, 0, -1, 0);
+    run_follow("PAL, 610 lines a frame (trick play)", 0, 0, -15, 0);
+}
+
 /* araw with a hold too small: records before the phase go as they came (counted) */
 static void test_araw_hold_limit(void)
 {
@@ -1590,6 +1696,39 @@ static void test_araw_hold_limit(void)
     CHECKEQ(r.raw_bytes, s.rec_ctr * 864, "every byte still sent");
     pin_anacap_free(c);
     free(d.frame);
+}
+
+/* the resampler: a tone keeps its shape and level at the rates used, blocks join without a step */
+static void test_afit_resample(void)
+{
+    enum { N = 1920, B = 20 };
+    static int16_t in[2 * (B + 2) * 2100], out[2 * N * B];
+    static const double freq[] = { 997, 10007, 15013 };
+    size_t len = sizeof(in) / 4;
+    for (unsigned q = 0; q < 3; q++) {
+        double w = 2 * 3.14159265358979323846 * freq[q] / 48000;
+        for (size_t i = 0; i < len; i++) {
+            in[2 * i] = (int16_t)lrint(20000 * sin(w * (double)i));
+            in[2 * i + 1] = (int16_t)-in[2 * i];
+        }
+        double err = 0;
+        size_t at = 1000;
+        for (unsigned b = 0; b < B; b++) {
+            unsigned c = N + (b < 5 ? 4 * b : b < 15 ? 19 : 0) - (b == 17 ? 96 : 0);
+            pin_afit_resample(in, len, at, c, out + 2 * N * b, N);
+            for (unsigned i = 0; i < N; i++) {
+                double want = 20000 * sin(w * ((double)at + (double)i * c / N));
+                double d = out[2 * (N * b + i)] - want;
+                err += d * d;
+            }
+            if (c == N)
+                CHECK(!memcmp(out + 2 * N * b, in + 2 * at, N * 4), "nothing to do: bit for bit");
+            at += c;
+        }
+        double snr = 10 * log10(20000.0 * 20000 / 2 / (err / (N * B)));
+        printf("resampler, %.0f Hz: %.1f dB\n", freq[q], snr);
+        CHECK(snr > 80, "the tone as it was");
+    }
 }
 
 /* ------------------------------------------------------------------ coder control */
@@ -1794,6 +1933,8 @@ int main(int argc, char **argv)
     test_araw_jumps(0, 7, 0);
     test_araw_jumps(1, 7, 0);
     test_araw_jumps(0, 7, 6);
+    test_follow();
+    test_afit_resample();
     test_araw_hold_limit();
     test_coder_policy();
     test_swdec_adapter();

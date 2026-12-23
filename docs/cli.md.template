@@ -12,7 +12,7 @@ terminal the CLI wraps it to the window width; piped, it is left unwrapped.
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL and NTSC, S-Video and composite; not on phones). The software decoder keeps fields and frames
+software` (PAL, NTSC, NTSC 4.43 and PAL-60, S-Video and composite; not on phones). The software decoder keeps fields and frames
 coming through a tape's damaged or missing vertical sync (it coasts on the line count); where it
 is not locked to the source at all (snow, a blank stretch between recordings, the first fields
 after the sync comes back) its frames show what `unlocked` / `--unlocked` says (below).
@@ -54,7 +54,8 @@ ffmpeg -i in.mp4 -vf scale=720:576,fps=25 -c:v rawvideo -pix_fmt yuyv422 -c:a pc
 ntsc-j, pal-60, ntsc-443 for 480; default from the picture's height); `--output`, `--pedestal`, the
 luma / chroma filters, `--mono`, `--no-burst`, `--wss` / `--cgms` and the others are the encoder's own
 settings, `--volume` / `--mute-audio` the audio codec's. `--loop` plays a file over and over, `--hold
-SEC` keeps the last frame up after the end, `--duration` stops after a time. Exit codes: 0 played, 1
+SEC` keeps the last frame up after the end, `--duration` stops after a time. The fields go out in the
+file's order (`--field-order auto`); `tff` / `bff` override it. Exit codes: 0 played, 1
 usage error or the input cannot be played, 2 device error, 130 Ctrl+C. Details:
 [fpga-aplay.md](reference/fpga-aplay.md), [playout.md](reference/playout.md).
 

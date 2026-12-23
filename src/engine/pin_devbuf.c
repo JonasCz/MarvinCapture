@@ -292,13 +292,14 @@ void pin_devbuf_feed_dv(pin_devbuf_t *b, uint64_t pos, uint64_t ir_overflows, co
         if (q >= 0) {                   /* the FPGA FIFO's samples, as a share of both */
             t->sum = r->sum * PIN_DEVBUF_DV_BYTES / both;
             t->n = r->n;
-            t->est = (int)((unsigned)pin_devbuf_quartile_pct((unsigned)q) * PIN_DEVBUF_DV_BYTES / both);
+            /* rounded as the average is (pin_devbuf_avg), else the average can read above the peak */
+            t->est = (int)(((unsigned)pin_devbuf_quartile_pct((unsigned)q) * PIN_DEVBUF_DV_BYTES + both / 2) / both);
         }
         if (ov) {
             t->est = 100;
             t->full = u32sat(ov);
         } else if (bp > 0) {
-            int e = (int)((PIN_DEVBUF_DV_BYTES + fw_bytes) * 100u / both);
+            int e = (int)(((PIN_DEVBUF_DV_BYTES + fw_bytes) * 100u + both / 2) / both);
             if (e > t->est)
                 t->est = e;
         } else if (t->est < 0) {

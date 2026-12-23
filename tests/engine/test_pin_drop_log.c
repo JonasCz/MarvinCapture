@@ -90,7 +90,7 @@ int main(void)
     c.n[PIN_DROP_ANALOG_SIGNAL] = 3;
     c.n[PIN_DROP_ANALOG_MISSING] = 1;
     CHECK(pin_drop_summary(&c, buf, sizeof(buf)) == 4, "signal changes are dropped frames");
-    CHECK(strcmp(buf, "4 dropped: 1 repeated because the decoder made no frame, "
+    CHECK(strcmp(buf, "4 dropped: 1 repeated because the signal had no frame, "
                       "3 repeated where the signal changed") == 0, buf);
 
     if (g_failures) {

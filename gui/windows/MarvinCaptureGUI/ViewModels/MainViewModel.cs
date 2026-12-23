@@ -10,9 +10,23 @@ using PinnacleCapture.Services;
 
 namespace PinnacleCapture.ViewModels;
 
-public sealed partial record StdItem(PinStd Std, string Name)
+/// <summary>An entry of the video standard or decoder drop-down: its text and whether it can be chosen
+/// depend on the other one (the core's, pin_format_std_item / pin_format_decoder_item).</summary>
+public abstract partial class NotedItem : ObservableObject
 {
+    [ObservableProperty] private string _name = "";
+    [ObservableProperty] private bool _isEnabled = true;
     public override string ToString() => Name;
+}
+
+public sealed partial class StdItem(PinStd std) : NotedItem
+{
+    public PinStd Std { get; } = std;
+}
+
+public sealed partial class DecoderItem(int value) : NotedItem
+{
+    public int Value { get; } = value;
 }
 
 /// <summary>
@@ -278,6 +292,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             SaveSetting("gui.std", ((int)value.Std).ToString(CultureInfo.InvariantCulture));
         }
+        UpdateDecoderNotes();
         if (value is not null && Session is { IsInvalid: false } && !_loading)
         {
             Report(Native.SetStandard(Session, value.Std), "Set standard");
@@ -309,9 +324,42 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// capture image (araw, pin_capture_image_available): not on phones; the software decoder is araw.</summary>
     public bool DecoderChoiceOffered { get; } = Native.CaptureImageAvailable(1);
 
+    /// <summary>The decoder drop-down's entries.</summary>
+    public ObservableCollection<DecoderItem> DecoderItems { get; } = new();
+
+    /// <summary>The standards the software decoder does not do, and the software decoder while such a
+    /// standard is chosen, are greyed out and say so.</summary>
+    private void UpdateDecoderNotes()
+    {
+        bool sw = _decoderOptionsAll.TryGetValue(PinControl.Decoder, out var d) && d.Value != 0;
+        foreach (var s in Standards)
+        {
+            s.IsEnabled = Native.StdItem(s.Std, sw, out string text);
+            s.Name = text;
+        }
+        foreach (var i in DecoderItems)
+        {
+            i.IsEnabled = Native.DecoderItem(i.Value, SelectedStandard?.Std ?? PinStd.Auto, out string text);
+            i.Name = text;
+        }
+    }
+
+    /// <summary>The list's entry for a standard; one it does not offer (a command line's --std) is added.</summary>
+    private StdItem StandardFor(PinStd std)
+    {
+        var item = Standards.FirstOrDefault(s => s.Std == std);
+        if (item is null)
+        {
+            item = new StdItem(std) { Name = Native.StdName(std) };
+            Standards.Add(item);
+        }
+        return item;
+    }
+
     /// <summary>Shows the options of the decoder chosen now (hardware or software).</summary>
     private void RebuildDecoderOptions()
     {
+        UpdateDecoderNotes();
         bool sw = _decoderOptionsAll.TryGetValue(PinControl.Decoder, out var d) && d.Value != 0;
         if (sw == _decoderListSoftware && DecoderOptions.Count > 0)
         {
@@ -714,13 +762,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RebuildDecoderOptions();
         RefreshInputs();
 
-        Standards.Add(new StdItem(PinStd.Auto, "Auto"));
-        for (int i = 1; i < (int)PinStd.Count; i++)
+        foreach (var std in Native.StdList())
         {
-            var std = (PinStd)i;
-            Standards.Add(new StdItem(std, Native.StdName(std)));
+            Standards.Add(new StdItem(std));
         }
         _selectedStandard = Standards[0];
+        for (int v = DecoderChoice.Min; v <= DecoderChoice.Max; v++)
+        {
+            DecoderItems.Add(new DecoderItem(v));
+        }
+        UpdateDecoderNotes();
 
         foreach (var tab in KindTabs)
         {
@@ -978,6 +1029,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (remember.Length > 0)
         {
             SaveGlobalSetting("gui.last_device", remember);
+            Native.DeviceRecentAdd(dev.Info);
+            UpdateJumpList();
         }
         _lastPickNote = "";
 
@@ -1004,6 +1057,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         PushOutputHint();
         return true;
     }
+
+    /// <summary>The taskbar jump list's "Recent devices" (also after a relabel: the texts hold the labels).</summary>
+    public static void UpdateJumpList() =>
+        Controls.RecentDevicesJumpList.Update(Native.DeviceRecentHeading(), Native.DeviceRecents());
 
     public void RefreshControls()
     {
@@ -1721,7 +1778,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (l.HasStd != 0)
         {
             var std = l.Std;
-            SelectedStandard = Standards.FirstOrDefault(s => s.Std == std) ?? SelectedStandard;
+            SelectedStandard = StandardFor(std);
         }
         bool analog = !IsDvInput;
         if (l.HasFormatAnalog != 0)

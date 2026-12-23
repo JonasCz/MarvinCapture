@@ -26,6 +26,7 @@
 #include "pin_devsel.h"
 #include "pin_session.h"
 
+#include "../core/pin_fs.h"
 #include "../core/pin_log.h"
 #include "../core/pinnacle_bringup.h"
 #include "../core/pinnacle_fpkt.h"
@@ -189,6 +190,8 @@ int pin_aplayout_opts_check(const pin_playout_opts_t *o, char *why, size_t cap)
         why[0] = 0;
     if (!o || o->size < sizeof(*o))
         BAD("no options");
+    if ((unsigned)o->field_order > 2)
+        BAD("unknown field order");
     if ((unsigned)o->source > PIN_PLAYOUT_BARS)
         BAD("unknown source");
     if (o->source == PIN_PLAYOUT_FILE && !o->path[0])
@@ -539,6 +542,7 @@ typedef struct {
     /* what is ready to push */
     uint8_t *uyvy;                 /* one frame (the last one stays: --hold) */
     int have_frame;
+    int bff;                       /* the file's field order: 0 top first, 1 bottom first, -1 unknown */
     int16_t *aq;                   /* audio waiting (stereo frames) */
     size_t aq_n, aq_cap;
 } source_t;
@@ -709,6 +713,33 @@ static void file_close(source_t *s)
     av_frame_free(&s->fr);
 }
 
+/* The field order an AVI's OpenDML vprp box says (VideoYValidStartLine of its two fields; our
+ * captures): 0 top first, 1 bottom first, -1 none. FFmpeg's demuxer does not read it. */
+static int avi_vprp_order(const char *path)
+{
+    FILE *f = pin_fs_fopen(path, "rb");
+    if (!f)
+        return -1;
+    static const size_t CAP = 1u << 16;
+    uint8_t *b = malloc(CAP);
+    size_t n = b ? fread(b, 1, CAP, f) : 0;
+    fclose(f);
+    int order = -1;
+    for (size_t i = 0; n > 12 && !memcmp(b, "RIFF", 4) && i + 8 + 36 + 2 * 32 <= n; i += 2) {
+        if (memcmp(b + i, "vprp", 4))
+            continue;
+        const uint8_t *d = b + i + 8;
+        if (d[32] == 2) {   /* nbFieldPerFrame; each field: 8 values, VideoYValidStartLine last */
+            uint32_t a = (uint32_t)d[36 + 28] | (uint32_t)d[36 + 29] << 8;
+            uint32_t c = (uint32_t)d[36 + 60] | (uint32_t)d[36 + 61] << 8;
+            order = a < c ? 0 : a > c ? 1 : -1;
+        }
+        break;
+    }
+    free(b);
+    return order;
+}
+
 /* opens a file ("-": stdin); *ntsc from its size. 0, or -1 with why */
 static int file_open(source_t *s, const char *path, int *ntsc, char *why, size_t cap)
 {
@@ -759,6 +790,13 @@ static int file_open(source_t *s, const char *path, int *ntsc, char *why, size_t
         snprintf(why, cap, "the picture is %d x %d at %.3f fps: the playout takes 720 x 576 at 25 fps or 720 x 480 "
                  "at 29.97 fps (no scaling; ffmpeg can convert: -vf scale=720:576 -r 25)", w, h, rate);
         return -1;
+    }
+    switch (vs->codecpar->field_order) {   /* by what is shown first */
+    case AV_FIELD_TT:
+    case AV_FIELD_BT: s->bff = 0; break;
+    case AV_FIELD_BB:
+    case AV_FIELD_TB: s->bff = 1; break;
+    default:          s->bff = is_stdin ? -1 : avi_vprp_order(path); break;
     }
     s->raw_fmt = raw_format(vs->codecpar);
     if (s->raw_fmt < 0 && vs->codecpar->codec_id == AV_CODEC_ID_RAWVIDEO) {
@@ -863,6 +901,8 @@ static int file_next(source_t *s, int w, int h)
             }
         }
         if (s->vdec && avcodec_receive_frame(s->vdec, s->fr) == 0) {
+            if (s->fr->flags & AV_FRAME_FLAG_INTERLACED)   /* the picture's own word over the header's */
+                s->bff = !(s->fr->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST);
             if (to_uyvy(s->fr->data, s->fr->linesize, s->fr->width, s->fr->height, s->fr->format, s->uyvy, w, h) == 0)
                 s->have_frame = 1;
             av_frame_unref(s->fr);
@@ -1210,6 +1250,7 @@ static void play(pin_playout_t *p)
     source_t src;
     memset(&src, 0, sizeof(src));
     src.raw_fmt = -1;
+    src.bff = -1;
     pin_std_t std = p->o.std;
     int ntsc = pin_aplayout_std_525(std);
     char why[PIN_TEXT_MAX] = "";
@@ -1334,6 +1375,12 @@ static void play(pin_playout_t *p)
                     }
                     source_end = 1;
                     break;
+                }
+                if (!pushed) {   /* the first picture is decoded: its order is known */
+                    const int bff = p->o.field_order ? p->o.field_order == 2 : src.bff >= 0 ? src.bff : ntsc;
+                    pin_anaplay_set_field_order(ap, bff);
+                    pin_logf(PIN_LOG_INFO, "playout: %s field first (%s)\n", bff ? "bottom" : "top",
+                             p->o.field_order ? "--field-order" : src.bff >= 0 ? "the file's" : "the file does not say");
                 }
                 if (pin_anaplay_push_frame(ap, src.uyvy, (unsigned)w * 2) != 0)
                     break;

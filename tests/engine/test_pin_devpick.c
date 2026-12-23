@@ -246,6 +246,50 @@ static void test_old_stride(void)
           "old stride");
 }
 
+static void test_recent(void)
+{
+    char v[64], t[256];
+    pin_device_info_t a = unit("usb:1-8", SER_18, PIN_DEV_OPEN_HERE, 0);
+    pin_device_info_t b = unit("usb:2-1", "", PIN_DEV_OPEN_HERE, 0);
+    pin_device_info_t r = unit("replay:x.dv", "REPLAY", PIN_DEV_READY, 0);
+
+    CHECK(pin_device_recent(0, v, sizeof(v), t, sizeof(t)) == 0, "nothing stored");
+    pin_device_recent_add(&a);
+    pin_device_recent_add(&r);
+    CHECK(pin_device_recent(0, v, sizeof(v), t, sizeof(t)) == 0, "one unit (a replay is none): no section");
+
+    pin_device_recent_add(&b);
+    CHECK(pin_device_recent(0, v, sizeof(v), t, sizeof(t)) == 1, "newest");
+    CHECK_STR(v, "usb:2-1", "no serial: the id");
+    CHECK_STR(t, NAME " (usb:2-1)", "text by id");
+    CHECK(pin_device_recent(1, v, sizeof(v), t, sizeof(t)) == 1, "older");
+    CHECK_STR(v, SER_18, "the serial");
+    CHECK_STR(t, NAME " (MV890)", "text with the label");
+    CHECK(pin_device_recent(2, v, sizeof(v), t, sizeof(t)) == 0, "past the end");
+
+    /* its serial is known now: the entry under the port id goes */
+    snprintf(b.serial, sizeof(b.serial), "%s", SER_21);
+    pin_device_recent_add(&b);
+    CHECK(pin_device_recent(0, v, sizeof(v), t, sizeof(t)) == 1, "newest again");
+    CHECK_STR(v, SER_21, "now by serial");
+    CHECK(pin_device_recent(2, v, sizeof(v), t, sizeof(t)) == 0, "still two");
+
+    pin_device_recent_add(&a);
+    CHECK(pin_device_recent(0, v, sizeof(v), t, sizeof(t)) == 1, "moved to the front");
+    CHECK_STR(v, SER_18, "the one opened last");
+
+    for (int i = 0; i < 8; i++) {
+        char id[16];
+        snprintf(id, sizeof(id), "usb:3-%d", i);
+        pin_device_info_t d = unit(id, "", PIN_DEV_OPEN_HERE, 0);
+        snprintf(d.name, sizeof(d.name), "a;b|c");
+        pin_device_recent_add(&d);
+    }
+    CHECK(pin_device_recent(4, v, sizeof(v), t, sizeof(t)) == 1, "five kept");
+    CHECK_STR(t, "a b c (usb:3-3)", "separators in a name");
+    CHECK(pin_device_recent(5, v, sizeof(v), t, sizeof(t)) == 0, "no more than five");
+}
+
 int main(void)
 {
     temp_dirs();
@@ -255,6 +299,7 @@ int main(void)
     test_wanted();
     test_remember_value();
     test_old_stride();
+    test_recent();
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

@@ -190,7 +190,6 @@ the background.
   wrong for that moment.
 - SYNTH / RESYNC on a real LLC or EAV stop (SAA7113 reset, VCR stop or unplug) and TIMEOUT on an LLC stop:
   simulated only.
-- The SAA7113's NTSC BT.656 line numbering in acap (active from 16/17 assumed): not checked on a still.
 - The host's Y/C phase rule in `pin_acap` can misfire on saturated chroma; a sync-tip run rule (24 in a row,
   as the FPGA slip guard uses) would be safer. Minor: the phase is searched only at the start and after CLK.
 - Free-run clamp: with HPLL open the clamp is mistimed; ideas listed, none tried.
@@ -201,8 +200,6 @@ the background.
 
 ### aplay and the analog engine ([fpga-aplay.md](../reference/fpga-aplay.md), [analog-engine.md](../reference/analog-engine.md))
 
-- NTSC geometry: pin_acap's NTSC rows start at frame lines 20 / 283, aplay's content window is 23-262 /
-  285-524; make them agree after a check on hardware.
 - Phones: measure anabench with threads on an arm64 phone before araw is offered there; acap as the phone
   default is a guess.
 - Software decoder speed and a full 3-D comb: see [To-do](#to-do-owner-not-started).
@@ -252,6 +249,8 @@ the background.
 
 ## To-do (owner, not started)
 
+- **PAL-60 from a real source** (a PAL tape deck or player that makes it): Auto and the fixed setting with both
+  decoders are tested on synthetic signals and the chip's rejection of NTSC 4.43 only; the 700 cannot make one.
 - **Full 3-D transform comb** (Transform PAL 3-D / NTSC 3-D) in the software decoder, with one frame of
   latency (owner, 2026-12-20: that latency is fine). The past-only 3-D frame comb exists (default on stable
   sources, `decode/ycdecode/README.md`); a full 3-D FFT as ld-chroma-decoder's transformpal3d or

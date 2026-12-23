@@ -25,12 +25,16 @@ pub const CHUNK_LINES: usize = 24;
 pub const PAL_FSC: f64 = (1135.0 / 4.0 + 1.0 / 625.0) / 864.0;
 /// NTSC colour carrier, cycles a grid sample (858 a line).
 pub const NTSC_FSC: f64 = 227.5 / 858.0;
+/// The 4.43 MHz carrier of NTSC 4.43 and PAL-60 (PAL's, free of the 525-line grid).
+pub const FSC_443: f64 = 4_433_618.75 / 13_500_000.0;
 
 /// What the workers share: the filter tables.
 pub struct Kernels {
     pub sinc: Sinc,
     pub lpf: [f32; LPF_TAPS],
     pub comp: CompKernels,
+    /// 525 lines with the 4.43 MHz carrier (`Chunk::free`)
+    pub comp443: CompKernels,
     /// composite: the last fields' grids (the 3-D comb)
     pub hist: History,
 }
@@ -58,10 +62,11 @@ impl Kernels {
             sinc: Sinc::new(),
             lpf,
             comp: if ntsc {
-                CompKernels::new(NTSC_FSC, true)
+                CompKernels::new(NTSC_FSC)
             } else {
-                CompKernels::new(PAL_FSC, false)
+                CompKernels::new(PAL_FSC)
             },
+            comp443: CompKernels::new(FSC_443),
             hist: History::default(),
         }
     }
@@ -158,6 +163,9 @@ pub struct Chunk {
     pub field_seq: u64,
     pub epoch: u64,
     pub parity: u8,
+    /// composite: the carrier is not locked to the lines (NTSC 4.43, PAL-60): `fsc` is the
+    /// measured one, no frame comb
+    pub free: bool,
     /// composite: PAL (else NTSC), samples a line, the burst window (grid samples after 0H)
     pub pal: bool,
     pub line: f64,

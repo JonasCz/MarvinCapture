@@ -645,6 +645,65 @@ void pin_devsel_remember_value(const pin_device_info_t *d, char *out, size_t cap
     pin_str_copy(out, cap, d->serial[0] ? d->serial : d->id);
 }
 
+int pin_devsel_recent_get(const char *list, int index, char *value, size_t value_cap,
+                          char *name, size_t name_cap)
+{
+    if (!list || index < 0 || !value || !value_cap || !name || !name_cap)
+        return 0;
+    const char *p = list;
+    while (*p) {
+        size_t len = strcspn(p, ";");
+        const char *bar = memchr(p, '|', len);
+        size_t vlen = bar ? (size_t)(bar - p) : len;
+        if (vlen > 0 && index-- == 0) {
+            snprintf(value, value_cap, "%.*s", (int)vlen, p);
+            snprintf(name, name_cap, "%.*s", bar ? (int)(len - vlen - 1) : 0, bar ? bar + 1 : "");
+            return 1;
+        }
+        p += len;
+        if (*p == ';')
+            p++;
+    }
+    return 0;
+}
+
+/* Appends "value|name" (the separators and control characters of name become spaces); an entry
+ * that does not fit whole is left out. */
+static void recent_append(char *out, size_t cap, const char *value, const char *name)
+{
+    char clean[128], entry[320];
+    pin_str_copy(clean, sizeof(clean), name ? name : "");
+    for (char *c = clean; *c; c++)
+        if (*c == ';' || *c == '|' || (unsigned char)*c < 0x20)
+            *c = ' ';
+    size_t used = strlen(out);
+    int n = snprintf(entry, sizeof(entry), "%s%s|%s", used ? ";" : "", value, clean);
+    if (n > 0 && (size_t)n < sizeof(entry) && used + (size_t)n < cap)
+        memcpy(out + used, entry, (size_t)n + 1);
+}
+
+void pin_devsel_recent_add(const char *list, const char *value, const char *alias, const char *name,
+                           char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    out[0] = 0;
+    if (!value || !*value || strpbrk(value, ";|")) {
+        pin_str_copy(out, cap, list ? list : "");
+        return;
+    }
+    recent_append(out, cap, value, name);
+    char v[128], nm[128];
+    int kept = 1;
+    for (int i = 0; kept < PIN_DEVSEL_RECENT_MAX &&
+                    pin_devsel_recent_get(list, i, v, sizeof(v), nm, sizeof(nm)); i++) {
+        if (strcasecmp(v, value) == 0 || (alias && *alias && strcmp(v, alias) == 0))
+            continue;
+        recent_append(out, cap, v, nm);
+        kept++;
+    }
+}
+
 int pin_devsel_choose(pinnacle_output_t kind, const char *want, char *id, size_t id_cap,
                       pin_device_info_t *info, char *err, size_t err_cap)
 {

@@ -28,13 +28,14 @@ enum NewWindow {
     }
 
     /// Returns an error text (for the info banner) or nil.
-    static func open(completion: @escaping @MainActor (String?) -> Void) {
+    static func open(arguments: [String] = [], completion: @escaping @MainActor (String?) -> Void) {
         let bundleURL = Bundle.main.bundleURL
         if bundleURL.pathExtension == "app" {
             let config = NSWorkspace.OpenConfiguration()
             config.createsNewApplicationInstance = true
             config.activates = true
             config.environment = [Instance.secondaryVariable: "1"]
+            config.arguments = arguments
             NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, error in
                 let text = error?.localizedDescription
                 Task { @MainActor in completion(text) }
@@ -45,6 +46,7 @@ enum NewWindow {
         guard let exe = Bundle.main.executableURL else { completion("The executable path is unknown."); return }
         let p = Process()
         p.executableURL = exe
+        p.arguments = arguments
         p.environment = ProcessInfo.processInfo.environment.merging([Instance.secondaryVariable: "1"]) { _, new in new }
         do {
             try p.run()

@@ -98,7 +98,7 @@ static pin_status_t nut_open_call(pin_sink_t *s, const char *path, const pin_sin
     vp->width = params->width;
     vp->height = params->height;
     vp->sample_aspect_ratio = (AVRational){ sn, sd };
-    vp->field_order = AV_FIELD_TT;
+    vp->field_order = params->top_field_first ? AV_FIELD_TT : AV_FIELD_BB;
     vp->color_range = AVCOL_RANGE_MPEG;
     vp->color_primaries = params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_BT470BG;
     vp->color_trc = params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_TRC_BT709 : AVCOL_TRC_GAMMA28;

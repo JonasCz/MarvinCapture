@@ -112,6 +112,7 @@ public enum PinControl : int
     SwHPosition,
     // both decoders (appended): what an unlocked decoder's frames show (pass / black / repeat)
     Unlocked,
+    FieldOrder, // which field starts an analog frame (top / bottom first)
     Count,
     FirstDecoderOption = VideoAgc,
 }

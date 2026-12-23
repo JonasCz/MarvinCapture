@@ -25,15 +25,18 @@
  *   that slot.
  *
  * Time base: the audio sample count (the AC'97 codec runs from LLC, so audio and video never
- * drift). Slot k covers samples [B + floor(k * spf_num / spf_den), B + floor((k + 1) * spf_num /
- * spf_den)): PAL exactly 1920 per slot, NTSC 8008 per 5 slots (1601 or 1602). acap: B = the first
- * frame start, so slot 0 is the first whole frame and each slot's audio starts with its frame; the
- * part frames at the start and the stop are edges, not losses (pin_acap.h; stats audio_lead,
- * frames_edge, audio_tail); araw: B = the first decoded frame's start (below). Every slot is
- * delivered, in order, never skipped; what it shows when its frame is missing or damaged is the
- * concealment policy's choice (pin_anacap_policy_t below). A second frame for a slot is dropped
- * and counted. The audio of a slot is always complete: what the transport lost is silence
- * (counted, flag AUDIO_FILLED).
+ * drift). The output is constant frame rate: slot k is output frame k and has (k + 1) * spf_num /
+ * spf_den - k * spf_num / spf_den samples (each rounded down): PAL 1920, NTSC 8008 per 5 slots (1601
+ * or 1602). Every frame received gets one slot, in order. Where none starts within half a frame of
+ * where the next is due, a stand-in fills that frame period (pin_anacap_policy_t below). A part of a
+ * frame (under half a frame before the next start) is not shown (frames_extra).
+ *
+ * The slot's samples start where its frame starts. On a source with whole frames they simply go on,
+ * bit for bit; after a jump (an edit, a player restart), or with frames of another length, pin_afit.h
+ * resamples a little until they match again. Slot 0 starts at B: acap: the first frame start, so slot
+ * 0 is the first whole frame; the part frames at the start and the stop are edges, not losses
+ * (pin_acap.h; stats audio_lead, frames_edge, audio_tail); araw: the first decoded frame's start
+ * (below). What the transport lost of the audio is silence (counted, flag AUDIO_FILLED).
  *
  * acap (design 2, BT.656): frames from pin_acap's line records. A flagged line (LONG, SHORT,
  * NOEAV, ...) is a bad row under the policy, nothing more (LONG lines are to be fixed at the
@@ -45,17 +48,12 @@
  * are held and released Y first once it is, and the raw bytes go to a raw frame decoder
  * (pin_anacap_decoder_t: the Rust Y/C decoder through pin_anacap_swdec.h, or a test double); its
  * frames carry the pair position where they start, which is mapped to the sample position through
- * the records' first-sample indexes, and slotted as above. The araw grid (2026-12-20; before, B
- * was the stream start, so the audio was late by a random 0-40 ms per capture): while acap.align
- * is set and there is a decoder, slots wait (lead-in) for two decoded frames in a row that are
- * locked (not REPEATED / NO_VLOCK / NO_HLOCK) and one frame apart (+-3 samples: a start the
- * decoder moved by a line or more, or its first part frame, is not taken); B = the first one's
- * sample position, it is slot 0, and the samples before it are audio_lead. Then the grid stays:
- * a frame goes to the nearest slot (half a slot early or late keeps it), so a decoder that moves
- * its frame start by a few lines (re-lock after an unlocked stretch, a head switch) keeps its
- * slots, and a real phase jump of the source (an edit) shows as one repeat or one extra frame,
- * as on acap. No such pair within raw_align_max samples (no signal, snow at the start): B = 0
- * (unaligned, stats aligned 0) and frames go to the slot holding their first sample, as before.
+ * the records' first-sample indexes. While acap.align is set and there is a decoder, nothing goes
+ * out (lead-in) until two decoded frames in a row are locked (not REPEATED / NO_VLOCK / NO_HLOCK) and
+ * one frame apart (+-3 samples: a start the decoder moved by a line or more, or its first part frame,
+ * is not taken); B = the first one's sample position, and the samples before it are audio_lead. No
+ * such pair within raw_align_max samples (no signal, snow at the start): B = the last frame that came,
+ * locked or not (stats aligned 0).
  * Rows whose records were lost, not
  * decodable or flagged are the frame's bad rows (mapped by the BT.656 line numbers of the
  * geometry: (guess) the decoder's rows follow them). Without a decoder the module still delivers
@@ -66,9 +64,7 @@
  * 1 % slow: picture and sound stay together (nothing is resampled or dropped). The measured speed
  * (samples per host second against 48 kHz) is in the stats. A VCR stop / unplug makes the SAA7113
  * free-run: synthetic lines (SYNTH), NOVIDEO slots (black), the audio goes on; the first EAV after
- * it (RESYNC) and the next field start bring frames back. Irregular field lengths (trick play,
- * head switching) move frames against the slot grid: a slot without a frame repeats, a second
- * frame for a slot is dropped; both counted.
+ * it (RESYNC) and the next field start bring frames back.
  *
  * Not thread-safe: one context, one thread at a time (the session's USB/parse thread). The slot
  * callback runs inside pin_anacap_feed / _on_record / _poll / _finish. */
@@ -104,6 +100,8 @@ enum {
                                      * rolling picture: pin_acap.h; araw: the software decoder's NO_VLOCK;
                                      * or the SAA7113's status said not locked): policy.unlocked */
     PIN_ANACAP_A_FILLED = 0x100,    /* some of the slot's audio is silence filled for a loss */
+    PIN_ANACAP_A_FITTED = 0x200,    /* the slot's audio was resampled to follow the picture (pin_afit.h);
+                                     * else it is the samples as received */
 };
 
 /* ---- concealment policy ----
@@ -164,7 +162,7 @@ typedef struct {
 void pin_anacap_policy_default(pin_anacap_policy_t *p);
 
 /* One frame slot. video: height rows of stride bytes, UYVY (Cb Y Cr Y), width pixels; NULL with
- * V_NONE. pcm: nsamples interleaved stereo s16 frames, samples first_sample.. of the stream.
+ * V_NONE. pcm: nsamples interleaved stereo s16 frames, from sample first_sample of the stream on.
  * All pointers valid during the call only. */
 typedef struct {
     uint64_t slot;
@@ -173,6 +171,7 @@ typedef struct {
     unsigned width, height, stride;
     const int16_t *pcm;
     unsigned nsamples;
+    unsigned ntaken;           /* the source samples they are made of (nsamples unless A_FITTED) */
     unsigned flags;
     int64_t frame_pos;         /* sample position where the frame starts (its first field's line
                                 * 0), -1 when not a fresh frame (repeated / black / none) */
@@ -247,7 +246,7 @@ typedef struct {
     unsigned raw_hold_max;     /* araw: bytes held while the Y / C phase is unknown (0 = 1 MiB);
                                 * beyond it the bytes go on as they came (counted) */
     unsigned raw_align_max;    /* araw: samples from the stream start to wait for the decoder's first
-                                * frames to align the slot grid (0 = 3 s); acap.align 0: no wait */
+                                * frames to align slot 0 (0 = 1 s); acap.align 0: no wait */
     unsigned width;            /* araw: decoder frame size (720 x 576 / 480 by default) */
     unsigned height;
     pin_fpkt_config_t fpkt;    /* used by pin_anacap_feed (on_record / user are set here) */
@@ -273,8 +272,9 @@ typedef struct {
     uint64_t slots_passed;     /* damaged frames shown as received (PASS) */
     uint64_t frames_heavy;     /* frames with more than heavy_frac of their rows bad */
     uint64_t frames_missing;   /* slots without a frame (not counting sync loss) */
-    uint64_t frames_extra;     /* a second frame for a slot: dropped */
-    uint64_t frames_late;      /* a frame for a slot already delivered: dropped */
+    uint64_t frames_extra;     /* parts of frames: less than half a frame before the next start (a jump, a
+                                * new time base cut it): not shown, no loss */
+    uint64_t frames_late;      /* frames that came after stand-ins for them went out: dropped */
     /* lines (acap) */
     uint64_t lines;            /* line records with video */
     uint64_t lines_long;       /* LONG: more than line_len bytes between EAVs (truncated) */
@@ -315,6 +315,9 @@ typedef struct {
     uint64_t audio_samples;    /* delivered in slots */
     uint64_t audio_fill;       /* silence for lost samples */
     uint64_t audio_gaps;
+    uint64_t audio_fitted;     /* slots whose audio was resampled to follow the picture (pin_afit.h) */
+    uint64_t audio_cuts;       /* ... that needed a cut (too far off to work off) */
+    double av_offset, av_offset_max; /* frame start - its audio's start, samples: now / the largest */
     uint64_t audio_jumps;      /* index jumps too long to fill (more than ~0.68 s lost) */
     uint64_t audio_tail;       /* samples after the last whole slot at the end: not delivered */
     /* start / stop edges (pin_acap.h: not losses; slot 0 = the first whole frame) */
@@ -384,9 +387,6 @@ int pin_anacap_raw_phase(const pin_anacap_t *c);
 void pin_anacap_set_decoder_lock(pin_anacap_t *c, int locked);
 /* A new policy for the slots still to come (the same thread). */
 void pin_anacap_set_policy(pin_anacap_t *c, const pin_anacap_policy_t *p);
-
-/* First sample of slot k. */
-uint64_t pin_anacap_slot_start(const pin_anacap_t *c, uint64_t k);
 
 /* "PAL", "acap", ... one line of the counters for logs (buf >= 256). */
 void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap);

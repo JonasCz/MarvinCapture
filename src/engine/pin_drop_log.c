@@ -30,7 +30,7 @@ const char *pin_drop_cause_text(pin_drop_cause_t cause)
     case PIN_DROP_HDV_GATE:     return "lost waiting for an HDV sequence header";
     case PIN_DROP_ANALOG_SHORT: return "repeated because the frame came short";
     case PIN_DROP_ANALOG_LOST:  return "repeated because the frame was lost in transfer";
-    case PIN_DROP_ANALOG_MISSING: return "repeated because the decoder made no frame";
+    case PIN_DROP_ANALOG_MISSING: return "repeated because the signal had no frame";
     case PIN_DROP_ANALOG_SIGNAL:  return "repeated where the signal changed";
     case PIN_DROP_ANALOG_DAMAGED: return "repeated because too much of the frame was damaged at the source";
     default:                    return "dropped";

@@ -262,6 +262,52 @@ static void test_ffv1_correctness(void)
     printf("  OK: %d frames, FFV1 yuv422p %dx%d, BT.470BG, TFF, FLAC audio\n", N, W, H);
 }
 
+/* Bottom field first reaches the files: the AVI's vprp (VideoYValidStartLine: second field before
+ * the first) and the Matroska field order, read back by FFmpeg. */
+static void test_field_order_bff(void)
+{
+    printf("== sink_avi / sink_ffv1, bottom field first ==\n");
+    pin_sink_params_t p;
+    common_params(&p, "field order test");
+    p.top_field_first = 0;
+    static uint8_t frame[W * H * 2];
+    static int16_t pcm[2 * 4096];
+    const char *path[2] = { "test_bff.avi", "test_bff.mkv" };
+    for (int k = 0; k < 2; k++) {
+        pin_sink_t *s = pin_sink_create(k ? PIN_FMT_ANALOG_FFV1_MKV : PIN_FMT_ANALOG_AVI);
+        CHECK(s != NULL);
+        CHECK(s->open(s, path[k], &p) == PIN_OK);
+        for (int i = 0; i < 3; i++) {
+            fill_gradient_frame(frame, i);
+            CHECK(s->write_video(s, frame, sizeof(frame)) == PIN_OK);
+            CHECK(s->write_audio(s, pcm, 1920) == PIN_OK);
+        }
+        CHECK(s->close(s) == PIN_OK);
+    }
+    static uint8_t head[4096];
+    FILE *f = fopen(path[0], "rb");
+    CHECK(f != NULL);
+    size_t n = fread(head, 1, sizeof(head), f);
+    fclose(f);
+    int found = 0;
+    for (size_t i = 0; i + 8 + 36 + 64 <= n; i += 2)
+        if (!memcmp(head + i, "vprp", 4)) {
+            CHECK_EQ_I(head[i + 8 + 36 + 28], 1);
+            CHECK_EQ_I(head[i + 8 + 36 + 60], 0);
+            found = 1;
+            break;
+        }
+    CHECK(found);
+    AVFormatContext *fc = NULL;
+    CHECK(avformat_open_input(&fc, path[1], NULL, NULL) >= 0);
+    CHECK(avformat_find_stream_info(fc, NULL) >= 0);
+    for (unsigned i = 0; i < fc->nb_streams; i++)
+        if (fc->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
+            CHECK(fc->streams[i]->codecpar->field_order == AV_FIELD_BB ||
+                  fc->streams[i]->codecpar->field_order == AV_FIELD_TB);
+    avformat_close_input(&fc);
+}
+
 /* ---- FLAC audio bit-exactness and long-capture timestamps ---- */
 
 /* Deterministic, non-trivial stereo signal as a function of the sample index
@@ -612,6 +658,7 @@ static void test_ffv1_skipped_frame_keeps_pts(void)
 int main(void)
 {
     test_aspect_override();
+    test_field_order_bff();
     test_ffv1_correctness();
     test_ffv1_audio_exact();
     test_ffv1_long_capture();

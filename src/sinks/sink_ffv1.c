@@ -92,6 +92,7 @@ typedef struct {
     int fault_io;   /* fmt->pb is pin_sink_fault_avio_open()'s (PIN_TEST_WRITE_FAIL_AFTER) */
 
     int width, height;
+    int tff;                       /* the fields' order, on every frame */
     int audio_channels, audio_rate;
     int64_t vpts, apts;   /* per-instance timelines -- see write_video/audio_thread_fn */
 
@@ -402,7 +403,8 @@ static pin_status_t ffv1_open(pin_sink_t *s, const char *path, const pin_sink_pa
         params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_TRC_BT709 : AVCOL_TRC_GAMMA28;
     p->venc->colorspace =
         params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_SPC_BT709 : AVCOL_SPC_BT470BG;
-    p->venc->field_order = AV_FIELD_TT;              /* analog capture: top field first */
+    p->venc->field_order = params->top_field_first ? AV_FIELD_TT : AV_FIELD_BB;
+    p->tff = params->top_field_first != 0;
 
     av_opt_set_int(p->venc->priv_data, "level", 3, 0);
     av_opt_set_int(p->venc->priv_data, "slices", FFV1_SLICES, 0);
@@ -524,6 +526,7 @@ static pin_status_t ffv1_write_video(pin_sink_t *s, const uint8_t *yuyv, size_t 
     if (!f)
         return PIN_ERR_NOMEM;
     f->format = AV_PIX_FMT_YUV422P;
+    f->flags |= AV_FRAME_FLAG_INTERLACED | (p->tff ? AV_FRAME_FLAG_TOP_FIELD_FIRST : 0);
     f->width = p->width;
     f->height = p->height;
     if (av_frame_get_buffer(f, 0) < 0) {

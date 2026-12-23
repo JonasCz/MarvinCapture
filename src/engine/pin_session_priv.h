@@ -152,11 +152,10 @@ struct pin_session {
     /* analog, why a slot shows the frame before (pin_status_snapshot_t, "Frame counters by cause") */
     uint64_t frames_unlocked_rep;   /* unlocked, the policy repeated the frame before (in frames_unlocked) */
     uint64_t frames_lost_transfer;  /* no frame for the slot, data was lost on the way meanwhile */
-    uint64_t frames_dup_rate;       /* no frame for the slot, nothing lost: repeated to keep the rate */
-    uint64_t frames_rate_dropped;   /* frames thrown away to keep the rate (extra / late / no room) */
+    uint64_t frames_source_gap;     /* no frame for the slot, nothing lost: the signal had none */
     uint64_t audio_fill_total;      /* audio samples filled for lost records */
     uint64_t audio_jumps_total;     /* audio gaps too long to fill */
-    uint64_t ana_seen_drop, ana_seen_fill, ana_seen_jumps; /* the stream's counters at the last tick */
+    uint64_t ana_seen_fill, ana_seen_jumps; /* the stream's counters at the last tick */
     /* the totals stop counting when a capture ends (pin_status_snapshot_t.counters_frozen) until
      * the next capture or input switch; counters_t0 = when they last started */
     int counters_frozen;
@@ -252,6 +251,7 @@ struct pin_session {
     void *asrc_ctx;
     int analog_raw;               /* the open source runs araw (else acap) */
     int analog_sw_at_open;        /* PIN_CTL_DECODER when the source was opened (a change: a new bring-up) */
+    int analog_bff;               /* PIN_CTL_FIELD_ORDER when the source was opened (likewise) */
     /* at open: araw is offered on this unit (pinnacle_mode_image) and the software decoder library
      * is loaded (-1: not looked for yet); with the decoder choice, the input and the standard they say which image the
      * user's choices ask for (analog_image_current_locked()) */

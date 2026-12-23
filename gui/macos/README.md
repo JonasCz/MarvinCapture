@@ -183,6 +183,11 @@ from the other app.
 | Start Capture | the main start action of the current mode, through the same code as the in-window button (output checks, free-space / overwrite dialogs; the window is brought to the front if a dialog is needed): analog = Capture, DV/HDV = Manual capture ("Automatic rewind & capture" stays in the window / the Capture menu) | idle and the in-window button is enabled |
 | Stop Capture | `pin_capture_stop_ex(PIN_STOP_DECK_AS_STARTED)`: a manual capture leaves the tape running, an automatic rewind & capture stops it | while a capture can be stopped (not while finalising) |
 
+With two or more units used, a "Recent devices" section follows (`pin_device_recent`, at
+most five, newest first). An entry brings this window forward if it has the device, asks the
+instance that has it to come forward (a distributed notification), and else opens a new
+window with `--device`. The Dock menu exists only while the app runs.
+
 ## Notifications
 
 A capture that ended while the app is not the active application posts a user

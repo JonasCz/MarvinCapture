@@ -802,6 +802,8 @@ static void test_cli(void)
           c.opts.seconds == 30, "--bars");
     const char *a4[] = { "--wss", "16:9", "--mute-audio", "a.avi" };
     CHECK(parse(4, a4, &c, err) == PIN_OK && c.opts.wss_on && c.opts.wss == 0x7 && c.opts.mute_audio, "--wss 16:9");
+    const char *a7[] = { "--field-order", "bff", "a.avi" };
+    CHECK(parse(3, a7, &c, err) == PIN_OK && c.opts.field_order == 2, "--field-order bff");
     CHECK(parse(0, NULL, &c, err) == PIN_OK && c.help, "no arguments: help");
     const char *a5[] = { "a.avi", "-h" };
     CHECK(parse(2, a5, &c, err) == PIN_OK && c.help, "-h");

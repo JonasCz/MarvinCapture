@@ -63,6 +63,10 @@ static pin_status_t avi_sink_open_call(pin_sink_t *s, const char *path, const pi
         p->st.last_error = PIN_ERR_IO;
         return PIN_ERR_IO;
     }
+    if (!params->top_field_first && avi_set_bff(p->w, 1) != 0) {
+        p->st.last_error = PIN_ERR_IO;
+        return PIN_ERR_IO;
+    }
     return PIN_OK;
 }
 

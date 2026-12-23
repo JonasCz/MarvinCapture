@@ -213,7 +213,7 @@ static void test_dv_combined(void)
     q[0] += 7000;
     pin_devbuf_feed_dv(&b, pos += 25, 0, q, 1);    /* 1 tick: noise, no back-pressure */
     pin_devbuf_obs_t t = win(&b, PIN_DEVBUF_TOTAL, NULL), w = win(&b, PIN_DEVBUF_IR, NULL);
-    CHECK(t.est == 6 && pin_devbuf_avg(&t) == 7, "quiet: 5/9 of the FPGA FIFO's 12 %");
+    CHECK(t.est == 7 && pin_devbuf_avg(&t) == 7, "quiet: 5/9 of the FPGA FIFO's 12 %");
     CHECK(w.est == 0, "FW3226: nothing held");
     /* a host stall: the FPGA FIFO full, Retry for 20 ticks (20 x 123 = 2460 bytes in the FW3226) */
     q[3] += 5; q[0] += 6000;

@@ -84,7 +84,20 @@ static void say(char *why, size_t cap, const char *fmt, const char *arg)
 
 int pin_asrc_raw_standard(int standard)
 {
-    return standard == PINNACLE_STD_PAL || standard == PINNACLE_STD_NTSC;
+    return standard == PINNACLE_STD_PAL || standard == PINNACLE_STD_NTSC || standard == PINNACLE_STD_NTSC_443 ||
+           standard == PINNACLE_STD_PAL_60;
+}
+
+/* mcd_config_t.standard / mcd_status_t.standard */
+static int mcd_std(pinnacle_std_t std)
+{
+    return std == PINNACLE_STD_NTSC ? 1 : std == PINNACLE_STD_NTSC_443 ? 2 : std == PINNACLE_STD_PAL_60 ? 3 : 0;
+}
+
+static pinnacle_std_t std_of_mcd(int std)
+{
+    return std == 1 ? PINNACLE_STD_NTSC : std == 2 ? PINNACLE_STD_NTSC_443 : std == 3 ? PINNACLE_STD_PAL_60
+                                                                                      : PINNACLE_STD_PAL;
 }
 
 int pin_asrc_use_raw(int software_chosen, int araw_offered, int decoder_loaded, int svideo, int standard, char *why,
@@ -97,7 +110,7 @@ int pin_asrc_use_raw(int software_chosen, int araw_offered, int decoder_loaded, 
         return 0;
     const char *r = !araw_offered ? "the raw capture image (araw) is not offered on this platform"
                     : !decoder_loaded ? "the software decoder library is not installed"
-                    : !pin_asrc_raw_standard(standard) ? "the software decoder does PAL (B/G/D/H/I) and NTSC (M) only"
+                    : !pin_asrc_raw_standard(standard) ? "the software decoder does PAL (B/G/D/H/I), NTSC (M), NTSC 4.43 and PAL-60 only"
                     : NULL;
     if (r) {
         say(why, cap, "%s: the hardware decoder (acap) is used", r);
@@ -513,6 +526,7 @@ int pin_asrc_hw_replay(const char *path, pin_asrc_hw_t *hw, char *why, size_t ca
 typedef struct {
     pin_asrc_hw_t hw;
     int raw;                       /* araw */
+    int bff;                       /* frames start with the bottom field */
     pinnacle_analog_config_t cfg;
     int gain_db10;                 /* line-in */
     unsigned transfers, transfer_bytes;
@@ -524,6 +538,7 @@ typedef struct {
     int sw_auto_gain;
     pin_anacap_swdec_t sd;
     int sd_open;
+    int sd_std;                    /* what it decodes now (mcd_status_t.standard), -1 = no picture yet */
     pin_rawsamples_t *raw_samples;  /* --write-raw-samples (the session's), NULL = none */
     /* hardware state */
     uint8_t r20;                   /* register 20 as the image registers left it (gate closed) */
@@ -773,6 +788,7 @@ static pinnacle_status_t src_open(void **ctx, const pin_asrc_open_t *o, char *wh
     pthread_mutex_init(&c->cmu, NULL);
     c->cdc_max = -1;
     c->raw = o->raw != 0;
+    c->bff = o->bff != 0;
     c->cfg = *o->cfg;
     c->policy = o->policy;
     c->rawdec_threads = o->rawdec_threads;
@@ -894,6 +910,21 @@ static pinnacle_status_t src_set_standard(void *ctx, pinnacle_std_t std)
     return PINNACLE_OK;
 }
 
+static pinnacle_status_t src_set_colour_standard(void *ctx, pinnacle_std_t std)
+{
+    src_t *c = ctx;
+    if (c->raw || pinnacle_std_is_60hz(std) != pinnacle_std_is_60hz(c->cfg.standard))
+        return PINNACLE_ERR_NOT_READY;
+    c->cfg.standard = std;
+    /* what depends on the colour system: 0e / 0f chroma, 0a / 0b levels */
+    static const uint8_t regs[] = { 0x0a, 0x0b, 0x0e, 0x0f };
+    pinnacle_analog_config_t a = eff_cfg(c);
+    for (size_t i = 0; i < sizeof(regs); i++)
+        if (saa(c, regs[i], pinnacle_saa7113_reg(&a, regs[i])))
+            return PINNACLE_ERR_USB_TRANSFER;
+    return PINNACLE_OK;
+}
+
 /* the registers a picture control touches (pinnacle_analog.h: 03-05 gain, 08 sync, 09-11) */
 static pinnacle_status_t saa_picture(src_t *c)
 {
@@ -967,6 +998,8 @@ static pinnacle_status_t src_get_status(void *ctx, pinnacle_analog_status_t *st)
         st->locked = !c->last_novideo;
         st->is_60hz = pinnacle_std_is_60hz(c->cfg.standard);
         st->interlaced = 1;
+        st->colour = st->locked;
+        st->sw_std = c->raw && c->sd_open && c->sd_std >= 0 ? (int)std_of_mcd(c->sd_std) : -1;
         st->raw = (uint8_t)(0x81 | (st->locked ? 0 : 0x40) | (st->is_60hz ? 0x20 : 0));
         return PINNACLE_OK;
     }
@@ -979,6 +1012,8 @@ static pinnacle_status_t src_get_status(void *ctx, pinnacle_analog_status_t *st)
     st->locked = !(r & 0x40);
     st->is_60hz = (r & 0x20) != 0;
     st->interlaced = (r & 0x80) != 0;
+    st->colour = !c->raw && (r & 0x01) != 0;
+    st->sw_std = c->raw && c->sd_open && c->sd_std >= 0 ? (int)std_of_mcd(c->sd_std) : -1;
     /* the decoder's own lock: its slots while not locked are V_UNLOCKED (not counted good; the
      * unlocked policy). acap only: in ADC bypass (araw) the software decoder says it (NO_VLOCK) */
     if (c->ac && !c->raw)
@@ -1159,6 +1194,7 @@ static pin_anacap_t *run_new(src_t *c)
     int ntsc = pinnacle_std_is_60hz(c->cfg.standard);
     pin_anacap_config_t cfg;
     pin_anacap_config_default(&cfg, c->raw ? PIN_ANACAP_ARAW : PIN_ANACAP_ACAP, ntsc);
+    cfg.acap.first_f = cfg.acap.top_f ^ (unsigned)c->bff;
     cfg.policy = c->policy;
     cfg.rawdec.threads = c->rawdec_threads;
     /* pin_fpkt's reorder window: more packets than the reads queued on one endpoint */
@@ -1172,9 +1208,10 @@ static pin_anacap_t *run_new(src_t *c)
     cfg.user = c;
     if (c->raw) {
         sd_close(c);
-        mcd_config_t mc = c->mcd;
         int sv = c->cfg.input == PINNACLE_INPUT_SVIDEO;
-        mc.standard = c->cfg.standard == PINNACLE_STD_NTSC ? 1 : 0;
+        c->mcd.standard = mcd_std(c->cfg.standard);   /* (also for set_config while it runs) */
+        c->sd_std = -1;
+        mcd_config_t mc = c->mcd;
         mc.input = sv ? 1 : 0;   /* composite: decimated, one byte a sample */
         mc.y_phase = sv ? 0 : -1;   /* S-Video: pin_anacap delivers Y first once the phase is known */
         if (pin_anacap_swdec_open(&c->sd, c->swdec, &mc) != 0) {
@@ -1302,14 +1339,18 @@ static void keepup_tick(src_t *c, uint64_t now)
     }
 }
 
-static void swdec_gain(src_t *c)
+/* What the software decoder reports: the standard it found, the gain it asks for. */
+static void swdec_poll(src_t *c)
 {
-    if (!c->raw || !c->sd_open || !c->sw_auto_gain || !c->swdec->get_status)
+    if (!c->raw || !c->sd_open || !c->swdec->get_status)
         return;
     mcd_status_t ms;
     memset(&ms, 0, sizeof(ms));
     ms.size = sizeof(ms);
-    if (c->swdec->get_status(c->sd.d, &ms) != 0 || !ms.gain_step_db10)
+    if (c->swdec->get_status(c->sd.d, &ms) != 0)
+        return;
+    c->sd_std = ms.v_locked && ms.colour ? ms.standard : c->sd_std;
+    if (!c->sw_auto_gain || !ms.gain_step_db10)
         return;
     int g = c->cfg.picture.video_gain + ms.gain_step_db10;
     g = g < -30 ? -30 : g > 60 ? 60 : g;
@@ -1399,7 +1440,7 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
                     pin_logf(PIN_LOG_DEBUG, "analog: coder register 2a = %02x at %.2f s (Y / C phase %d)\n", reg, t,
                              pin_anacap_raw_phase(c->ac));
                 }
-                swdec_gain(c);
+                swdec_poll(c);
                 counters_update(c);
                 if (!c->hw.replay)
                     keepup_tick(c, src_now(c));
@@ -1507,6 +1548,7 @@ static const pin_asrc_ops_t g_ops = {
     .hostbuf = src_hostbuf,
     .live_gain = src_live_gain,
     .dev_fifo = src_dev_fifo,
+    .set_colour_standard = src_set_colour_standard,
 };
 
 const pin_asrc_ops_t *pin_asrc_anacap_ops(void)

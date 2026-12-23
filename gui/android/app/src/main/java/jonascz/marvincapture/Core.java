@@ -45,8 +45,8 @@ final class Core {
     // pin_kind_t
     static final int KIND_ANALOG = 0, KIND_DV = 1, KIND_HDV = 2;
 
-    // pin_std_t: AUTO = 0 .. PIN_STD_COUNT - 1
-    static final int STD_COUNT = 9;
+    // pin_std_t: AUTO = 0; the ones offered: stdList()
+    static final int STD_AUTO = 0;
 
     // pin_control_t
     static final int CTL_BRIGHTNESS = 0, CTL_CONTRAST = 1, CTL_SATURATION = 2, CTL_HUE = 3,
@@ -143,6 +143,7 @@ final class Core {
     /** {notice, latest version, download address or "", release notes or ""} if the last check found a newer version, else null. */
     static native String[] updateKnown();
     static native String stdName(int std);
+    static native int[] stdList();
     static native int[] formats(int kind);
     static native String formatLabel(int format);
     static native int formatFlags(int format);

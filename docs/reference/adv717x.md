@@ -256,6 +256,8 @@ Notes on the table:
 - MR0 = 0x05: PAL mode (MR01:00 = 01) + PAL low-pass luma (MR04:02 = 001). NTSC 0x00 = NTSC + NTSC low-pass luma.
 - PAL-60 (0x04) is MR01:00 = 00, i.e. the **NTSC (525-line) timing mode with the PAL subcarrier**, luma LP
   PAL filter, no pedestal. The datasheet gives no further PAL-60 description (nothing on V-switch/phase alternation).
+  Measured 2026-12-23 (700, composite, raw samples): no burst swing and no V switch, so what comes out is
+  NTSC 4.43 without setup, not PAL-60; both our decoders take it as NTSC 4.43, with the right colours.
 - PAL-N: the datasheet's table is identical to PAL B/D/G/H/I (MR44 is documented as invalid in PAL mode, so no
   7.5 IRE pedestal is generated for N). Real PAL-N may expect pedestal; not addressable per this datasheet.
 - **NTSC-J / no pedestal** [derived from MR44]: NTSC table with MR4 = 0x00 (waveforms for NTSC without pedestal

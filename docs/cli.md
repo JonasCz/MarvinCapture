@@ -26,7 +26,7 @@ General:
 Input:
   -i, --input dv|svideo|composite
                            dv = DV and HDV over FireWire (default). svideo / composite = the analog inputs (picture and stereo audio)
-  --std S                  analog standard: auto pal ntsc pal-m pal-n pal-60 ntsc-443 ntsc-j secam (default auto)
+  --std S                  analog standard: auto pal ntsc pal-m pal-n pal-60 ntsc-443 ntsc-j secam. auto (default) finds pal, ntsc, ntsc-443 or pal-60 from the signal
 
 Output file:
   --format KEY             output file format. Overrides the file extension if one is given with the file name passed to --capture; the format's extension is appended if none is given. One per input signal type:
@@ -69,6 +69,7 @@ Analog: decoder
                            hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction, also through a tape's damaged or missing vertical sync (PAL and NTSC, S-Video and composite; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (PAL-M, PAL-N, PAL-60, NTSC 4.43, NTSC-J, SECAM, no library) the hardware decoder is used and the log says why. If this computer cannot decode in real time (a host buffer rides out stalls of about 3 s), a capture stops before a frame is lost, exit 4, and says so: use the hardware decoder then. Given before the first action, the input comes up on the chosen decoder at once
   --unlocked pass|repeat
                            [both] what the file shows while the video decoder has lost the vertical sync (tape snow, the gap between two recordings, the rolling picture of a new recording until the decoder locks): pass (default) keeps what the decoder made, repeat shows the last frame instead. Pictures on a damaged stretch of tape are kept either way. The default comes from the settings file's [Analog] unlocked
+  --field-order tff|bff    [both] which field starts a frame, and what the file says: tff (default) top field first, bff bottom field first (DV material, such as a DV deck on the analog input)
 
 Analog: picture and sound (both decoders unless marked):
   --brightness N           [both] 0 to 255 (default 128)
@@ -171,7 +172,7 @@ Examples:
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL and NTSC, S-Video and composite; not on phones). The software decoder keeps fields and frames
+software` (PAL, NTSC, NTSC 4.43 and PAL-60, S-Video and composite; not on phones). The software decoder keeps fields and frames
 coming through a tape's damaged or missing vertical sync (it coasts on the line count); where it
 is not locked to the source at all (snow, a blank stretch between recordings, the first fields
 after the sync comes back) its frames show what `unlocked` / `--unlocked` says (below).
@@ -213,7 +214,8 @@ ffmpeg -i in.mp4 -vf scale=720:576,fps=25 -c:v rawvideo -pix_fmt yuyv422 -c:a pc
 ntsc-j, pal-60, ntsc-443 for 480; default from the picture's height); `--output`, `--pedestal`, the
 luma / chroma filters, `--mono`, `--no-burst`, `--wss` / `--cgms` and the others are the encoder's own
 settings, `--volume` / `--mute-audio` the audio codec's. `--loop` plays a file over and over, `--hold
-SEC` keeps the last frame up after the end, `--duration` stops after a time. Exit codes: 0 played, 1
+SEC` keeps the last frame up after the end, `--duration` stops after a time. The fields go out in the
+file's order (`--field-order auto`); `tff` / `bff` override it. Exit codes: 0 played, 1
 usage error or the input cannot be played, 2 device error, 130 Ctrl+C. Details:
 [fpga-aplay.md](reference/fpga-aplay.md), [playout.md](reference/playout.md).
 

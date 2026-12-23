@@ -20,8 +20,8 @@
  * The session engine's analog source: the interface the analog capture modules plug into
  * (docs/reference/core-runtime.md#analog-in-the-app). The implementation is pin_asrc_anacap.c (our acap /
  * araw images through pin_anacap: frames from BT.656 or from raw samples decoded by the software
- * Y/C decoder, frame slots from the audio count: 1920 samples per PAL frame, 8008 per 5 NTSC
- * frames), registered by pin_api.c at library init (pin_session_set_analog_source). Without one
+ * Y/C decoder, every frame once with 1920 samples per PAL frame, 8008 per 5 NTSC frames, the audio
+ * fitted to the picture), registered by pin_api.c at library init (pin_session_set_analog_source). Without one
  * pin_set_input() refuses PIN_INPUT_SVIDEO / PIN_INPUT_COMPOSITE with PIN_ERR_UNSUPPORTED and
  * pin_input_available() says why.
  *
@@ -112,6 +112,7 @@ typedef struct {
     pinnacle_bringup_t *bu;
     const char *replay_path;      /* replay: an analog USB dump (MarvinFpgaTool fw-acap-capture --raw) */
     int raw;                      /* araw (raw samples + the software decoder), else acap (BT.656) */
+    int bff;                      /* frames start with the bottom field (PIN_CTL_FIELD_ORDER) */
     const pinnacle_analog_config_t *cfg;  /* input, standard, picture */
     unsigned usb_transfers;       /* reads queued per endpoint and their size (the session's
                                    * session_usbq: pinnacle_mode_usbq + the [USB] settings) */
@@ -175,6 +176,10 @@ typedef struct pin_asrc_ops {
      * quartile in its packet headers (HDL rev 7; pin_anacap_stats_t fillq). 0, or -1 when the source
      * has none (may be NULL). */
     int (*dev_fifo)(void *ctx, int *cdc_max, int *fillq_ok, unsigned *fifo_bytes);
+    /* Another colour system of the same field rate while running (Auto: pin_colstd.h): the
+     * hardware decoder's chroma and level registers only, the stream goes on. NOT_READY for araw
+     * (its decoder finds it itself) and for another field rate (may be NULL). */
+    pinnacle_status_t (*set_colour_standard)(void *ctx, pinnacle_std_t std);
 } pin_asrc_ops_t;
 
 #ifdef __cplusplus

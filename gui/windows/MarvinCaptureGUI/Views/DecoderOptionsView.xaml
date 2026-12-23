@@ -13,11 +13,17 @@
         <StackPanel Spacing="4" Background="Transparent" ToolTipService.ToolTip="{x:Bind VM.DecoderChoice.Help}"
                     Visibility="{x:Bind VM.DecoderChoiceOffered}">
             <ComboBox Header="{x:Bind VM.DecoderChoice.Label, Mode=OneWay}" HorizontalAlignment="Stretch"
-                      ItemsSource="{x:Bind VM.DecoderChoice.Choices}"
+                      ItemsSource="{x:Bind VM.DecoderItems}" DropDownOpened="OnDropDownOpened"
                       SelectedIndex="{x:Bind VM.DecoderChoice.ChoiceIndex, Mode=TwoWay}"
                       IsEnabled="{x:Bind VM.DecoderChoice.IsEnabled, Mode=OneWay}"
                       AutomationProperties.Name="Decoder"
-                      AutomationProperties.HelpText="{x:Bind VM.DecoderChoice.Help}" />
+                      AutomationProperties.HelpText="{x:Bind VM.DecoderChoice.Help}">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:DecoderItem">
+                        <TextBlock Text="{x:Bind Name, Mode=OneWay}" />
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
             <TextBlock Text="{x:Bind VM.DecoderChoice.Note}" TextWrapping="Wrap"
                        Style="{StaticResource CaptionTextBlockStyle}"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -29,15 +35,15 @@
         </StackPanel>
 
         <ComboBox Header="Video standard" HorizontalAlignment="Stretch"
-                  ItemsSource="{x:Bind VM.Standards}"
+                  ItemsSource="{x:Bind VM.Standards}" DropDownOpened="OnDropDownOpened"
                   SelectedItem="{x:Bind VM.SelectedStandard, Mode=TwoWay}"
                   IsEnabled="{x:Bind VM.IsIdle, Mode=OneWay}"
                   AutomationProperties.Name="Video standard"
-                  AutomationProperties.HelpText="Auto picks PAL or NTSC from the 50 or 60 Hz signal"
-                  ToolTipService.ToolTip="Auto picks PAL or NTSC from the 50 or 60 Hz signal">
+                  AutomationProperties.HelpText="Auto finds PAL, NTSC, NTSC 4.43 or PAL-60 from the signal"
+                  ToolTipService.ToolTip="Auto finds PAL, NTSC, NTSC 4.43 or PAL-60 from the signal">
             <ComboBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:StdItem">
-                    <TextBlock Text="{x:Bind Name}" />
+                    <TextBlock Text="{x:Bind Name, Mode=OneWay}" />
                 </DataTemplate>
             </ComboBox.ItemTemplate>
         </ComboBox>

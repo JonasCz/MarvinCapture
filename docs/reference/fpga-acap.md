@@ -87,8 +87,22 @@ length.
 **Line numbering (BT.656):** a line starts at its EAV; `line in field` counts EAVs (and synthetic lines)
 since the EAV at which F changed. Measured on the SAA7113 (PAL, 2026-12-18): fields alternate 312 / 313
 lines; F = 0: lines 0-311, V = 1 on 24 lines, active 22-309 (288); F = 1: lines 0-312, V = 1 on 25,
-active 23-310 (288). The generator uses the same numbering. NTSC: the generator's numbering (active from
-16 / 17) is assumed for the SAA7113, not checked on a still.
+active 23-310 (288). The generator uses the same numbering. NTSC (measured on composite
+from a tape, 2026-12-23, as data sheet table 9 says): F changes on lines 4 and 266, fields of 262 / 263 lines,
+and V = 0 depends on the SAA7113's VRLN (register 0x10 b3):
+
+| 0x10 | V = 0, with video: F = 0 | F = 1 |
+|---|---|---|
+| `40` (VRLN = 0, the vendor's) | lines 22-261 (240) | 285-524 (240) |
+| **`48` (VRLN = 1, ours)** | lines 21-262 (242) | 284-525 (242) |
+
+The host takes lines 23-262 (bottom field, first) and 285-524, the rows of DV: bottom field first. With `40`
+line 262 is a V = 1 stub without video, so every frame lacked its last odd row and counted as damaged
+(0 good of 176); with `48` 454 of 454 were good. The host drops the four extra lines a frame (21, 22,
+284, 525; `lines_outside`), 0.8 % more video lines over USB. Register 29 b0 (VBI) would send line 262 too,
+but with all of V blanking, and the chip switches its chroma delay line off where VREF = 0. PAL is not changed
+(0x10 = `00`). Same source, a static edge in the picture, hardware against software decoder: within 0.35 frame
+row in both fields. The generator makes NTSC V = 0 on lines 20-263 and 283-525 instead.
 
 **Raw records:** record k covers pairs k x `raw_pairs` .. (k + 1) x `raw_pairs` - 1 from the stream
 start; the counter in bytes 1-2 gives the position. Which byte of a pair is Y is whatever the stream
@@ -737,4 +751,3 @@ whole lines.
   SAA7113's own irregular lines from ours.
 - SYNTH / RESYNC on a real LLC or EAV stop (SAA7113 reset, VCR stop / unplug): simulated only; TIMEOUT on
   LLC stop likewise.
-- NTSC BT.656 line numbering of the SAA7113 (acap) on a still.

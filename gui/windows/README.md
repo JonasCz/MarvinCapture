@@ -325,6 +325,12 @@ MarvinCaptureGUI/
   InfoBar says so and which one was opened instead; never silently. A
   `gui.last_device` of another form (an older version's) is forgotten without a
   word.
+- With two or more units used, the taskbar button's jump list has "Recent devices"
+  (`pin_device_recent`, `gui.recent_devices`, at most five, newest first;
+  `Controls/RecentDevicesJumpList.cs`). It is rewritten when a device is opened or
+  relabelled. An entry runs the program with `--device`; if another window has that
+  device, the new process brings that window forward and exits
+  (`App.BroughtDeviceWindowForward`).
 - Window position, size and maximised state are saved on close
   (`gui.window`, `gui.window_maximized`) and restored at start. A saved
   rectangle that no longer touches any monitor falls back to the centred

@@ -220,8 +220,10 @@ endif()
 
 # analog engine (docs/reference/analog-engine.md): capture assembly for acap / araw (frame slots from
 # the audio count) and the aplay playout feed (timeline, per-line audio, the A/V sync checker)
-target_sources(pinnacle_engine_pure PRIVATE pin_anacap.c pin_anaplay.c pin_rawdec.c)
+target_sources(pinnacle_engine_pure PRIVATE pin_anacap.c pin_afit.c pin_anaplay.c pin_rawdec.c pin_colstd.c)
 if(PIN_BUILD_TESTS)
+    pinnacle_engine_test(test_pin_colstd)
+    target_include_directories(test_pin_colstd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
     pinnacle_engine_test(test_pin_anacap)
     pinnacle_engine_test(test_pin_anaplay)
     pinnacle_engine_test(test_pin_rawdec)

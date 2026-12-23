@@ -66,6 +66,8 @@ const char *pin_aplayout_help_text(void)
         "  --wss A                  625-line wide-screen signalling on line 23: 4:3, 14:9, 16:9, 14:9-top, 16:9-top, 14:9-letterbox, 16:9-letterbox, wide-letterbox, or a 14-bit number\n"
         "  --cgms C                 525-line CGMS-A on lines 20 and 283: copy-free, copy-once, copy-never, or a 14-bit number (the encoder adds the CRC). There is no Macrovision: the ADV7179 has none\n"
         "\n"
+        "  --field-order O          which field of a frame goes out first: auto (default) as the file says (when it does not: top for 576 lines, bottom for 480), tff or bff\n"
+        "\n"
         "Audio (the audio codec's settings):\n"
         "  --volume DB              line out level, 0 (default) down to -46.5 dB in 1.5 dB steps\n"
         "  --mute-audio             line out muted\n"
@@ -161,7 +163,8 @@ static const char *const g_flags[] = { "--debug", "--quiet", "--bars", "--loop",
                                        "--mute-audio" };
 static const char *const g_values[] = { "--device", "--log", "--std", "--output", "--pedestal", "--luma-filter",
                                         "--chroma-filter", "--luma-delay", "--sch-phase", "--wss", "--cgms",
-                                        "--volume", "--duration", "--hold" };
+                                        "--volume", "--duration", "--hold",
+                                        "--field-order" };
 
 static int in_list(const char *nm, const char *const *l, size_t n)
 {
@@ -246,6 +249,11 @@ pin_status_t pin_aplayout_cmdline_parse(int argc, const char *const *argv, pin_p
             if (strlen(v) >= PIN_PATH_MAX)
                 return cl_fail(err, err_cap, "%s: the value is too long", nm);
             snprintf(dst, PIN_PATH_MAX, "%s", v);
+        } else if (!strcmp(nm, "--field-order")) {
+            if (ieq(v, "auto")) o->field_order = 0;
+            else if (ieq(v, "tff")) o->field_order = 1;
+            else if (ieq(v, "bff")) o->field_order = 2;
+            else return cl_fail(err, err_cap, "--field-order %s: auto, tff or bff", v);
         } else if (!strcmp(nm, "--std")) {
             static const struct { const char *n; pin_std_t s; } t[] = {
                 { "pal", PIN_STD_PAL }, { "pal-n", PIN_STD_PAL_N }, { "ntsc", PIN_STD_NTSC },

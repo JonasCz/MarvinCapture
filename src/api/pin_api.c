@@ -736,6 +736,39 @@ const char *pin_std_name(pin_std_t std)
     return ((unsigned)std < PIN_STD_COUNT) ? names[std] : "?";
 }
 
+int pin_std_list(pin_std_t *out, int cap)
+{
+    static const pin_std_t list[] = { PIN_STD_AUTO, PIN_STD_PAL, PIN_STD_NTSC, PIN_STD_NTSC_443, PIN_STD_PAL_60 };
+    int n = (int)(sizeof(list) / sizeof(list[0]));
+    for (int i = 0; i < n && out && i < cap; i++)
+        out[i] = list[i];
+    return n;
+}
+
+static int decoder_does(int software, pin_std_t std)
+{
+    /* (pin_std_t = pinnacle_std_t + 1, 0 = Auto) */
+    return !software || std == PIN_STD_AUTO || pin_asrc_raw_standard((int)std - 1);
+}
+
+int pin_format_std_item(pin_std_t std, int software, char *out, size_t cap)
+{
+    int ok = decoder_does(software, std);
+    if (out && cap)
+        snprintf(out, cap, "%s%s", pin_std_name(std), ok ? "" : " (not supported by s/w decoder)");
+    return ok;
+}
+
+int pin_format_decoder_item(int decoder, pin_std_t std, char *out, size_t cap)
+{
+    int ok = decoder_does(decoder != 0, std);
+    char name[64];
+    pin_controls_value_text(PIN_CTL_DECODER, decoder, name, sizeof(name));
+    if (out && cap)
+        snprintf(out, cap, "%s%s", name, ok ? "" : " (selected standard not supported)");
+    return ok;
+}
+
 pin_status_t pin_set_standard(pin_session_t *s, pin_std_t std)
 {
     WATCHED(pin_status_t, pin_session_set_standard(s, std));
@@ -1726,11 +1759,9 @@ void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap)
     pin_ui_format_count_short(st->frames, f, sizeof(f));
     pin_ui_format_count_short(st->frames_error, e, sizeof(e));
     if (st_is_analog(st) && st_has_causes(st)) {
-        /* dropped: thrown away to keep the rate or refused by the disk; duplicated: every repeat */
-        char r[16];
-        pin_ui_format_count_short(st->frames_rate_dropped + st->write_dropped, d, sizeof(d));
-        pin_ui_format_count_short(st->frames_dropped, r, sizeof(r));
-        snprintf(out, cap, "%s frames " MIDDOT " %s err " MIDDOT " %s dropped " MIDDOT " %s duplicated", f, e, d, r);
+        /* every frame received is in the file once: only lost ones are left to tell */
+        pin_ui_format_count_short(st->frames_dropped + st->write_dropped, d, sizeof(d));
+        snprintf(out, cap, "%s frames " MIDDOT " %s drp", f, d);
         return;
     }
     pin_ui_format_count_short(st->frames_dropped + st->write_dropped, d, sizeof(d));
@@ -1871,8 +1902,8 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
             n = add_line(out, cap, n, st->frames_lost_transfer, " lost in transfer, previous frame repeated");
             n = add_line(out, cap, n, st->frames_damaged, " more than half of the lines lost or damaged, previous frame repeated");
             n = add_line(out, cap, n, st->frames_error, " up to half of the lines lost or damaged, those lines taken from the previous frame");
-            n = add_line(out, cap, n, st->frames_rate_dropped, " dropped to keep the frame rate steady");
-            n = add_line(out, cap, n, st->frames_dup_rate, " duplicated to keep the frame rate steady");
+            if (st->frames_source_gap)
+                n = add_line(out, cap, n, st->frames_source_gap, " missing in the signal, previous frame repeated");
         }
         if (st->write_dropped)
             n = add_line(out, cap, n, st->write_dropped, " not written: the disk was too slow");
@@ -2260,6 +2291,68 @@ int pin_device_pick_initial(const pin_device_info_t *devs, int n, const char *wa
 void pin_device_remember_value(const pin_device_info_t *d, char *out, size_t cap)
 {
     pin_devsel_remember_value(d, out, cap);
+}
+
+#define RECENT_KEY "gui.recent_devices"
+#define RECENT_CAP 1024
+
+void pin_device_recent_add(const pin_device_info_t *d)
+{
+    if (!d)
+        return;
+    char value[PIN_NAME_MAX], old[RECENT_CAP] = "", list[RECENT_CAP];
+    pin_devsel_remember_value(d, value, sizeof(value));
+    if (!value[0])
+        return;
+    if (pin_settings_get(RECENT_KEY, old, sizeof(old)) != PIN_OK)
+        old[0] = 0;
+    pin_devsel_recent_add(old, value, d->id, d->name, list, sizeof(list));
+    if (strcmp(list, old) != 0)
+        pin_settings_set(RECENT_KEY, list);
+}
+
+int pin_device_recent(int index, char *value, size_t value_cap, char *text, size_t text_cap)
+{
+    if (!value || !value_cap || !text || !text_cap)
+        return 0;
+    value[0] = text[0] = 0;
+    char list[RECENT_CAP] = "", v[PIN_NAME_MAX], name[PIN_NAME_MAX];
+    if (pin_settings_get(RECENT_KEY, list, sizeof(list)) != PIN_OK)
+        return 0;
+    /* one device is not worth a menu */
+    if (!pin_devsel_recent_get(list, 1, v, sizeof(v), name, sizeof(name)) ||
+        !pin_devsel_recent_get(list, index, v, sizeof(v), name, sizeof(name)))
+        return 0;
+    int is_id = strncmp(v, "usb:", 4) == 0;
+    char label[256];
+    pin_device_label(is_id ? "" : v, is_id ? v : "", label, sizeof(label));
+    snprintf(value, value_cap, "%s", v);
+    if (name[0])
+        snprintf(text, text_cap, "%s (%s)", name, label);
+    else
+        snprintf(text, text_cap, "%s", label);
+    return 1;
+}
+
+const char *pin_device_recent_heading(void) { return "Recent devices"; }
+
+uint32_t pin_device_holder_pid(const char *want)
+{
+    if (!want || !*want)
+        return 0;
+    pin_device_info_t devs[16];
+    memset(devs, 0, sizeof(devs));
+    for (int i = 0; i < 16; i++)
+        devs[i].size = sizeof(devs[i]);
+    int n = pin_enumerate(devs, 16);
+    if (n > 16)
+        n = 16;
+    pin_devsel_initial_t r;
+    pin_devsel_pick_initial(devs, n, want, NULL, &r);
+    if (r.wanted_index < 0)
+        return 0;
+    const pin_device_info_t *d = &devs[r.wanted_index];
+    return d->state == PIN_DEV_IN_USE || d->state == PIN_DEV_PREPARING ? d->owner_pid : 0;
 }
 
 int pin_device_fd_problem(const pin_device_info_t *d, char *out, size_t cap)

@@ -14,4 +14,23 @@ public sealed partial class DecoderOptionsView : UserControl
     }
 
     public MainViewModel VM { get; }
+
+    /// <summary>Greys out the entries that cannot be chosen (a container's IsEnabled cannot be bound from the
+    /// item template). The ComboBox makes the containers only after this event: hence the queue.</summary>
+    private void OnDropDownOpened(object? sender, object e)
+    {
+        var box = (ComboBox)sender!;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => GreyOut(box));
+    }
+
+    private static void GreyOut(ComboBox box)
+    {
+        for (int i = 0; i < box.Items.Count; i++)
+        {
+            if (box.ContainerFromIndex(i) is ComboBoxItem c && box.Items[i] is NotedItem item)
+            {
+                c.IsEnabled = item.IsEnabled;
+            }
+        }
+    }
 }

@@ -3,6 +3,7 @@
 //!   ycdec IN [-o OUT.y4m|-] [--skip SEC] [-t SEC] [--y-phase even|odd] [--composite]
 //!         [--no-delay-line] [--chroma-delay N] [--hoffset N] [--stats] [--synth]
 //!         [--bench SEC] [--threads N] [--unlocked pass|black|repeat] [--flags] [--ntsc] [--sep 1d|2d|3d]
+//!         [--ntsc443|--pal60|--auto]
 //!
 //! IN: the files MarvinCaptureCLI --write-raw-samples BASE writes (BASE or any of
 //! BASE.pal.y.u8 + BASE.pal.c.u8 (S-Video: luma, chroma) / BASE.pal.cvbs.u8 (composite), ntsc in
@@ -93,6 +94,16 @@ fn main() {
                 }
             }
             "--flags" => flags = true,
+            "--ntsc443" => {
+                cfg.standard = Standard::Ntsc443;
+                explicit_std = true;
+            }
+            "--pal60" => {
+                cfg.standard = Standard::Pal60;
+                explicit_std = true;
+            }
+            // (525 lines: the colour system from the signal, starting with NTSC)
+            "--auto" => cfg.auto_colour = true,
             "--ntsc" => {
                 cfg.standard = Standard::Ntsc;
                 explicit_std = true;
@@ -170,7 +181,7 @@ fn main() {
     });
     if let Some(o) = out.as_mut() {
         // (NTSC: field 1, the odd rows, first in time)
-        let (rate, order, aspect) = if dec.config().standard == Standard::Ntsc {
+        let (rate, order, aspect) = if dec.config().standard.is_525() {
             ("30000:1001", "Ib", "10:11")
         } else {
             ("25:1", "It", "16:15")

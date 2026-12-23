@@ -217,9 +217,11 @@ uint8_t pinnacle_saa7113_reg(const pinnacle_analog_config_t *cfg, uint8_t reg)
             return 0x2a;     /* the vendor's; CGAIN only counts with ACGC set */
         return (uint8_t)(0x80 | clamp_u8(p->chroma_gain, 0, 127));
     case 0x10:
-        /* bits 7:6 OFTS: 00 (ITU 656 V flag, 288 lines) for 50 Hz, 01 (V from VREF, 240 lines)
-         * for 60 Hz, as the vendor sets them; bits 2:0 YDEL, the luma delay */
-        return (uint8_t)((is60 ? 0x40 : 0x00) | ((p->luma_delay < -4 ? -4 : p->luma_delay > 3 ? 3 : p->luma_delay) & 7));
+        /* bits 7:6 OFTS: 00 (ITU 656 V flag, 288 lines) for 50 Hz, 01 (V from VREF) for 60 Hz, as
+         * the vendor sets them; bit 3 VRLN (60 Hz): the long VREF, V = 0 on lines 21-262 and 284-525.
+         * The vendor's short one (22-261, 285-524) leaves out line 262, a row of the picture (23-262,
+         * 285-524: pin_acap_config_ntsc); bits 2:0 YDEL, the luma delay */
+        return (uint8_t)((is60 ? 0x48 : 0x00) | ((p->luma_delay < -4 ? -4 : p->luma_delay > 3 ? 3 : p->luma_delay) & 7));
     case 0x11:
         /* bit 3 OEYC, the pixel bus towards the FPGA (the vendor turns it on, FUN_0003a178);
          * bit 2 OERT; bit 0 COLO, colour forced on (no colour killer) */

@@ -46,7 +46,7 @@ MarvinCaptureCLI -i composite --wait wallclock=00:00:05                      # b
 
 Options (settings, [cli.md](../cli.md)): `-i composite|svideo`,
 `--std auto|pal|ntsc|pal-m|pal-n|pal-60|ntsc-443|ntsc-j|secam` (`auto`, the
-default, picks PAL or NTSC from what the decoder sees), `--brightness`,
+default, finds PAL, NTSC, NTSC 4.43 or PAL-60 from the signal, see "Auto standard" below), `--brightness`,
 `--contrast`, `--saturation`, `--hue`, `--sharpness`, `--audio-gain`,
 `--sync-mode vtr|tv` (the decoder's line-sync timing: `vtr`, the default, for tapes; `tv`,
 fast locking, for stable sources; API `pin_set_sync_mode()`, see "Worn tapes" below). The GUIs
@@ -156,7 +156,7 @@ The decoder object has vtable `0x431d0` (constructor `FUN_00039aac`).
   | | 0x0e | 0x0f | 0x10 | 0x08 FSEL | 0x40 | 0x5a |
   |---|---|---|---|---|---|---|
   | 50 Hz base (PAL B/D/G/H/I) | `81` | `2a` | `00` | 0 | `02` | `07` |
-  | 60 Hz base (NTSC-M) | `89` | `2a` | `40` | 1 | `82` | `0a` |
+  | 60 Hz base (NTSC-M) | `89` | `2a` | `40` (we write `48`) | 1 | `82` | `0a` |
   | PAL-N | `ad` | | | | | |
   | NTSC-4.43 | `ad` | | | | | |
   | PAL-M | `bd` | | | | | |
@@ -175,6 +175,8 @@ The decoder object has vtable `0x431d0` (constructor `FUN_00039aac`).
   so the vendor runs with bit 5 (FOET, forced odd/even toggle) on: `a8`. We do
   too; without it a worn tape loses frames (see "Worn tapes" below).
 - **Output enable** (`FUN_0003a178`): reg 0x11 bit3 (OEYC), set to `0c`.
+- **60 Hz, 0x10**: we add VRLN (b3), the long VREF. The vendor's short one leaves out line 262, a row of our
+  picture ([fpga-acap.md](fpga-acap.md#record-format), "Line numbering").
 - **NTSC-J**: the vendor's `cd` sets CSTD = 100, which the datasheet reserves ("do not
   use"). The datasheet's NTSC-Japan is CSTD = 000 (NTSC-M) with brightness `95` and contrast
   `48` instead of `80` / `44` (no 7.5 IRE setup). We write `8d` and add those offsets
@@ -206,8 +208,17 @@ HSB / HSS (they move the HS pin pulse and the raw-data window, not the 720-sampl
 the FPGA takes between SAV and EAV), the VBI slicer (0x40-0x5e).
 - **Status and detection** (`FUN_000263d4`, `FUN_0003a53c`): reg 0x1f.
   bit6 HLVLN = no horizontal lock, bit5 FIDT = 60 Hz, bit7 = interlaced.
-  The vendor picks NTSC-M or PAL-B from FIDT. `--std auto` does
-  the same.
+  The vendor picks NTSC-M or PAL-B from FIDT; `--std auto` starts the same way.
+  bit0 RDCAP = all internal loops hold, the chroma loop with the colour system set in 0x0e included.
+- **Auto standard** (`src/engine/pin_colstd.[ch]`, test `test_pin_colstd`): the chip does not find the
+  colour system of a 60 Hz source itself. With the line loop locked and RDCAP 0 for 0.7 s the next of
+  NTSC, PAL-60, NTSC 4.43 is set live (0x0a, 0x0b, 0x0e, 0x0f; the stream goes on, also in a capture);
+  one that had locked gets 1.5 s first. With none (black and white) it goes back to the last one that
+  locked after two rounds and tries again every 20 s, not during a capture. At open the search runs
+  before the stream starts. Measured 2026-12-23: a VCR's NTSC 4.43 (510, composite) gives RDCAP 1 with
+  NTSC 4.43 and 0 with NTSC and with PAL-60, steady over 50 s; the 700's NTSC and NTSC 4.43 bars found,
+  and followed when the source changed during a capture. PAL-60: no real source to test with (the
+  700's encoder cannot make one, adv717x.md).
 - The vendor also writes register `0x3a = 00`, which is not an SAA7113
   register. We skip it.
 
@@ -426,7 +437,7 @@ any other (in `frames_dropped`, the GUIs' count); only its cause in the log diff
 (`pin_signal_gap.h`): "repeated where the signal changed" when the decoder was unlocked or not
 interlaced at the last status poll, the lock / interlace bits changed up to 1 s before it, or they
 change up to 0.6 s after it (the poll runs every 250 ms and often sees the change after the gap).
-Elsewhere it is "repeated because the decoder made no frame", with a hint at the source's sync.
+Elsewhere it is "repeated because the signal had no frame", with a hint at the source's sync.
 Neither blames USB; a frame that arrived short (cut off on USB) keeps the USB hint.
 
 ## Worn tapes (field ID, FOET)
@@ -743,7 +754,7 @@ H.264 / HEVC with the system's encoder (lossy, much smaller): see
 
 ## Not done yet
 
-- NTSC S-video, PAL-M/N, PAL-60, NTSC-4.43/J and SECAM are untested. The
+- NTSC S-video, PAL-M/N, PAL-60, NTSC-J and SECAM are untested. The
   vendor's NTSC audio packet size is unknown (it computes it in
   `FUN_000335c4` from fields we did not trace); ours is 1600 samples. Any
   size works, since audio is kept as a sample stream.

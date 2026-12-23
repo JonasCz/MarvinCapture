@@ -47,6 +47,9 @@ avi_writer_t *avi_open_titled(const char *path, unsigned width, unsigned height,
                               const char *title_utf8);
 /* 0, or -1 if the write failed or the file is full (its super index lists 1024 segments of
  * 1000 MiB; what was written before stays indexed and the file can still be closed). */
+/* The fields' order in the OpenDML vprp box (VideoYValidStartLine: the smaller one is the first
+ * field in time): 0 top field first (default), 1 bottom field first. 0, or -1 if the write failed. */
+int avi_set_bff(avi_writer_t *w, int bff);
 int avi_write_video(avi_writer_t *w, const uint8_t *frame, size_t len);
 int avi_write_audio(avi_writer_t *w, const uint8_t *pcm, size_t len);
 /* Finalises the headers and indexes. Returns 0 on success. */

@@ -27,6 +27,10 @@ pub struct Synth {
     /// NTSC-M instead (858 samples, 525 lines, 7.5 IRE setup, burst at -U; no swing, no detail;
     /// jitter, noise, fsc_scale and cjit apply)
     pub ntsc: bool,
+    /// (with `ntsc`) the 4.43 MHz carrier: NTSC 4.43
+    pub sc443: bool,
+    /// (with `ntsc`) the V switch, the swinging burst and PAL's levels (with `sc443`: PAL-60)
+    pub vswitch: bool,
     /// (with a swing: the carrier's phase at the start of this line, and its frequency scale)
     cph_line: f64,
     scale_line: f64,
@@ -52,6 +56,8 @@ impl Synth {
             swing_lines: 1200.0,
             detail_mhz: 0.0,
             ntsc: false,
+            sc443: false,
+            vswitch: false,
             cph_line: 0.0,
             scale_line: 1.0,
             n_line: 0.0,
@@ -173,9 +179,22 @@ impl Synth {
     /// ones from 4 / 266.5; picture lines 23-262 and 285-524 from 122 samples after 0H).
     fn signal_ntsc(&self, t_abs: f64, t_clock: f64) -> (f64, f64) {
         const N: f64 = 858.0;
-        let fsc = 227.5 / N;
+        let fsc = if self.sc443 {
+            4_433_618.75 / 13_500_000.0
+        } else {
+            227.5 / N
+        };
         let ire = (self.blank - self.tip) / 40.0;
         let labs = (t_abs / N).floor();
+        let alt = if (labs as i64) % 2 == 0 { 1.0 } else { -1.0 };
+        // white and black over the blanking, the chroma's scale, the burst's amplitude
+        let (span, setup, chroma, burst) = if self.vswitch {
+            let white = (self.blank - self.tip) * 7.0 / 3.0;
+            (white, 0.0, white, white * 150.0 / 700.0)
+        } else {
+            (92.5 * ire, 7.5 * ire, 92.5 * ire, 20.0 * ire)
+        };
+        let vs = if self.vswitch { alt } else { 1.0 };
         let t = t_abs - labs * N;
         let ln = (labs as i64).rem_euclid(525) + 1;
         let frame = (labs as i64).div_euclid(525);
@@ -221,13 +240,18 @@ impl Synth {
             } else {
                 ((x - 0.5) * 2.0 + frame as f64 * 0.01) % 1.0
             };
-            y = self.blank + 100.0 * ire * (0.075 + 0.925 * lum);
+            y = self.blank + setup + span * lum;
             if x < 0.5 {
                 let (u, v) = [(0.0, 0.0), (-0.1, 0.35), (0.3, -0.05)][bar];
-                c += 0.925 * 100.0 * ire * (u * carrier.sin() + v * carrier.cos());
+                c += chroma * (u * carrier.sin() + vs * v * carrier.cos());
             }
         } else if (72.0..106.0).contains(&t) && !(ln <= 9 || (264..=272).contains(&ln)) {
-            c += 20.0 * ire * -carrier.sin();
+            c += burst
+                * if self.vswitch {
+                    (-carrier.sin() + alt * carrier.cos()) / 2f64.sqrt()
+                } else {
+                    -carrier.sin()
+                };
         }
         (y, c)
     }

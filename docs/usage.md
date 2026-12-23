@@ -8,7 +8,7 @@
   camcorder yet: [testing-required.md](testing-required.md#0-our-firmware-and-images-in-the-app-2026-12-19).
 - **Analog capture** (S-Video, composite) on our own analog images: `acap` (the decoder chip's
   picture) by default, `araw` (raw samples decoded by this program) when "Software" is chosen as
-  the decoder (desktop only; phones have acap; PAL and NTSC, S-Video and composite). The software decoder
+  the decoder (desktop only; phones have acap; PAL, NTSC, NTSC 4.43 and PAL-60, S-Video and composite). The software decoder
   keeps the picture through a tape's damaged or missing vertical sync and treats snow or a blank
   stretch as a sync loss. A frame whose lines were partly lost gets them from
   the frame before; more than half lost, or none at all, shows the frame before; a sync loss shows
@@ -24,6 +24,10 @@
   damaged stretch are kept either way. Those frames are counted (in the frame counter's tooltip,
   "without sync" in the capture's summary), so a capture of an input without a signal does not
   look like a clean one.
+- **Field order** (analog): "Field order" under "Additional options" (`--field-order tff|bff`) says which
+  field starts a frame; the frames are built that way and the file is marked to match. Top field first
+  is the default; use bottom field first for DV material (a DV camera or deck on the analog input). It
+  cannot be read from the analog signal, and cannot change during a capture.
 - **Playout is on the command line only** (not in the GUIs yet): `MarvinPlayoutDV FILE` sends
   DV/HDV out over FireWire (the unit as a virtual tape deck, `dvout` image), and
   `MarvinPlayoutAnalog FILE` (or `-` for stdin, `--bars` for colour bars) plays out of the analog outputs
@@ -61,6 +65,9 @@ Both run on the same core library:
   icon (progress bar, "REC" badge, Start / Stop Capture menu, bounce) instead of the
   taskbar button, and the settings file, which it shares with the command-line
   program, at `~/Library/Application Support/PinnacleOSS/settings.ini`.
+  Once two or more units have been used, right-clicking the taskbar button or the Dock icon
+  lists them under "Recent devices": picking one brings forward the window that has it, or
+  opens a new window on it.
   Both have a device list, live preview, deck control, DV/HDV capture with
   scene splitting and the same integrity checks. They remember the window position
   and size, and keep a separate set of settings (output folders and names,
@@ -318,7 +325,7 @@ error" when:
   spread. A stream break (rewind, pause) restarts the tracking instead of
   counting as loss.
 - **Analog**: up to half of its lines lost or damaged (those lines come from the frame before).
-  A frame repeated whole is counted as duplicated only (by cause, below): the file gets a whole
+  A frame repeated whole is counted as dropped only (by cause, below): the file gets a whole
   picture in its place.
 
 Verified against the repo's fixtures only (clean camera frames report zero
@@ -330,9 +337,8 @@ confirmed, the hold-back FIFO: about a second) land in the previous clip.
 ### The frame counter (status bar and tooltip)
 
 The status bar shows the counts short, numbers first (`pin_format_frames`): DV / HDV
-`61.8k frames · 45 err · 0 drop`, analog `61.8k frames · 45 err · 18 dropped · 36 duplicated`
-(dropped: thrown away to keep the frame rate steady, or refused by a too slow disk; duplicated:
-every frame repeated whole). Its tooltip (`pin_format_frames_detail`) says whose totals they are
+`61.8k frames · 45 err · 0 drop`, analog `61.8k frames · 18 drp`
+(drp: frames lost, the one before shown again in their place, or refused by a too slow disk). Its tooltip (`pin_format_frames_detail`) says whose totals they are
 ("Since capture start (41:12)", "Since the input was selected (3:05)", or "Last capture (ended
 14:32, 41:12 long, 3 files)": when a capture ends its totals stay as they were, nothing more is
 counted, until the next capture or input switch) and then, one line per cause:
@@ -344,8 +350,10 @@ counted, until the next capture or input switch) and then, one line per cause:
 - **Analog** (each frame has one cause): without vertical sync lock (passed through, or the
   previous frame repeated, as "While the sync is lost" says); lost in transfer; more than half of
   the lines lost or damaged (previous frame repeated); up to half (those lines from the previous
-  frame); dropped / duplicated to keep the frame rate steady (a frame slot with no frame and no
-  data lost meanwhile: the source runs slow or the decoder lost the frame). Then the source's
+  frame); missing in the signal (only when any: no frame for a frame period or more and no data
+  lost meanwhile: the signal jumped or stopped). Every other frame is in the file, once; the file
+  is constant 25 / 29.97 fps, and after a jump the audio is fitted to the picture (at most 1 %
+  faster or slower until they match again; without a jump it is copied as it is). Then the source's
   speed against nominal and the audio lost in transfer in ms (its gaps are bridged or faded,
   [analog-engine.md](reference/analog-engine.md)).
 

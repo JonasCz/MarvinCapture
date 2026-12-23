@@ -179,7 +179,32 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let menu = NSMenu(title: "Dock")
         menu.addItem(own("Start Capture", #selector(dockStart(_:))))
         menu.addItem(own("Stop Capture", #selector(dockStop(_:))))
+        let recents = Pin.deviceRecents()
+        if !recents.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(.sectionHeader(title: Pin.deviceRecentHeading()))
+            for r in recents {
+                let i = own(r.text, #selector(openRecentDevice(_:)))
+                i.representedObject = r.value
+                menu.addItem(i)
+            }
+        }
         return menu
+    }
+
+    @objc private func openRecentDevice(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String else { return }
+        RecentDevices.open(value, model: model, bringOwnForward: Self.bringForward)
+    }
+
+    /// This process's window to the front, also from the Dock (minimized) or hidden.
+    static func bringForward() {
+        NSApp.unhide(nil)
+        if let w = NSApp.windows.first(where: { $0.windowController is MainWindowController }) {
+            w.deminiaturize(nil)
+            w.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate()
     }
 
     // MARK: actions

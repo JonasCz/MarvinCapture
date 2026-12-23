@@ -84,7 +84,12 @@ final class Settings {
     static int usableInput(int i) {
         return i == Core.INPUT_DV || Core.inputUnavailable(i) == null ? i : Core.INPUT_DV;
     }
-    static int standard() { return clamp(getInt("gui.std", 0), 0, Core.STD_COUNT - 1); }
+    /** The saved standard; Auto when it is not one the app offers. */
+    static int standard() {
+        int std = getInt("gui.std", Core.STD_AUTO);
+        for (int s : Core.stdList()) if (s == std) return std;
+        return Core.STD_AUTO;
+    }
     static int aspect(int kind) { return clamp(getInt("gui.aspect_" + kindKey(kind), 0), 0, 2); }
     /** The kind's format stores an aspect (not raw .dv / .m2t): only then the aspect setting is enabled. */
     static boolean aspectAllowed(int kind) {

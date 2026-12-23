@@ -25,7 +25,10 @@
  * frame f carries exactly samples floor(f x spf_num / spf_den) .. of the PCM pushed (PAL 1920 per
  * frame, NTSC 8008 per 5), so audio and video are locked by construction, as the image plays them.
  * Frame rows: field 0's content window (PAL 23-310, NTSC 23-262) on the even rows when top_field
- * is 0 (PAL), field 1's (336-623 / 285-524) on the even rows when 1 (NTSC, bottom field first).
+ * is 0 (PAL), field 1's (336-623 / 285-524) on the even rows when 1 (NTSC). So field 0, sent first,
+ * is the top one on PAL and the bottom one on NTSC; a source of the other order is played with
+ * pin_anaplay_set_field_order: field 1 from a frame, field 0 from the frame before, so the rows
+ * stay where they are and the two fields go out in the source's order (one field later).
  *
  * Production (pin_anaplay_produce): a frame's lines are made only when the frame and all of its
  * samples are queued. When the session's transfer queue runs low it may allow an underrun: a
@@ -95,6 +98,9 @@ void pin_anaplay_free(pin_anaplay_t *p);
 void pin_anaplay_start(pin_anaplay_t *p);
 
 /* Queues a frame (height rows of stride bytes, UYVY). 0, or -1 when the queue is full (counted). */
+/* The order of the frames to come: 0 top field first, 1 bottom field first. Default: the
+ * standard's own (PAL top, NTSC bottom). Call before the first pin_anaplay_produce(). */
+void pin_anaplay_set_field_order(pin_anaplay_t *p, int bff);
 int pin_anaplay_push_frame(pin_anaplay_t *p, const uint8_t *uyvy, unsigned stride);
 /* Queues interleaved stereo samples; returns how many were taken (the rest: queue full, counted). */
 unsigned pin_anaplay_push_audio(pin_anaplay_t *p, const int16_t *pcm, unsigned n);

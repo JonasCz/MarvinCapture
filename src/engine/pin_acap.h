@@ -272,6 +272,16 @@ typedef void (*pin_acap_frame_fn)(void *user, uint64_t slot, const uint8_t *fram
  * (interpolated, or faded out / silence / faded in; above), or as zeros with audio_plain_fill. */
 typedef void (*pin_acap_audio_fn)(void *user, uint64_t first_sample, const int16_t *interleaved,
                                   unsigned nframes);
+/* Every frame as it ends, without slots (pin_anacap places them itself): on_every set, there is no slot
+ * grid after the lead-in: no repeats, no drops, on_frame is not called, max_bad_rows not used. frame:
+ * rows that are MISSING hold old data (row_status says which). The rest comes as marks. */
+typedef void (*pin_acap_every_fn)(void *user, const uint8_t *frame, const pin_acap_frame_info_t *info);
+enum {
+    PIN_ACAP_MARK_NOVIDEO = 0, /* a synthetic line, or a line of a dead field, at pos */
+    PIN_ACAP_MARK_UNLOCKED,    /* a field of the unlocked decoder; pos: the middle of its picture */
+    PIN_ACAP_MARK_RELOCKED,    /* ... that field was fine after all (the decoder locked again there) */
+};
+typedef void (*pin_acap_mark_fn)(void *user, int mark, int64_t pos);
 /* Raw record: its index (the 16-bit record counter extended; record k covers LLC pairs
  * k * raw_pairs ...), flags (above), the raw bytes. */
 typedef void (*pin_acap_raw_fn)(void *user, uint64_t record, unsigned flags, const uint8_t *data, unsigned len);
@@ -283,6 +293,7 @@ typedef void (*pin_acap_diag_fn)(void *user, const uint8_t *rec, unsigned len, c
 typedef struct {
     unsigned line_len;         /* video bytes per line, = register 21-22 (1440) */
     unsigned field_first[2];   /* per F: first active line in field (PAL 22 / 23) */
+    unsigned v_skip[2];        /* per F: lines from the end of V blanking to that line (NTSC 2 / 1) */
     unsigned field_lines[2];   /* per F: active lines (PAL 288 / 288); top = bottom or bottom + 1 */
     unsigned field_total[2];   /* per F: lines in the field (PAL 312 / 313), for estimates */
     unsigned pairs_per_line;   /* LLC pairs per line (PAL 864, NTSC 858), for estimates; and the
@@ -317,13 +328,15 @@ typedef struct {
     unsigned relock_n;         /* this many in range: locked again (2); both 1..8 */
     unsigned pending;          /* frames held for their slot (0 = from latency) */
     pin_acap_frame_fn on_frame;
+    pin_acap_every_fn on_every; /* every frame, no slots (above); with on_mark */
+    pin_acap_mark_fn on_mark;
     pin_acap_audio_fn on_audio;
     pin_acap_raw_fn on_raw;
     pin_acap_diag_fn on_diag;
     void *user;
 } pin_acap_config_t;
 
-/* PAL / NTSC defaults, no callbacks. NTSC geometry is a (guess) until checked on hardware. */
+/* PAL / NTSC defaults, no callbacks. NTSC geometry is from the data sheets, not measured. */
 void pin_acap_config_pal(pin_acap_config_t *cfg);
 void pin_acap_config_ntsc(pin_acap_config_t *cfg);
 
@@ -464,6 +477,14 @@ unsigned pin_acap_coder_lanes(int svideo, unsigned r3d);
 
 /* First sample of slot k: B + floor(k * spf_num / spf_den) (B: see the start edge above; 0 until known). */
 uint64_t pin_acap_slot_start(const pin_acap_t *a, uint64_t k);
+
+/* on_every only. The frame being built: 1 and the sample position it starts at, 0 = none. */
+int pin_acap_open_frame(const pin_acap_t *a, int64_t *pos);
+/* Ends it now (on_every gets it as it is). */
+void pin_acap_close_frame(pin_acap_t *a);
+/* After pin_acap_flush: where the video frame that the stop cut starts (what follows is not a whole
+ * frame), -1 = none. */
+int64_t pin_acap_cut_pos(const pin_acap_t *a);
 
 #ifdef __cplusplus
 }

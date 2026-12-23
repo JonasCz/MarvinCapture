@@ -392,8 +392,7 @@ public unsafe struct PinStatusSnapshot
     // capture (pin_api.h "Frame counters by cause"). pin_format_frames_detail() shows them.
     public ulong FramesUnlockedRepeated;
     public ulong FramesLostTransfer;
-    public ulong FramesDupRate;
-    public ulong FramesRateDropped;
+    public ulong FramesSourceGap;
     public ulong AudioFillSamples;
     public ulong AudioLongGaps;
     public double SourceSpeed;

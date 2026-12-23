@@ -47,7 +47,7 @@ typedef struct {
     int fps_num, fps_den;        /* PAL 25/1, NTSC 30000/1001; HDV: the stream's */
     int interlaced;              /* analog: 1; DV: field order still applies (BB);
                                     HDV: from the stream, 0 for 720p / 1080p */
-    int top_field_first;         /* analog, HDV 1080i: 1 (TFF); DV: 0 (BFF) */
+    int top_field_first;         /* analog: the field order setting; HDV: the stream's; DV: 0 (BFF) */
     pin_aspect_t aspect;         /* display aspect; PIN_ASPECT_AUTO resolved by the caller
                                     before this point -- a sink never guesses */
     int sample_aspect_num, sample_aspect_den;  /* derived from aspect + geometry, see sink_ffv1.c */

@@ -85,6 +85,10 @@ int main(void)
     CHECK(!pin_controls_parse_value(PIN_CTL_UNLOCKED, "black", &v), "unlocked: no black any more");
     CHECK(!pin_controls_parse_value(PIN_CTL_UNLOCKED, "patch", &v), "unlocked: no patch");
 
+    CHECK(pin_controls_from_option("field-order", &c) && c == PIN_CTL_FIELD_ORDER, "field-order option");
+    CHECK(pin_controls_desc(PIN_CTL_FIELD_ORDER)->def == 0, "field order: top first by default");
+    CHECK(pin_controls_parse_value(PIN_CTL_FIELD_ORDER, "bff", &v) && v == 1, "field order bff");
+
     /* the option lists of the two decoders */
     for (int sw = 0; sw < 2; sw++) {
         pin_control_t list[PIN_CTL_COUNT];
@@ -94,7 +98,7 @@ int main(void)
         for (int i = 0; i < n; i++) {
             CHECK(list[i] >= PIN_CTL_FIRST_DECODER_OPTION, "only Additional options");
             CHECK(list[i] != PIN_CTL_RESERVED_1, "the unused slot is not listed");
-            seen_sw |= list[i] > PIN_CTL_DECODER && list[i] != PIN_CTL_UNLOCKED;   /* both decoders' */
+            seen_sw |= list[i] > PIN_CTL_DECODER && list[i] < PIN_CTL_UNLOCKED;   /* both decoders' */
             seen_hw_only |= list[i] == PIN_CTL_WHITE_PEAK || list[i] == PIN_CTL_COMB_FILTER;
             has_unlocked |= list[i] == PIN_CTL_UNLOCKED;
         }

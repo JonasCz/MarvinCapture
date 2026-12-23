@@ -12,17 +12,21 @@
 extern "C" {
 #endif
 
-#define MCD_ABI_VERSION 4u   /* 3: NTSC (standard 1), MCD_SEP_2D; 4: mcd_wait */
+#define MCD_ABI_VERSION 5u   /* 3: NTSC (standard 1), MCD_SEP_2D; 4: mcd_wait; 5: NTSC 4.43, PAL-60, MCD_AUTO_COLOUR */
 
 /* 1u: was MCD_NO_TBC (lines cut at the flywheel's prediction); removed, ignored: every line is measured */
 #define MCD_NO_DELAY_LINE 2u   /* no PAL delay line */
 #define MCD_FORCE_COLOUR  4u   /* no colour killer */
 #define MCD_SEP_1D        8u   /* composite: 1-D band-pass Y/C separation, not Transform PAL */
 #define MCD_SEP_2D       16u   /* composite: no 3-D (frame) comb on still pictures (Transform PAL 2-D only) */
+#define MCD_BFF          32u   /* frames start with the bottom field (else the top one) */
+#define MCD_AUTO_COLOUR  64u   /* 525 lines: find the colour system (NTSC-M, NTSC 4.43, PAL-60) from the signal, also
+                                  while running; `standard` is what it starts with */
 
 typedef struct {
     uint32_t size;          /* sizeof(mcd_config_t) */
-    int standard;           /* 0 PAL, 1 NTSC-M (7.5 IRE setup; 720 x 480 frames, field 1 = odd rows first) */
+    int standard;           /* 0 PAL, 1 NTSC-M (7.5 IRE setup; 720 x 480 frames, field 1 = odd rows first),
+                               2 NTSC 4.43 (as 1, PAL's colour carrier), 3 PAL-60 (525 lines, PAL colour and levels) */
     int input;              /* 0 composite (one byte a sample, araw's decimated records), 1 S-Video */
     int y_phase;            /* -1 find it from the sync tips, 0 / 1 the byte of each pair with Y */
     float chroma_delay;     /* C against Y, samples */
@@ -45,11 +49,11 @@ typedef struct {
     uint32_t size;
     int width, height;      /* 720 x 576 (PAL), 720 x 480 (NTSC) */
     uint32_t flags;         /* MCD_FRAME_* */
-    const uint8_t *yuyv;    /* width * 2 bytes a row, both fields woven (PAL: the top field first in time,
-                               NTSC: the bottom one);
+    const uint8_t *yuyv;    /* width * 2 bytes a row, both fields woven (the top field
+                               first in time, with MCD_BFF the bottom one);
                                valid until the next call on this decoder */
     uint64_t pair_pos;      /* sample-pair counter where the frame starts */
-    uint64_t index;         /* position on the frame grid (625 x 864 pairs a frame; NTSC 525 x 858) */
+    uint64_t index;         /* frame number, the repeats that fill gaps included */
     const uint8_t *stale;   /* height bytes, nonzero = the row shows the frame before (not renewed);
                                valid as yuyv */
 } mcd_frame_t;
@@ -66,6 +70,7 @@ typedef struct {
     float jitter_rms;       /* line jiggle the TBC removed, samples RMS (since the last call) */
     float line_period;      /* samples */
     float tip_clip, white_clip;        /* fractions clipped at the ADC's ends, last second */
+    int standard;           /* as mcd_config_t's: the one decoded now (MCD_AUTO_COLOUR: the one found) */
 } mcd_status_t;
 
 typedef struct mcd_decoder mcd_decoder_t;

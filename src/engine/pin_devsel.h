@@ -172,6 +172,20 @@ void pin_devsel_pick_initial(const pin_device_info_t *devs, int n, const char *w
  * the id; "" for the replay device (a file is not a unit to come back to). */
 void pin_devsel_remember_value(const pin_device_info_t *d, char *out, size_t cap);
 
+/* The recently opened units ("gui.recent_devices"): "value|name;value|name", the newest first.
+ * value is what pin_devsel_remember_value() gives, name the unit's model name. */
+#define PIN_DEVSEL_RECENT_MAX 5
+
+/* The list with (value, name) put first. An older entry of value goes, and one of alias (the
+ * unit's USB port id, stored before its serial was known; NULL / "" none). At most
+ * PIN_DEVSEL_RECENT_MAX entries stay. An empty value leaves the list as it is. */
+void pin_devsel_recent_add(const char *list, const char *value, const char *alias, const char *name,
+                           char *out, size_t cap);
+
+/* Entry index of the list: 1 and value / name filled, 0 past the end. */
+int pin_devsel_recent_get(const char *list, int index, char *value, size_t value_cap,
+                          char *name, size_t name_cap);
+
 /* pin_devsel_list() + pin_devsel_pick(): the id of the unit in id (PINNACLE_ENUM_ID_MAX) and its
  * listing entry in *info (may be NULL). */
 int pin_devsel_choose(pinnacle_output_t kind, const char *want, char *id, size_t id_cap,

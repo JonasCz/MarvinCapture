@@ -53,6 +53,7 @@
 #include "pin_dvsynth.h"
 #include "pin_dvcap.h"
 #include "pin_asrc_anacap.h"
+#include "pin_colstd.h"
 #include "pin_rawsamples.h"
 #include "../core/pinnacle_mode.h"
 #include "../core/p1394_transport.h"
@@ -1756,7 +1757,7 @@ static void reset_frame_counters(pin_session_t *s)
     s->frames_error = 0;
     s->clip_frames = s->clip_frames_error = s->clip_frames_dropped = s->clip_write_dropped = 0;
     s->frames_unlocked = s->clip_frames_unlocked = 0;
-    s->frames_unlocked_rep = s->frames_lost_transfer = s->frames_dup_rate = s->frames_rate_dropped = 0;
+    s->frames_unlocked_rep = s->frames_lost_transfer = s->frames_source_gap = 0;
     s->audio_fill_total = s->audio_jumps_total = 0;
     s->counters_frozen = 0;
     s->counters_t0 = pin_session_now();
@@ -2014,7 +2015,7 @@ static void open_sink_for_scene(pin_session_t *s)
         params.fps_num = is_pal ? 25 : 30000;
         params.fps_den = is_pal ? 1 : 1001;
         params.interlaced = 1;
-        params.top_field_first = 1;
+        params.top_field_first = !s->analog_bff;   /* the order the source was opened with */
         params.audio_rate = 48000;
         params.audio_channels = 2;
     } else if (kind == PIN_KIND_DV) {
@@ -3896,6 +3897,8 @@ static int analog_image_current_locked(const pin_session_t *s, pinnacle_std_t st
     int sw = SW_OPT(s, PIN_CTL_DECODER) != 0;
     if (why && cap)
         why[0] = 0;
+    if ((SW_OPT(s, PIN_CTL_FIELD_ORDER) != 0) != s->analog_bff)
+        return 0;
     if (s->is_replay)
         return sw == (s->analog_sw_at_open != 0);
     int raw = pin_asrc_use_raw(sw, s->analog_araw_offered, s->analog_swdec_loaded != 0, s->input == PIN_INPUT_SVIDEO,
@@ -4720,6 +4723,7 @@ typedef struct {
     uint32_t video_index;
     double last_status_s;   /* analog_tick(): last decoder status poll */
     int locked;             /* the decoder's lock as last polled: 1, 0, or -1 not polled yet */
+    pin_colstd_t colstd;    /* Auto, 60 Hz, the hardware decoder: the colour system */
     int auto_mismatch;      /* consecutive polls whose 50/60 Hz differs from the configured standard */
     /* --debug: the decoder's lock / field bits as last logged (-1: none yet), and a cap of
      * 10 such lines per 10 s, so a bad stretch of tape does not flood the log */
@@ -4826,11 +4830,10 @@ static int analog_video_cb(const pin_asrc_frame_t *f, void *user)
                 if (f->repeated) s->frames_unlocked_rep++;
             }
         } else if (missing) {
-            /* no frame for the slot: data lost on the way meanwhile, or none came (the source
-             * runs slow, the decoder lost the frame): repeated to keep the rate */
+            /* no frame for a frame period: data lost on the way meanwhile, or the signal had none */
             if (c) {
                 if (f->lost_in_transport) s->frames_lost_transfer++;
-                else s->frames_dup_rate++;
+                else s->frames_source_gap++;
             }
         } else if (f->repeated && f->received && c) {
             s->frames_damaged++;            /* ...because too much of it was lost or damaged */
@@ -5012,7 +5015,18 @@ static int analog_tick(void *user)
                     s->is_60hz = ast.is_60hz;
                     pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
                 }
-                s->detected_std = s->is_60hz ? PIN_STD_NTSC : PIN_STD_PAL;
+                /* the colour system at 60 Hz: found by the software decoder itself, or by the
+                 * search on the hardware one (below, outside the lock: I2C) */
+                pinnacle_std_t is = !s->is_60hz ? PINNACLE_STD_PAL
+                                    : !s->analog_raw ? ctx->colstd.found
+                                    : ast.sw_std >= 0 && pinnacle_std_is_60hz((pinnacle_std_t)ast.sw_std)
+                                        ? (pinnacle_std_t)ast.sw_std
+                                        : PINNACLE_STD_NTSC;
+                if (s->detected_std != (pin_std_t)(is + 1)) {
+                    s->detected_std = (pin_std_t)(is + 1);
+                    pin_logf(PIN_LOG_DEBUG, "session: auto standard: the source is %s\n", pinnacle_std_name(is));
+                    pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
+                }
             }
 
             /* Put the decoder and the frame geometry on the standard the
@@ -5077,9 +5091,19 @@ static int analog_tick(void *user)
      * standard, as DV / HDV do (NAME-0002), would need the detection on during the capture
      * (or FIDT still reporting with AUFD off, untested), a restart at the new standard while
      * capturing, and the writer's format-change cut. */
+    /* Auto on the hardware decoder, 60 Hz: the next colour system to try, if the chip does not lock
+     * to the present one (not while a restart is due: that sets the standard) */
+    int set_colstd = have_status && s->requested_std == PIN_STD_AUTO && !s->analog_raw && !s->analog_restart &&
+                     !s->decoder_restart && pinnacle_std_is_60hz(s->analog_cfg.standard) &&
+                     pin_colstd_poll(&ctx->colstd, now, ast.locked && ast.is_60hz, ast.colour, capture_active(s));
     int want_fixed = s->requested_std != PIN_STD_AUTO ||
                      s->state == PIN_STATE_CAPTURING || s->state == PIN_STATE_STOPPING;
     pin_session_unlock(s);
+    if (set_colstd && ASRC(s, set_colour_standard, ctx->colstd.cur) == PINNACLE_OK) {
+        s->analog_cfg.standard = ctx->colstd.cur;
+        pin_logf(PIN_LOG_DEBUG, "session: auto standard: no colour lock, trying %s\n",
+                 pinnacle_std_name(ctx->colstd.cur));
+    }
     /* not before a restart: that sets the field rate along with the new standard */
     if (!s->analog_restart && want_fixed != s->analog_cfg.fixed_field_rate &&
         ASRC(s, set_fixed_field_rate, want_fixed) == PINNACLE_OK) {
@@ -5114,15 +5138,11 @@ static int analog_tick(void *user)
     if (have_c) {
         /* the stream's own counters start again with each stream; the session's totals add what
          * came since the last tick while they count */
-        uint64_t drop = ast_c.frames_extra + ast_c.frames_late;
-        uint64_t dd = drop >= s->ana_seen_drop ? drop - s->ana_seen_drop : drop;
         uint64_t df = ast_c.audio_fill >= s->ana_seen_fill ? ast_c.audio_fill - s->ana_seen_fill : ast_c.audio_fill;
         uint64_t dj = ast_c.audio_jumps >= s->ana_seen_jumps ? ast_c.audio_jumps - s->ana_seen_jumps : ast_c.audio_jumps;
-        s->ana_seen_drop = drop;
         s->ana_seen_fill = ast_c.audio_fill;
         s->ana_seen_jumps = ast_c.audio_jumps;
         if (counting(s)) {
-            s->frames_rate_dropped += dd;
             s->audio_fill_total += df;
             s->audio_jumps_total += dj;
         }
@@ -5338,6 +5358,8 @@ static int swdec_opts_locked(const pin_session_t *s, mcd_config_t *mc)
     mc->chroma_delay = SW_OPT(s, PIN_CTL_SW_CHROMA_DELAY) / 10.0f;      /* (guess) pixels = samples here */
     mc->h_offset = (float)SW_OPT(s, PIN_CTL_SW_H_POSITION);
     mc->flags = (SW_OPT(s, PIN_CTL_SW_DELAY_LINE) ? 0u : MCD_NO_DELAY_LINE) |
+                (SW_OPT(s, PIN_CTL_FIELD_ORDER) ? MCD_BFF : 0u) |
+                (s->requested_std == PIN_STD_AUTO ? MCD_AUTO_COLOUR : 0u) |
                 (s->want_picture.force_colour ? MCD_FORCE_COLOUR : 0u);
     return SW_OPT(s, PIN_CTL_SW_AUTO_GAIN) != 0;
 }
@@ -5357,7 +5379,10 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
     mcd_config_t mc;
     int sw_auto_gain = swdec_opts_locked(s, &mc);
     s->analog_sw_at_open = sw;
+    int bff = SW_OPT(s, PIN_CTL_FIELD_ORDER) != 0;
+    s->analog_bff = bff;
     pin_session_unlock(s);
+    pin_previewer_set_analog_bff(s->preview, bff);
 
     const pin_swdec_t *lib = NULL;
     int raw = 0;
@@ -5415,6 +5440,7 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
     o.bu = s->is_replay ? NULL : &s->bu;
     o.replay_path = s->is_replay ? s->device_id + 7 : NULL;
     o.raw = raw;
+    o.bff = bff;
     o.cfg = cfg;
     o.usb_transfers = q.transfers;
     o.usb_transfer_bytes = q.transfer_bytes;
@@ -5545,6 +5571,8 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
      * analog_tick() only switches while READY, so a capture started before
      * its re-check would keep the wrong geometry. The decoder needs a
      * moment to lock after the input is selected. */
+    pin_colstd_t colstd;
+    pin_colstd_init(&colstd, s->analog_cfg.standard);
     if (s->requested_std == PIN_STD_AUTO) {
         pinnacle_analog_status_t ast = { 0 };
         for (int i = 0; i < 20; i++) {
@@ -5557,12 +5585,25 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
             if (ASRC(s, set_standard, st) == PINNACLE_OK)
                 s->analog_cfg.standard = st;
         }
+        /* 60 Hz on the hardware decoder: the colour system too (the software decoder finds it in
+         * its first field), so a capture that starts at once has its colours. analog_tick() goes
+         * on from here: also with a source that has none (black and white), after one round. */
+        pin_colstd_init(&colstd, s->analog_cfg.standard);
+        if (!s->analog_raw && ast.locked && ast.is_60hz)
+            for (int i = 0; i < 60 && !colstd.held && colstd.tries < PIN_COLSTD_N; i++) {
+                if (i)
+                    sleep_ms(50);
+                if (ASRC(s, get_status, &ast) == PINNACLE_OK &&
+                    pin_colstd_poll(&colstd, pin_session_now(), ast.locked && ast.is_60hz, ast.colour, 0) &&
+                    ASRC(s, set_colour_standard, colstd.cur) == PINNACLE_OK)
+                    s->analog_cfg.standard = colstd.cur;
+            }
         pin_logf(PIN_LOG_DEBUG, "session: auto standard: %s, field rate %s -> %s\n",
                  ast.locked ? "decoder locked" : "no signal", ast.locked ? (ast.is_60hz ? "60 Hz" : "50 Hz") : "unknown",
                  pinnacle_std_name(s->analog_cfg.standard));
         pin_session_lock(s);
         s->is_60hz = pinnacle_std_is_60hz(s->analog_cfg.standard);
-        s->detected_std = s->is_60hz ? PIN_STD_NTSC : PIN_STD_PAL;
+        s->detected_std = s->is_60hz ? (pin_std_t)(colstd.found + 1) : PIN_STD_PAL;
         pin_session_unlock(s);
     }
     pin_session_lock(s);
@@ -5571,7 +5612,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     s->analog_valid = 1;
     worker_ready(s);
 
-    analog_ctx_t ctx = { .s = s, .dbg_status = -1, .locked = -1 };
+    analog_ctx_t ctx = { .s = s, .dbg_status = -1, .locked = -1, .colstd = colstd };
     pin_siggap_init(&ctx.gap);
     pin_asrc_sink_t sink = { .video = analog_video_cb, .audio = analog_audio_cb, .tick = analog_tick, .user = &ctx };
     pin_asrc_stats_t stats;
@@ -5627,6 +5668,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
         pin_session_unlock(s);
         ctx.auto_mismatch = 0;
+        pin_colstd_init(&ctx.colstd, target);
         s->ctl_dirty_gain = 1;
     }
 
@@ -6672,6 +6714,7 @@ pin_status_t pin_session_set_standard(pin_session_t *s, pin_std_t std)
         return PIN_ERR_STATE;
     }
     s->requested_std = std;
+    s->ctl_dirty_picture = 1;   /* the software decoder's own detection: on with Auto, else off */
     pin_session_unlock(s);
     return PIN_OK;
 }
@@ -6716,9 +6759,12 @@ static int *ctl_field(pin_session_t *s, pin_control_t c)
 static int control_enabled(const pin_session_t *s, pin_control_t c)
 {
     pin_std_t std = s->requested_std;
-    int ntsc = std == PIN_STD_NTSC || std == PIN_STD_NTSC_443 || std == PIN_STD_NTSC_J ||
-               (std == PIN_STD_AUTO && s->is_60hz);
+    if (std == PIN_STD_AUTO)
+        std = s->detected_std;
+    int ntsc = std == PIN_STD_NTSC || std == PIN_STD_NTSC_443 || std == PIN_STD_NTSC_J;
     const pinnacle_picture_t *p = &s->want_picture;
+    if (c == PIN_CTL_FIELD_ORDER)
+        return s->state != PIN_STATE_STOPPING && !capture_active(s);
     if (c == PIN_CTL_DECODER && !pinnacle_mode_image(NULL, PINNACLE_MODE_ARAW, NULL, 0))
         return 0;   /* araw not on this platform (phones): the hardware decoder only */
     if (SW_OPT(s, PIN_CTL_DECODER)) {
@@ -6774,7 +6820,7 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
     if (!s || !pin_controls_desc(c)) return PIN_ERR_ARG;
     value = pin_controls_clamp(c, value);
     pin_session_lock(s);
-    if (c == PIN_CTL_DECODER && value != SW_OPT(s, PIN_CTL_DECODER) &&
+    if ((c == PIN_CTL_DECODER || c == PIN_CTL_FIELD_ORDER) && value != *ctl_field(s, c) &&
         (s->state == PIN_STATE_STOPPING || capture_active(s))) {
         pin_session_unlock(s);
         return PIN_ERR_STATE;   /* the picture would restart in the middle of the file */
@@ -6790,7 +6836,8 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
         *ctl_field(s, c) = value;
         s->ctl_dirty_picture = 1; /* the worker applies it (analog_tick) */
     }
-    if (c == PIN_CTL_DECODER && s->state == PIN_STATE_READY && s->input != PIN_INPUT_DV) {
+    if ((c == PIN_CTL_DECODER || c == PIN_CTL_FIELD_ORDER) && s->state == PIN_STATE_READY &&
+        s->input != PIN_INPUT_DV) {
         /* The other image (acap / araw) is due: a new bring-up. Said at once (PREPARING), so a
          * capture start right after this waits for it (pin_session_capture_start() needs READY;
          * the script runner and the GUIs wait for READY) instead of starting on the image that
@@ -6798,7 +6845,8 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
          * at: the chosen one, with Auto the detected one. */
         if (!analog_image_current_locked(s, analog_target_std(s), NULL, 0)) {
             s->decoder_restart = 1;
-            snprintf(s->step_text, sizeof(s->step_text), "Switching the decoder");
+            snprintf(s->step_text, sizeof(s->step_text),
+                     c == PIN_CTL_DECODER ? "Switching the decoder" : "Switching the field order");
             s->progress_pct = -1;
             set_state(s, PIN_STATE_PREPARING);
         }
@@ -7344,8 +7392,7 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->video_unlocked = s->input != PIN_INPUT_DV && s->video_unlocked;
     out->frames_unlocked_repeated = s->frames_unlocked_rep;
     out->frames_lost_transfer = s->frames_lost_transfer;
-    out->frames_dup_rate = s->frames_dup_rate;
-    out->frames_rate_dropped = s->frames_rate_dropped;
+    out->frames_source_gap = s->frames_source_gap;
     out->audio_fill_samples = s->audio_fill_total;
     out->audio_long_gaps = s->audio_jumps_total;
     out->source_speed = s->input != PIN_INPUT_DV && s->analog_stats_valid ? s->analog_stats.speed : 0;
