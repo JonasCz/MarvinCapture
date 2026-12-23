@@ -489,6 +489,29 @@ IN_TRANSITION; TIME CODE is answered while searching and rewinding, REJECTED whe
 blank tape.
 
 
+## Seeking (`--seek`) and the frame rate
+
+`--seek` (`src/engine/pin_locate.c`) winds with FF / REW, watches the deck's TIME CODE, and plays the
+last stretch by the pictures' timecode. It never uses the deck's own TIME CODE search (no test deck
+implements it).
+
+On the Canon ZR85 (NTSC) it first landed at 5/6 of the timecode and reported success (2026-12-23):
+asked for 00:03:56:00, paused at 00:03:16;21; asked for 00:03:14:00, paused at 00:02:41;19. The deck
+was right, the arithmetic was not. A stopped deck sends no pictures, so whether the tape is 25 or 30
+frames per second is not known yet (`is_60hz` is 0 until the first pictures). The seek turned its
+target into a frame count at 25 (236 s = 5900) and compared it with the pictures' counts at 30 (frame
+5901 = 196.7 s). PAL decks never showed it, nor did a second seek in the same run.
+
+- Positions in the seek are ticks (150 a second), so the whole seconds do not depend on the rate; the
+  target's frames are worked out again when the rate becomes known. **Do not compare frame counts made
+  before and after the first picture.** `s->deck_tc` keeps the TIME CODE answer as the deck gave it.
+- A PAUSE more than 2 s from the timecode, by the pictures, fails with exit 3.
+- The ZR85's TIME CODE answers agree with the pictures (winding, stopped, starting to play). It winds
+  on for a long way after STOP: told to stop at about 00:03:16 while rewinding, it stood at 00:02:55.
+- Landings on the ZR85 after the fix, by the pictures' timecode, each in a new run: back to
+  00:03:30:00 and 00:02:30:00, forward (FF) to 00:04:05:15, 2 to 3 frames early; a hop back of 10 s
+  to 00:04:00:10, 7 frames late. The 2 s failure is covered by the unit test only.
+
 ## Every PLAY / WIND mode from the command line
 
 `--play-mode NAME` sends any PLAY (`c3`) or WIND (`c4`) operand of the spec by name, `--avc-play OP`

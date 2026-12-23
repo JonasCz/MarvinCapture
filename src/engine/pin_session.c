@@ -4432,6 +4432,7 @@ static void dv_tick(void *user)
                 if (tc_ok) {
                     /* the tape position for the retry (where to stop winding, HDV sections) */
                     s->deck_tc_valid = 1;
+                    s->deck_tc = tc;
                     s->deck_tc_frames = pin_retry_tc_frames(tc.hour, tc.minute, tc.second, tc.frame,
                                                             s->is_60hz ? 29.97 : 25.0);
                     s->deck_tc_s = pin_session_now();

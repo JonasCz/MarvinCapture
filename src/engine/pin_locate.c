@@ -40,23 +40,34 @@ enum {
 #define PAUSE_LEAD_S 0.4     /* first guess: PAUSE this long before the frame wanted (better early than late) */
 #define LEAD_MAX_S 5.0
 
-static double nominal(const pin_locate_t *l)
+static int nominal(double fps)
 {
-    return l->fps > 27 ? 30.0 : 25.0;
+    return fps > 27 ? 30 : 25;
 }
 
-static double secs(const pin_locate_t *l, int64_t frames)
+int64_t pin_locate_ticks(int hour, int minute, int second, int frame, double fps)
 {
-    return (double)frames / nominal(l);
+    return (((int64_t)hour * 60 + minute) * 60 + second) * PIN_LOCATE_TICKS +
+           (int64_t)frame * (PIN_LOCATE_TICKS / nominal(fps));
 }
 
-static void tc_text(const pin_locate_t *l, int64_t f, char *out, size_t cap)
+void pin_locate_text(int64_t ticks, double fps, char *out, size_t cap)
 {
-    int n = (int)nominal(l);
-    if (f < 0)
-        f = 0;
-    snprintf(out, cap, "%02lld:%02lld:%02lld:%02lld", (long long)(f / n / 3600), (long long)(f / n / 60 % 60),
-             (long long)(f / n % 60), (long long)(f % n));
+    if (ticks < 0)
+        ticks = 0;
+    long long s = (long long)(ticks / PIN_LOCATE_TICKS);
+    snprintf(out, cap, "%02lld:%02lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60,
+             (long long)(ticks % PIN_LOCATE_TICKS) / (PIN_LOCATE_TICKS / nominal(fps)));
+}
+
+static double secs(int64_t ticks)
+{
+    return (double)ticks / PIN_LOCATE_TICKS;
+}
+
+static void tc_text(const pin_locate_t *l, int64_t t, char *out, size_t cap)
+{
+    pin_locate_text(t, l->fps, out, cap);
 }
 
 static void fail(pin_locate_t *l, const char *fmt, const char *a, const char *b)
@@ -72,11 +83,20 @@ static void learn(double *v, double x)
     *v = *v > 0 ? 0.5 * *v + 0.5 * x : x;
 }
 
-void pin_locate_init(pin_locate_t *l, int64_t target_frames, double fps)
+static void set_rate(pin_locate_t *l, double fps)
+{
+    l->fps = fps > 0 ? fps : 25.0;
+    l->target = pin_locate_ticks(l->hour, l->minute, l->second, l->frame, l->fps);
+}
+
+void pin_locate_init(pin_locate_t *l, int hour, int minute, int second, int frame)
 {
     memset(l, 0, sizeof(*l));
-    l->target = target_frames;
-    l->fps = fps > 0 ? fps : 25.0;
+    l->hour = hour;
+    l->minute = minute;
+    l->second = second;
+    l->frame = frame;
+    set_rate(l, 0);
     l->pause_lead_s = PAUSE_LEAD_S;
     l->t0 = -1;
 }
@@ -89,7 +109,7 @@ static double wind_v(const pin_locate_t *l)
 /* From where the tape is (tc, frames; playing or not): play there, or wind. */
 static pin_locate_action_t decide(pin_locate_t *l, const pin_locate_obs_t *o, int64_t tc)
 {
-    double d = secs(l, l->target - tc);   /* seconds of tape still to go forward */
+    double d = secs(l->target - tc);   /* seconds of tape still to go forward */
     char a[32], b[32];
     if (d >= 0 && d <= PIN_LOCATE_APPROACH_S) {
         l->phase = L_PLAYTO;
@@ -106,7 +126,7 @@ static pin_locate_action_t decide(pin_locate_t *l, const pin_locate_obs_t *o, in
         return PIN_LOCATE_ACT_STOP;
     }
     l->winds++;
-    l->aim = l->target - (int64_t)(PIN_LOCATE_PREROLL_S * nominal(l));
+    l->aim = l->target - (int64_t)(PIN_LOCATE_PREROLL_S * PIN_LOCATE_TICKS);
     l->dir = l->aim > tc ? 1 : 0;
     l->wind_from = tc;
     l->moving = 0;
@@ -123,6 +143,7 @@ pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o)
 {
     if (!l || !o || l->status != PIN_LOCATE_RUNNING)
         return PIN_LOCATE_ACT_NONE;
+    set_rate(l, o->fps);
     if (l->t0 < 0) {
         l->t0 = o->now;
         l->phase_t = o->now;
@@ -182,7 +203,7 @@ pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o)
                 l->moving = 1;
             /* the speed, from two answers that went the right way */
             if (l->prev_valid && o->tc_t > l->prev_tc_t + 0.15 && sgn * (o->tc - l->prev_tc) > 0) {
-                double v = secs(l, sgn * (o->tc - l->prev_tc)) / (o->tc_t - l->prev_tc_t);
+                double v = secs(sgn * (o->tc - l->prev_tc)) / (o->tc_t - l->prev_tc_t);
                 if (v > 1.5 && v < 400)
                     learn(&l->rate[l->dir], v);
             }
@@ -197,13 +218,13 @@ pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o)
         int go = 0;
         if (l->moving && l->prev_valid) {
             /* where it is now: the last answer, moved on at the speed */
-            double rem = sgn * secs(l, l->aim - l->prev_tc) - v * (now - l->prev_tc_t);
+            double rem = sgn * secs(l->aim - l->prev_tc) - v * (now - l->prev_tc_t);
             if (rem - lead - 0.2 * v <= 0)
                 go = 1;
         } else if (!l->prev_valid && now - l->phase_t > WIND_START_S) {
             /* no answers while winding: by the time and the speed */
             double done = (now - l->phase_t - WIND_START_S) * v;
-            if (done + lead >= fabs(secs(l, l->aim - l->wind_from)))
+            if (done + lead >= fabs(secs(l->aim - l->wind_from)))
                 go = 1;
         }
         if (now - l->phase_t > 3.0 && o->deck == PIN_DECK_STOPPED && !o->cmd_busy) {
@@ -236,12 +257,12 @@ pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o)
             int64_t landed = o->tc;
             if (l->learn_ok) {
                 /* wound on past the aim (positive) or stopped short of it: the stop lead */
-                double over = (l->dir ? 1 : -1) * secs(l, landed - l->aim);
+                double over = (l->dir ? 1 : -1) * secs(landed - l->aim);
                 double ld = l->lead_s[l->dir] + 0.8 * over / (l->stop_v > 0 ? l->stop_v : wind_v(l));
                 l->lead_s[l->dir] = ld < 0 ? 0 : ld > LEAD_MAX_S ? LEAD_MAX_S : ld;
             }
             if (l->hit_end && (l->dir ? landed < l->aim : landed > l->aim)) {
-                double d = secs(l, l->target - landed);
+                double d = secs(l->target - landed);
                 if (l->dir ? d > 0 : d < -PIN_LOCATE_APPROACH_S) {
                     tc_text(l, landed, a, sizeof(a));
                     tc_text(l, l->target, b, sizeof(b));
@@ -267,8 +288,8 @@ pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o)
             return PIN_LOCATE_ACT_NONE;
         }
         if (fresh && o->tc_stream) {
-            double d = secs(l, l->target - o->tc);
-            if (d < -2.0 / nominal(l) || d > PIN_LOCATE_APPROACH_S + 30) {
+            double d = secs(l->target - o->tc);
+            if (d < -2.0 / nominal(l->fps) || d > PIN_LOCATE_APPROACH_S + 30) {
                 /* already past it (or far off): wind again */
                 l->learn_ok = 0;
                 l->hit_end = 0;
@@ -310,9 +331,15 @@ pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o)
             return PIN_LOCATE_ACT_NONE;
         if ((o->deck == PIN_DECK_PAUSED && o->now - l->phase_t > 0.5) || o->now - l->phase_t > 3.0) {
             l->landed = l->last_stream_tc;
-            double err = secs(l, l->landed - l->target);
+            double err = secs(l->landed - l->target);
             double pl = l->pause_lead_s + 0.8 * err;
             l->pause_lead_s = pl < 0 ? 0 : pl > 1.5 ? 1.5 : pl;
+            if (fabs(err) > PIN_LOCATE_LAND_MAX_S) {
+                tc_text(l, l->landed, a, sizeof(a));
+                tc_text(l, l->target, b, sizeof(b));
+                fail(l, "the deck paused at %s, not at %s", a, b);
+                return PIN_LOCATE_ACT_NONE;
+            }
             l->status = PIN_LOCATE_DONE;
             l->why[0] = 0;
         }

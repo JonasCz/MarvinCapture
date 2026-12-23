@@ -33,18 +33,27 @@
  *   - A landing after the timecode, or too far before it, winds again (PIN_LOCATE_MAX_WINDS).
  *   - A deck that answers no TIME CODE while stopped is played for a moment to read the timecode
  *     from the pictures.
- * Timecodes are frame counts (pin_retry_tc_frames()), as the session keeps them.
+ *   - A PAUSE further than PIN_LOCATE_LAND_MAX_S from the timecode, by the pictures, is a failure.
+ * Positions are ticks (pin_locate_ticks(), 150 a second), not frame counts: whether the tape is
+ * 25 or 30 frames per second is only known once its pictures arrive, and a seek usually starts
+ * on a stopped deck. In frame counts a position taken before that and one taken after it are not
+ * in the same unit (a Canon ZR85, NTSC: 00:03:56:00 counted at 25 is 5900, and the seek paused at
+ * frame 5901 of the 30 fps pictures, 00:03:16;21). In ticks only the frames' part of a timecode
+ * depends on the rate, a fraction of a second, and it is right as soon as pictures arrive.
  *
  * Test: tests/engine/test_pin_locate.c (a simulated deck). */
 #ifndef PIN_LOCATE_H
 #define PIN_LOCATE_H
 
 #include "../api/pin_api.h"
+#include <stddef.h>
 #include <stdint.h>
 
 #define PIN_LOCATE_PREROLL_S 6.0     /* winding aims this far before the timecode */
 #define PIN_LOCATE_APPROACH_S 75.0   /* closer than this (before it): play there instead of winding */
 #define PIN_LOCATE_MAX_WINDS 6
+#define PIN_LOCATE_LAND_MAX_S 2.0    /* paused further off than this: not reached */
+#define PIN_LOCATE_TICKS 150         /* a second; 6 a frame at 25, 5 at 30 */
 #define PIN_LOCATE_WIND_GUESS 20.0   /* x real time, until measured */
 
 typedef enum {
@@ -65,9 +74,10 @@ typedef enum {
 /* What the caller sees, every tick (10-20 times a second). */
 typedef struct {
     double now;
+    double fps;                 /* the tape's rate as far as known now; may change when pictures arrive */
     pin_deck_state_t deck;      /* the deck's transport state as last reported */
     int tc_valid;               /* the latest timecode known: */
-    int64_t tc;                 /*   frames */
+    int64_t tc;                 /*   ticks (pin_locate_ticks()) */
     double tc_t;                /*   when it was got (the answer, or the frame's arrival) */
     int tc_stream;              /*   it came with a picture (playing), not a TIME CODE answer */
     int cmd_busy;               /* the last command asked for has not been answered yet */
@@ -77,7 +87,8 @@ typedef struct {
 
 typedef struct {
     /* what to reach */
-    int64_t target;
+    int hour, minute, second, frame;
+    int64_t target;             /* ticks, at the rate known now */
     double fps;
     /* learned, per direction (0 REW, 1 FF): speed (x real time, 0 = not measured), stop lead (s);
      * and the pause lead (s). A caller may keep them across seeks. */
@@ -85,7 +96,7 @@ typedef struct {
 
     pin_locate_status_t status;
     char why[160];              /* FAILED: why; DONE: "" */
-    int64_t landed;             /* DONE: the frame the deck paused at */
+    int64_t landed;             /* DONE: where the deck paused, ticks */
     int winds;
 
     /* internal */
@@ -103,7 +114,11 @@ typedef struct {
     double last_stream_t;
 } pin_locate_t;
 
-void pin_locate_init(pin_locate_t *l, int64_t target_frames, double fps);
+/* A timecode as ticks; fps matters for the frames only. */
+int64_t pin_locate_ticks(int hour, int minute, int second, int frame, double fps);
+/* Ticks as "HH:MM:SS:FF". */
+void pin_locate_text(int64_t ticks, double fps, char *out, size_t cap);
+void pin_locate_init(pin_locate_t *l, int hour, int minute, int second, int frame);
 /* One tick: the command to send now (NONE most of the time). l->status says when it is over. */
 pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o);
 

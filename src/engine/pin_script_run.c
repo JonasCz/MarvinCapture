@@ -563,23 +563,24 @@ static void seek_observe(run_t *r, const pin_status_snapshot_t *st, pin_locate_o
     double fps = st->is_60hz ? 29.97 : 25.0;
     memset(o, 0, sizeof(*o));
     o->now = pin_session_now();
+    o->fps = fps;
     o->deck = st->deck;
     pin_tc_t t;
     pin_session_lock(r->s);
     int signal = r->s->signal;
     double data_t = r->s->last_data_s;
     int dtv = r->s->deck_tc_valid;
-    int64_t dtc = r->s->deck_tc_frames;
+    pin_deck_timecode_t dtc = r->s->deck_tc;
     double dts = r->s->deck_tc_s;
     pin_session_unlock(r->s);
     if (signal && st->timecode[0] && pin_tc_parse(st->timecode, &t, NULL, 0)) {
         o->tc_valid = 1;
-        o->tc = pin_retry_tc_frames(t.h, t.m, t.s, t.f, fps);
+        o->tc = pin_locate_ticks(t.h, t.m, t.s, t.f, fps);
         o->tc_t = data_t;
         o->tc_stream = 1;
     } else if (dtv) {
         o->tc_valid = 1;
-        o->tc = dtc;
+        o->tc = pin_locate_ticks(dtc.hour, dtc.minute, dtc.second, dtc.frame, fps);
         o->tc_t = dts;
     }
 }
@@ -599,9 +600,8 @@ static int do_seek(run_t *r, const pin_tc_t *target)
     rc = poll(r, &st);
     if (rc)
         return rc;
-    double fps = st.is_60hz ? 29.97 : 25.0;
     pin_locate_t l;
-    pin_locate_init(&l, pin_retry_tc_frames(target->h, target->m, target->s, target->f, fps), fps);
+    pin_locate_init(&l, target->h, target->m, target->s, target->f);
     if (r->seek_learned) {
         memcpy(l.rate, r->seek_rate, sizeof(l.rate));
         memcpy(l.lead_s, r->seek_lead, sizeof(l.lead_s));
@@ -671,11 +671,9 @@ static int do_seek(run_t *r, const pin_tc_t *target)
         wait_command_sent(r);   /* a last STOP it asked for */
         return failf(r, EXIT_DECK, "--seek %s: %s", want, l.why);
     }
-    int n = (int)(fps > 27 ? 30 : 25);
-    int64_t f = l.landed;
-    char line[160];
-    snprintf(line, sizeof(line), "Paused at %02lld:%02lld:%02lld:%02lld (asked for %s)", (long long)(f / n / 3600),
-             (long long)(f / n / 60 % 60), (long long)(f / n % 60), (long long)(f % n), want);
+    char at[24], line[160];
+    pin_locate_text(l.landed, l.fps, at, sizeof(at));
+    snprintf(line, sizeof(line), "Paused at %s (asked for %s)", at, want);
     pin_session_push_event(r->s, PIN_EVT_MESSAGE, 0, line);
     return 0;
 }

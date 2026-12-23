@@ -35,7 +35,7 @@ static int g_failures = 0;
         }                                                                    \
     } while (0)
 
-#define FPS 25.0
+static double FPS = 25.0;   /* the tape */
 #define DT 0.02
 
 typedef struct {
@@ -52,7 +52,8 @@ typedef struct {
     pin_deck_state_t ramp_state;
     /* what the caller knows */
     int tc_valid, tc_stream;
-    int64_t tc;
+    double tc_pos;
+    double fps_known;
     double tc_t, next_answer, next_frame;
     int commands;
 } sim_t;
@@ -66,9 +67,26 @@ static void sim_init(sim_t *d, double pos)
     d->wind_speed = 25;
     d->answers_stopped = d->answers_winding = 1;
     d->ramp_t = -1;
+    d->fps_known = 25;
 }
 
 static int64_t frames(double pos) { return (int64_t)floor(pos * FPS + 1e-6); }
+
+/* What the caller makes of a position: the tape's timecode, at the rate it knows by then (25
+ * until the first picture, as the session). */
+static int64_t ticks(double pos, double fps)
+{
+    int64_t f = frames(pos);
+    int n = (int)FPS;
+    return pin_locate_ticks(0, 0, (int)(f / n), (int)(f % n), fps);
+}
+
+static void start_seek(pin_locate_t *l, double target)
+{
+    int64_t f = frames(target);
+    int n = (int)FPS;
+    pin_locate_init(l, 0, 0, (int)(f / n), (int)(f % n));
+}
 
 static void sim_command(sim_t *d, pin_locate_action_t a)
 {
@@ -130,14 +148,15 @@ static void sim_step(sim_t *d)
     int pictures = (d->state == PIN_DECK_PLAYING && d->v > 0) || d->state == PIN_DECK_PAUSED;
     if (pictures && d->now >= d->next_frame) {
         /* a picture played 0.08 s ago */
-        d->tc = frames(d->pos - (d->state == PIN_DECK_PAUSED ? 0 : 0.08));
+        d->tc_pos = d->pos - (d->state == PIN_DECK_PAUSED ? 0 : 0.08);
+        d->fps_known = FPS;
         d->tc_t = d->now;
         d->tc_valid = 1;
         d->tc_stream = 1;
         d->next_frame = d->now + 1 / FPS;
     } else if (!pictures && d->now >= d->next_answer &&
                ((winding && d->answers_winding) || (still && d->answers_stopped))) {
-        d->tc = frames(d->pos);
+        d->tc_pos = d->pos;
         d->tc_t = d->now;
         d->tc_valid = 1;
         d->tc_stream = 0;
@@ -148,7 +167,7 @@ static void sim_step(sim_t *d)
 /* Runs a seek to `target` (seconds); returns the status, the deck's final position in *pos. */
 static pin_locate_status_t run(sim_t *d, pin_locate_t *l, double target, double *pos)
 {
-    pin_locate_init(l, frames(target), FPS);
+    start_seek(l, target);
     for (int i = 0; i < 200000 && l->status == PIN_LOCATE_RUNNING; i++) {
         sim_step(d);
         pin_locate_obs_t o;
@@ -156,7 +175,8 @@ static pin_locate_status_t run(sim_t *d, pin_locate_t *l, double target, double 
         o.now = d->now;
         o.deck = d->state;
         o.tc_valid = d->tc_valid;
-        o.tc = d->tc;
+        o.fps = d->fps_known;
+        o.tc = ticks(d->tc_pos, d->fps_known);
         o.tc_t = d->tc_t;
         o.tc_stream = d->tc_stream;
         o.cmd_busy = d->now < d->busy_until;
@@ -188,8 +208,8 @@ static void expect_landing(const char *name, double start, double target, int st
     snprintf(msg, sizeof(msg), "%s: paused at %.2f s, wanted %.2f s", name, pos, target);
     CHECK(fabs(pos - target) <= 0.5 && d.state == PIN_DECK_PAUSED, msg);
     snprintf(msg, sizeof(msg), "%s: reports %lld, the deck is at %lld", name, (long long)l.landed,
-             (long long)frames(pos));
-    CHECK(llabs(l.landed - frames(pos)) <= 3, msg);
+             (long long)ticks(pos, FPS));
+    CHECK(llabs(l.landed - ticks(pos, FPS)) <= 3 * PIN_LOCATE_TICKS / (int)FPS, msg);
     snprintf(msg, sizeof(msg), "%s: %d winds", name, l.winds);
     CHECK(l.winds <= 4, msg);
 }
@@ -203,6 +223,40 @@ int main(void)
     expect_landing("no TIME CODE when stopped", 100, 1800, 0, 1);
     expect_landing("no TIME CODE while winding", 100, 1800, 1, 0);
     expect_landing("no TIME CODE at all", 2500, 1200, 0, 0);
+
+    /* an NTSC tape on a stopped deck: that it is 30 frames per second is known only when the
+     * first picture arrives (the Canon ZR85 paused at 5/6 of the timecode, and said it was there) */
+    FPS = 30.0;
+    expect_landing("NTSC, back (ZR85)", 249, 236, 1, 1);
+    expect_landing("NTSC, forward", 100, 1800, 1, 1);
+    expect_landing("NTSC, just before it", 230, 236.9, 1, 1);
+    expect_landing("NTSC, no TIME CODE at all", 2500, 1200, 0, 0);
+    FPS = 25.0;
+
+    /* a PAUSE that lands far from the timecode is not a success */
+    {
+        pin_locate_t l;
+        start_seek(&l, 100);
+        pin_locate_obs_t o;
+        memset(&o, 0, sizeof(o));
+        o.fps = 25;
+        o.deck = PIN_DECK_PLAYING;
+        o.tc_valid = o.tc_stream = 1;
+        o.now = 1;
+        o.tc_t = 0.9;
+        o.tc = ticks(90, 25);
+        pin_locate_tick(&l, &o);
+        o.now = 11;
+        o.tc_t = 10.95;
+        o.tc = ticks(99.9, 25);
+        CHECK(pin_locate_tick(&l, &o) == PIN_LOCATE_ACT_PAUSE, "PAUSE at the timecode");
+        o.now = 14.5;               /* it played on before it paused */
+        o.tc_t = 14.4;
+        o.tc = ticks(103.3, 25);
+        o.deck = PIN_DECK_PAUSED;
+        pin_locate_tick(&l, &o);
+        CHECK(l.status == PIN_LOCATE_FAILED && strstr(l.why, "paused at 00:01:43:"), "a far landing fails");
+    }
 
     /* beyond the end of the tape */
     {
@@ -221,7 +275,7 @@ int main(void)
         double pos;
         sim_init(&d, 100);
         run(&d, &l, 1800, &pos);
-        pin_locate_init(&l2, frames(500), FPS);
+        start_seek(&l2, 500);
         memcpy(l2.rate, l.rate, sizeof(l.rate));
         memcpy(l2.lead_s, l.lead_s, sizeof(l.lead_s));
         CHECK(l.rate[1] > 20 && l.rate[1] < 30, "FF speed measured");
@@ -233,7 +287,8 @@ int main(void)
             o.now = d.now;
             o.deck = d.state;
             o.tc_valid = d.tc_valid;
-            o.tc = d.tc;
+            o.fps = d.fps_known;
+            o.tc = ticks(d.tc_pos, d.fps_known);
             o.tc_t = d.tc_t;
             o.tc_stream = d.tc_stream;
             o.cmd_busy = d.now < d.busy_until;
@@ -249,12 +304,12 @@ int main(void)
     /* the deck refuses FF */
     {
         pin_locate_t l;
-        pin_locate_init(&l, frames(1800), FPS);
+        start_seek(&l, 1800);
         pin_locate_obs_t o;
         memset(&o, 0, sizeof(o));
         o.deck = PIN_DECK_STOPPED;
         o.tc_valid = 1;
-        o.tc = frames(100);
+        o.tc = ticks(100, FPS);
         o.now = 1;
         o.tc_t = 0.9;
         CHECK(pin_locate_tick(&l, &o) == PIN_LOCATE_ACT_FF, "FF first");

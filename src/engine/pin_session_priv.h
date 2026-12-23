@@ -434,7 +434,8 @@ struct pin_session {
     char retry_learned_cam[130];  /* the camera it was learned on ("vendor model") */
     pin_retry_stats_t retry_stats; /* the last capture's, once it ended */
     int deck_tc_valid;            /* the deck's last TIME CODE answer, as frames */
-    int64_t deck_tc_frames;
+    int64_t deck_tc_frames;       /* (at the rate known then; --seek takes deck_tc) */
+    pin_deck_timecode_t deck_tc;  /* the same answer as the deck gave it */
     double deck_tc_s;
     pin_tapeend_t tapeend;        /* did the deck leave PLAY by itself (the end of the tape)? */
     int seek_active;              /* a script's --seek runs: ask TIME CODE every 0.2 s while no pictures come */
