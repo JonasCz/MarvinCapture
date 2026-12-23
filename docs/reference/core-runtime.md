@@ -175,7 +175,7 @@ frame-error stats) and `pin_deck` (async AV/C served every 10 ms loop turn) are 
 - **FCP write responses first:** `dv_loop` serves the bus (`pin_dvlink_service(0)`: queued event records,
   owed write responses) before IR records and before the watchdog's I2C reads; a camera's split timeout is
   ~100 ms (the IEEE 1394 SPLIT_TIMEOUT default). Per answered FCP write the log says how late
-  (`p1394: FCP write response tl=.. N ms after the write arrived (max M)`).
+  (`p1394: FCP write response tl=.. N ms after the write arrived (slowest so far M ms, limit ~100 ms)`).
 - **Two boxes:** record buffers are per link (tested on two threads, clean under TSan).
 - **Abandoned reader:** a reader thread that does not stop within 5 s marks the link abandoned: never
   brought up again, leaked (logged, `pin_dvlink_abandoned()`), not freed under the thread.

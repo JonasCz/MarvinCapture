@@ -406,6 +406,10 @@ static void write_resp_header(uint32_t hdr[4], uint8_t tl, uint16_t src)
     hdr[3] = 0;
 }
 
+/* How long a camera waits for our write response: the IEEE 1394 SPLIT_TIMEOUT default. Only logged. */
+#define P1394_SPLIT_TIMEOUT_MS 100u
+#define AVC_INTERIM_WAIT_MS    10000u  /* from an INTERIM to the final response */
+
 /* The AV/C round-trip log (hardware round 13, USB read-size A/B): one INFO line per final response. */
 static void avc_rtt_done(pinnacle_1394_t *l, const uint8_t *resp)
 {
@@ -415,8 +419,8 @@ static void avc_rtt_done(pinnacle_1394_t *l, const uint8_t *resp)
     l->avc_rtt_last_ms = ms;
     if (ms > l->avc_rtt_max_ms)
         l->avc_rtt_max_ms = ms;
-    pin_logf(PIN_LOG_INFO, "p1394: AV/C response %02x %02x %02x in %u ms (max %u, %lu responses)\n", resp[0], resp[1],
-             resp[2], ms, l->avc_rtt_max_ms, l->avc_rtt_n);
+    pin_logf(PIN_LOG_INFO, "p1394: AV/C response %02x %02x %02x in %u ms (slowest so far %u ms, timeout %u ms, "
+             "%lu responses)\n", resp[0], resp[1], resp[2], ms, l->avc_rtt_max_ms, l->avc_timeout_ms, l->avc_rtt_n);
 }
 
 /* The write-response latency log (hardware round 13): one INFO line per answered FCP write. */
@@ -429,7 +433,8 @@ static void owed_done(pinnacle_1394_t *l, uint8_t tl, uint16_t src, unsigned lon
     if (ms > l->owed_max_ms)
         l->owed_max_ms = ms;
     pin_logf(PIN_LOG_INFO, "p1394: FCP write response tl=%u to %04x: event 0x%02x, %u ms after the write "
-             "arrived (max %u)\n", tl, src, evt & 0xff, ms, l->owed_max_ms);
+             "arrived (slowest so far %u ms, limit ~%u ms)\n", tl, src, evt & 0xff, ms, l->owed_max_ms,
+             P1394_SPLIT_TIMEOUT_MS);
 }
 
 void p1394_answer_owed(pinnacle_1394_t *l)
@@ -534,6 +539,7 @@ int p1394_avc(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsigned le
         return -1;
     }
 
+    l->avc_timeout_ms = timeout_ms;
     unsigned long long deadline = now_ms() + timeout_ms;
     while (now_ms() < deadline) {
         p1394_answer_owed(l);
@@ -551,7 +557,8 @@ int p1394_avc(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsigned le
             }
             if (f[0] == 0x0f) {          /* INTERIM: the final response follows */
                 avc_log("<-", avc_ctype_name(f[0]), f, (unsigned)flen);
-                deadline = now_ms() + 10000;
+                l->avc_timeout_ms = AVC_INTERIM_WAIT_MS;
+                deadline = now_ms() + AVC_INTERIM_WAIT_MS;
                 continue;
             }
             unsigned n = (unsigned)flen < resp_max ? (unsigned)flen : resp_max;
@@ -693,6 +700,7 @@ int p1394_avc_begin(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsig
     l->avc_pending = 1;
     l->avc_state = P1394_AVC_QUEUED;
     l->avc_fcp_seq0 = l->fcp_seq;
+    l->avc_timeout_ms = AVC_ASYNC_WAIT_MS;
     l->avc_deadline_ms = now_ms() + AVC_ASYNC_WAIT_MS;
     l->avc_t0_ms = now_ms();
     avc_log("->", NULL, cmd, len);
@@ -737,7 +745,8 @@ int p1394_avc_poll(pinnacle_1394_t *l, uint8_t *resp, unsigned resp_max)
             l->avc_fcp_seq0 = seq0;
             if (f[0] == 0x0f) {                 /* INTERIM: keep waiting, longer */
                 avc_log("<-", avc_ctype_name(f[0]), f, (unsigned)flen);
-                l->avc_deadline_ms = now_ms() + 10000;
+                l->avc_timeout_ms = AVC_INTERIM_WAIT_MS;
+                l->avc_deadline_ms = now_ms() + AVC_INTERIM_WAIT_MS;
                 continue;
             }
             unsigned n = (unsigned)flen < resp_max ? (unsigned)flen : resp_max;

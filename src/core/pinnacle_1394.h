@@ -133,6 +133,7 @@ typedef struct pinnacle_1394 {
     unsigned long long avc_t0_ms;
     unsigned long avc_rtt_n;
     unsigned avc_rtt_last_ms, avc_rtt_max_ms;
+    unsigned avc_timeout_ms;     /* the wait that applies to the current command (for the log) */
 
     /* tests only: replaces the EP 0x02 write of p1394_send() (0 = sent) */
     int (*send_hook)(void *user, const uint8_t *msg, int len);
