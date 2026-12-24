@@ -447,7 +447,7 @@ const char *pin_script_help_text(void)
         "                             forward:  next-frame slowest-fwd slow-fwd-6 .. slow-fwd-1 x1 ff-1 .. ff-6 fastest-fwd\n"
         "                             reverse:  prev-frame slowest-rev slow-rev-6 .. slow-rev-1 x1-rev fr-1 .. fr-6 fastest-rev\n"
         "                             also:     forward forward-pause reverse reverse-pause (PLAY c3 75 / 7d / 65 / 6d: forward = --play, forward-pause = --pause)\n"
-        "                             slow:     tries slow-fwd-1 to slow-fwd-6 and slowest-fwd while the tape plays, until one works and reads cleanly (the log says which and how fast)\n"
+        "                             slow:     tries slow-fwd-1 to slow-fwd-6 and slowest-fwd while the tape plays and takes the one with the least damage in picture and sound, the fastest of similar ones (the log says which and how fast)\n"
         "                             WIND:     wind-ff wind-rew wind-hs-rew wind-stop (c4 75 / 65 / 45 / 60: = --ff, --rew, high speed rewind, --stop)\n"
         "  --avc-play OP, --avc-wind OP\n"
         "                           the same with the operand byte in hex (0x00 to 0xff): PLAY 00 20 c3 OP / WIND 00 20 c4 OP, also for operands without a name\n"

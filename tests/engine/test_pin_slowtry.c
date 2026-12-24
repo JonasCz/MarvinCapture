@@ -32,8 +32,14 @@ static int g_failures = 0;
         }                                                                    \
     } while (0)
 
-/* copies per frame (0: refused, 1: plays at normal speed, 999: stands still) and % damage of slow 1 .. slowest */
-typedef struct { int copies[PIN_SLOWTRY_MODES], bad[PIN_SLOWTRY_MODES]; } deck_t;
+/* A deck's slow 1 .. slowest: copies per frame (0: refused, 1: plays at normal speed, 999: stands still), damaged
+ * blocks of every tape frame's picture (of 1692) and sound (of 108). */
+typedef struct {
+    int copies[PIN_SLOWTRY_MODES], video[PIN_SLOWTRY_MODES], audio[PIN_SLOWTRY_MODES];
+    int dropout[PIN_SLOWTRY_MODES];     /* so many whole tape frames of the sample are lost besides */
+    int wobble;                         /* % by which the damage goes up and down from frame to frame */
+} deck_t;
+#define ALL(n) { n, n, n, n, n, n, n }
 
 /* Plays until the trial ends; the operand that plays then (0x75: normal), *sends the PLAYs sent. */
 static unsigned play(pin_slowtry_t *t, const deck_t *d, int *sends, double *secs)
@@ -45,14 +51,22 @@ static unsigned play(pin_slowtry_t *t, const deck_t *d, int *sends, double *secs
     if (t->chosen)
         return op;
     for (int guard = 0; guard < 200; guard++) {
-        int i = 0x37 - (int)op;
+        int i = 0x37 - (int)op, tape = 0;
         pin_slowtry_action_t a = PIN_SLOWTRY_NONE;
         if (d->copies[i] == 0)
             a = pin_slowtry_refused(t);
         for (int f = 0; a == PIN_SLOWTRY_NONE && f < 5000; f++) {
             now += 0.04;
-            a = pin_slowtry_frame(t, now, d->copies[i] == 999 ? f == 0 : f % d->copies[i] == 0,
-                                  (unsigned)d->bad[i] * 18, 1800);
+            int fresh = d->copies[i] == 999 ? f == 0 : f % d->copies[i] == 0;
+            pin_slowtry_tape_t done = { { 0, 0 }, { 1692, 108 } };
+            if (fresh) {
+                /* the frame before is complete; the first second is the deck changing speed: all lost */
+                int lost = now < t->sent_t + 1 || (t->judged >= 5 && t->judged < 5 + d->dropout[i]);
+                int per = 100 + (tape++ & 1 ? d->wobble : -d->wobble);
+                done.bad[PIN_SLOWTRY_VIDEO] = lost ? 1692 : (unsigned)(d->video[i] * per / 100);
+                done.bad[PIN_SLOWTRY_AUDIO] = lost ? 108 : (unsigned)(d->audio[i] * per / 100);
+            }
+            a = pin_slowtry_frame(t, now, fresh, fresh ? &done : NULL);
         }
         *secs = now - 100;
         if (a == PIN_SLOWTRY_TAKEN)
@@ -71,18 +85,56 @@ static unsigned play(pin_slowtry_t *t, const deck_t *d, int *sends, double *secs
     return 0;
 }
 
-static void check(const char *name, deck_t d, unsigned want, int max_sends)
+static void check(const char *name, deck_t d, unsigned want, int want_sends)
 {
     pin_slowtry_t t;
     memset(&t, 0, sizeof(t));
     int sends = 0;
     double secs = 0;
     unsigned op = play(&t, &d, &sends, &secs);
-    printf("%-28s PLAY %02x after %d command(s), %.1f s\n", name, op, sends, secs);
-    CHECK(op == want && sends <= max_sends, name);
+    printf("%-44s PLAY %02x after %d command(s), %.1f s\n", name, op, sends, secs);
+    CHECK(op == want && sends == want_sends, name);
+    CHECK(secs < 95, "not longer than the longest documented");
     if (want != 0x75) {
         CHECK(play(&t, &d, &sends, &secs) == want && sends == 1, "known the next time");
     }
+}
+
+/* What the decks measured do, then the rule. */
+static void check_choice(void)
+{
+    /* clean from the first mode on: taken at once */
+    check("Sony (700-USB)", (deck_t){ .copies = { 2, 3, 5, 8, 10, 15, 20 } }, 0x37, 1);
+    check("Canon, Samsung", (deck_t){ .copies = ALL(3) }, 0x37, 1);
+    /* slow 1 to 3 lose the first audio block of every sequence, 0.5 % of all blocks; slow 4 is clean and ends the trial */
+    check("Sony camcorder", (deck_t){ .copies = { 3, 3, 3, 10, 10, 10, 10 }, .audio = { 9, 9, 9 } }, 0x34, 4);
+    check("Panasonic", (deck_t){ .copies = { 5, 5, 5, 15, 15, 15, 15 }, .audio = { 0, 0, 0, 18, 18, 18, 18 } }, 0x37, 1);
+    /* on a tape where slow 1 has a few bad sound blocks too, all are tried */
+    check("Panasonic, slow 1 not clean", (deck_t){ .copies = { 5, 5, 5, 15, 15, 15, 15 }, .audio = { 1, 1, 1, 18, 18, 18, 18 },
+          .wobble = 100 }, 0x37, 8);
+
+    /* similar: the faster one */
+    check("a dropout in slow 1, slow 2 clean", (deck_t){ .copies = { 3, 10, 10, 10, 10, 10, 10 }, .dropout = { 1 } }, 0x37, 3);
+    check("systematic damage in slow 1, slow 2 clean", (deck_t){ .copies = { 3, 10, 10, 10, 10, 10, 10 }, .audio = { 1 } }, 0x36, 2);
+    check("the same damage at 1/3 and 1/10", (deck_t){ .copies = { 3, 3, 3, 10, 10, 10, 10 }, .audio = { 9, 7, 9, 7, 6, 7, 8 } }, 0x37, 8);
+    check("the same speed throughout: the first", (deck_t){ .copies = ALL(3), .audio = { 9, 8, 9, 8, 9, 8, 7 } }, 0x37, 8);
+    check("a bad tape, half the damage at 1/5", (deck_t){ .copies = { 3, 5, 5, 10, 10, 10, 10 }, .video = { 400, 180, 200, 190, 170, 200, 210 },
+          .audio = { 30, 14, 15, 15, 13, 14, 15 } }, 0x36, 8);
+
+    /* neither kind excuses the other */
+    check("good picture, bad sound", (deck_t){ .copies = { 3, 5, 5, 5, 5, 5, 5 }, .video = { 0, 34, 34, 34, 34, 34, 34 },
+          .audio = { 9 } }, 0x36, 8);
+    check("good sound, bad picture", (deck_t){ .copies = { 3, 5, 5, 5, 5, 5, 5 }, .video = { 140 },
+          .audio = { 0, 2, 2, 2, 2, 2, 2 } }, 0x36, 8);
+
+    /* not usable */
+    check("slow 1 and 2 refused", (deck_t){ .copies = { 0, 0, 4, 4, 4, 4, 4 } }, 0x35, 3);
+    check("slow 1 plays normally", (deck_t){ .copies = { 1, 3, 3, 3, 3, 3, 3 } }, 0x36, 2);
+    check("slow 1 stands still", (deck_t){ .copies = { 999, 3, 3, 3, 3, 3, 3 } }, 0x36, 2);
+    check("only slowest, damaged", (deck_t){ .copies = { 0, 0, 0, 0, 0, 0, 5 }, .audio = ALL(9) }, 0x31, 7);
+    check("damaged, the rest refused: back to it", (deck_t){ .copies = { 0, 5 }, .audio = ALL(9) }, 0x36, 8);
+    check("none", (deck_t){ .copies = { 0, 0, 1, 1, 999, 0, 0 } }, 0x75, 7);
+    check("the longest: 1/15, all damaged", (deck_t){ .copies = ALL(15), .audio = ALL(18) }, 0x37, 8);
 }
 
 /* A stopped deck for 30 s after slow play is asked for. works: it starts slowly from stop. takes: how long it refuses
@@ -139,16 +191,7 @@ static void check_from_stop(void)
 int main(void)
 {
     check_from_stop();
-    check("Sony", (deck_t){ { 2, 3, 5, 8, 10, 15, 20 }, { 0 } }, 0x37, 1);
-    check("Canon ZR85", (deck_t){ { 3, 3, 3, 3, 3, 3, 3 }, { 0 } }, 0x37, 1);
-    check("Panasonic NV-GS17", (deck_t){ { 5, 5, 5, 15, 15, 15, 15 }, { 0, 0, 0, 30, 30, 30, 30 } }, 0x37, 1);
-    check("slow 1 refused", (deck_t){ { 0, 0, 4, 4, 4, 4, 4 }, { 0 } }, 0x35, 3);
-    check("slow 1 plays normally", (deck_t){ { 1, 3, 3, 3, 3, 3, 3 }, { 0 } }, 0x36, 2);
-    check("slow 1 stands still", (deck_t){ { 999, 3, 3, 3, 3, 3, 3 }, { 0 } }, 0x36, 2);
-    check("slow 1 damaged, 3 clean", (deck_t){ { 2, 3, 5, 5, 5, 5, 5 }, { 20, 9, 1, 0, 0, 0, 0 } }, 0x35, 3);
-    check("all damaged: the least", (deck_t){ { 2, 3, 5, 5, 5, 5, 5 }, { 20, 9, 12, 30, 30, 30, 30 } }, 0x36, 8);
-    check("only slowest, damaged", (deck_t){ { 0, 0, 0, 0, 0, 0, 5 }, { 0, 0, 0, 0, 0, 0, 9 } }, 0x31, 7);
-    check("none", (deck_t){ { 0, 0, 1, 1, 999, 0, 0 }, { 0 } }, 0x75, 7);
+    check_choice();
     CHECK(strcmp(pin_slowtry_name(0x37), "slow-fwd-1") == 0 && strcmp(pin_slowtry_name(0x31), "slowest-fwd") == 0, "names");
     printf(g_failures ? "%d FAILED\n" : "pin_slowtry: all passed\n", g_failures);
     return g_failures ? 1 : 0;

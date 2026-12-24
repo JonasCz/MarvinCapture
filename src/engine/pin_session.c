@@ -2242,6 +2242,8 @@ typedef struct {
     pin_kind_t unit_kind;          /* the kind of the last unit (DV <-> HDV resets the above) */
     pin_dvunits_t *units;          /* the stream's unit assembler (NULL for a frame / TS file replay) */
     int slow_out;                  /* the unit comes from dv_slow: preview and monitor had it */
+    pin_slowtry_tape_t slow_done;  /* the damage of the tape frame dv_slow gave last ... */
+    int slow_done_ok;              /* ... for the trial of the slow modes: 0 none, -1 wanted, 1 there */
 } dv_ctx_t;
 
 /* A pass or capture that ends on its own: the frame (or HDV picture) the reassembler still
@@ -3193,6 +3195,15 @@ static void slow_try_act(pin_session_t *s, pin_slowtry_action_t a);
 static void slow_unit(void *user, const uint8_t *data, size_t len)
 {
     dv_ctx_t *ctx = user;
+    dv_frame_errors_t e;
+    if (ctx->slow_done_ok && dv_error_analyze(data, len, &e) == 0) {
+        unsigned audio = e.audio_blocks + e.missing_audio;
+        ctx->slow_done.bad[PIN_SLOWTRY_AUDIO] = e.missing_audio + e.audio_err + e.audio_mute;
+        ctx->slow_done.bad[PIN_SLOWTRY_VIDEO] = e.missing_blocks - e.missing_audio + e.video_err + e.video_concealed;
+        ctx->slow_done.blocks[PIN_SLOWTRY_AUDIO] = audio;
+        ctx->slow_done.blocks[PIN_SLOWTRY_VIDEO] = e.blocks - audio;
+        ctx->slow_done_ok = 1;
+    }
     ctx->slow_out = 1;
     dv_unit_arrived(PIN_DVUNITS_FMT_DV, data, len, ctx);
     ctx->slow_out = 0;
@@ -3220,9 +3231,10 @@ static void dv_on_unit(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, v
         dv_unit_arrived(fmt, data, len, ctx);
         return;
     }
+    ctx->slow_done_ok = trying ? -1 : 0;
     dv_slow_push(&s->slow, data, len, slow_unit, ctx);
-    dv_frame_errors_t e;
-    int e_ok = trying && dv_error_analyze(data, len, &e) == 0;
+    int judged = ctx->slow_done_ok == 1;
+    ctx->slow_done_ok = 0;
     pin_session_lock(s);
     double v = dv_slow_speed(&s->slow);
     if (v > 0)
@@ -3237,8 +3249,7 @@ static void dv_on_unit(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, v
     }
     if (trying)
         slow_try_act(s, pin_slowtry_frame(&s->slow_try, pin_session_now(), s->slow.copies == 1,
-                                          e_ok ? e.missing_blocks + e.video_err + e.video_concealed + e.audio_err : 0,
-                                          e_ok ? e.blocks : 0));
+                                          judged ? &ctx->slow_done : NULL));
     pin_session_unlock(s);
 }
 
@@ -3402,10 +3413,11 @@ static void slow_try_act(pin_session_t *s, pin_slowtry_action_t a)
     if (a == PIN_SLOWTRY_NONE)
         return;
     const pin_slowtry_t *t = &s->slow_try;
-    for (int i = 0; i < t->tried + (a == PIN_SLOWTRY_TAKEN) && i < PIN_SLOWTRY_MODES; i++) {
-        char what[64] = "refused, or no slow motion";
+    for (int i = 0; i < t->tried; i++) {
+        char what[96] = "refused, or no slow motion";
         if (t->speed[i] > 0)
-            snprintf(what, sizeof(what), "%.2fx, %.1f %% of the blocks damaged", t->speed[i], 100 * t->share[i]);
+            snprintf(what, sizeof(what), "%.2fx, damaged: %.2f %% of the picture, %.2f %% of the sound",
+                     t->speed[i], 100 * t->share[i][PIN_SLOWTRY_VIDEO], 100 * t->share[i][PIN_SLOWTRY_AUDIO]);
         pin_logf(PIN_LOG_INFO, "session: slow motion:   %s: %s\n", pin_slowtry_name(0x37 - (unsigned)i), what);
     }
     if (a == PIN_SLOWTRY_TAKEN || t->chosen)

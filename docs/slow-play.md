@@ -41,8 +41,8 @@ A Sony camcorder (names itself only "Sony"; 510-USB, 2026-12-24) gains the most,
 
 At normal speed it skips about every 20th tape frame, and the blocks without a mark are the next frame's (few the previous
 one's), mixed into the picture. At 1/3 all copies of a frame lack the same sound, so neither the copies nor a retry bring
-it back. **`--play-mode slow` and the GUI still take 1/3 there**: the lost sound is 0.5 % of all blocks, under the 2 % limit.
-Use `--play-mode slow-fwd-4` on it.
+it back. `--play-mode slow` and the GUI take 1/10 there (slow 4), after about 24 s of trying; checked on these recordings, not on
+the camera yet. Until 2026-12-24 they took 1/3: the lost sound is only 0.5 % of all blocks.
 
 **Not every error is flagged.** Compared bit for bit with the clean read at 00:31:50 to 00:32:09:
 
@@ -90,10 +90,43 @@ unchanged. With slowed sound, a frame of which a copy was lost has its audio mar
 
 ## Which slow mode (`src/engine/pin_slowtry.[ch]`)
 
-Tried from slow-fwd-1 on, while the tape plays (what arrives is good for the capture at any speed), about 5 s
-each: one that is refused, stands still or plays at normal speed is out, one with at most 2 % damaged blocks
-is taken. If none is that clean, the least damaged. The result holds until another camera is attached. The log has
-the lines (`slow motion: ...`).
+Tried from slow-fwd-1 on, while the tape plays (what arrives goes into the capture at any speed, with that mode's damage).
+One that is refused, stands still or plays at normal speed is out. One without any damage ends the trial: slower ones cannot
+beat it. Otherwise all are tried, then:
+
+- **Two shares:** the damaged blocks of the picture and those of the sound, each of its own kind. Judged is what goes into the
+  file, after the copies of a frame were merged. The worst tape frame of the sample does not count: a dropout costs a whole
+  frame, 5 % of a sample of 20, in any mode.
+- **Best** is the smallest sum of the two shares.
+- **Similar** is a mode whose picture and whose sound each have at most 0.75 points more damage than the best mode's, or at most
+  half as much again. The fastest similar mode is taken, of equally fast ones the first.
+
+Why these limits (any 20 tape frames in a row of the recordings, from 1.8 s after the command on):
+
+| same deck, same speed | damaged sound | |
+|---|---|---|
+| Panasonic 1/5, LP tape | 0 to 0.5 % | by chance: under 0.75 |
+| one sound block lost in every frame | 0.9 % (NTSC 1.1 %) | a real loss: over 0.75 |
+| Sony camcorder 1/3 | 5.7 to 8.3 % | varies by a factor of 1.46: under 1.5 |
+
+The picture had no damage left after merging in any of them.
+
+A mode is measured for 3 s and at least 20 tape frames, but for 10 s at most (16 frames at 1/15), after 1.5 s for the speed to
+change: 5 s at 1/3, 10 s at 1/10, 12.5 s at 1/15. One that is already worse than an earlier one, even if the rest of its sample
+were clean, is left at once. **The longest trial is about 90 s**: seven modes at 1/15, all equally damaged.
+
+What the program's code chooses from the recordings (2026-12-24; the modes that were not recorded, slow 3 and 5, taken as their
+neighbours). **Checked on recordings, not on a deck**:
+
+| | slow 1 | slower ones | takes | after |
+|---|---|---|---|---|
+| Sony camcorder | 1/3, sound 8.3 % | slow 2: 1/3, 8.0 %; slow 4, 6, slowest: 1/10, clean | slow 4 | 24 s |
+| Panasonic, SP tape | 1/5, clean | slow 2: 1/5, clean; slow 4, 6, slowest: 1/15, sound 16.7 % | slow 1 | 6 s |
+| Panasonic, LP tape, 00:00:11 | 1/5, sound 0.49 % | slow 2: 1/5, 0.39 %; the others as on the SP tape | slow 1 | 35 s |
+| MV890, Samsung, ZR85 | 1/3, clean | 1/3, clean | slow 1 | 5 s |
+| Sony (700-USB) | 1/2, clean | not recorded | slow 1 | 5 s |
+
+The result holds until another camera is attached. The log has the lines (`slow motion: ...`), with both shares.
 
 ## Starting from a stopped deck
 
@@ -127,4 +160,4 @@ reads differs, so a retry mends a frame's audio whole then (`pin_retry_cfg_t.aud
 
 `test_dv_slow`, `test_pin_slowtry`, `test_replay_slow`; live on both Canons with `--play-mode slow`, and on the Samsung also started by "Automatic rewind & capture" (through the
 API) and by a retry (two re-reads after a reverse search: PLAY, then slow play; 200 frames mended). Not tested on
-hardware: a blank tape start, a deck whose slow-fwd-1 does not work, 32 kHz tapes.
+hardware: the choice of the mode by picture and sound, a blank tape start, a deck whose slow-fwd-1 does not work, 32 kHz tapes.

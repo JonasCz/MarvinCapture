@@ -109,7 +109,7 @@ Both run on the same core library:
   to wind back is learned as it goes: see [retry.md](retry.md).
   The time a retry spends winding back counts towards neither limit.
 - **Play tape in slow motion** (DV only, same gear; greyed out on a deck without it): some decks read certain
-  tapes much better so, and the file still comes out at normal speed. It takes 2 to 5 times as long. The two
+  tapes much better so, and the file still comes out at normal speed. It takes 2 to 10 times as long. The two
   stop fields then count minutes of tape. "Automatic rewind & capture" finds the best speed itself; to choose one, turn
   this on, choose the speed in the "..." menu and use "Manual capture". See [slow-play.md](slow-play.md); in the CLI: `--double-speed
   --play-mode slow`.

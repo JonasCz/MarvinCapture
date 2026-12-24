@@ -21,8 +21,19 @@
  * fastest) to 6 and "slowest", all optional, and says nothing about the speeds: slow 1 is 1/2 on a
  * Sony, 1/3 on a Canon ZR85 (as all its others), 1/5 on a Panasonic NV-GS17, whose slower ones (1/15) read badly.
  * So they are tried from the fastest on, while the tape plays (what arrives is good for the
- * capture at any speed): one that is refused, does not move the tape or plays it at normal speed is out,
- * one that reads cleanly is taken. If none does (a bad tape), the one with the least damage is.
+ * capture at any speed): one that is refused, does not move the tape or plays it at normal speed is out.
+ * One without any damage ends the trial: the slower ones cannot beat it. One that is already worse than another,
+ * even if the rest of its sample were clean, is left at once (it spoils what the capture gets meanwhile). Then the best
+ * is taken, or the fastest of those similar to it.
+ *
+ * Judged is what the file gets: tape frames after dv_slow.h made one of their copies (a slower mode has more of them).
+ * Picture and sound have a share of damaged blocks each: the sound is 6 % of the blocks, so in one share for both
+ * a lost track (8 % of the sound) hid as 0.5 %. The worst tape frame of the sample does not count: a dropout costs a
+ * whole frame, 5 % of a sample of 20, and hits any mode.
+ *   best     the smallest sum of the two shares
+ *   similar  in picture and in sound each at most PIN_SLOWTRY_NEAR more damage than the best, or half as much
+ *            again. Measured over any 20 tape frames (docs/slow-play.md): a mode that reads well has up to 0.5 % by
+ *            chance, one audio block lost in every frame is 0.9 %; a mode that loses a track has 5.7 to 8.3 %.
  */
 
 #ifndef PIN_SLOWTRY_H
@@ -33,7 +44,8 @@ extern "C" {
 #endif
 
 #define PIN_SLOWTRY_MODES 7
-#define PIN_SLOWTRY_CLEAN 0.02      /* share of bad blocks up to which a mode is taken at once */
+#define PIN_SLOWTRY_NEAR 0.0075
+enum { PIN_SLOWTRY_VIDEO = 0, PIN_SLOWTRY_AUDIO, PIN_SLOWTRY_KINDS };
 
 typedef enum {
     PIN_SLOWTRY_NONE = 0,
@@ -42,14 +54,23 @@ typedef enum {
     PIN_SLOWTRY_NORMAL,     /* the deck has no usable one: play normally */
 } pin_slowtry_action_t;
 
+/* A tape frame as it goes into the file: its damaged DIF blocks and all of them. What is not sound is VIDEO. */
+typedef struct {
+    unsigned bad[PIN_SLOWTRY_KINDS], blocks[PIN_SLOWTRY_KINDS];
+} pin_slowtry_tape_t;
+
 typedef struct {
     int tried;              /* modes done with */
     int chosen;             /* index + 1, 0 none yet */
     int measuring;
     double sent_t;
     int raw, tape, moved;   /* frames measured: as they came, of the tape; tape frames before that */
-    double bad, blocks;
-    double speed[PIN_SLOWTRY_MODES], share[PIN_SLOWTRY_MODES]; /* speed 0: not usable */
+    int raw_fresh;          /* raw when the last tape frame began */
+    int judged;             /* tape frames with all their copies in it */
+    double bad[PIN_SLOWTRY_KINDS], blocks[PIN_SLOWTRY_KINDS];
+    double worst[PIN_SLOWTRY_KINDS], worst_blocks[PIN_SLOWTRY_KINDS];  /* the frame with the most damage */
+    double speed[PIN_SLOWTRY_MODES];                    /* 0: not usable */
+    double share[PIN_SLOWTRY_MODES][PIN_SLOWTRY_KINDS]; /* damaged, without the worst frame */
 } pin_slowtry_t;
 
 /* A zeroed pin_slowtry_t begins; it is kept for as long as the deck is the same. */
@@ -62,8 +83,9 @@ void pin_slowtry_sent(pin_slowtry_t *t, double now);
 void pin_slowtry_stop(pin_slowtry_t *t);
 /* The deck refused it. */
 pin_slowtry_action_t pin_slowtry_refused(pin_slowtry_t *t);
-/* A frame came; fresh: the first copy of a tape frame; bad / blocks: its damaged DIF blocks. */
-pin_slowtry_action_t pin_slowtry_frame(pin_slowtry_t *t, double now, int fresh, unsigned bad, unsigned blocks);
+/* A frame came; fresh: the first copy of a tape frame; done: the tape frame that is complete with it (the one
+ * before), NULL if none. */
+pin_slowtry_action_t pin_slowtry_frame(pin_slowtry_t *t, double now, int fresh, const pin_slowtry_tape_t *done);
 /* "slow-fwd-1" ... of an operand. */
 const char *pin_slowtry_name(unsigned operand);
 
