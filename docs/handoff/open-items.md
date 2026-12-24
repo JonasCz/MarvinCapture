@@ -52,7 +52,7 @@ present).
 
 - **The pacing for busy camcorders was tried on the Samsung only** (2026-12-24, same page). To check on a Canon
   and a Panasonic: rewind / play / stop, `--list-play-modes`, `--seek`; a REJECTED transport command is now
-  repeated for 5.6 s.
+  repeated for 8.4 s.
 - **Deck shows "Stopped" while the camera plays, after a retry's PLAY went unanswered** (510, Panasonic
   NV-GS17, 2026-12-18). The shown deck state comes only from TRANSPORT STATE answers
   (`pin_session.c`); after a reverse search, an unanswered PLAY (`c3 75`), then STOP + PLAY 60 ms apart, it
@@ -64,6 +64,17 @@ present).
   retry's recovery wait until STOP has taken effect before PLAY. Source: dv-fixes-todo-from-testing item 2.
 - (Item 1 of that list, tape end on a still-frame blip, is fixed: `pin_tapeend` counts "left PLAY" only after
   3 s without a break; not yet tried on a camera.)
+
+## Found by the tests
+
+- **A settings save is lost when another process has `settings.ini` open** (Windows, 2026-12-24). `pin_fs_rename()`
+  (`src/core/pin_fs.c`) calls `MoveFileExW` once; Windows refuses (error 5) while the target is open, also when it was
+  opened with full sharing, and the callers only log it or nothing. It makes `test_pin_platform_api` fail now and then
+  (5 of 300 under load); with a second process reading the file through `pin_settings_read()` 551 of 1236 saves failed.
+  Who holds the file otherwise is not known (a virus scanner?). A rename tried again for up to 1 s: 0 of 330.
+- **An EP1 command sent from the read loop's own tick can be lost at the stop** (`pinnacle_fpkt_read_loop()` without a
+  ring, 2026-12-24): the tick still runs after the reads were cancelled. Nothing in the product sends one there today;
+  `fpkt_ep1_sharing` fails by it very rarely (1 of 60 on 4 cores with 6 copies).
 
 ## App integration
 

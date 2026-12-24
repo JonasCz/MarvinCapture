@@ -291,7 +291,8 @@ came right after the plug's lock and in that window. MEDIUM INFO (`01 20 da 7f 7
 (`01 ff b2 7f`) it never answers.
 
 **3. It rejects transport commands while the mechanism changes mode** (REJECTED, `0a`: "the target's present
-state does not permit execution", AV/C General 4.1 clause 9): 4.6 s after a REW, about 3 s after a PLAY. A STOP in that
+state does not permit execution", AV/C General 4.1 clause 9): 4.6 s after a REW, about 3 s after a PLAY, about 7 s
+after a reverse search ran into the start of the tape. A STOP in that
 time has to be repeated; the tape winds on meanwhile (18 s of tape).
 
 What the stack does (`P1394_BUSY_*`, `P1394_*_SETTLE_MS` in `pinnacle_1394.h`, for every camera):
@@ -300,8 +301,8 @@ What the stack does (`P1394_BUSY_*`, `P1394_*_SETTLE_MS` in `pinnacle_1394.h`, f
   time seen). Write responses that come up in between go first. A busied write response is repeated only
   within the split timeout (100 ms).
 - No AV/C command earlier than 1 s after a bus reset or 50 ms after our last read or lock.
-- A transport command answered REJECTED is repeated like NOT_IMPLEMENTED, 0.7 s apart, 8 times
-  (`PIN_DECK_REJECT_RETRIES`), so a real refusal (no cassette) is reported after 5.6 s.
+- A transport command answered REJECTED is repeated like NOT_IMPLEMENTED, 0.7 s apart, 12 times
+  (`PIN_DECK_REJECT_RETRIES`), so a real refusal (no cassette) is reported after 8.4 s.
 - `avc_fail` keeps apart: not delivered because busy, not delivered at all, delivered but not answered.
   The messages follow (`pin_deck_fail_text()`: "the deck stayed busy and did not take PLAY"); "refused"
   is only said when the deck answered so.
@@ -315,7 +316,8 @@ Before and after, same tape:
 | rewind, play, stop, play, stop, rewind, before | 93 | 12 | 1 |
 | the same, after | 78 | 0 | 0 |
 
-`--seek` after the fix: 4 of 4 landed, 0 to 1.3 s off. The tape is badly damaged; a seek to 00:01:00:00,
+`--seek` after the fix: 4 of 4 landed, 0 to 1.3 s off. The camera's reading of the tape came and went (the same place: every
+frame damaged, later 476 of 476 clean, then damaged again); a seek to 00:01:00:00,
 where that pass gave no readable timecode for 3 s before the target, was still winding back and forth when the test
 stopped it after 110 s. A capture with 4 to 5 commands a second,
 293 of 298 of them resent, lost no frame (1127 of 1127, timecodes continuous).

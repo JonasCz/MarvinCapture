@@ -107,7 +107,7 @@ for slow reverse.
 
 **Never slow play straight from a reverse search** (what a retry winds back with): the Samsung hung twice. It said "paused",
 played slowly for a while, and refused every command, STOP too, until it was switched off. After a search or a reverse
-speed PLAY goes first on every deck, slow play once pictures arrive.
+speed PLAY goes first on every deck, slow play once pictures arrive (tried on the Samsung: no hang).
 
 "Automatic rewind & capture": REW, 2.5 s rest, slow play as above (never normal speed first, unless the deck is known to
 need it), and the modes are tried while the capture records.
@@ -126,4 +126,5 @@ reads differs, so a retry mends a frame's audio whole then (`pin_retry_cfg_t.aud
 ## Tests
 
 `test_dv_slow`, `test_pin_slowtry`, `test_replay_slow`; live on both Canons with `--play-mode slow`, and on the Samsung also started by "Automatic rewind & capture" (through the
-API). Not tested on hardware: slow play started by a retry, a blank tape start, a deck whose slow-fwd-1 does not work, 32 kHz tapes.
+API) and by a retry (two re-reads after a reverse search: PLAY, then slow play; 200 frames mended). Not tested on
+hardware: a blank tape start, a deck whose slow-fwd-1 does not work, 32 kHz tapes.

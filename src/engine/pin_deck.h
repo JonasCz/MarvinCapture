@@ -116,8 +116,8 @@ typedef enum { PIN_DECK_QUERY_STATE = 0, PIN_DECK_QUERY_TIMECODE } pin_deck_quer
 #define PIN_DECK_RETRIES 5
 /* The same for one REJECTED (0a): "the target's present state does not permit execution" (AV/C General
  * 4.1, 9.1). A Samsung camcorder says it to every transport command while its mechanism changes mode,
- * 4.6 s after a REW. */
-#define PIN_DECK_REJECT_RETRIES 8
+ * 4.6 s after a REW and about 7 s after a reverse search ran into the start of the tape. */
+#define PIN_DECK_REJECT_RETRIES 12
 
 typedef enum {
     PIN_DECK_ANSWER_DONE = 0,   /* answered (ACCEPTED, STABLE, ...) */
