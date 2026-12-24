@@ -85,8 +85,54 @@ static void check(const char *name, deck_t d, unsigned want, int max_sends)
     }
 }
 
+/* A stopped deck for 30 s after slow play is asked for. works: it starts slowly from stop. takes: how long it refuses
+ * the command. blank (>= 0): at the tape's start, blank for so long (at the speed it plays; it sends nothing
+ * then). Pictures come 4 s after a command it took. *first: when they came; the last operand sent. */
+static unsigned from_stop(pin_slowstart_t *t, int works, double takes, double blank, double *first, int *sends)
+{
+    double now = 100, taken = now + takes, frame = 99.8;   /* a frame of before is just in */
+    unsigned op = pin_slowstart_play(t, 0x37, 0, blank >= 0, now);
+    *first = 0;
+    *sends = 1;
+    for (; now < 160; now += 0.1) {
+        if (now < 100.5 || (now > taken + 4 + (blank > 0 && !*first ? blank : 0) && (works || op == PIN_SLOWSTART_PLAY || *first > 0)))
+            frame = now;
+        if (now > 101 && frame > 101 && !*first)
+            *first = now - 100;
+        unsigned n = pin_slowstart_tick(t, now, now < taken, frame);
+        if (n) {
+            op = n;
+            ++*sends;
+            taken = now + takes;
+        }
+    }
+    return op;
+}
+
+static void check_from_stop(void)
+{
+    pin_slowstart_t t = { 0 };
+    double first;
+    int sends;
+    CHECK(from_stop(&t, 1, 0.3, -1, &first, &sends) == 0x37 && sends == 1 && !t.no_stop, "starts slowly from stop: one command");
+    CHECK(from_stop(&t, 1, 5.0, -1, &first, &sends) == 0x37 && sends == 1 && !t.no_stop, "refused for 5 s first: no wrong verdict");
+    CHECK(from_stop(&t, 0, 0.3, -1, &first, &sends) == 0x37 && sends == 3 && t.no_stop, "Samsung: slow, PLAY, slow");
+    CHECK(first > 11 && first < 13, "pictures after the wait");
+    CHECK(from_stop(&t, 0, 0.3, -1, &first, &sends) == 0x37 && sends == 2 && first < 5, "known the next time: PLAY, slow");
+    CHECK(pin_slowstart_play(&t, 0x32, 1, 0, 0) == 0x32 && !pin_slowstart_tick(&t, 20, 0, 0), "from PLAY: at once, no timer");
+    pin_slowstart_play(&t, 0x32, 0, 0, 0);
+    pin_slowstart_stop(&t);
+    CHECK(!pin_slowstart_tick(&t, 20, 0, 19), "STOP meanwhile: nothing more is sent");
+    memset(&t, 0, sizeof(t));
+    CHECK(from_stop(&t, 1, 0.3, 24, &first, &sends) == 0x37 && sends == 1 && !t.no_stop,
+          "tape start, 24 s without pictures: still the slow play");
+    CHECK(from_stop(&t, 0, 0.3, 0, &first, &sends) == 0x37 && sends == 3 && t.no_stop && first > 34 && first < 36,
+          "tape start, does not start slowly: PLAY after 30 s");
+}
+
 int main(void)
 {
+    check_from_stop();
     check("Sony", (deck_t){ { 2, 3, 5, 8, 10, 15, 20 }, { 0 } }, 0x37, 1);
     check("Canon ZR85", (deck_t){ { 3, 3, 3, 3, 3, 3, 3 }, { 0 } }, 0x37, 1);
     check("Panasonic NV-GS17", (deck_t){ { 5, 5, 5, 15, 15, 15, 15 }, { 0, 0, 0, 30, 30, 30, 30 } }, 0x37, 1);

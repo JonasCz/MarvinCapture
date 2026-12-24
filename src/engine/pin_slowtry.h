@@ -67,6 +67,34 @@ pin_slowtry_action_t pin_slowtry_frame(pin_slowtry_t *t, double now, int fresh, 
 /* "slow-fwd-1" ... of an operand. */
 const char *pin_slowtry_name(unsigned operand);
 
+/* Whether slow play starts from a stopped deck. A Samsung camcorder takes the command there, says it plays
+ * slowly and sends no picture; from PLAY it works. So slow play is tried first, and if no picture comes for
+ * PIN_SLOWSTART_WAIT_S, PLAY goes out and the slow one once pictures arrive; from then on always that way. */
+#define PIN_SLOWSTART_WAIT_S 7.0    /* from the deck taking the command; a deck threads the tape for 3 to 5 s */
+/* The same at the start of the tape, whose first seconds can be blank, and some decks send nothing then (a
+ * black frame counts as a picture): room for about 8 s of blank tape at 1/3. */
+#define PIN_SLOWSTART_WAIT_START_S 30.0
+#define PIN_SLOWSTART_PLAY 0x75     /* PLAY FORWARD */
+
+typedef struct {
+    int no_stop;            /* learned: it does not start slowly from stop */
+    int phase;              /* 0 idle, 1 slow play sent from stop, 2 PLAY sent, slow play follows */
+    unsigned op;            /* the slow operand wanted */
+    double t;               /* the command of the phase was taken */
+    double wait_s;
+} pin_slowstart_t;
+
+/* A zeroed pin_slowstart_t begins; kept for as long as the deck is the same. */
+
+/* Slow play op is wanted; playing: the deck plays now; at_start: the tape was rewound. The PLAY operand to
+ * send: op, or PIN_SLOWSTART_PLAY. */
+unsigned pin_slowstart_play(pin_slowstart_t *t, unsigned op, int playing, int at_start, double now);
+/* Another transport command went out, or the one of the phase failed. */
+void pin_slowstart_stop(pin_slowstart_t *t);
+/* Every tick; cmd_busy: a transport command is not answered yet; frame_t: when the last frame came (0 none).
+ * The PLAY operand to send now, 0 none. */
+unsigned pin_slowstart_tick(pin_slowstart_t *t, double now, int cmd_busy, double frame_t);
+
 #ifdef __cplusplus
 }
 #endif

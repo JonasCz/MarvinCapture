@@ -93,6 +93,22 @@ each: one that is refused, stands still or plays at normal speed is out, one wit
 is taken. If none is that clean, the least damaged. The result holds until another camera is attached. The log has
 the lines (`slow motion: ...`).
 
+## Starting from a stopped deck
+
+`pin_slowstart_*` in `src/engine/pin_slowtry.[ch]`. A Samsung takes slow play from STOP, says it plays slowly and sends no picture; the tape stands still. From PLAY it works
+(2026-12-24, slow 1, 6 and slowest). So slow play goes out first; if no frame comes within 7 s of the deck taking it, PLAY
+goes out, and slow play as soon as frames arrive. That is remembered until another camera is attached: PLAY is
+always first then. After a rewind the wait is 30 s, for a blank start of the tape (about 8 s of tape at 1/3): black frames
+count as frames, but a deck may send nothing there. A longer blank start gives a wrong verdict, which costs the first
+seconds at normal speed. The same goes for a mode given by name (`--play-mode slow-fwd-6`, the GUIs' speed menu); not
+for slow reverse.
+
+"Automatic rewind & capture": REW, 2.5 s rest, slow play as above (never normal speed first, unless the deck is known to
+need it), and the modes are tried while the capture records.
+
+Slow play as the first command after connecting was sent as normal PLAY until 2026-12-24 ("not asked yet" was taken
+for "has none"); now it is tried.
+
 ## Time
 
 Preview, meters and monitor show what the deck plays. Everything in the capture is tape time, by the measured
@@ -103,5 +119,5 @@ reads differs, so a retry mends a frame's audio whole then (`pin_retry_cfg_t.aud
 
 ## Tests
 
-`test_dv_slow`, `test_pin_slowtry`, `test_replay_slow`; live on both Canons with `--play-mode slow`. Not tested on hardware:
-slow play started by "Automatic rewind & capture" or by a retry, a deck whose slow-fwd-1 does not work, 32 kHz tapes.
+`test_dv_slow`, `test_pin_slowtry`, `test_replay_slow`; live on both Canons with `--play-mode slow`, and on the Samsung also started by "Automatic rewind & capture" (through the
+API). Not tested on hardware: slow play started by a retry, a blank tape start, a deck whose slow-fwd-1 does not work, 32 kHz tapes.

@@ -50,11 +50,6 @@ present).
 
 ## DV capture bugs from testing
 
-- **Slow motion started from STOP gives no picture on a Samsung camcorder** (500, 2026-12-24;
-  [deck-control.md](../reference/deck-control.md#busy-camcorders)). PLAY slow (c3 31, 32, 37, also `--play-mode slow`) is
-  ACCEPTED and TRANSPORT STATE says slow play, but no stream comes for 15-20 s; from PLAY it works at once.
-  Every command was delivered, so it is not the lost commands (fixed). Next: from STOP send PLAY first and the
-  slow mode once pictures arrive (`deck_play()` in `pin_session.c`, `do_mode()` in `pin_script_run.c`).
 - **The pacing for busy camcorders was tried on the Samsung only** (2026-12-24, same page). To check on a Canon
   and a Panasonic: rewind / play / stop, `--list-play-modes`, `--seek`; a REJECTED transport command is now
   repeated for 5.6 s.

@@ -428,6 +428,10 @@ struct pin_session {
     double slow_speed;            /* the speed it measured, 0 not known (kept for the next capture) */
     int slow_said;                /* the speed and the kind of sound were logged for this capture */
     pin_slowtry_t slow_try;       /* which slow motion this deck does best; kept for the camera */
+    pin_slowstart_t slow_start;   /* whether it starts from stop; kept for the camera */
+    int slow_start_trial;         /* ... for slow_try's mode, else for one given as bytes */
+    double slow_frame_s;          /* when the last DV frame came */
+    int deck_wound;               /* our last transport command was a WIND one (STOP 60, REW 65, FF 75): which */
     int slow_play_button;         /* pin_set_slow_play(): the Play button plays in slow motion */
     unsigned slow_play_sent;      /* the last PLAY of ours was a slow one: its operand, 0 not */
     int deck_slow_play;          /* pin_status_snapshot_t.deck_slow_play */

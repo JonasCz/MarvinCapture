@@ -322,7 +322,8 @@ stopped it after 110 s. A capture with 4 to 5 commands a second,
 
 **Slow motion does not start from STOP on it.** PLAY slow-fwd-1, slow-fwd-6, slowest-fwd and
 `--play-mode slow` are ACCEPTED from STOP, TRANSPORT STATE says `c3 31`, and no picture comes for 15 to 20 s
-(in the recording as well as at the tape start). From PLAY slow-fwd-6 gives pictures at once. All commands were delivered.
+(in the recording as well as at the tape start). From PLAY slow-fwd-6 gives pictures at once. All commands were delivered. The
+session sends PLAY first on such a deck ([slow-play.md](../slow-play.md#starting-from-a-stopped-deck)).
 
 The other cameras were not attached. For them the changes mean: the first command up to 1 s later after the
 link comes up, retry_X in the request header, repeated REJECTED answers; the busy path does not run (no

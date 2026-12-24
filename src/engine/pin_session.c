@@ -3183,6 +3183,8 @@ static void dv_on_unit(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, v
     pin_session_t *s = ctx->s;
     ctx->units_out++;
     pin_session_lock(s);
+    if (fmt == PIN_DVUNITS_FMT_DV)
+        s->slow_frame_s = pin_session_now();
     int trying = fmt == PIN_DVUNITS_FMT_DV && s->slow_try.measuring;
     int slow = fmt == PIN_DVUNITS_FMT_DV && (slow_on(s) || trying);
     if (slow) {
@@ -3246,8 +3248,11 @@ static void deck_send_bytes(pin_session_t *s, uint16_t node, const uint8_t *cmd,
         return;
     /* a transport command of ours (not a status query, not an inquiry): whatever the deck does
      * next is not "by itself" */
-    if (cmd[0] == 0x00)
+    if (cmd[0] == 0x00) {
         pin_tapeend_command(&s->tapeend, pin_session_now());
+        s->deck_wound = len > 3 && cmd[2] == 0xc4 ? cmd[3] : 0;
+        pin_slowstart_stop(&s->slow_start);
+    }
     if (s->deck_busy) {
         if (s->deck_async.cmd_len && s->deck_async.cmd[0] == 0x01) {
             p1394_avc_cancel(&s->link); /* a status query: not worth waiting for */
@@ -3279,22 +3284,80 @@ static void deck_send(pin_session_t *s, uint16_t node, pin_deck_cmd_t cmd)
     deck_send_bytes(s, node, b, len, 0);
 }
 
-/* PLAY, in slow motion if asked for and neither the deck nor the tape (HDV) is known not to do it:
- * with the mode this deck does best, or the one to try now (pin_slowtry.h). Caller holds the lock. */
-static void deck_play(pin_session_t *s, uint16_t node, int slow)
+/* A camera not seen before: what is known of the deck starts afresh. Caller holds the lock. */
+static void deck_new_camera(pin_session_t *s, uint16_t node)
 {
-    unsigned op = pin_slowtry_operand(&s->slow_try);
-    if (!slow || !op || s->deck_slow_play == 0 || (s->stream_kind_known && s->stream_kind == PIN_KIND_HDV)) {
-        deck_send(s, node, PIN_DECK_CMD_PLAY);
+    if (s->eject_asked && s->eject_node == node)
         return;
-    }
+    s->eject_asked = 1;
+    s->eject_node = node;
+    s->deck_can_eject = -1;
+    s->deck_slow_play = -1;
+    s->deck_speed_missing = 0;
+    memset(&s->slow_try, 0, sizeof(s->slow_try));
+    memset(&s->slow_start, 0, sizeof(s->slow_start));
+    s->slow_speed = 0;
+    s->probe_next = 0;
+}
+
+/* PLAY op for slow play: a slow operand, or PIN_SLOWSTART_PLAY before it (slow_start). trial: the
+ * operand is slow_try's. Caller holds the lock. */
+static void slow_send(pin_session_t *s, uint16_t node, unsigned op, int trial)
+{
+    pin_slowstart_t st = s->slow_start;   /* a command sent ends its phase */
     const uint8_t b[4] = { 0x00, 0x20, 0xc3, (uint8_t)op };
+    s->slow_play_sent = 0;
+    pin_slowtry_stop(&s->slow_try);
     deck_send_bytes(s, node, b, sizeof(b), 0);
+    s->slow_start = st;
+    s->slow_start_trial = trial;
+    if (op == PIN_SLOWSTART_PLAY || !trial)
+        return;
     s->slow_play_sent = op;
     dv_slow_restart_speed(&s->slow);
     pin_slowtry_sent(&s->slow_try, pin_session_now());
     if (s->slow_try.measuring)
         pin_logf(PIN_LOG_INFO, "session: slow motion: trying %s\n", pin_slowtry_name(op));
+}
+
+/* The operand to send for slow play op, by whether the deck plays now (pin_slowstart_play()). */
+static unsigned slow_first(pin_session_t *s, unsigned op)
+{
+    int playing = s->signal && !s->deck_wound && s->deck != PIN_DECK_STOPPED && s->deck != PIN_DECK_REWINDING &&
+                  s->deck != PIN_DECK_FAST_FORWARD;
+    return pin_slowstart_play(&s->slow_start, op, playing, s->deck_wound == 0x65, pin_session_now());
+}
+
+/* slow_start's timer: no picture after slow play from stop, or pictures after the PLAY before it. */
+static void slow_start_tick(pin_session_t *s, uint16_t node)
+{
+    int hdv = s->stream_kind_known && s->stream_kind == PIN_KIND_HDV;
+    int busy = (s->deck_busy && s->deck_async.cmd[0] == 0x00) || s->deck_q_valid;
+    if (!node || hdv) {
+        pin_slowstart_stop(&s->slow_start);
+        return;
+    }
+    unsigned op = pin_slowstart_tick(&s->slow_start, pin_session_now(), busy, s->slow_frame_s);
+    if (!op)
+        return;
+    if (op == PIN_SLOWSTART_PLAY)
+        pin_logf(PIN_LOG_INFO, "session: slow motion: no picture from a stopped deck; from now on PLAY goes "
+                 "first on this deck\n");
+    slow_send(s, node, op, s->slow_start_trial);
+}
+
+/* PLAY, in slow motion if asked for and neither the deck nor the tape (HDV) is known not to do it:
+ * with the mode this deck does best, or the one to try now (pin_slowtry.h). Caller holds the lock. */
+static void deck_play(pin_session_t *s, uint16_t node, int slow)
+{
+    if (node)
+        deck_new_camera(s, node);
+    unsigned op = pin_slowtry_operand(&s->slow_try);
+    if (!slow || !op || s->deck_slow_play == 0 || (s->stream_kind_known && s->stream_kind == PIN_KIND_HDV)) {
+        deck_send(s, node, PIN_DECK_CMD_PLAY);
+        return;
+    }
+    slow_send(s, node, slow_first(s, op), 1);
 }
 
 /* What the trial of the slow modes asks for. Caller holds the lock. */
@@ -4186,13 +4249,23 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
             deck_send(s, node, PIN_DECK_CMD_EJECT);
         } else if (cmd.deck_raw_len) {
             /* pin_session_deck_bytes(): its answer is kept (dv_tick) */
+            deck_new_camera(s, node);
+            const uint8_t *rb = cmd.deck_raw;
+            const int slow_fwd = cmd.deck_raw_len == 4 && rb[0] == 0x00 && rb[1] == 0x20 && rb[2] == 0xc3 &&
+                                 rb[3] >= 0x31 && rb[3] <= 0x37;
+            const unsigned first = slow_fwd ? slow_first(s, rb[3]) : 0;
             memcpy(s->raw_cmd, cmd.deck_raw, cmd.deck_raw_len);
+            if (slow_fwd)
+                s->raw_cmd[3] = (uint8_t)first;   /* PLAY goes first: its answer counts */
             s->raw_len = cmd.deck_raw_len;
             s->raw_resp_len = 0;
             s->raw_waiting = 1;
             s->slow_play_sent = 0;
             pin_slowtry_stop(&s->slow_try);
-            deck_send_bytes(s, node, cmd.deck_raw, cmd.deck_raw_len, cmd.deck_raw_retries);
+            if (slow_fwd)
+                slow_send(s, node, first, 0);
+            else
+                deck_send_bytes(s, node, cmd.deck_raw, cmd.deck_raw_len, cmd.deck_raw_retries);
         } else if (cmd.deck_cmd == PIN_DECK_CMD_PLAY) {
             deck_play(s, node, s->slow_play_button);
         } else {
@@ -4442,6 +4515,8 @@ static void dv_tick(void *user)
                 if (st == PIN_DECK_ASYNC_FAILED)
                     s->retry_cmd_failed = 1;
             }
+            if (s->deck_async.cmd[0] == 0x00 && st == PIN_DECK_ASYNC_FAILED)
+                pin_slowstart_stop(&s->slow_start);
             if (s->deck_async.cmd[0] == 0x00 && st == PIN_DECK_ASYNC_FAILED) {
                 uint8_t rew[8];
                 unsigned rl = pin_deck_build_cmd(PIN_DECK_CMD_REW, rew);
@@ -4522,8 +4597,10 @@ static void dv_tick(void *user)
                     pin_session_push_event(s, PIN_EVT_DECK, (int32_t)s->deck, NULL);
             }
             if (s->deck_q_valid) {
+                pin_slowstart_t start = s->slow_start;   /* ended when it was queued, if it had to be */
                 s->deck_q_valid = 0;
                 deck_send_bytes(s, node, s->deck_q_cmd, s->deck_q_len, s->deck_q_retries);
+                s->slow_start = start;
             } else if (slow_refused) {
                 slow_try_act(s, pin_slowtry_refused(&s->slow_try));
             }
@@ -4533,16 +4610,7 @@ static void dv_tick(void *user)
                          !(s->retry && pin_retry_busy(s->retry))))) {
         /* Once per camera: what the deck supports (eject first: the Eject button). SPECIFIC
          * INQUIRY is answered, never acted on (AV/C General 4.1, 8.3.2); one per idle slot. */
-        if (!s->eject_asked || s->eject_node != node) {
-            s->eject_asked = 1;
-            s->eject_node = node;
-            s->deck_can_eject = -1;
-            s->deck_slow_play = -1;
-            s->deck_speed_missing = 0;
-            memset(&s->slow_try, 0, sizeof(s->slow_try));
-            s->slow_speed = 0;
-            s->probe_next = 0;
-        }
+        deck_new_camera(s, node);
         const pin_deck_probe_t *p = pin_deck_probe(s->probe_next++);
         s->probe_inflight = 1;
         pin_deck_async_start_bytes(&s->deck_async, &s->link, node, p->cmd, p->len, 1,
@@ -4576,6 +4644,7 @@ static void dv_tick(void *user)
 
     if (s->retry && s->state == PIN_STATE_CAPTURING)
         retry_tick(s, node, tnow);
+    slow_start_tick(s, node);
     slow_clock(s, tnow);
 
     /* the capture time: it stands still while the deck winds back and re-reads for a retry

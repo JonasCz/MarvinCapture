@@ -109,3 +109,42 @@ const char *pin_slowtry_name(unsigned operand)
                                                        "slow-fwd-5", "slow-fwd-6", "slowest-fwd" };
     return operand >= 0x31 && operand <= 0x37 ? n[0x37 - operand] : "?";
 }
+
+#define STALE_S 1.0     /* frames of the time before the command still come this long */
+
+unsigned pin_slowstart_play(pin_slowstart_t *t, unsigned op, int playing, int at_start, double now)
+{
+    t->op = op;
+    t->wait_s = at_start ? PIN_SLOWSTART_WAIT_START_S : PIN_SLOWSTART_WAIT_S;
+    t->t = now;
+    t->phase = playing ? 0 : t->no_stop ? 2 : 1;
+    return t->phase == 2 ? PIN_SLOWSTART_PLAY : op;
+}
+
+void pin_slowstart_stop(pin_slowstart_t *t)
+{
+    t->phase = 0;
+}
+
+unsigned pin_slowstart_tick(pin_slowstart_t *t, double now, int cmd_busy, double frame_t)
+{
+    if (!t->phase)
+        return 0;
+    if (cmd_busy) {
+        t->t = now;
+        return 0;
+    }
+    if (frame_t > t->t + STALE_S) {
+        /* pictures: it plays slowly, or it plays and can go slow now */
+        int slow_next = t->phase == 2;
+        t->phase = 0;
+        return slow_next ? t->op : 0;
+    }
+    if (t->phase == 1 && now - t->t > t->wait_s) {
+        t->no_stop = 1;
+        t->phase = 2;
+        t->t = now;
+        return PIN_SLOWSTART_PLAY;
+    }
+    return 0;
+}
