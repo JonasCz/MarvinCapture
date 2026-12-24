@@ -4425,7 +4425,7 @@ static void dv_tick(void *user)
                     pin_logf(PIN_LOG_WARN,
                              "session: the deck %s the TRANSPORT STATE poll (%s); the deck state shown "
                              "stays %s until it answers\n",
-                             s->deck_async.resp_len > 0 ? "refused" : "did not answer",
+                             pin_deck_fail_text(s->deck_async.resp_len),
                              pin_deck_answer_name(s->deck_async.resp, s->deck_async.resp_len),
                              pin_deck_state_name(s->deck));
                 else if (r < 0)
@@ -4449,7 +4449,7 @@ static void dv_tick(void *user)
                 int probe = s->deck_async.cmd[2] == 0xc3 && s->deck_async.cmd[3] >= 0x49 &&
                             s->deck_async.cmd[3] <= 0x4f;
                 pin_logf(probe ? PIN_LOG_INFO : PIN_LOG_WARN, "session: the deck %s the command %02x %02x%s\n",
-                         s->deck_async.resp_len > 0 ? "refused" : "did not answer",
+                         pin_deck_fail_text(s->deck_async.resp_len),
                          s->deck_async.cmd[2], s->deck_async.cmd[3],
                          probe ? " (reverse search: not on this deck, the retry tries the next / REW)" : "");
                 if (was_rew && s->rewind_before_capture)
@@ -4682,7 +4682,7 @@ static void dv_tick(void *user)
          * capture ends and says why. */
         s->rewind_failed = 0;
         capture_end(s, PIN_STOP_ERROR,
-                    "the camera did not rewind the tape (it refused the command or did not answer)",
+                    "the camera did not rewind the tape (it refused the command, did not answer or stayed busy)",
                     auto_stop_node(s, node));
         set_state(s, PIN_STATE_READY);
     } else if (s->state == PIN_STATE_REWINDING && s->rewind_before_capture) {

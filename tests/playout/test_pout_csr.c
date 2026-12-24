@@ -283,10 +283,10 @@ static void test_fcp(void)
     /* the AV/C response write */
     uint8_t resp[8] = { 0x0c, 0x20, 0xc3, 0x75, 0x00, 0x00, 0x00, 0x00 };
     CHECK(pout_csr_fcp_write(&o, 40, NODE_CTL, resp, 8) == 0, "block response");
-    CHECK(o.hdr_len == 16 && o.hdr[0] == ((40u << 10) | (1u << 4)) && o.hdr[1] == (((uint32_t)NODE_CTL << 16) | 0xffffu) &&
+    CHECK(o.hdr_len == 16 && o.hdr[0] == ((40u << 10) | (1u << 8) | (1u << 4)) && o.hdr[1] == (((uint32_t)NODE_CTL << 16) | 0xffffu) &&
           o.hdr[2] == 0xf0000d00u && o.hdr[3] == (8u << 16) && o.plen == 8 && memcmp(o.payload, resp, 8) == 0, "block write header");
     CHECK(pout_csr_fcp_write(&o, 41, NODE_CTL, resp, 4) == 0, "quadlet response");
-    CHECK(o.hdr[0] == (41u << 10) && o.plen == 0 && o.hdr[3] == (uint32_t)(resp[0] | resp[1] << 8 | resp[2] << 16 | (uint32_t)resp[3] << 24), "quadlet write header");
+    CHECK(o.hdr[0] == ((41u << 10) | (1u << 8)) && o.plen == 0 && o.hdr[3] == (uint32_t)(resp[0] | resp[1] << 8 | resp[2] << 16 | (uint32_t)resp[3] << 24), "quadlet write header");
     CHECK(pout_csr_fcp_write(&o, 1, NODE_CTL, resp, 0) != 0 && pout_csr_fcp_write(&o, 1, NODE_CTL, resp, 200) != 0, "bad lengths");
 }
 

@@ -120,7 +120,17 @@ int main(void)
         const uint8_t rejected[4] = { 0x0a, 0x20, 0xc4, 0x65 };
         const uint8_t notimpl4[4] = { 0x08, 0x20, 0xc4, 0x65 };
         CHECK(pin_deck_judge_answer(rew, rl, accepted, 4, 0) == PIN_DECK_ANSWER_DONE, "accepted");
-        CHECK(pin_deck_judge_answer(rew, rl, rejected, 4, 0) == PIN_DECK_ANSWER_FAILED, "rejected");
+        CHECK(pin_deck_judge_answer(rew, rl, rejected, 4, 0) == PIN_DECK_ANSWER_RETRY &&
+              pin_deck_judge_answer(rew, rl, rejected, 4, PIN_DECK_REJECT_RETRIES - 1) == PIN_DECK_ANSWER_RETRY &&
+              pin_deck_judge_answer(rew, rl, rejected, 4, PIN_DECK_REJECT_RETRIES) == PIN_DECK_ANSWER_FAILED,
+              "rejected: again while the mechanism may change mode, then refused");
+        CHECK(pin_deck_judge_answer_n(rew, rl, rejected, 4, 1, 1) == PIN_DECK_ANSWER_FAILED, "rejected: own limit");
+        {
+            const uint8_t st[4] = { 0x01, 0x20, 0xd0, 0x7f }, eject[4] = { 0x00, 0x20, 0xc1, 0x60 };
+            CHECK(pin_deck_judge_answer(st, 4, rejected, 4, 0) == PIN_DECK_ANSWER_FAILED &&
+                  pin_deck_judge_answer(eject, 4, rejected, 4, 0) == PIN_DECK_ANSWER_FAILED,
+                  "a rejected query or eject is final");
+        }
         CHECK(pin_deck_judge_answer(rew, rl, accepted, 3, 0) == PIN_DECK_ANSWER_FAILED, "short");
         CHECK(pin_deck_judge_answer(rew, rl, accepted, -1, 0) == PIN_DECK_ANSWER_FAILED, "no answer");
         CHECK(pin_deck_judge_answer(rew, rl, notimpl4, 4, 0) == PIN_DECK_ANSWER_RETRY, "08: retry");
@@ -245,6 +255,13 @@ int main(void)
         CHECK(strcmp(pin_deck_answer_name(ni, 4), "NOT IMPLEMENTED") == 0, "not implemented");
         CHECK(strcmp(pin_deck_answer_name(impl, 4), "IMPLEMENTED") == 0, "implemented");
         CHECK(strcmp(pin_deck_answer_name(acc, 0), "no answer") == 0, "none");
+        CHECK(strcmp(pin_deck_answer_name(NULL, PIN_DECK_NO_ANSWER), "no answer") == 0, "no answer");
+        CHECK(strstr(pin_deck_answer_name(NULL, PIN_DECK_NOT_TAKEN), "stayed busy") != NULL, "never delivered: busy");
+        CHECK(strcmp(pin_deck_answer_name(NULL, PIN_DECK_NOT_SENT), "not delivered") == 0, "never delivered");
+        CHECK(strcmp(pin_deck_fail_text(4), "refused") == 0, "refused only with an answer");
+        CHECK(strcmp(pin_deck_fail_text(PIN_DECK_NO_ANSWER), "did not answer") == 0, "taken, no answer");
+        CHECK(strcmp(pin_deck_fail_text(PIN_DECK_NOT_TAKEN), "stayed busy and did not take") == 0, "busy");
+        CHECK(strcmp(pin_deck_fail_text(PIN_DECK_NOT_SENT), "could not be reached with") == 0, "gone");
     }
 
     {

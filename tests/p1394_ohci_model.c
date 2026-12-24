@@ -22,9 +22,6 @@
 
 #include "p1394_transport.h"   /* p1394_now_ms */
 
-#define CAM_FCP_RESP 1
-#define CAM_READ     2
-#define CAM_LOCK     3
 
 static void put32(uint8_t *p, uint32_t v)
 {
@@ -200,8 +197,28 @@ static unsigned cam_receive(p1394_ohci_model_t *m, const uint32_t *hdr, const ui
     unsigned tcode = (hdr[0] >> 4) & 0xf, tl = (hdr[0] >> 10) & 0x3f;
     if ((uint16_t)(hdr[1] >> 16) != cam_id(m))
         return P1394_EVT_MISSING_ACK;
-    if (m->npend >= 8)
+    unsigned long long now = p1394_now_ms();
+    if (tcode == P1394_TC_WRITE_RESP) {
+        if (m->busy_resps) {
+            m->busy_resps--;
+            return 0x14;
+        }
+        m->resp_taken++;
+        m->busy_until_resp = 0;
+        m->busy_until_ms = now + m->busy_after_resp_ms;
+        return P1394_EVT_ACK_COMPLETE;
+    }
+    m->last_req_q0 = hdr[0];
+    if ((tcode == P1394_TC_WRITE_QUADLET || tcode == P1394_TC_WRITE_BLOCK) && hdr[2] == P1394_CSR_FCP_COMMAND) {
+        if (!m->fcp_first_ms)
+            m->fcp_first_ms = now;
+        m->fcp_labels += ((hdr[0] ^ m->last_fcp_q0) >> 10 & 0x3f) != 0;
+        m->last_fcp_q0 = hdr[0];
+    }
+    if (m->npend >= 8 || m->busy_until_resp || now < m->busy_until_ms) {
+        m->busy_acks++;
         return 0x14;   /* ack_busy_X */
+    }
     switch (tcode) {
     case P1394_TC_READ_QUADLET:
         m->pend[m->npend].kind = CAM_READ;
@@ -231,6 +248,9 @@ static unsigned cam_receive(p1394_ohci_model_t *m, const uint32_t *hdr, const ui
             unsigned n = tcode == P1394_TC_WRITE_QUADLET ? 4 : plen;
             if (n > sizeof(f))
                 return 0x1d;
+            m->fcp_taken++;
+            if (m->mute_fcp)
+                return P1394_EVT_ACK_COMPLETE;
             if (tcode == P1394_TC_WRITE_QUADLET)
                 put32(f, hdr[3]);
             else
@@ -241,8 +261,6 @@ static unsigned cam_receive(p1394_ohci_model_t *m, const uint32_t *hdr, const ui
             m->pend[m->npend].flen = n;
             m->npend++;
         }
-        return P1394_EVT_ACK_COMPLETE;
-    case P1394_TC_WRITE_RESP:
         return P1394_EVT_ACK_COMPLETE;
     }
     return 0x1d;

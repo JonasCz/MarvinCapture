@@ -75,7 +75,7 @@ pin_sync_mode_t pin_session_get_sync_mode(pin_session_t *s);
 pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd);
 /* A transport command (00 20 c3|c4 xx) or a SPECIFIC INQUIRY (02 20 ...) as AV/C bytes (len <= 8),
  * accepted when pin_session_deck() would take PLAY; retries = its NOT_IMPLEMENTED retry limit
- * (0 = PIN_DECK_RETRIES). *ticket (may be NULL) identifies it for pin_session_deck_bytes_result(). */
+ * (0 = the defaults, pin_deck.h). *ticket (may be NULL) identifies it for pin_session_deck_bytes_result(). */
 pin_status_t pin_session_deck_bytes(pin_session_t *s, const uint8_t *cmd, unsigned len, int retries,
                                     unsigned *ticket);
 /* 1 once the command of ticket was answered or given up (resp: the answer's first bytes,

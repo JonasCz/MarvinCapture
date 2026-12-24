@@ -315,10 +315,10 @@ int pout_csr_fcp_write(pout_resp_t *o, unsigned tl, uint16_t dest, const uint8_t
     o->hdr[2] = POUT_CSR_FCP_RESPONSE;
     o->hdr_len = 16;
     if (len == 4) {
-        o->hdr[0] = (tl << 10) | (POUT_TC_WRITE_QUADLET << 4);
+        o->hdr[0] = (tl << 10) | (1u << 8) | (POUT_TC_WRITE_QUADLET << 4);
         o->hdr[3] = get32le(frame);                  /* bytes in wire order, as p1394_avc() */
     } else {
-        o->hdr[0] = (tl << 10) | (POUT_TC_WRITE_BLOCK << 4);
+        o->hdr[0] = (tl << 10) | (1u << 8) | (POUT_TC_WRITE_BLOCK << 4);
         o->hdr[3] = len << 16;
         memcpy(o->payload, frame, len);
         o->plen = len;

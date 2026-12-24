@@ -42,10 +42,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define CHECK(cond, msg)                                                          \
+#define CHECK(cond, ...)                                                          \
     do {                                                                          \
         if (!(cond)) {                                                            \
-            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, msg);         \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);                  \
+            fprintf(stderr, __VA_ARGS__);                                         \
+            fprintf(stderr, "\n");                                                \
             exit(1);                                                              \
         }                                                                         \
     } while (0)
@@ -258,6 +260,116 @@ static void test_transactions(void)
     CHECK(p1394_read_quadlet(&l, 0xffc5, P1394_CSR_CONFIG_ROM, &v) != 0, "no ack from a missing node");
     CHECK(M.dma_aborts == 0 && T.ar[0].errors == 0 && T.ar[1].errors == 0, "clean");
     printf("ok: quadlet reads, identity, locks, AV/C (%lu AR responses)\n", T.ar[1].packets);
+}
+
+/* One async AV/C command, driven as the read loop does; its p1394_avc_poll() result. */
+static int async_avc(pinnacle_1394_t *l, const uint8_t *cmd, unsigned len, uint8_t *r, unsigned cap)
+{
+    if (p1394_avc_begin(l, CAMERA, cmd, len) != 0)
+        return -1;
+    int rl = 0;
+    unsigned long long t0 = p1394_now_ms();
+    while (rl == 0 && p1394_now_ms() - t0 < 6000) {
+        p1394_pump(l, 1);
+        rl = p1394_avc_poll(l, r, cap);
+    }
+    return rl;
+}
+
+/* A camera that is busy after our write responses, as a Samsung camcorder is (docs/reference/deck-control.md
+ * "Busy camcorders"): nothing may get lost, and what does fail must say why. */
+static void test_busy_camera(void)
+{
+    static pinnacle_1394_t l;
+    const uint8_t st[4] = { 0x01, 0x20, 0xd0, 0x7f }, play[4] = { 0x00, 0x20, 0xc3, 0x75 };
+    uint8_t r[64];
+    uint32_t v = 0, old = 0;
+    setup(&l, NULL);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+
+    /* the first command waits for the bus to settle after the reset */
+    CHECK(l.reset_ms != 0, "the reset's time is kept");
+    CHECK(async_avc(&l, st, 4, r, sizeof r) == 4, "first command");
+    CHECK(M.fcp_first_ms >= l.reset_ms + P1394_RESET_SETTLE_MS, "not before P1394_RESET_SETTLE_MS");
+
+    /* requests say retry_X; a command keeps its distance to a read / lock */
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM, &v) == 0 && (M.last_req_q0 >> 8 & 3) == 1, "read: rt 1");
+    CHECK(p1394_compare_swap(&l, CAMERA, 0xf0000904u, 0, 0, &old) == 0 && (M.last_req_q0 >> 8 & 3) == 1, "lock: rt 1");
+    M.fcp_first_ms = 0;
+    CHECK(async_avc(&l, st, 4, r, sizeof r) == 4 && M.fcp_first_ms >= l.req_done_ms + P1394_REQ_SETTLE_MS,
+          "async: not right after a lock");
+    CHECK((M.last_fcp_q0 >> 8 & 3) == 1, "FCP command: rt 1");
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM, &v) == 0, "read");
+    M.fcp_first_ms = 0;
+    CHECK(p1394_avc(&l, CAMERA, st, 4, r, sizeof r, 1000) == 4 && M.fcp_first_ms >= l.req_done_ms + P1394_REQ_SETTLE_MS,
+          "blocking: not right after a read");
+
+    /* busy for 250 ms after each write response: every command arrives, resent as the same packet and paced */
+    M.busy_after_resp_ms = 250;
+    M.fcp_taken = M.busy_acks = M.fcp_labels = 0;
+    for (int i = 0; i < 4; i++)
+        CHECK(async_avc(&l, i & 1 ? play : st, 4, r, sizeof r) == 4, "async command %d", i);
+    CHECK(M.fcp_taken == 4 && M.fcp_labels <= 4, "4 commands taken once each, a label per command");
+    CHECK(M.busy_acks >= 3 && M.busy_acks <= 3 * (250 / P1394_BUSY_PAUSE_MS + 2), "resent with pauses (%lu)", M.busy_acks);
+    M.fcp_taken = 0;
+    for (int i = 0; i < 3; i++)
+        CHECK(p1394_avc(&l, CAMERA, st, 4, r, sizeof r, 1000) == 4 && l.avc_fail == 0, "blocking command %d", i);
+    CHECK(M.fcp_taken == 3, "3 more");
+    M.busy_after_resp_ms = 0;
+
+    /* busy until we answer an FCP response of its own: the answer goes out between the resends */
+    for (int k = 0; k < 2; k++) {
+        const uint8_t late[4] = { 0x0c, 0x20, 0xc4, 0x60 };
+        while (l.n_owed || l.at_async) {
+            p1394_pump(&l, 1);
+            p1394_async_service(&l);
+        }
+        M.busy_until_resp = 1;
+        M.pend[M.npend].kind = CAM_FCP_RESP;
+        memcpy(M.pend[M.npend].frame, late, 4);
+        M.pend[M.npend++].flen = 4;
+        CHECK((k ? p1394_avc(&l, CAMERA, play, 4, r, sizeof r, 1000) : async_avc(&l, play, 4, r, sizeof r)) == 4 &&
+              r[0] == 0x09, "%s: the write response is not held up", k ? "blocking" : "async");
+    }
+
+    /* never free: fails after the window as "busy", and the next command works again */
+    M.busy_until_ms = p1394_now_ms() + 3000;
+    unsigned long long t0 = p1394_now_ms();
+    M.fcp_taken = 0;
+    CHECK(async_avc(&l, play, 4, r, sizeof r) == -1 && l.avc_fail == P1394_AVC_FAIL_BUSY && M.fcp_taken == 0,
+          "async: not delivered, busy");
+    unsigned long long dt = p1394_now_ms() - t0;
+    CHECK(dt >= P1394_BUSY_WINDOW_MS && dt < P1394_BUSY_WINDOW_MS + 500, "after the window (%llu ms)", dt);
+    CHECK(p1394_avc(&l, CAMERA, play, 4, r, sizeof r, 1000) == -1 && l.avc_fail == P1394_AVC_FAIL_BUSY, "blocking: busy");
+    M.busy_until_ms = 0;
+    CHECK(async_avc(&l, play, 4, r, sizeof r) == 4 && l.avc_fail == 0, "and works again");
+
+    /* taken but not answered; a node that is not there */
+    M.mute_fcp = 1;
+    CHECK(p1394_avc(&l, CAMERA, play, 4, r, sizeof r, 100) == -1 && l.avc_fail == P1394_AVC_FAIL_NO_RESPONSE, "no response");
+    M.mute_fcp = 0;
+    CHECK(p1394_avc(&l, 0xffc5, play, 4, r, sizeof r, 100) == -1 && l.avc_fail == P1394_AVC_FAIL_NOT_SENT, "no such node");
+
+    /* a busied write response is sent again, but not past the split timeout */
+    M.busy_resps = 1;
+    M.resp_taken = 0;
+    CHECK(async_avc(&l, st, 4, r, sizeof r) == 4, "command");
+    for (int i = 0; i < 2; i++) {
+        t0 = p1394_now_ms();
+        while ((l.n_owed || l.at_async) && p1394_now_ms() - t0 < 1000) {
+            p1394_pump(&l, 1);
+            p1394_async_service(&l);
+        }
+        CHECK(l.n_owed == 0, "nothing owed any more");
+        CHECK(M.resp_taken == (i ? 0u : 1u), "write response %s", i ? "given up" : "resent");
+        if (!i) {
+            M.busy_resps = 1000;
+            M.resp_taken = 0;
+            CHECK(async_avc(&l, st, 4, r, sizeof r) == 4, "command");
+        }
+    }
+    M.busy_resps = 0;
+    printf("ok: a busy camera (paced resends, settle times, failure reasons)\n");
 }
 
 static void test_bus_reset_mid_transaction(void)
@@ -1459,6 +1571,7 @@ int main(void)
     test_ar_len();
     test_link_up();
     test_transactions();
+    test_busy_camera();
     test_bus_reset_mid_transaction();
     test_ar_wrap();
     test_event_loss();

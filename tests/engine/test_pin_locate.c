@@ -48,6 +48,7 @@ typedef struct {
     /* the command in flight */
     pin_locate_action_t pend;
     double pend_t, busy_until;
+    double refuse_s, taken_t; /* a mode change: the deck refuses commands for this long after one it took */
     double ramp_t, ramp_v;    /* v becomes ramp_v at ramp_t */
     pin_deck_state_t ramp_state;
     /* what the caller knows */
@@ -58,6 +59,8 @@ typedef struct {
     int commands;
 } sim_t;
 
+static double REFUSE_S;       /* sim_t.refuse_s of the next sim_init(); > 0: a deck as measured on the Samsung */
+
 static void sim_init(sim_t *d, double pos)
 {
     memset(d, 0, sizeof(*d));
@@ -67,6 +70,10 @@ static void sim_init(sim_t *d, double pos)
     d->wind_speed = 25;
     d->answers_stopped = d->answers_winding = 1;
     d->ramp_t = -1;
+    d->taken_t = -100;
+    d->refuse_s = REFUSE_S;
+    if (REFUSE_S > 0)
+        d->wind_speed = 15;
     d->fps_known = 25;
 }
 
@@ -91,8 +98,11 @@ static void start_seek(pin_locate_t *l, double target)
 static void sim_command(sim_t *d, pin_locate_action_t a)
 {
     d->pend = a;
-    d->pend_t = d->now + 0.2;
-    d->busy_until = d->now + 0.1;
+    /* a refused command is sent again until the deck takes it (pin_deck.h PIN_DECK_REJECT_RETRIES) */
+    double t = d->refuse_s > 0 && d->now < d->taken_t + d->refuse_s ? d->taken_t + d->refuse_s : d->now;
+    d->taken_t = t;
+    d->pend_t = t + 0.2;
+    d->busy_until = t + 0.1;
     d->commands++;
 }
 
@@ -105,7 +115,7 @@ static void sim_step(sim_t *d)
         case PIN_LOCATE_ACT_REW:
             d->state = d->pend == PIN_LOCATE_ACT_FF ? PIN_DECK_FAST_FORWARD : PIN_DECK_REWINDING;
             d->v = 0;
-            d->ramp_t = d->now + 0.8;   /* unthreading, spinning up */
+            d->ramp_t = d->now + (d->refuse_s > 0 ? 3.4 : 0.8);   /* unthreading, spinning up */
             d->ramp_v = d->pend == PIN_LOCATE_ACT_FF ? d->wind_speed : -d->wind_speed;
             d->ramp_state = d->state;
             break;
@@ -224,6 +234,13 @@ int main(void)
     expect_landing("no TIME CODE while winding", 100, 1800, 1, 0);
     expect_landing("no TIME CODE at all", 2500, 1200, 0, 0);
 
+    /* a Samsung camcorder: every command is refused for 4.6 s after one it took,
+     * 18 s of tape wound in that time */
+    REFUSE_S = 4.6;
+    expect_landing("slow mode changes, forward", 100, 1800, 1, 1);
+    expect_landing("slow mode changes, a little back", 1802, 1800, 1, 1);
+    REFUSE_S = 0;
+
     /* an NTSC tape on a stopped deck: that it is 30 frames per second is known only when the
      * first picture arrives (the Canon ZR85 paused at 5/6 of the timecode, and said it was there) */
     FPS = 30.0;
@@ -314,9 +331,18 @@ int main(void)
         o.tc_t = 0.9;
         CHECK(pin_locate_tick(&l, &o) == PIN_LOCATE_ACT_FF, "FF first");
         o.now = 1.2;
-        o.cmd_failed = 1;
-        pin_locate_tick(&l, &o);
-        CHECK(l.status == PIN_LOCATE_FAILED && strstr(l.why, "refused FF"), "a refused FF fails");
+        pin_locate_t l0 = l;
+        const struct { const char *fail, *why; } f[] = {
+            { NULL, "the deck refused FF" }, { "refused", "the deck refused FF" },
+            { "did not answer", "the deck did not answer FF" },
+            { "stayed busy and did not take", "the deck stayed busy and did not take FF" } };
+        for (int i = 0; i < 4; i++) {
+            l = l0;
+            o.cmd_failed = 1;
+            o.cmd_fail = f[i].fail;
+            pin_locate_tick(&l, &o);
+            CHECK(l.status == PIN_LOCATE_FAILED && strcmp(l.why, f[i].why) == 0, "a failed FF says why");
+        }
     }
 
     if (g_failures) {

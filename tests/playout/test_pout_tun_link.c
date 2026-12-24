@@ -385,7 +385,7 @@ static void test_avc(void)
     CHECK(is_write_resp(&g_sent[0], 5, CTRL, 0), "write response: tcode 2, rt 1, tl 5, rcode complete, to the controller");
     CHECK(is_fcp_resp(&g_sent[1], CTRL, stopped, 4), "AV/C response 0c 20 c4 60 (WIND stop, stable) to FCP_RESPONSE");
     unsigned tl_resp = (g_sent[1].hdr[0] >> 10) & 0x3f;
-    CHECK(tl_resp >= 2 && tl_resp <= 63 && ((g_sent[1].hdr[0] >> 8) & 3) == 0, "our tlabel from the core's rotation");
+    CHECK(tl_resp >= 2 && tl_resp <= 63 && ((g_sent[1].hdr[0] >> 8) & 3) == 1, "our tlabel from the core's rotation");
     if (g_failures)
         dump("state");
 

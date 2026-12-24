@@ -36,6 +36,11 @@
 
 #define MODEL_EVENTS 16384
 
+/* what the camera is about to send (pend[].kind) */
+#define CAM_FCP_RESP 1
+#define CAM_READ     2
+#define CAM_LOCK     3
+
 typedef struct {
     p1394_tunnel_config_t map;     /* the addresses the image decodes (the transport's config) */
 
@@ -96,6 +101,17 @@ typedef struct {
     int keepalive_expired;          /* register 41 b5 */
     unsigned long reg41_reads;
     unsigned latency_timer;         /* PCI config 0x0d (writable bits f8; init 0x40) */
+
+    /* a camera that is busy (docs/reference/deck-control.md#busy-camcorders); times by p1394_now_ms() */
+    unsigned busy_after_resp_ms;    /* knob: ack_busy_X to requests for this long after a write response of ours */
+    int busy_until_resp;            /* knob: ack_busy_X to requests until a write response of ours comes */
+    unsigned busy_resps;            /* knob: the next n write responses get ack_busy_X */
+    int mute_fcp;                   /* knob: takes FCP commands (ack_complete) and does not answer them */
+    unsigned long long busy_until_ms;
+    unsigned long busy_acks, fcp_taken, resp_taken;
+    uint32_t last_req_q0, last_fcp_q0;          /* header quadlet 0 of the last request / FCP command seen */
+    unsigned long long fcp_first_ms;            /* when an FCP command was first seen (taken or not; 0 none) */
+    unsigned fcp_labels;            /* FCP command packets that carried another label than the one before */
 
     /* phase 2: IR contexts (OHCI 400 + 32 n) and the image's IR parser registers (98-9a) */
     struct { uint32_t ctl, cmdptr, match; } irc[8];

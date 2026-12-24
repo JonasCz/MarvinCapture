@@ -83,6 +83,7 @@ typedef struct {
     int cmd_busy;               /* the last command asked for has not been answered yet */
     int cmd_failed;             /* ... and was refused or not answered (cleared by the caller
                                    with the next command) */
+    const char *cmd_fail;       /* ... how, pin_deck_fail_text(); NULL: "refused" */
 } pin_locate_obs_t;
 
 typedef struct {

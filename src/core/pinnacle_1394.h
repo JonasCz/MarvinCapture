@@ -63,6 +63,21 @@ extern "C" {
 #define P1394_AVC_DELIVERED 2   /* acked, waiting for the FCP response */
 #define P1394_AVC_FAILED    3
 
+/* Why an AV/C command failed (avc_fail; what p1394_avc() / p1394_avc_poll() returned -1 for). */
+#define P1394_AVC_FAIL_NO_RESPONSE 1   /* the node took the command and did not answer it */
+#define P1394_AVC_FAIL_BUSY        2   /* never delivered: ack_busy for P1394_BUSY_WINDOW_MS */
+#define P1394_AVC_FAIL_NOT_SENT    3   /* never delivered: no or another ack, or an error on our side */
+
+/* Pacing (measured on a Samsung camcorder, docs/reference/deck-control.md "Busy camcorders").
+ * A busied request is sent again every P1394_BUSY_PAUSE_MS until P1394_BUSY_WINDOW_MS have passed
+ * (that camera is busy for up to 250 ms after our write response to each of its FCP responses). */
+#define P1394_BUSY_PAUSE_MS   20u
+#define P1394_BUSY_WINDOW_MS  1000u
+/* No AV/C command earlier than this after a bus reset (it leaves some of those sent 150-400 ms
+ * after one unanswered) and after our last read or lock (same, when the command follows at once). */
+#define P1394_RESET_SETTLE_MS 1000u
+#define P1394_REQ_SETTLE_MS   50u
+
 /* Incoming asynchronous request hook (target side). rec is the whole OHCI AR
  * record as handle_ar_packet() got it: header quadlets in host order (12
  * bytes for a quadlet read, 16 otherwise), payload in wire order, then the
@@ -117,7 +132,7 @@ typedef struct pinnacle_1394 {
     /* AT packets sent without waiting (p1394_async_service): 0 none in flight, else
      * P1394_AT_WRITE_RESP or P1394_AT_AVC. */
     int at_async;
-    int at_async_tries;          /* sends of the packet in flight (ack_busy is retried) */
+    unsigned long long owed_not_before_ms;   /* a busied write response is sent again from then on */
     unsigned long long at_async_deadline_ms;
 
     /* async AV/C (p1394_avc_begin/poll), one outstanding command at a time */
@@ -126,8 +141,13 @@ typedef struct pinnacle_1394 {
     uint16_t avc_node;
     uint8_t avc_cmd[128];
     unsigned avc_cmd_len;
+    uint32_t avc_hdr[4];         /* its packet header: a resend after ack_busy is the same packet */
     int avc_fcp_seq0;
     unsigned long long avc_deadline_ms;
+    unsigned avc_busy_n;         /* ack_busy answers to the current command */
+    unsigned long long avc_not_before_ms;    /* the next resend */
+    int avc_fail;                /* P1394_AVC_FAIL_* of the last command that failed (0 none) */
+    unsigned long long reset_ms, req_done_ms;   /* the last bus reset, our last finished read / lock (0 none) */
     /* AV/C round trip (round 13, the USB read-size A/B): from the command's send to its final response,
      * both paths (p1394_avc, p1394_avc_begin/poll); one INFO line per command */
     unsigned long long avc_t0_ms;
@@ -193,7 +213,8 @@ int p1394_read_topology(pinnacle_1394_t *l);
 
 /* Sends one AT packet and returns its xferStatus event code (-1 on
  * timeout). hdr_len 16 for requests, 12 for write responses and quadlet
- * reads. payload (wire byte order) may be NULL. ack_busy is retried. */
+ * reads. payload (wire byte order) may be NULL. ack_busy is retried (P1394_BUSY_*; a write
+ * response only within the split timeout). */
 int p1394_submit(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_len,
                  const uint8_t *payload, unsigned plen);
 
@@ -211,7 +232,7 @@ void p1394_answer_owed(pinnacle_1394_t *l);
 
 /* Sends an AV/C command frame to node's FCP_COMMAND register and waits up
  * to timeout_ms for the matching final response (INTERIM is waited past).
- * Returns the response length, or -1. */
+ * Returns the response length, or -1 (l->avc_fail says why). */
 int p1394_avc(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsigned len,
               uint8_t *resp, unsigned resp_max, unsigned timeout_ms);
 

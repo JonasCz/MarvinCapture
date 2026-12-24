@@ -93,7 +93,7 @@ back as event records ([host-1394.md](host-1394.md)).
 3. type 2: OHCI `0x18c` (ATreq.CommandPtr) = `0x11c0 | Z`.
 4. type 2: OHCI `0x180` (ATreq.ContextControlSet) = `0x9000` (run|wake).
 
-It then waits for the xferStatus writeback, retrying on `ack_busy`.
+It then waits for the xferStatus writeback. A busied request is sent again, see "Busy camcorders" below.
 
 The vendor driver *chains* blocks through three slots instead
 (`0x11c0`/`0x11e0`/`0x1200`), patching the previous block's branch word.
@@ -107,7 +107,8 @@ Since we wait for each status anyway, chaining buys nothing.
 
 **The OHCI AT header:**
 
-- `q0 = tl<<10 | rt<<8 | tcode<<4 | spd`.
+- `q0 = tl<<10 | rt<<8 | tcode<<4 | spd`. rt is 1 (retry_X) in every packet we send: "Software should set
+  rt to retry_X" (OHCI 1.1, 7.8). Requests carried 0 (retry_1) until 2026-12-24.
 - `q1 = dest<<16 | offset_hi`; for responses, `dest<<16 | rcode<<12`.
 - `q2 = offset_lo`.
 - `q3 = len<<16 | extended tcode` for block/lock, or the data quadlet for a
@@ -243,14 +244,89 @@ Other tape subunit commands, all *untested* (neither test deck has been asked):
   reqCount 16 wedges the AT context: it stays `active`, `wake` is never
   consumed, and every later transaction silently goes nowhere.
 - **Answer every FCP response.** Unanswered responses are re-sent about
-  every 110 ms, with a new tlabel, indefinitely. A command sent while one is
-  still pending gets `ack_busy_X`. `p1394_avc()` answers them before each
-  command and while waiting.
+  every 110 ms, with a new tlabel, indefinitely (Canon; a Samsung does not re-send). A command sent while
+  one is still pending gets `ack_busy_X`. `p1394_avc()` answers them before each
+  command, between the resends of a busied one and while waiting.
 - **Match responses to commands** by subunit and opcode. The exception is
   TRANSPORT STATE, whose response *replaces* the opcode with the transport
   mode (`0c 20 c4 60` = WIND/stop).
 - **The camera must be on the bus.** Start-up now reports it: "1394 bus has
   2 node(s)", "camera is node 1".
+
+## Busy camcorders
+
+Measured on a Samsung camcorder (vendor `0000f0`, no name in its ROM, S100; Pinnacle 500-USB, 2026-12-24) with a
+test command that logged every packet with a microsecond clock and the link's own time stamps. In one
+afternoon's logs 391 of 2128 commands never reached it (`FCP command not delivered (event 0x14)`); the Canon,
+Panasonic and LP tape logs have 0 in 4704.
+
+**1. It is busy after our write response.** It writes its FCP response (always tlabel 0), our link acks it
+ack_pending (OHCI 1.1, 3.3.2 demands that for this address range), we send the write response, it acks that
+ack_complete, and from then on it answers every request with `ack_busy_X` for about 200 ms.
+
+| our side | next command met busy |
+|---|---|
+| write response as always (20-35 ms after its packet) | 37 of 40, until 216 ms after our response |
+| rt 0 / rt 1 in the command | 37 / 39 of 40 |
+| hardware retries (ATRetries) 15 / 0 | 39 / 38 of 40 |
+| rt 0, or a wrong tlabel, in the write response | 19 / 18 of 20 |
+| write response 40 ms / 260 ms later | 38 of 40 / 11 of 12 |
+| write response on the bus 0-1 ms after its packet (prepared in advance) | 19 of 22 |
+| ... 1-4 ms / 4-50 ms | 38 of 45 / 160 of 176 |
+| write response before its packet | 0 of 123 |
+| **no write response at all** | **0 of 40**, and it does not re-send its packet |
+| next command 250 ms later (tape stopped), 300 ms later (playing) | 0 of 40, 0 of 25 |
+| tape playing | 78 of 80, until 240 ms |
+
+So the packet that a correct requester must get (IEEE 1394-2008 7.3; every OHCI host sends it) is what
+blocks the camera, however early it comes. Neither our latency, the retry code, the label nor the resend
+rate matters: the fault is the camera's. Our part was giving up: 8 resends without a pause
+took 150-250 ms, about as long as it is busy, so roughly every second command of a series was lost.
+Not sending the write response would avoid it, but violates the standard, and a Canon re-sends for ever.
+
+**2. It leaves some commands unanswered** (acked ack_complete, no FCP response; AV/C General 4.1 clause 8 demands one
+within 100 ms): a command right after a read or lock of ours, 15 of 105 (50 ms or more after it: 0 of
+120); a command 150-400 ms after a bus reset, 18 of 115 (600 ms or more: 0 of 55). The session's first command
+came right after the plug's lock and in that window. MEDIUM INFO (`01 20 da 7f 7f`) and POWER status
+(`01 ff b2 7f`) it never answers.
+
+**3. It rejects transport commands while the mechanism changes mode** (REJECTED, `0a`: "the target's present
+state does not permit execution", AV/C General 4.1 clause 9): 4.6 s after a REW, about 3 s after a PLAY. A STOP in that
+time has to be repeated; the tape winds on meanwhile (18 s of tape).
+
+What the stack does (`P1394_BUSY_*`, `P1394_*_SETTLE_MS` in `pinnacle_1394.h`, for every camera):
+
+- A busied request goes out again as the same packet every 20 ms for up to 1 s (4 times the longest busy
+  time seen). Write responses that come up in between go first. A busied write response is repeated only
+  within the split timeout (100 ms).
+- No AV/C command earlier than 1 s after a bus reset or 50 ms after our last read or lock.
+- A transport command answered REJECTED is repeated like NOT_IMPLEMENTED, 0.7 s apart, 8 times
+  (`PIN_DECK_REJECT_RETRIES`), so a real refusal (no cassette) is reported after 5.6 s.
+- `avc_fail` keeps apart: not delivered because busy, not delivered at all, delivered but not answered.
+  The messages follow (`pin_deck_fail_text()`: "the deck stayed busy and did not take PLAY"); "refused"
+  is only said when the deck answered so.
+
+Before and after, same tape:
+
+| | commands | not delivered | unanswered without the two it never answers |
+|---|---|---|---|
+| `--list-play-modes` twice, before | 141 | 62 (41 of 80 modes "no answer") | 2 |
+| `--list-play-modes` twice, after | 120 | 0 (both lists equal, 40 of 40) | 0 |
+| rewind, play, stop, play, stop, rewind, before | 93 | 12 | 1 |
+| the same, after | 78 | 0 | 0 |
+
+`--seek` after the fix: 4 of 4 landed, 0 to 1.3 s off. The tape is badly damaged; a seek to 00:01:00:00,
+where that pass gave no readable timecode for 3 s before the target, was still winding back and forth when the test
+stopped it after 110 s. A capture with 4 to 5 commands a second,
+293 of 298 of them resent, lost no frame (1127 of 1127, timecodes continuous).
+
+**Slow motion does not start from STOP on it.** PLAY slow-fwd-1, slow-fwd-6, slowest-fwd and
+`--play-mode slow` are ACCEPTED from STOP, TRANSPORT STATE says `c3 31`, and no picture comes for 15 to 20 s
+(in the recording as well as at the tape start). From PLAY slow-fwd-6 gives pictures at once. All commands were delivered.
+
+The other cameras were not attached. For them the changes mean: the first command up to 1 s later after the
+link comes up, retry_X in the request header, repeated REJECTED answers; the busy path does not run (no
+`ack_busy` in their logs).
 
 ## Capture flow in the session engine
 
@@ -290,7 +366,7 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
 - **NOT_IMPLEMENTED is never a deck state.** The answer (08) echoes the
   command; it must not be mapped to a transport state.
 - **A refused rewind is not a finished one.** A transport command still
-  answered 08 after its retries, REJECTED (0a) or not answered is FAILED
+  answered 08 or REJECTED (0a) after its retries, or not answered, is FAILED
   (`pin_deck_judge_answer()`), and only an accepted one sets `deck_cmd_done_s`
   (`pin_deck_rewind_finished()`). A REW that fails before the capture
   ends it with `PIN_STOP_ERROR` ("the camera did not rewind

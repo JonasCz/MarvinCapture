@@ -457,12 +457,14 @@ static int do_mode(run_t *r, uint8_t opcode, uint8_t operand)
                         : (m && m->direction == 0) ? PIN_DECK_CMD_PAUSE : PIN_DECK_CMD_PLAY;
     if (rl < 1 || resp[0] != 0x09) {
         /* the tape may have moved even if the answer got lost: the failure stops it (script_main) */
-        if (rl < 1) {
+        if (rl < 1 && rl != PIN_DECK_NOT_TAKEN) {
             r->moved_tape = 1;
             r->last_cmd = as;
         }
         if (rl >= 1 && resp[0] == 0x08)
             return failf(r, EXIT_DECK, "the deck does not have %s (NOT IMPLEMENTED)", what);
+        if (rl < 1)
+            return failf(r, EXIT_DECK, "the deck %s %s", pin_deck_fail_text(rl), what);
         return failf(r, EXIT_DECK, "the deck refused %s (%s)", what, pin_deck_answer_name(resp, rl));
     }
     r->moved_tape = 1;
@@ -620,7 +622,7 @@ static int do_seek(run_t *r, const pin_tc_t *target)
     pin_session_unlock(r->s);
 
     unsigned ticket = 0;
-    int busy = 0, failed = 0;
+    int busy = 0, failed = 0, answer = 0;
     while (l.status == PIN_LOCATE_RUNNING) {
         rc = poll(r, &st);
         if (rc)
@@ -632,12 +634,14 @@ static int do_seek(run_t *r, const pin_tc_t *target)
             if (got != 0) {
                 busy = 0;
                 failed = got < 0 || rl < 1 || resp[0] != 0x09;
+                answer = got < 0 ? PIN_DECK_NO_ANSWER : rl;
             }
         }
         pin_locate_obs_t o;
         seek_observe(r, &st, &o);
         o.cmd_busy = busy;
         o.cmd_failed = failed;
+        o.cmd_fail = pin_deck_fail_text(answer);
         pin_locate_action_t a = pin_locate_tick(&l, &o);
         if (a != PIN_LOCATE_ACT_NONE) {
             pin_deck_cmd_t cmd = a == PIN_LOCATE_ACT_REW ? PIN_DECK_CMD_REW : a == PIN_LOCATE_ACT_FF ? PIN_DECK_CMD_FF
@@ -648,7 +652,7 @@ static int do_seek(run_t *r, const pin_tc_t *target)
             /* the poll's own query may be in flight: wait for the slot */
             double t0 = pin_session_now();
             pin_status_t ps;
-            while ((ps = pin_session_deck_bytes(r->s, b, len, 1, &ticket)) == PIN_ERR_STATE &&
+            while ((ps = pin_session_deck_bytes(r->s, b, len, 0, &ticket)) == PIN_ERR_STATE &&
                    pin_session_now() - t0 < 5.0)
                 nap(20);
             if (ps != PIN_OK) {

@@ -117,7 +117,7 @@ void pin_deck_probe_answer(int i, int ok, const uint8_t *r, int n, char *out, si
      * retried, then a failure) */
     (void)ok;
     if (!p || !r || n < 3) {
-        snprintf(out, cap, "no answer");
+        snprintf(out, cap, "%s", pin_deck_answer_name(r, n < 1 ? n : 0));
         return;
     }
     if (p->cmd[0] == 0x02) {
@@ -148,8 +148,25 @@ void pin_deck_probe_answer(int i, int ok, const uint8_t *r, int n, char *out, si
     }
 }
 
+const char *pin_deck_fail_text(int resp_len)
+{
+    return resp_len > 0 ? "refused"
+           : resp_len == PIN_DECK_NOT_TAKEN ? "stayed busy and did not take"
+           : resp_len == PIN_DECK_NOT_SENT ? "could not be reached with" : "did not answer";
+}
+
+static int fail_len(const pinnacle_1394_t *link)
+{
+    return link->avc_fail == P1394_AVC_FAIL_BUSY ? PIN_DECK_NOT_TAKEN
+           : link->avc_fail == P1394_AVC_FAIL_NOT_SENT ? PIN_DECK_NOT_SENT : PIN_DECK_NO_ANSWER;
+}
+
 const char *pin_deck_answer_name(const uint8_t *resp, int resp_len)
 {
+    if (resp_len == PIN_DECK_NOT_TAKEN)
+        return "not delivered: the deck stayed busy";
+    if (resp_len == PIN_DECK_NOT_SENT)
+        return "not delivered";
     if (!resp || resp_len < 1)
         return "no answer";
     switch (resp[0]) {
@@ -336,12 +353,18 @@ pin_deck_answer_t pin_deck_judge_answer(const uint8_t *cmd, unsigned cmd_len, co
 pin_deck_answer_t pin_deck_judge_answer_n(const uint8_t *cmd, unsigned cmd_len, const uint8_t *resp,
                                           int resp_len, int attempt, int limit)
 {
-    if (limit <= 0)
-        limit = PIN_DECK_RETRIES;
     if (resp_len < 4)
         return PIN_DECK_ANSWER_FAILED;
-    if (resp[0] == 0x0a)  /* REJECTED */
-        return PIN_DECK_ANSWER_FAILED;
+    if (resp[0] == 0x0a) {
+        /* REJECTED: not in its present state. A transport command: the mechanism may just be changing
+         * mode, ask again */
+        if (limit <= 0)
+            limit = PIN_DECK_REJECT_RETRIES;
+        return cmd[0] == 0x00 && is_transport_cmd(cmd, cmd_len) && attempt < limit ? PIN_DECK_ANSWER_RETRY
+                                                                                  : PIN_DECK_ANSWER_FAILED;
+    }
+    if (limit <= 0)
+        limit = PIN_DECK_RETRIES;
     if (is_transport_cmd(cmd, cmd_len) && resp[0] == 0x08) {
         /* NOT_IMPLEMENTED to a transport command: the mechanism is still changing mode, ask
          * again. A deck that keeps saying so never moved the tape: taking that as done would
@@ -424,6 +447,7 @@ pin_deck_async_status_t pin_deck_async_poll(pin_deck_async_t *a, double now_s)
         if (now_s < a->next_send_at)
             return a->status;
         if (p1394_avc_begin(a->link, a->node, a->cmd, a->cmd_len) != 0) {
+            a->resp_len = fail_len(a->link);
             a->status = PIN_DECK_ASYNC_FAILED;
             return a->status;
         }
@@ -435,6 +459,7 @@ pin_deck_async_status_t pin_deck_async_poll(pin_deck_async_t *a, double now_s)
         return a->status; /* still waiting */
     a->in_flight = 0;
     if (rl < 0) {
+        a->resp_len = fail_len(a->link);
         a->status = PIN_DECK_ASYNC_FAILED;
         return a->status;
     }

@@ -106,26 +106,30 @@ typedef struct {
     int in_flight;            /* sent, its answer not in yet */
     pin_deck_async_status_t status;
     uint8_t resp[512];
-    int resp_len;
-    int retry_limit;          /* NOT_IMPLEMENTED answers sent again; 0 = PIN_DECK_RETRIES */
+    int resp_len;             /* < 1: PIN_DECK_NO_ANSWER / NOT_TAKEN / NOT_SENT (or 0, still RUNNING) */
+    int retry_limit;          /* NOT_IMPLEMENTED / REJECTED answers sent again; 0 = the defaults */
 } pin_deck_async_t;
 
 typedef enum { PIN_DECK_QUERY_STATE = 0, PIN_DECK_QUERY_TIMECODE } pin_deck_query_t;
 
 /* How often a transport command answered NOT_IMPLEMENTED (08) is sent again. */
 #define PIN_DECK_RETRIES 5
+/* The same for one REJECTED (0a): "the target's present state does not permit execution" (AV/C General
+ * 4.1, 9.1). A Samsung camcorder says it to every transport command while its mechanism changes mode,
+ * 4.6 s after a REW. */
+#define PIN_DECK_REJECT_RETRIES 8
 
 typedef enum {
     PIN_DECK_ANSWER_DONE = 0,   /* answered (ACCEPTED, STABLE, ...) */
-    PIN_DECK_ANSWER_RETRY,      /* a transport command got NOT_IMPLEMENTED: send it again */
-    PIN_DECK_ANSWER_FAILED,     /* REJECTED, too short, or still NOT_IMPLEMENTED after the retries */
+    PIN_DECK_ANSWER_RETRY,      /* a transport command got NOT_IMPLEMENTED or REJECTED: send it again */
+    PIN_DECK_ANSWER_FAILED,     /* still so after the retries, a REJECTED query, too short */
 } pin_deck_answer_t;
 
 /* What an AV/C answer (resp, resp_len bytes; < 0 none) to cmd means, on the attempt-th retry
  * (0 = the first send). */
 pin_deck_answer_t pin_deck_judge_answer(const uint8_t *cmd, unsigned cmd_len, const uint8_t *resp,
                                         int resp_len, int attempt);
-/* The same with its own limit of retries (0 = PIN_DECK_RETRIES). */
+/* The same with its own limit of retries (0 = PIN_DECK_RETRIES / PIN_DECK_REJECT_RETRIES). */
 pin_deck_answer_t pin_deck_judge_answer_n(const uint8_t *cmd, unsigned cmd_len, const uint8_t *resp,
                                           int resp_len, int attempt, int limit);
 
@@ -167,6 +171,14 @@ int pin_deck_rewind_rested(pin_deck_state_t deck, int finished, double *rest_sta
  * "IMPLEMENTED" (0c: STABLE, the answer to a SPECIFIC INQUIRY of a command it has), "INTERIM",
  * ...; "no answer" for resp_len < 1. */
 const char *pin_deck_answer_name(const uint8_t *resp, int resp_len);
+
+/* resp_len of a command without an answer (all < 1), by what became of it. */
+#define PIN_DECK_NO_ANSWER     -1   /* the deck took it and did not answer: it may have acted on it */
+#define PIN_DECK_NOT_TAKEN     -2   /* never delivered: the deck answered "busy" every time */
+#define PIN_DECK_NOT_SENT      -3   /* never delivered: no acknowledge (the deck is gone), or an error here */
+/* What the deck did with a command that failed, for "the deck %s PLAY": "refused", "did not answer",
+ * "stayed busy and did not take", "could not be reached with". */
+const char *pin_deck_fail_text(int resp_len);
 
 /* Same, for a status query (TRANSPORT STATE or TIME CODE) instead of a command. */
 void pin_deck_async_start_query(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,

@@ -43,7 +43,7 @@
  * the IRM registers never get here: the OHCI core answers them.
  *
  * Header formats (what p1394_submit() takes, OHCI AT format, host order):
- *   q0 = tlabel << 10 | rt << 8 | tcode << 4     (rt 1, as pinnacle_1394.c's write response)
+ *   q0 = tlabel << 10 | rt << 8 | tcode << 4     (rt 1 = retry_X, as pinnacle_1394.c)
  *   q1 = destination << 16 | rcode << 12          (responses; requests: destination << 16 | 0xffff)
  *   q2 = 0                                        (responses; requests: the offset)
  *   q3 = quadlet data (read response) or length << 16 | extended tcode (block/lock response)

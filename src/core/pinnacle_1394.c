@@ -209,6 +209,7 @@ void p1394_rx_bus_reset(pinnacle_1394_t *l, int gen)
         return;
     l->bus_generation = gen;
     l->bus_resets++;
+    l->reset_ms = now_ms();
     pin_logf(PIN_LOG_DEBUG, "p1394: bus reset (generation %d)\n", gen);
 }
 
@@ -301,39 +302,49 @@ static int evt_is_busy(int evt)
     return evt >= 0x14 && evt <= 0x16;     /* ack_busy_X/A/B */
 }
 
-/* One AT packet through the transport; waits for its xferStatus event code. */
-int p1394_submit(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_len,
-                 const uint8_t *payload, unsigned plen)
+/* One AT packet through the transport, sent once; waits for its xferStatus event code (-1 none). */
+static int submit_once(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_len, const uint8_t *payload,
+                       unsigned plen)
 {
     if (plen > 128)
         return -1;
-
-    int evt = -1;
-    for (int attempt = 0; attempt < 8; attempt++) {
-        l->at_evt = -1;
-        if (TP(l)->at_send(l, hdr, hdr_len, payload, plen) != 0)
+    l->at_evt = -1;
+    if (TP(l)->at_send(l, hdr, hdr_len, payload, plen) != 0)
+        return -1;
+    unsigned long long deadline = now_ms() + 500;
+    while (l->at_evt < 0 && now_ms() < deadline)
+        if (p1394_pump(l, 20) < 0)
             return -1;
-        unsigned long long deadline = now_ms() + 500;
-        while (l->at_evt < 0 && now_ms() < deadline)
-            if (p1394_pump(l, 20) < 0)
-                return -1;
-        evt = l->at_evt;
-        if (!evt_is_busy(evt))
-            break;
-        sleep_ms(10);
-    }
     l->at_status_addr = 0;
-    return evt;
+    return l->at_evt;
 }
 
-/* First header quadlet of a request: rotating tlabel 2..63, rt = retry_1. The label's
- * response slot is cleared, so only a response that arrives from now on counts. */
+/* How long a camera waits for our write response: the IEEE 1394 SPLIT_TIMEOUT default. A response is
+ * not sent (again) after it (IEEE 1394-2008 8.3.2.2.6). */
+#define P1394_SPLIT_TIMEOUT_MS 100u
+
+int p1394_submit(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_len,
+                 const uint8_t *payload, unsigned plen)
+{
+    unsigned window = p1394_tcode_is_response((hdr[0] >> 4) & 0xf) ? P1394_SPLIT_TIMEOUT_MS : P1394_BUSY_WINDOW_MS;
+    unsigned long long t0 = now_ms();
+    for (;;) {
+        int evt = submit_once(l, hdr, hdr_len, payload, plen);
+        if (!evt_is_busy(evt) || now_ms() - t0 >= window)
+            return evt;
+        sleep_ms(P1394_BUSY_PAUSE_MS);
+    }
+}
+
+/* First header quadlet of a request: rotating tlabel 2..63, rt = retry_X (single-phase retry; OHCI 1.1
+ * chapter 7: "Software should set rt to retry_X"). The label's response slot is cleared, so only a
+ * response that arrives from now on counts. */
 static uint32_t req_q0(pinnacle_1394_t *l, unsigned tcode)
 {
     unsigned tl = l->next_tl;
     l->next_tl = l->next_tl >= 63 ? 2 : l->next_tl + 1;
     l->rsp[tl].valid = 0;
-    return (tl << 10) | (tcode << 4);
+    return (tl << 10) | (1u << 8) | (tcode << 4);
 }
 
 /* 0 and the response's data in data[4] (wire order) once the response to the request with
@@ -367,9 +378,12 @@ int p1394_read_quadlet(pinnacle_1394_t *l, uint16_t node, uint32_t off, uint32_t
     uint8_t data[4];
     unsigned resets0 = l->bus_resets;
     int evt = p1394_submit(l, hdr, 12, NULL, 0);
+    l->req_done_ms = now_ms();
     if (evt != P1394_EVT_ACK_PENDING && evt != P1394_EVT_ACK_COMPLETE)
         return -1;
-    if (wait_response(l, tl, node, TC_READ_QUADLET_RESP, 300, resets0, data) != 0)
+    int rc = wait_response(l, tl, node, TC_READ_QUADLET_RESP, 300, resets0, data);
+    l->req_done_ms = now_ms();
+    if (rc != 0)
         return -1;
     *val = get32be(data);
     return 0;
@@ -388,9 +402,12 @@ int p1394_compare_swap(pinnacle_1394_t *l, uint16_t node, uint32_t off,
     uint8_t rd[4];
     unsigned resets0 = l->bus_resets;
     int evt = p1394_submit(l, hdr, 16, pay, 8);
+    l->req_done_ms = now_ms();
     if (evt != P1394_EVT_ACK_PENDING && evt != P1394_EVT_ACK_COMPLETE)
         return -1;
-    if (wait_response(l, tl, node, TC_LOCK_RESP, 300, resets0, rd) != 0)
+    int rc = wait_response(l, tl, node, TC_LOCK_RESP, 300, resets0, rd);
+    l->req_done_ms = now_ms();
+    if (rc != 0)
         return -1;
     *old = get32be(rd);
     return 0;
@@ -406,8 +423,6 @@ static void write_resp_header(uint32_t hdr[4], uint8_t tl, uint16_t src)
     hdr[3] = 0;
 }
 
-/* How long a camera waits for our write response: the IEEE 1394 SPLIT_TIMEOUT default. Only logged. */
-#define P1394_SPLIT_TIMEOUT_MS 100u
 #define AVC_INTERIM_WAIT_MS    10000u  /* from an INTERIM to the final response */
 
 /* The AV/C round-trip log (hardware round 13, USB read-size A/B): one INFO line per final response. */
@@ -520,24 +535,68 @@ static void avc_request_header(pinnacle_1394_t *l, uint16_t node, const uint8_t 
     }
 }
 
+/* From when on an AV/C command may go out (P1394_RESET_SETTLE_MS, P1394_REQ_SETTLE_MS). */
+static unsigned long long avc_settled_ms(const pinnacle_1394_t *l)
+{
+    unsigned long long r = l->reset_ms ? l->reset_ms + P1394_RESET_SETTLE_MS : 0;
+    unsigned long long q = l->req_done_ms ? l->req_done_ms + P1394_REQ_SETTLE_MS : 0;
+    return r > q ? r : q;
+}
+
+/* The outcome of a command's delivery, for the log; sets avc_fail. */
+static void avc_not_delivered(pinnacle_1394_t *l, int evt)
+{
+    l->avc_fail = evt_is_busy(evt) ? P1394_AVC_FAIL_BUSY : P1394_AVC_FAIL_NOT_SENT;
+    pin_logf(PIN_LOG_DEBUG, "p1394: FCP command not delivered (event 0x%02x; %u busy answers in %u ms)\n",
+             evt & 0xff, l->avc_busy_n, (unsigned)(now_ms() - l->avc_t0_ms));
+}
+
+static void avc_delivered_log(const pinnacle_1394_t *l)
+{
+    if (l->avc_busy_n)
+        pin_logf(PIN_LOG_DEBUG, "p1394: FCP command taken after %u busy answer%s, %u ms\n", l->avc_busy_n,
+                 l->avc_busy_n == 1 ? "" : "s", (unsigned)(now_ms() - l->avc_t0_ms));
+}
+
 int p1394_avc(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsigned len,
               uint8_t *resp, unsigned resp_max, unsigned timeout_ms)
 {
+    l->avc_fail = P1394_AVC_FAIL_NOT_SENT;
     if (len < 3 || len > 128)
         return -1;
     avc_log("->", NULL, cmd, len);
     /* A camera waiting for our write response answers new commands with
      * ack_busy, so finish those first. */
-    p1394_answer_owed(l);
-    int seq0 = l->fcp_seq;
+    do {
+        p1394_answer_owed(l);
+        if (now_ms() < avc_settled_ms(l) && p1394_pump(l, 10) < 0)
+            return -1;
+    } while (l->n_owed || now_ms() < avc_settled_ms(l));
+    int seq0, evt;
     l->avc_t0_ms = now_ms();
+    l->avc_busy_n = 0;
     uint32_t hdr[4];
     avc_request_header(l, node, cmd, len, hdr);
-    int evt = len == 4 ? p1394_submit(l, hdr, 16, NULL, 0) : p1394_submit(l, hdr, 16, cmd, len);
+    for (;;) {
+        seq0 = l->fcp_seq;
+        evt = submit_once(l, hdr, 16, len == 4 ? NULL : cmd, len == 4 ? 0 : len);
+        if (!evt_is_busy(evt))
+            break;
+        l->avc_busy_n++;
+        if (now_ms() - l->avc_t0_ms >= P1394_BUSY_WINDOW_MS)
+            break;
+        /* it may be busy because it waits for a write response of ours */
+        sleep_ms(P1394_BUSY_PAUSE_MS);
+        if (p1394_pump(l, 0) < 0)
+            return -1;
+        p1394_answer_owed(l);
+    }
     if (evt != P1394_EVT_ACK_PENDING && evt != P1394_EVT_ACK_COMPLETE) {
-        pin_logf(PIN_LOG_DEBUG, "p1394: FCP command not delivered (event 0x%02x)\n", evt);
+        avc_not_delivered(l, evt);
         return -1;
     }
+    avc_delivered_log(l);
+    l->avc_fail = P1394_AVC_FAIL_NO_RESPONSE;
 
     l->avc_timeout_ms = timeout_ms;
     unsigned long long deadline = now_ms() + timeout_ms;
@@ -566,6 +625,7 @@ int p1394_avc(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsigned le
             avc_log("<-", avc_ctype_name(f[0]), f, n);
             avc_rtt_done(l, f);
             p1394_answer_owed(l);
+            l->avc_fail = 0;
             return (int)n;
         }
         if (p1394_pump(l, 20) < 0)
@@ -592,7 +652,6 @@ int p1394_avc(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsigned le
  * for one answers new commands with ack_busy. */
 
 #define AT_ASYNC_ACK_MS   500   /* xferStatus writeback, as p1394_submit() waits */
-#define AT_ASYNC_TRIES    8     /* sends of one packet while it gets ack_busy */
 #define AVC_ASYNC_WAIT_MS 3000  /* from the ack to the final response */
 
 
@@ -626,16 +685,57 @@ static void pop_owed_head(pinnacle_1394_t *l)
 
 static int send_avc_command(pinnacle_1394_t *l)
 {
-    uint32_t hdr[4];
-    avc_request_header(l, l->avc_node, l->avc_cmd, l->avc_cmd_len, hdr);
+    if (!l->avc_busy_n) {
+        avc_request_header(l, l->avc_node, l->avc_cmd, l->avc_cmd_len, l->avc_hdr);
+        l->avc_t0_ms = now_ms();
+    }
     /* only responses written after the command count */
     l->avc_fcp_seq0 = l->fcp_seq;
     int rc = l->avc_cmd_len == 4
-                 ? at_async_send(l, P1394_AT_AVC, hdr, 16, NULL, 0)
-                 : at_async_send(l, P1394_AT_AVC, hdr, 16, l->avc_cmd, l->avc_cmd_len);
+                 ? at_async_send(l, P1394_AT_AVC, l->avc_hdr, 16, NULL, 0)
+                 : at_async_send(l, P1394_AT_AVC, l->avc_hdr, 16, l->avc_cmd, l->avc_cmd_len);
     if (rc == 0)
         l->avc_state = P1394_AVC_SENT;
     return rc;
+}
+
+/* The ack (evt, -1 none) of the write response at the head of owed[]. */
+static void owed_acked(pinnacle_1394_t *l, int evt)
+{
+    if (l->n_owed <= 0)
+        return;
+    unsigned long long now = now_ms();
+    if (evt_is_busy(evt) && now + P1394_BUSY_PAUSE_MS - l->owed[0].t_ms < P1394_SPLIT_TIMEOUT_MS) {
+        l->owed_not_before_ms = now + P1394_BUSY_PAUSE_MS;
+        return;
+    }
+    owed_done(l, l->owed[0].tl, l->owed[0].src, l->owed[0].t_ms, evt);
+    pop_owed_head(l);
+}
+
+/* The ack (evt, -1 none) of the AV/C command. A busied one is queued again: an owed write response
+ * that comes up in the pause goes first. */
+static void avc_acked(pinnacle_1394_t *l, int evt)
+{
+    if (!l->avc_pending || l->avc_state != P1394_AVC_SENT)
+        return;   /* cancelled meanwhile */
+    unsigned long long now = now_ms();
+    if (evt == P1394_EVT_ACK_PENDING || evt == P1394_EVT_ACK_COMPLETE) {
+        avc_delivered_log(l);
+        l->avc_state = P1394_AVC_DELIVERED;
+        l->avc_deadline_ms = now + AVC_ASYNC_WAIT_MS;
+        return;
+    }
+    if (evt_is_busy(evt)) {
+        l->avc_busy_n++;
+        if (now - l->avc_t0_ms < P1394_BUSY_WINDOW_MS) {
+            l->avc_state = P1394_AVC_QUEUED;
+            l->avc_not_before_ms = now + P1394_BUSY_PAUSE_MS;
+            return;
+        }
+    }
+    avc_not_delivered(l, evt);
+    l->avc_state = P1394_AVC_FAILED;
 }
 
 void p1394_async_service(pinnacle_1394_t *l)
@@ -648,52 +748,39 @@ void p1394_async_service(pinnacle_1394_t *l)
         int kind = l->at_async;
         l->at_async = 0;
         l->at_status_addr = 0;
-        if (evt_is_busy(evt) && ++l->at_async_tries < AT_ASYNC_TRIES) {
-            /* the receiver is busy: the same packet again */
-            int rc = 0;
-            if (kind == P1394_AT_WRITE_RESP && l->n_owed > 0)
-                rc = send_owed_head(l);
-            else if (kind == P1394_AT_AVC && l->avc_pending && l->avc_state == P1394_AVC_SENT)
-                rc = send_avc_command(l);
-            if (rc == 0 && l->at_async)
-                return;
-            evt = -1;
-        }
-        l->at_async_tries = 0;
-        if (kind == P1394_AT_WRITE_RESP) {
-            if (l->n_owed > 0) {
-                owed_done(l, l->owed[0].tl, l->owed[0].src, l->owed[0].t_ms, evt);
-                pop_owed_head(l);
-            }
-        } else if (l->avc_pending && l->avc_state == P1394_AVC_SENT) {
-            if (evt == P1394_EVT_ACK_PENDING || evt == P1394_EVT_ACK_COMPLETE) {
-                l->avc_state = P1394_AVC_DELIVERED;
-                l->avc_deadline_ms = now_ms() + AVC_ASYNC_WAIT_MS;
-            } else {
-                pin_logf(PIN_LOG_DEBUG, "p1394: FCP command not delivered (event 0x%02x)\n", evt);
-                l->avc_state = P1394_AVC_FAILED;
-            }
-        }
+        if (kind == P1394_AT_WRITE_RESP)
+            owed_acked(l, evt);
+        else
+            avc_acked(l, evt);
     }
 
     /* the next packet: owed write responses first, then a queued command */
     if (l->n_owed > 0) {
+        if (now_ms() < l->owed_not_before_ms)
+            return;
         if (send_owed_head(l) != 0) {
             pin_logf(PIN_LOG_DEBUG, "p1394: write response tl=%u not sent\n", l->owed[0].tl);
             pop_owed_head(l);
         }
         return;
     }
-    if (l->avc_pending && l->avc_state == P1394_AVC_QUEUED && send_avc_command(l) != 0)
+    if (l->avc_pending && l->avc_state == P1394_AVC_QUEUED && now_ms() >= l->avc_not_before_ms &&
+        now_ms() >= avc_settled_ms(l) && send_avc_command(l) != 0) {
+        l->avc_fail = P1394_AVC_FAIL_NOT_SENT;
         l->avc_state = P1394_AVC_FAILED;
+    }
 }
 
 /* One outstanding async command at a time per link, which is all a deck
  * control caller ever needs (see engine/pin_deck.c). */
 int p1394_avc_begin(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsigned len)
 {
+    l->avc_fail = P1394_AVC_FAIL_NOT_SENT;
     if (len < 3 || len > sizeof(l->avc_cmd))
         return -1;
+    l->avc_fail = 0;
+    l->avc_busy_n = 0;
+    l->avc_not_before_ms = 0;
     memcpy(l->avc_cmd, cmd, len);
     l->avc_cmd_len = len;
     l->avc_node = node;
@@ -759,10 +846,12 @@ int p1394_avc_poll(pinnacle_1394_t *l, uint8_t *resp, unsigned resp_max)
         l->avc_fcp_seq0 = seq0;
     }
 
-    /* Waiting for the AT context (write responses still going out) or for the ack
-     * counts as well: a camera that keeps us busy fails the command in the end. */
+    /* Waiting for the AT context (write responses still going out) counts as well. */
     if (now_ms() >= l->avc_deadline_ms && l->avc_state != P1394_AVC_SENT) {
-        pin_logf(PIN_LOG_DEBUG, "AV/C <- no response (timed out)\n");
+        int sent = l->avc_state == P1394_AVC_DELIVERED;
+        l->avc_fail = sent ? P1394_AVC_FAIL_NO_RESPONSE : l->avc_busy_n ? P1394_AVC_FAIL_BUSY
+                                                                        : P1394_AVC_FAIL_NOT_SENT;
+        pin_logf(PIN_LOG_DEBUG, "AV/C <- %s (timed out)\n", sent ? "no response" : "the command was never delivered");
         l->avc_pending = 0;
         return -1;
     }

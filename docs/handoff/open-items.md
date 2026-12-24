@@ -50,12 +50,14 @@ present).
 
 ## DV capture bugs from testing
 
-- **Commands to a Samsung camcorder get lost** (500, 2026-12-24). It often answers `ack_busy_X` to a command
-  sent soon after its last response (`FCP command not delivered (event 0x14)`, 391 times in one afternoon's logs).
-  `p1394_async_service` resends 8 times without a pause and gives up. Then PLAY / STOP / REW never reach the camera,
-  `--seek` fails every time and the capability probe has gaps; the message says "the deck refused", which is wrong.
-  Next: resend with a pause over a longer time, and a message of its own for "not delivered". Also seen there, cause not
-  known: slow-fwd-6 and slowest-fwd started from STOP gave no picture for 15 s (from PLAY they work).
+- **Slow motion started from STOP gives no picture on a Samsung camcorder** (500, 2026-12-24;
+  [deck-control.md](../reference/deck-control.md#busy-camcorders)). PLAY slow (c3 31, 32, 37, also `--play-mode slow`) is
+  ACCEPTED and TRANSPORT STATE says slow play, but no stream comes for 15-20 s; from PLAY it works at once.
+  Every command was delivered, so it is not the lost commands (fixed). Next: from STOP send PLAY first and the
+  slow mode once pictures arrive (`deck_play()` in `pin_session.c`, `do_mode()` in `pin_script_run.c`).
+- **The pacing for busy camcorders was tried on the Samsung only** (2026-12-24, same page). To check on a Canon
+  and a Panasonic: rewind / play / stop, `--list-play-modes`, `--seek`; a REJECTED transport command is now
+  repeated for 5.6 s.
 - **Deck shows "Stopped" while the camera plays, after a retry's PLAY went unanswered** (510, Panasonic
   NV-GS17, 2026-12-18). The shown deck state comes only from TRANSPORT STATE answers
   (`pin_session.c`); after a reverse search, an unanswered PLAY (`c3 75`), then STOP + PLAY 60 ms apart, it

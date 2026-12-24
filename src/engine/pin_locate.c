@@ -156,6 +156,10 @@ pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o)
         l->last_stream_tc = o->tc;
         l->last_stream_t = o->tc_t;
     }
+    /* a phase starts when the deck has taken its command: one that changes mode may refuse it for
+     * seconds first (it is sent again meanwhile, pin_deck.h PIN_DECK_REJECT_RETRIES) */
+    if (o->cmd_busy)
+        l->phase_t = l->cmd_t = o->now;
     /* a timecode got after the command of this phase went out */
     int fresh = o->tc_valid && o->tc_t > l->cmd_t;
     char a[32], b[32];
@@ -177,7 +181,7 @@ pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o)
 
     case L_PROBE:
         if (o->cmd_failed && !o->cmd_busy) {
-            fail(l, "the deck refused PLAY%s%s", NULL, NULL);
+            fail(l, "the deck %s %s", o->cmd_fail ? o->cmd_fail : "refused", "PLAY");
             return PIN_LOCATE_ACT_NONE;
         }
         if (fresh && o->tc_stream) {
@@ -193,7 +197,7 @@ pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o)
 
     case L_WIND: {
         if (o->cmd_failed && !o->cmd_busy) {
-            fail(l, "the deck refused %s%s", l->dir ? "FF" : "REW", NULL);
+            fail(l, "the deck %s %s", o->cmd_fail ? o->cmd_fail : "refused", l->dir ? "FF" : "REW");
             return PIN_LOCATE_ACT_NONE;
         }
         double now = o->now;
@@ -284,7 +288,7 @@ pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o)
 
     case L_PLAYTO: {
         if (o->cmd_failed && !o->cmd_busy) {
-            fail(l, "the deck refused PLAY%s%s", NULL, NULL);
+            fail(l, "the deck %s %s", o->cmd_fail ? o->cmd_fail : "refused", "PLAY");
             return PIN_LOCATE_ACT_NONE;
         }
         if (fresh && o->tc_stream) {
@@ -324,7 +328,7 @@ pin_locate_action_t pin_locate_tick(pin_locate_t *l, const pin_locate_obs_t *o)
 
     case L_PAUSING:
         if (o->cmd_failed && !o->cmd_busy) {
-            fail(l, "the deck refused PAUSE%s%s", NULL, NULL);
+            fail(l, "the deck %s %s", o->cmd_fail ? o->cmd_fail : "refused", "PAUSE");
             return PIN_LOCATE_ACT_NONE;
         }
         if (o->cmd_busy)
