@@ -1183,7 +1183,10 @@ const char *pin_retry_setting_help(int which)
                "of every read. Works with \"Automatic rewind & capture\".";
     case 11:
         return "Some decks read certain tapes better in slow motion. The file still comes out at normal "
-               "speed, picture and sound. Capturing takes 2 to 5 times as long, depending on the deck.";
+               "speed, picture and sound. Capturing takes 2 to 5 times as long, depending on the deck. "
+               "This works in automatic rewind and capture mode, and finds the optimal playback speed "
+               "automatically. To manually choose a speed, turn on this option, then choose the speed "
+               "in the ... menu.";
     case 12:
         return "Decks may not report errors in slow play mode, so using this may make retries not work.";
     case 13:
@@ -2654,7 +2657,6 @@ void pin_preview_enable(pin_session_t *s, int enabled) { if (s) pin_previewer_en
 
 void pin_set_aspect(pin_session_t *s, pin_aspect_t aspect) { WATCHED_VOID(pin_session_set_aspect(s, aspect)); }
 
-void pin_set_slow_play(pin_session_t *s, int on) { WATCHED_VOID(pin_session_set_slow_play(s, on)); }
 
 pin_status_t pin_set_raw_samples(pin_session_t *s, const char *base) { WATCHED(pin_status_t, pin_session_set_raw_samples(s, base)); }
 

@@ -473,3 +473,8 @@ external files dir>`). Logs: `adb logcat -s MarvinCapture marvin-core`. A softwa
 emulator renders slowly: `adb exec-out screencap` may return black frames, use
 `adb emu screenrecord screenshot <abs path>.png` (landscape shots come unrotated).
 
+
+## Trying the Windows GUI without touching a device
+
+`PIN_REPLAY` alone is not enough: the GUI opens the unit it remembers, a real one. Name the replay too:
+`$env:PIN_REPLAY="C:\...\dv-pal.dv"; MarvinCaptureGUI.exe --device replay:dv-pal.dv` (the title then says "Replay").

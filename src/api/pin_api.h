@@ -672,8 +672,9 @@ PIN_API pin_status_t pin_deck_send_mode(pin_session_t *s, uint8_t opcode, uint8_
 PIN_API int pin_deck_speed_count(void);
 PIN_API const char *pin_deck_speed_label(int i);        /* "Fast forward 2" */
 PIN_API int pin_deck_speed_starts_group(int i);         /* 1: a separator goes above this item */
-/* Plays the tape at that speed: pin_deck_send_mode() with its PLAY operand. "Normal speed" is a plain
- * PLAY also when the Play button plays in slow motion (pin_set_slow_play()). */
+/* Plays the tape at that speed: pin_deck_send_mode() with its PLAY operand. A capture with
+ * pin_capture_opts_t.slow_play makes a normal-speed file of a slow play speed chosen here, and its
+ * retries play at that speed too. */
 PIN_API pin_status_t pin_deck_speed(pin_session_t *s, int i);
 
 /* ---- output formats ----------------------------------------------------- */
@@ -957,7 +958,7 @@ typedef struct {
      * Frames that arrive at normal speed go into the file unchanged. With start_deck, and for
      * retries, the capture sends the slow PLAY itself, finding the mode this deck does best at the
      * first one (the normal PLAY if it has none);
-     * otherwise the caller plays the tape so. All times are of the tape then: idle_stop_minutes,
+     * otherwise the caller plays the tape so (pin_deck_speed()). All times are of the tape then: idle_stop_minutes,
      * max_duration_minutes, elapsed_s. A caller compiled before it passes the old size and gets 0. */
     int slow_play;
 } pin_capture_opts_t;
@@ -1643,11 +1644,6 @@ PIN_API void pin_preview_enable(pin_session_t *s, int enabled);
 /* Aspect override for the preview of whatever arrives (and what an analog capture's AUTO aspect
  * resolves to). The files take theirs from pin_capture_opts_t (aspect, aspect_hdv). */
 PIN_API void pin_set_aspect(pin_session_t *s, pin_aspect_t aspect);
-
-/* on: PIN_DECK_CMD_PLAY plays the tape in slow motion (a GUI's "Play tape in slow motion", with
- * pin_capture_opts_t.slow_play). A deck that refuses it, and HDV, play normally. Default off; not
- * for a script's --play. */
-PIN_API void pin_set_slow_play(pin_session_t *s, int on);
 
 /* Raw samples (developer option, MarvinCaptureCLI --write-raw-samples BASE): with the software
  * decoder (araw), the bytes the decoder gets are also written, one byte per sample at the

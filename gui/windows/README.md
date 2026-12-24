@@ -287,9 +287,9 @@ MarvinCaptureGUI/
   no-signal timeout counts), for an automatic capture "Stopping capture and tape
   in ..."; the analog "Stop capture" shows
   "Stopping in ...". Idle, the analog button says "Capture S-Video input to file".
-- "DV/HDV error repair..." has a gear with two things. "Play tape in slow motion" (`gui.slow_play_dv`;
-  `KindSettingsViewModel.SlowPlayOn` is what applies): `SlowPlay` in the capture options and
-  `pin_set_slow_play` for the Play button, see `docs/slow-play.md`. And
+- "DV/HDV error repair" has a gear with two things. "Play tape in slow motion" (`gui.slow_play_dv`;
+  `KindSettingsViewModel.SlowPlayOn` is what applies): `SlowPlay` in the capture options, automatic
+  and manual (a speed chosen in the "..." menu); the Play button is always normal speed, see `docs/slow-play.md`. And
   "Retry errors" (per kind, `gui.retry_dv` / `gui.retry_hdv`) with the
   retry settings (attempts per section, ignore damage at start/end/scene changes; the rest is automatic in the core),
   one `RetryOptionsViewModel` shared by both tabs, ranges and help texts from the core

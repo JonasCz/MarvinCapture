@@ -505,11 +505,12 @@
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <Button Grid.Column="1" Margin="8,0,0,0" Height="36" Padding="14,0" Click="Eject_Click"
+                                    <Button Grid.Column="1" Margin="8,0,0,0" Height="36" Padding="12,0" Click="Eject_Click"
                                             Visibility="{x:Bind local:MainWindow.Shown(VM.DeckEjectShown), Mode=OneWay}"
                                             IsEnabled="{x:Bind VM.DeckEjectEnabled, Mode=OneWay}"
                                             AutomationProperties.Name="Eject" ToolTipService.ToolTip="Eject the cassette">
-                                        <FontIcon FontFamily="Segoe UI Symbol" Glyph="&#x23CF;" FontSize="16" />
+                                        <!-- outlined, as the font has only a filled one: a triangle over a bar, 1 thick as the others' lines -->
+                                        <PathIcon Data="F0 M10,2 L19,12 L1,12 Z M10,3.5 L16.75,11 L3.25,11 Z M1,14 L19,14 L19,18 L1,18 Z M2,15 L18,15 L18,17 L2,17 Z" />
                                     </Button>
                                     <!-- its items come from the core (BuildSpeedMenu) -->
                                     <Button Grid.Column="2" Margin="8,0,0,0" Height="36" Padding="10,0"

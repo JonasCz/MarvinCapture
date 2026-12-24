@@ -1,7 +1,7 @@
 # Retry of bad sections
 
 A DV or HDV capture with **Retry errors** on (GUI: DV / HDV tab, behind the gear of
-"DV/HDV error repair..."; `MarvinCaptureCLI --retry` (2 re-reads) or `--retry-attempts N`; `pin_capture_opts_t.retry`) reads a
+"DV/HDV error repair"; `MarvinCaptureCLI --retry` (2 re-reads) or `--retry-attempts N`; `pin_capture_opts_t.retry`) reads a
 damaged stretch of tape again, and keeps the best of every read in the file: DV block by block,
 HDV GOP by GOP. It replaces the old "capture passes" (capture the whole tape N times, merge
 afterwards with dvrescue): only the damaged spots are read again, the merge happens during the

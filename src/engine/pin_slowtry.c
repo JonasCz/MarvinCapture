@@ -112,12 +112,12 @@ const char *pin_slowtry_name(unsigned operand)
 
 #define STALE_S 1.0     /* frames of the time before the command still come this long */
 
-unsigned pin_slowstart_play(pin_slowstart_t *t, unsigned op, int playing, int at_start, double now)
+unsigned pin_slowstart_play(pin_slowstart_t *t, unsigned op, pin_slowstart_from_t from, int at_start, double now)
 {
     t->op = op;
     t->wait_s = at_start ? PIN_SLOWSTART_WAIT_START_S : PIN_SLOWSTART_WAIT_S;
     t->t = now;
-    t->phase = playing ? 0 : t->no_stop ? 2 : 1;
+    t->phase = from == PIN_SLOWSTART_FROM_PLAY ? 0 : from == PIN_SLOWSTART_FROM_SEARCH || t->no_stop ? 2 : 1;
     return t->phase == 2 ? PIN_SLOWSTART_PLAY : op;
 }
 

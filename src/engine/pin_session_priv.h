@@ -432,7 +432,10 @@ struct pin_session {
     int slow_start_trial;         /* ... for slow_try's mode, else for one given as bytes */
     double slow_frame_s;          /* when the last DV frame came */
     int deck_wound;               /* our last transport command was a WIND one (STOP 60, REW 65, FF 75): which */
-    int slow_play_button;         /* pin_set_slow_play(): the Play button plays in slow motion */
+    unsigned slow_manual;         /* the slow PLAY operand the user chose (speed menu, --play-mode slow-fwd-N), for a
+                                   * retry's PLAY too; 0: slow_try's */
+    int deck_search;              /* ... or a PLAY search or reverse */
+    int slow_play_button;         /* pin_session_set_slow_play(): PLAY plays in slow motion */
     unsigned slow_play_sent;      /* the last PLAY of ours was a slow one: its operand, 0 not */
     int deck_slow_play;          /* pin_status_snapshot_t.deck_slow_play */
     uint32_t deck_speed_missing; /* pin_status_snapshot_t.deck_speed_missing */

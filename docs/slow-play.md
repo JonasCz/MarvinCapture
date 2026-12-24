@@ -3,12 +3,14 @@
 Some decks read certain tapes much better in slow motion. The tape plays slowly and the file still comes out at
 normal speed, in every DV format, raw `.dv` included.
 
-- GUI (Windows, macOS): **Play tape in slow motion** under "DV/HDV error repair...". The Play button and
-  "Automatic rewind & capture" then play slowly. Greyed out for HDV and on a deck that says it has no slow
-  motion (`deck_slow_play` in the status, asked once per camera).
+- GUI (Windows, macOS): **Play tape in slow motion** under "DV/HDV error repair". "Automatic rewind & capture" then
+  plays slowly and finds the best speed itself. For a speed of your own choose it in the "..." menu and use "Manual
+  capture": the file comes out at normal speed too. The Play button always plays at normal speed. Greyed out
+  for HDV and on a deck that says it has no slow motion (`deck_slow_play` in the status, asked once per camera).
 - CLI: `--double-speed --play-mode slow --capture tape.dv --wait captured=00:10:00 --stop`. The flag corrects
-  the file, `--play-mode slow` finds the deck's best slow mode; `slow-fwd-1` etc. ask for one. Retries play slowly too.
-- API: `pin_capture_opts_t.slow_play`, `pin_set_slow_play()`, `pin_slow_play_allowed()`.
+  the file, `--play-mode slow` finds the deck's best slow mode; `slow-fwd-1` etc. ask for one. Retries play slowly
+  too, at the speed asked for.
+- API: `pin_capture_opts_t.slow_play`, `pin_deck_speed()`, `pin_slow_play_allowed()`.
 
 ## What it is good for
 
@@ -102,6 +104,10 @@ always first then. After a rewind the wait is 30 s, for a blank start of the tap
 count as frames, but a deck may send nothing there. A longer blank start gives a wrong verdict, which costs the first
 seconds at normal speed. The same goes for a mode given by name (`--play-mode slow-fwd-6`, the GUIs' speed menu); not
 for slow reverse.
+
+**Never slow play straight from a reverse search** (what a retry winds back with): the Samsung hung twice. It said "paused",
+played slowly for a while, and refused every command, STOP too, until it was switched off. After a search or a reverse
+speed PLAY goes first on every deck, slow play once pictures arrive.
 
 "Automatic rewind & capture": REW, 2.5 s rest, slow play as above (never normal speed first, unless the deck is known to
 need it), and the modes are tried while the capture records.

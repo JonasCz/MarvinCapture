@@ -91,7 +91,7 @@ static void check(const char *name, deck_t d, unsigned want, int max_sends)
 static unsigned from_stop(pin_slowstart_t *t, int works, double takes, double blank, double *first, int *sends)
 {
     double now = 100, taken = now + takes, frame = 99.8;   /* a frame of before is just in */
-    unsigned op = pin_slowstart_play(t, 0x37, 0, blank >= 0, now);
+    unsigned op = pin_slowstart_play(t, 0x37, PIN_SLOWSTART_FROM_STOP, blank >= 0, now);
     *first = 0;
     *sends = 1;
     for (; now < 160; now += 0.1) {
@@ -119,8 +119,14 @@ static void check_from_stop(void)
     CHECK(from_stop(&t, 0, 0.3, -1, &first, &sends) == 0x37 && sends == 3 && t.no_stop, "Samsung: slow, PLAY, slow");
     CHECK(first > 11 && first < 13, "pictures after the wait");
     CHECK(from_stop(&t, 0, 0.3, -1, &first, &sends) == 0x37 && sends == 2 && first < 5, "known the next time: PLAY, slow");
-    CHECK(pin_slowstart_play(&t, 0x32, 1, 0, 0) == 0x32 && !pin_slowstart_tick(&t, 20, 0, 0), "from PLAY: at once, no timer");
-    pin_slowstart_play(&t, 0x32, 0, 0, 0);
+    CHECK(pin_slowstart_play(&t, 0x32, PIN_SLOWSTART_FROM_PLAY, 0, 0) == 0x32 && !pin_slowstart_tick(&t, 20, 0, 0), "from PLAY: at once, no timer");
+    for (int known = 0; known < 2; known++) {
+        t.no_stop = known;
+        CHECK(pin_slowstart_play(&t, 0x32, PIN_SLOWSTART_FROM_SEARCH, 0, 0) == PIN_SLOWSTART_PLAY &&
+              !pin_slowstart_tick(&t, 2, 0, 0.5) && pin_slowstart_tick(&t, 5, 0, 4) == 0x32,
+              "from a search: never at once, PLAY first, on every deck");
+    }
+    pin_slowstart_play(&t, 0x32, PIN_SLOWSTART_FROM_STOP, 0, 0);
     pin_slowstart_stop(&t);
     CHECK(!pin_slowstart_tick(&t, 20, 0, 19), "STOP meanwhile: nothing more is sent");
     memset(&t, 0, sizeof(t));

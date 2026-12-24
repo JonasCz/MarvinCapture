@@ -362,8 +362,6 @@ enum Pin {
 
     /// "Play tape in slow motion" can be chosen: DV, and not on a deck without it (status deck_slow_play).
     static func slowPlayAllowed(kind: pin_kind_t, deck: Int32) -> Bool { pin_slow_play_allowed(kind, deck) != 0 }
-    /// The Play button plays the tape in slow motion.
-    static func setSlowPlayPlay(_ s: Session, _ on: Bool) { pin_set_slow_play(s, on ? 1 : 0) }
     /// The label of "Stop after" (0) or "Stop no signal" (1): the minutes are tape time in slow motion.
     static func stopMinutesLabel(_ which: Int, slowPlay: Bool) -> String {
         guard let p = pin_stop_minutes_label(Int32(which), slowPlay ? 1 : 0) else { return "" }

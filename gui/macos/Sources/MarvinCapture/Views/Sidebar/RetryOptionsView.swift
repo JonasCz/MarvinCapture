@@ -16,7 +16,7 @@
 
 import SwiftUI
 
-/// The gear of "DV/HDV error repair...": opens its settings in a popover.
+/// The gear of "DV/HDV error repair": opens its settings in a popover.
 struct RetryOptionsButton: View {
     let kind: KindSettingsModel
     let accessibilityName: String

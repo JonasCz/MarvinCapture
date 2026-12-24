@@ -120,11 +120,12 @@ final class Glyphs {
                 path.moveTo(8, 5.5f); path.lineTo(17.5f, 12); path.lineTo(8, 18.5f); path.close();
                 c.drawPath(path, p);
                 break;
-            case EJECT:   // a triangle pointing up over a bar
-                p.setStyle(Paint.Style.FILL);
-                path.moveTo(12, 5.5f); path.lineTo(18.5f, 13.5f); path.lineTo(5.5f, 13.5f); path.close();
+            case EJECT:   // a triangle pointing up over a bar, outlined
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(1.2f);
+                path.moveTo(12, 4.5f); path.lineTo(20, 14); path.lineTo(4, 14); path.close();
                 c.drawPath(path, p);
-                c.drawRoundRect(new RectF(5.5f, 15.5f, 18.5f, 18.5f), 1, 1, p);
+                c.drawRoundRect(new RectF(4, 17, 20, 20.5f), 0.8f, 0.8f, p);
                 break;
             case MORE:   // three dots
                 p.setStyle(Paint.Style.FILL);

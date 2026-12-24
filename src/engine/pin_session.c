@@ -3251,6 +3251,8 @@ static void deck_send_bytes(pin_session_t *s, uint16_t node, const uint8_t *cmd,
     if (cmd[0] == 0x00) {
         pin_tapeend_command(&s->tapeend, pin_session_now());
         s->deck_wound = len > 3 && cmd[2] == 0xc4 ? cmd[3] : 0;
+        s->deck_search = len > 3 && cmd[2] == 0xc3 && ((cmd[3] >= 0x39 && cmd[3] <= 0x3f) ||
+                                                       (cmd[3] >= 0x41 && cmd[3] <= 0x4f));
         pin_slowstart_stop(&s->slow_start);
     }
     if (s->deck_busy) {
@@ -3311,10 +3313,14 @@ static void slow_send(pin_session_t *s, uint16_t node, unsigned op, int trial)
     deck_send_bytes(s, node, b, sizeof(b), 0);
     s->slow_start = st;
     s->slow_start_trial = trial;
-    if (op == PIN_SLOWSTART_PLAY || !trial)
+    if (op == PIN_SLOWSTART_PLAY)
         return;
-    s->slow_play_sent = op;
     dv_slow_restart_speed(&s->slow);
+    if (!trial) {
+        s->slow_speed = 0;   /* another mode than the one measured, maybe */
+        return;
+    }
+    s->slow_play_sent = op;
     pin_slowtry_sent(&s->slow_try, pin_session_now());
     if (s->slow_try.measuring)
         pin_logf(PIN_LOG_INFO, "session: slow motion: trying %s\n", pin_slowtry_name(op));
@@ -3323,9 +3329,12 @@ static void slow_send(pin_session_t *s, uint16_t node, unsigned op, int trial)
 /* The operand to send for slow play op, by whether the deck plays now (pin_slowstart_play()). */
 static unsigned slow_first(pin_session_t *s, unsigned op)
 {
-    int playing = s->signal && !s->deck_wound && s->deck != PIN_DECK_STOPPED && s->deck != PIN_DECK_REWINDING &&
-                  s->deck != PIN_DECK_FAST_FORWARD;
-    return pin_slowstart_play(&s->slow_start, op, playing, s->deck_wound == 0x65, pin_session_now());
+    pin_slowstart_from_t from = PIN_SLOWSTART_FROM_STOP;
+    if (s->deck_search || (!s->deck_wound && (s->deck == PIN_DECK_REWINDING || s->deck == PIN_DECK_FAST_FORWARD)))
+        from = PIN_SLOWSTART_FROM_SEARCH;
+    else if (s->signal && !s->deck_wound && s->deck != PIN_DECK_STOPPED)
+        from = PIN_SLOWSTART_FROM_PLAY;
+    return pin_slowstart_play(&s->slow_start, op, from, s->deck_wound == 0x65, pin_session_now());
 }
 
 /* slow_start's timer: no picture after slow play from stop, or pictures after the PLAY before it. */
@@ -3347,11 +3356,16 @@ static void slow_start_tick(pin_session_t *s, uint16_t node)
 }
 
 /* PLAY, in slow motion if asked for and neither the deck nor the tape (HDV) is known not to do it:
- * with the mode this deck does best, or the one to try now (pin_slowtry.h). Caller holds the lock. */
+ * with the mode the user chose, else the one this deck does best, or the one to try now (pin_slowtry.h).
+ * Caller holds the lock. */
 static void deck_play(pin_session_t *s, uint16_t node, int slow)
 {
     if (node)
         deck_new_camera(s, node);
+    if (slow && s->slow_manual && !(s->stream_kind_known && s->stream_kind == PIN_KIND_HDV)) {
+        slow_send(s, node, slow_first(s, s->slow_manual), 0);
+        return;
+    }
     unsigned op = pin_slowtry_operand(&s->slow_try);
     if (!slow || !op || s->deck_slow_play == 0 || (s->stream_kind_known && s->stream_kind == PIN_KIND_HDV)) {
         deck_send(s, node, PIN_DECK_CMD_PLAY);
@@ -4192,6 +4206,8 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
         pin_logf(PIN_LOG_WARN, "session: a capture start while a capture runs was ignored\n");
     } else if (kind == PIN_CMD_CAPTURE_START) {
         s->capture_opts = cmd.capture;
+        if (s->capture_opts.start_deck)
+            s->slow_manual = 0;   /* it plays the tape itself, and finds the mode itself */
         if (pin_path_is_stdout(s->capture_opts.path)) {
             /* a stream has no files to split, keep or number, and cannot hold back for a retry
              * (a reader waits for it) */
@@ -4254,6 +4270,8 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
             const int slow_fwd = cmd.deck_raw_len == 4 && rb[0] == 0x00 && rb[1] == 0x20 && rb[2] == 0xc3 &&
                                  rb[3] >= 0x31 && rb[3] <= 0x37;
             const unsigned first = slow_fwd ? slow_first(s, rb[3]) : 0;
+            if (rb[0] == 0x00)
+                s->slow_manual = slow_fwd ? rb[3] : 0;
             memcpy(s->raw_cmd, cmd.deck_raw, cmd.deck_raw_len);
             if (slow_fwd)
                 s->raw_cmd[3] = (uint8_t)first;   /* PLAY goes first: its answer counts */
@@ -4267,8 +4285,10 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
             else
                 deck_send_bytes(s, node, cmd.deck_raw, cmd.deck_raw_len, cmd.deck_raw_retries);
         } else if (cmd.deck_cmd == PIN_DECK_CMD_PLAY) {
+            s->slow_manual = 0;
             deck_play(s, node, s->slow_play_button);
         } else {
+            s->slow_manual = 0;
             deck_send(s, node, cmd.deck_cmd);
         }
     }

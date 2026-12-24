@@ -66,7 +66,7 @@ struct KindSettingsView: View {
             }
             // Error repair: retry and slow motion, behind the gear.
             HStack(spacing: 4) {
-                Text("DV/HDV error repair...")
+                Text("DV/HDV error repair")
                 Spacer(minLength: 4)
                 RetryOptionsButton(kind: settings, accessibilityName: "\(settings.tabHeader) error repair settings")
             }

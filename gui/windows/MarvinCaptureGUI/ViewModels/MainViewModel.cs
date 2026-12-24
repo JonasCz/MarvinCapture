@@ -1150,10 +1150,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Report(Native.DeckSpeed(Session, i), "Deck command");
     }
 
-    // what the open session was told about the Play button (pin_set_slow_play)
-    private object? _slowPlaySession;
-    private bool _slowPlayPlay;
-
     // the status snapshot's camera_name ("Vendor Model", "" without one), shown before the deck state
     private string _cameraName = "";
 
@@ -1461,13 +1457,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         DeckCanEject = IsDvInput ? st.DeckCanEject : 0;
         _deckSpeedMissing = IsDvInput ? st.DeckSpeedMissing : 0;
         DvSettings.DeckSlowPlay = IsDvInput ? st.DeckSlowPlay : -1;
-        if (Session is { IsInvalid: false } &&
-            (!ReferenceEquals(_slowPlaySession, Session) || _slowPlayPlay != DvSettings.SlowPlayOn))
-        {
-            _slowPlaySession = Session;
-            _slowPlayPlay = DvSettings.SlowPlayOn;
-            Native.SetSlowPlayPlay(Session, _slowPlayPlay); // the Play button
-        }
 
         WindowTitle = Native.FormatWindowTitle(in st, SelectedDevice?.DisplayName);
     }

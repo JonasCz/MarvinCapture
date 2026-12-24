@@ -98,7 +98,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock Text="DV/HDV error repair..." VerticalAlignment="Center" />
+            <TextBlock Text="DV/HDV error repair" VerticalAlignment="Center" />
             <Button Grid.Column="1" Width="36" Height="32" Padding="0"
                     AutomationProperties.Name="{x:Bind RepairSettingsAutomationName}"
                     AutomationProperties.HelpText="Retry of errors, and playing the tape in slow motion"

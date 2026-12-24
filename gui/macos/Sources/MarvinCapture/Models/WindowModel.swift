@@ -1010,7 +1010,6 @@ final class WindowModel {
         audio.detach()      // never call into a closed session
         preview.detach()
         Pin.close(s)
-        slowPlaySession = nil
         session = nil
         sessionState = PIN_STATE_CLOSED
         sessionStateText = "No device open"
@@ -1115,10 +1114,6 @@ final class WindowModel {
         guard let s = session, !isCapturing else { return }
         report(Pin.deckSpeed(s, speed.index), "Deck command")
     }
-
-    /// What the open session was told about the Play button (pin_set_slow_play).
-    @ObservationIgnored private var slowPlaySession: Session?
-    @ObservationIgnored private var slowPlayPlay = false
 
     /// The status snapshot's camera_name ("Vendor Model", "" without one), shown before the deck state.
     @ObservationIgnored private var cameraName = ""
@@ -1465,11 +1460,6 @@ final class WindowModel {
         set(\.deckSpeedMissing, isDvInput ? st.deck_speed_missing : 0)
         let slow = isDvInput ? st.deck_slow_play : -1
         if dvSettings.deckSlowPlay != slow { dvSettings.deckSlowPlay = slow }
-        if let s = session, slowPlaySession != s || slowPlayPlay != dvSettings.slowPlayOn {
-            slowPlaySession = s
-            slowPlayPlay = dvSettings.slowPlayOn
-            Pin.setSlowPlayPlay(s, slowPlayPlay)   // the Play button
-        }
 
         set(\.windowTitle, Pin.formatWindowTitle(st, deviceName: selectedDevice?.displayName))
     }

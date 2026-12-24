@@ -1354,11 +1354,6 @@ public static unsafe partial class Native
     public static void SetAspect(SafeHandle s, PinAspect aspect) => pin_set_aspect(s, aspect);
 
     [LibraryImport(Lib)]
-    private static partial void pin_set_slow_play(SafeHandle s, int on);
-    /// <summary>The Play button plays the tape in slow motion ("Play tape in slow motion").</summary>
-    public static void SetSlowPlayPlay(SafeHandle s, bool on) => pin_set_slow_play(s, on ? 1 : 0);
-
-    [LibraryImport(Lib)]
     private static partial int pin_slow_play_allowed(PinKind kind, int deckSlowPlay);
     /// <summary>Whether "Play tape in slow motion" can be chosen (DV, and not on a deck without it).</summary>
     public static bool SlowPlayAllowed(PinKind kind, int deckSlowPlay) => pin_slow_play_allowed(kind, deckSlowPlay) != 0;

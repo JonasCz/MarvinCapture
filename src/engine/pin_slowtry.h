@@ -76,6 +76,14 @@ const char *pin_slowtry_name(unsigned operand);
 #define PIN_SLOWSTART_WAIT_START_S 30.0
 #define PIN_SLOWSTART_PLAY 0x75     /* PLAY FORWARD */
 
+typedef enum {
+    PIN_SLOWSTART_FROM_STOP = 0,    /* stopped, winding, or not known */
+    PIN_SLOWSTART_FROM_PLAY,        /* playing: slow play at once */
+    PIN_SLOWSTART_FROM_SEARCH,      /* a PLAY search or reverse: always PLAY first, on every deck. Slow play straight
+                                     * from a reverse search hung the Samsung: "paused", it refused every command,
+                                     * STOP too, until it was switched off (twice, 2026-12-24) */
+} pin_slowstart_from_t;
+
 typedef struct {
     int no_stop;            /* learned: it does not start slowly from stop */
     int phase;              /* 0 idle, 1 slow play sent from stop, 2 PLAY sent, slow play follows */
@@ -86,9 +94,9 @@ typedef struct {
 
 /* A zeroed pin_slowstart_t begins; kept for as long as the deck is the same. */
 
-/* Slow play op is wanted; playing: the deck plays now; at_start: the tape was rewound. The PLAY operand to
+/* Slow play op is wanted; from: what the deck does now; at_start: the tape was rewound. The PLAY operand to
  * send: op, or PIN_SLOWSTART_PLAY. */
-unsigned pin_slowstart_play(pin_slowstart_t *t, unsigned op, int playing, int at_start, double now);
+unsigned pin_slowstart_play(pin_slowstart_t *t, unsigned op, pin_slowstart_from_t from, int at_start, double now);
 /* Another transport command went out, or the one of the phase failed. */
 void pin_slowstart_stop(pin_slowstart_t *t);
 /* Every tick; cmd_busy: a transport command is not answered yet; frame_t: when the last frame came (0 none).

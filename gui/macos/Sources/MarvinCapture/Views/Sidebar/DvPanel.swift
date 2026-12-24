@@ -96,7 +96,7 @@ struct DeckRow: View {
             button("forward.fill", "Fast forward", checked: model.isFfChecked, enabled: model.deckFfEnabled, .ff)
             if model.deckEjectShown {
                 Button { model.userRequestedDeck(.eject) } label: {
-                    Image(systemName: "eject.fill")
+                    Image(systemName: "eject").imageScale(.large).fontWeight(.light)
                 }
                 .controlSize(.large)
                 .disabled(!model.deckEjectEnabled)
