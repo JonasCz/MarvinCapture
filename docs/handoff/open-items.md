@@ -50,6 +50,12 @@ present).
 
 ## DV capture bugs from testing
 
+- **Commands to a Samsung camcorder get lost** (500, 2026-12-24). It often answers `ack_busy_X` to a command
+  sent soon after its last response (`FCP command not delivered (event 0x14)`, 391 times in one afternoon's logs).
+  `p1394_async_service` resends 8 times without a pause and gives up. Then PLAY / STOP / REW never reach the camera,
+  `--seek` fails every time and the capability probe has gaps; the message says "the deck refused", which is wrong.
+  Next: resend with a pause over a longer time, and a message of its own for "not delivered". Also seen there, cause not
+  known: slow-fwd-6 and slowest-fwd started from STOP gave no picture for 15 s (from PLAY they work).
 - **Deck shows "Stopped" while the camera plays, after a retry's PLAY went unanswered** (510, Panasonic
   NV-GS17, 2026-12-18). The shown deck state comes only from TRANSPORT STATE answers
   (`pin_session.c`); after a reverse search, an unanswered PLAY (`c3 75`), then STOP + PLAY 60 ms apart, it

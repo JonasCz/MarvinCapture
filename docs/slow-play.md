@@ -26,19 +26,32 @@ normal passes merged, as a retry does, still had 74 %.
 It depends on the deck, not only the tape: a Canon MV890 reads the same tape, at the same two places, without that
 damage at normal speed (2026-12-24; its video and sound equal the Panasonic's slow captures bit for bit). What it had was a
 single damaged frame in 2 of 4 normal passes over 00:31:55, a different frame each time and gone on the next read; none in
-its two slow passes, too few to say that slow motion prevents them. A retry mends such a frame.
+its two slow passes, too few to say that slow motion prevents them. A retry mends such a frame. A Samsung (names itself only
+"Samsung") reads it nearly as well: 3 damaged frames in two 20 s passes at normal speed, none flagged in slow motion.
+
+**Not every error is flagged.** Compared bit for bit with the clean read at 00:31:50 to 00:32:09:
+
+| in slow motion | wrong audio blocks without a mark |
+|---|---|
+| Samsung, two passes of 10 s | 2 and 8 |
+| MV890, 6 s | 4 |
+| Panasonic, two passes of 7 s | none |
+
+All copies of the frame carry the same wrong bytes, so they reach the file. Wrong video without a mark: none on any of them.
+At normal speed all of the Samsung's damage was flagged, its video replaced by the block of the frame before (STA `E`).
+It did not re-encode anything there.
 
 ## What decks send
 
 Measured 2026-12-23 and 24. The video is never encoded again: bit for bit the tape's, each frame several times.
 
-| | Sony (700-USB) | Canon ZR85 (NTSC), MV890 (PAL) | Panasonic NV-GS17 |
+| | Sony (700-USB) | Canon ZR85 (NTSC), MV890 (PAL), Samsung (PAL) | Panasonic NV-GS17 |
 |---|---|---|---|
 | slow-fwd-1 | 1/2 | 1/3 | 1/5 (4 to 6 copies) |
-| slower ones | not measured | slow 2, 4, slowest (MV890 also slow 6): 1/3 | slow 2: 1/5; slow 4, 6, slowest: 1/15, most frames damaged |
+| slower ones | not measured | slow 2, 4, slowest (PAL ones also slow 6): 1/3 | slow 2: 1/5; slow 4, 6, slowest: 1/15, most frames damaged |
 | sound | slowed down | repeated with the frame | repeated with the frame |
-| AAUX speed | `90` (normal `a0`) | `ff` | `ff` |
-| VAUX SOURCE CONTROL PC3 | `7d` / `fd` (normal `fd`) | `3c` (normal `fc`); MV890 `3d` (normal `fd`) | `7d` (normal `fd`) |
+| AAUX speed | `90` (normal `a0`) | `ff` (all three) | `ff` |
+| VAUX SOURCE CONTROL PC3 | `7d` / `fd` (normal `fd`) | `3c` (normal `fc`); PAL ones `3d` (normal `fd`) | `7d` (normal `fd`) |
 
 All answer IMPLEMENTED for every slow mode, so that says nothing about the speed.
 
