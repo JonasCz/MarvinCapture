@@ -29,6 +29,19 @@ single damaged frame in 2 of 4 normal passes over 00:31:55, a different frame ea
 its two slow passes, too few to say that slow motion prevents them. A retry mends such a frame. A Samsung (names itself only
 "Samsung") reads it nearly as well: 3 damaged frames in two 20 s passes at normal speed, none flagged in slow motion.
 
+A Sony camcorder (names itself only "Sony"; 510-USB, 2026-12-24) gains the most, but only at its slower speed:
+
+| wrong blocks, same tape | video | of these without a mark | audio |
+|---|---|---|---|
+| normal speed | 18 % | 4 % of all | 38 % |
+| 1/3 (slow 1, 2) | none (3 blocks in one of 4 runs) | | 8 %: nearly all of track 0, that is 1/6 of one channel |
+| 1/10 (slow 4, 6, slowest) | none | | none |
+
+At normal speed it skips about every 20th tape frame, and the blocks without a mark are the next frame's (few the previous
+one's), mixed into the picture. At 1/3 all copies of a frame lack the same sound, so neither the copies nor a retry bring
+it back. **`--play-mode slow` and the GUI still take 1/3 there**: the lost sound is 0.5 % of all blocks, under the 2 % limit.
+Use `--play-mode slow-fwd-4` on it.
+
 **Not every error is flagged.** Compared bit for bit with the clean read at 00:31:50 to 00:32:09:
 
 | in slow motion | wrong audio blocks without a mark |
@@ -45,13 +58,13 @@ It did not re-encode anything there.
 
 Measured 2026-12-23 and 24. The video is never encoded again: bit for bit the tape's, each frame several times.
 
-| | Sony (700-USB) | Canon ZR85 (NTSC), MV890 (PAL), Samsung (PAL) | Panasonic NV-GS17 |
-|---|---|---|---|
-| slow-fwd-1 | 1/2 | 1/3 | 1/5 (4 to 6 copies) |
-| slower ones | not measured | slow 2, 4, slowest (PAL ones also slow 6): 1/3 | slow 2: 1/5; slow 4, 6, slowest: 1/15, most frames damaged |
-| sound | slowed down | repeated with the frame | repeated with the frame |
-| AAUX speed | `90` (normal `a0`) | `ff` (all three) | `ff` |
-| VAUX SOURCE CONTROL PC3 | `7d` / `fd` (normal `fd`) | `3c` (normal `fc`); PAL ones `3d` (normal `fd`) | `7d` (normal `fd`) |
+| | Sony (700-USB) | Canon ZR85 (NTSC), MV890 (PAL), Samsung (PAL) | Panasonic NV-GS17 | Sony camcorder (510-USB) |
+|---|---|---|---|---|
+| slow-fwd-1 | 1/2 | 1/3 | 1/5 (4 to 6 copies) | 1/3 |
+| slower ones | not measured | slow 2, 4, slowest (PAL ones also slow 6): 1/3 | slow 2: 1/5; slow 4, 6, slowest: 1/15, most frames damaged | slow 2: 1/3; slow 4, 6, slowest: 1/10 |
+| sound | slowed down | repeated with the frame | repeated with the frame | repeated with the frame |
+| AAUX speed | `90` (normal `a0`) | `ff` (all three) | `ff` | `1f` at 1/3, `11` at 1/10 |
+| VAUX SOURCE CONTROL PC3 | `7d` / `fd` (normal `fd`) | `3c` (normal `fc`); PAL ones `3d` (normal `fd`) | `7d` (normal `fd`) | `1d` / `3d` (normal `fd`) |
 
 All answer IMPLEMENTED for every slow mode, so that says nothing about the speed.
 
