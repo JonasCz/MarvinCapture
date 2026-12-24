@@ -396,6 +396,10 @@ static void decode_analog(pin_preview_t *p, const uint8_t *yuyv, unsigned w, uns
     pin_aspect_t asp = p->aspect_override;
     if (asp == PIN_ASPECT_16_9) { b->dar_num = 16; b->dar_den = 9; }
     else { b->dar_num = 4; b->dar_den = 3; }
+    if (w > 720) {   /* whole frames: the picture in them keeps its shape */
+        b->dar_num *= (int)w * (is_pal ? 576 : 480);
+        b->dar_den *= 720 * (int)h;
+    }
     b->interlaced = 1; b->tff = !p->analog_bff;
     publish_slot(p, idx, source_period(is_pal));
     pthread_mutex_unlock(&p->out_mtx);

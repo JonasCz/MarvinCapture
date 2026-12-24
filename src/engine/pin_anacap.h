@@ -249,6 +249,8 @@ typedef struct {
                                 * frames to align slot 0 (0 = 1 s); acap.align 0: no wait */
     unsigned width;            /* araw: decoder frame size (720 x 576 / 480 by default) */
     unsigned height;
+    int full_y;                /* araw: whole frames (the decoder's MCD_FULL_FRAME; width / height are
+                                * theirs): the picture's first row in them; 0 = the picture only */
     pin_fpkt_config_t fpkt;    /* used by pin_anacap_feed (on_record / user are set here) */
     pin_ajoin_config_t join;   /* waiting limits (0 = pin_ajoin's; the callbacks are set here) */
     pin_fpkt_record_fn on_record; /* optional: every record as it came from pin_fpkt (tools' tallies) */

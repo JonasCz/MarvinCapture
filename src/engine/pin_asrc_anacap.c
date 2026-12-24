@@ -966,7 +966,7 @@ static pinnacle_status_t src_set_swdec(void *ctx, const void *swdec_cfg, int aut
     c->sw_auto_gain = auto_gain != 0;
     c->mcd.chroma_delay = m->chroma_delay;
     c->mcd.h_offset = m->h_offset;
-    c->mcd.flags = m->flags;
+    c->mcd.flags = (m->flags & ~MCD_FULL_FRAME) | (c->mcd.flags & MCD_FULL_FRAME);   /* the frame size: as opened */
     if (c->raw && c->sd_open)
         c->swdec->set_config(c->sd.d, &c->mcd);
     return PINNACLE_OK;
@@ -1024,8 +1024,14 @@ static pinnacle_status_t src_get_status(void *ctx, pinnacle_analog_status_t *st)
 static void src_geometry(void *ctx, unsigned *w, unsigned *h)
 {
     src_t *c = ctx;
+    int ntsc = pinnacle_std_is_60hz(c->cfg.standard);
+    if (c->raw && (c->mcd.flags & MCD_FULL_FRAME)) {
+        *w = MCD_FULL_WIDTH;
+        *h = ntsc ? MCD_FULL_HEIGHT_525 : MCD_FULL_HEIGHT_625;
+        return;
+    }
     *w = 720;
-    *h = pinnacle_std_is_60hz(c->cfg.standard) ? 480 : 576;
+    *h = ntsc ? 480 : 576;
 }
 
 static void src_set_policy(void *ctx, const pin_anacap_policy_t *p)
@@ -1220,6 +1226,9 @@ static pin_anacap_t *run_new(src_t *c)
         }
         c->sd_open = 1;
         cfg.decoder = pin_anacap_swdec_decoder(&c->sd);
+        src_geometry(c, &cfg.width, &cfg.height);
+        if (mc.flags & MCD_FULL_FRAME)
+            cfg.full_y = ntsc ? MCD_FULL_Y_525 : MCD_FULL_Y_625;
         if (c->raw_samples) {
             char why[300];
             int w = pin_rawsamples_start(c->raw_samples, sv, ntsc, why, sizeof(why));

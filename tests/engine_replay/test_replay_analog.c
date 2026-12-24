@@ -66,6 +66,25 @@ static int avi_lengths(const char *path, uint64_t *frames, uint64_t *samples)
     return got == 3 ? 0 : -1;
 }
 
+/* the AVI's picture size (the video stream's BITMAPINFOHEADER) */
+static int avi_size(const char *path, int *w, int *h)
+{
+    static uint8_t b[65536];
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    size_t n = fread(b, 1, sizeof(b), f);
+    fclose(f);
+    for (size_t i = 0; i + 20 < n; i++)
+        if (!memcmp(b + i, "strf", 4)) {   /* the first: the video's */
+            const uint8_t *d = b + i + 12;
+            *w = d[0] | d[1] << 8;
+            *h = d[4] | d[5] << 8;
+            return 0;
+        }
+    return -1;
+}
+
 /* a finished file ends with both streams the same length: the audio within half a frame of the
  * video (pin_av_level: the shorter is padded; the remainder under half a frame stays) */
 static void check_av_level(const char *path, unsigned long long min_frames)
@@ -77,6 +96,48 @@ static void check_av_level(const char *path, unsigned long long min_frames)
            (unsigned long long)sm, diff);
     CHECK(fr >= min_frames);
     CHECK(diff > -960 && diff < 960);
+}
+
+/* whole frames (PIN_CTL_SW_FULL_FRAME) on the open araw replay: refused while capturing, the source
+ * restarts at the other size, the preview keeps the picture's shape, the file has that size */
+static void full_frame_part(pin_session_t *s)
+{
+    pin_status_snapshot_t snap;
+    CHECK(pin_set_control(s, PIN_CTL_SW_FULL_FRAME, 1) == PIN_OK);
+    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
+    CHECK(snap.state == PIN_STATE_READY);
+    pin_capture_opts_t o;
+    pin_capture_opts_defaults(&o);
+    strncpy(o.path, "analog_replay_full", sizeof(o.path) - 1);
+    o.format_analog = PIN_FMT_ANALOG_AVI;
+    remove("analog_replay_full.avi");
+    CHECK(pin_capture_start(s, &o, 1) == PIN_OK);
+    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 10000, &snap);
+    for (int t = 0; t < 4000 && snap.frames < 20; t++) {
+        pin_test_sleep_ms(5);
+        pin_get_status(s, &snap);
+    }
+    CHECK(snap.frames >= 20);
+    CHECK(snap.width == 864 && snap.height == 628);
+    CHECK(pin_set_control(s, PIN_CTL_SW_FULL_FRAME, 0) == PIN_ERR_STATE);
+    pin_frame_t f;
+    memset(&f, 0, sizeof(f));
+    f.size = sizeof(f);
+    int have = pin_preview_lock(s, &f) == PIN_OK;
+    CHECK(have);
+    if (have) {
+        double dar = f.dar_num / (double)f.dar_den, want = 4.0 / 3.0 * (864.0 / 720.0) * (576.0 / 628.0);
+        CHECK(f.width == 864 && f.height == 628 && dar > want - 0.001 && dar < want + 0.001);
+        pin_preview_unlock(s);
+    }
+    CHECK(pin_capture_stop(s) == PIN_OK);
+    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
+    int w = 0, h = 0;
+    CHECK(avi_size("analog_replay_full.avi", &w, &h) == 0);
+    printf("whole frames: %d x %d\n", w, h);
+    CHECK(w == 864 && h == 628);
+    check_av_level("analog_replay_full.avi", 20);
+    remove("analog_replay_full.avi");
 }
 
 /* the analog counters start again with each pass of a looping dump: the most each reached while
@@ -567,6 +628,7 @@ int main(void)
             CHECK(pk.packets_lost >= 1 && pk.fpga_dropped_records >= 3 && pk.raw_lost >= 3);
             CHECK(pk.audio_fill > 0);
             CHECK(snap.frames >= 20);
+            full_frame_part(s);
         }
         pin_close(s);
         if (ran)

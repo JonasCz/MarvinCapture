@@ -731,11 +731,11 @@ static void raw_rows(pin_anacap_t *c, uint64_t P, uint8_t *rows)
         for (uint64_t t = (lo - P) / ppl; t <= (hi - 1 - P) / ppl; t++) {
             unsigned F = t < g->field_total[F0] ? F0 : F0 ^ 1u;
             unsigned li = (unsigned)(F == F0 ? t : t - g->field_total[F0]);
-            if (li < g->field_first[F] || li - g->field_first[F] >= g->field_lines[F])
+            int i = (int)li - (int)g->field_first[F];
+            if (!c->c.full_y && (i < 0 || i >= (int)g->field_lines[F]))
                 continue;
-            unsigned i = li - g->field_first[F];
-            unsigned row = F == g->top_f ? 2 * i : 2 * i + 1;
-            if (row < c->h)
+            int row = 2 * i + (F == g->top_f ? 0 : 1) + c->c.full_y;
+            if (row >= 0 && row < (int)c->h)
                 rows[row] = PIN_ANACAP_ROW_BAD;
         }
     }

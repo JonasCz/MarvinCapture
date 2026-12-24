@@ -119,6 +119,8 @@ struct DecoderOptionsView: View {
 /// One decoder option: a switch, a pop-up menu or a slider row.
 private struct DecoderOptionRow: View {
     @Bindable var option: ControlSliderModel
+    /// The core's note under the option (pin_control_note), "" for most.
+    private var note: String { String(cString: pin_control_note(option.control)) }
 
     var body: some View {
         Group {
@@ -135,6 +137,12 @@ private struct DecoderOptionRow: View {
                 .disabled(!option.isEnabled)
             } else {
                 SliderRow(slider: option)
+            }
+            if !note.isEmpty {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .help(option.help)

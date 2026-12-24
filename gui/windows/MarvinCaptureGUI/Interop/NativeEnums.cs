@@ -113,6 +113,7 @@ public enum PinControl : int
     // both decoders (appended): what an unlocked decoder's frames show (pass / black / repeat)
     Unlocked,
     FieldOrder, // which field starts an analog frame (top / bottom first)
+    SwFullFrame, // software decoder: whole frames with the blanking
     Count,
     FirstDecoderOption = VideoAgc,
 }

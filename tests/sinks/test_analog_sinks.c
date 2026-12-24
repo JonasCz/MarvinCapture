@@ -109,6 +109,10 @@ static void test_aspect_override(void)
     pin_sink_sar_for(PIN_KIND_ANALOG, 1, PIN_ASPECT_16_9, W, H, &want_num, &want_den);
     CHECK_EQ_I(want_num, 64);   /* PAL 16:9, 720-wide: the documented 64:45 */
     CHECK_EQ_I(want_den, 45);
+    /* whole frames (864 x 628): the same pixels as the picture in them */
+    int full_num, full_den;
+    pin_sink_sar_for(PIN_KIND_ANALOG, 1, PIN_ASPECT_16_9, 864, 628, &full_num, &full_den);
+    CHECK(full_num == want_num && full_den == want_den);
     /* sample_aspect_num/den intentionally left at whatever common_params()
      * set for 4:3 (or even garbage): the point of this test is that the
      * sinks derive SAR from params->aspect themselves rather than trusting

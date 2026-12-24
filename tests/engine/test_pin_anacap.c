@@ -896,6 +896,7 @@ typedef struct {
     unsigned hold;
     int unl_pol;               /* policy.unlocked + 1, 0 = the default (PASS) */
     int wait;                  /* the decoder has wait() */
+    int full;                  /* whole frames: 864 x 628 slots, the picture at row 46 */
 } raw_tw_t;
 
 static void raw_tweak(pin_anacap_config_t *cfg, void *u)
@@ -908,6 +909,11 @@ static void raw_tweak(pin_anacap_config_t *cfg, void *u)
         cfg->decoder.drain = fdec_drain;
         if (t->wait)
             cfg->decoder.wait = fdec_wait;
+    }
+    if (t->full) {
+        cfg->width = 864;
+        cfg->height = 628;
+        cfg->full_y = 46;
     }
     if (t->hold)
         cfg->raw_hold_max = t->hold;
@@ -927,6 +933,7 @@ typedef struct {
     unsigned stale_no;   /* frame + 1 with 10 stale rows */
     unsigned lag;        /* the decoder's frames come out this many frames late (its threads) */
     int wait;            /* ... and it has wait() */
+    int vbi;             /* the lost records are in a vertical interval: 1 picture only, 2 whole frames */
 } raw_case_t;
 
 static void run_raw(const char *name, const raw_case_t *rc)
@@ -950,7 +957,7 @@ static void run_raw(const char *name, const raw_case_t *rc)
     d.unlock_to = rc->unlock_to;
     d.stale_no = rc->stale_no;
     d.lag = rc->lag;
-    raw_tw_t tw = { &d, rc->nodec, rc->hold, rc->unl_pol, rc->wait };
+    raw_tw_t tw = { &d, rc->nodec, rc->hold, rc->unl_pol, rc->wait, rc->vbi == 2 };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, rc->ntsc, raw_tweak, &tw);
     CHECK(c != NULL, "new");
     if (rc->packets) {
@@ -1009,7 +1016,7 @@ static void run_raw(const char *name, const raw_case_t *rc)
         }
         unsigned want = rc->frames - (rc->unlock_to - rc->unlock_from) - (rc->stale_no ? 1 : 0);
         /* records 5000-5001 are in frame 3, 9001 in frame 7 (frame 0 starts 50 records in) */
-        CHECKEQ(damaged, rc->ndrop ? 2 : 0, "frames with lost records: rows patched");
+        CHECKEQ(damaged, rc->vbi ? (unsigned)rc->vbi - 1 : rc->ndrop ? 2 : 0, "frames with lost records: rows patched");
         /* the last frame is complete only when the next one starts (the fake decoder) */
         CHECK(good + 1 >= want, "slot k = frame k (Y first: the frame number reads right)");
         if (good + 1 < want)
@@ -1084,6 +1091,15 @@ static void test_araw(void)
     rc.frames = 10;
     rc.stale_no = 5;
     run_raw("PAL, a frame with rows the decoder did not renew (stale: bad rows)", &rc);
+    /* a record lost in frame 3's vertical interval (line 6: 1250 records a frame, frame 0 starts 50 in):
+     * nothing of the picture, a damaged row of a whole frame */
+    memset(&rc, 0, sizeof(rc));
+    rc.frames = 8;
+    rc.drop[rc.ndrop++] = 50 + 3 * 1250 + 11;
+    rc.vbi = 1;
+    run_raw("PAL, a record lost in the vertical interval, picture only", &rc);
+    rc.vbi = 2;
+    run_raw("PAL, a record lost in the vertical interval, whole frames", &rc);
 }
 
 /* ------------------------------------------------------------------ the stop: a cut read */
@@ -1128,7 +1144,7 @@ static void run_stop_cut(pin_anacap_mode_t mode, unsigned cut_span)
     s.decimated = mode == PIN_ANACAP_ARAW;
     fdec_t d;
     fdec_init(&d, &s);
-    raw_tw_t tw = { &d, 0, 0, 0, 0 };
+    raw_tw_t tw = { &d, 0, 0, 0, 0, 0 };
     pin_anacap_t *c = mk(&r, mode, 0, mode == PIN_ANACAP_ARAW ? raw_tweak : NULL, &tw);
     pkbuf_t b;
     memset(&b, 0, sizeof(b));
@@ -1559,7 +1575,7 @@ static void test_araw_jumps(int ntsc, unsigned seed, unsigned lag)
         d.jump[first + JUMP_EVERY * j] = lines[j] * s.ppl;
     d.next_start = asyn_raw_frame0(&s);
     d.lag = lag;
-    raw_tw_t tw = { &d, 0, 0, 0, lag != 0 };
+    raw_tw_t tw = { &d, 0, 0, 0, lag != 0, 0 };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, ntsc, raw_tweak, &tw);
     s.on_record = to_record;
     s.on_audio = to_audio;
@@ -1605,7 +1621,7 @@ static void run_follow(const char *what, int ntsc, int64_t jump_lines, int64_t e
     d.jump[10] += jump_lines * s.ppl;
     d.next_start = asyn_raw_frame0(&s);
     d.lag = lag;
-    raw_tw_t tw = { &d, 0, 0, 0, lag != 0 };
+    raw_tw_t tw = { &d, 0, 0, 0, lag != 0, 0 };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, ntsc, raw_tweak, &tw);
     s.on_record = to_record;
     s.on_audio = to_audio;

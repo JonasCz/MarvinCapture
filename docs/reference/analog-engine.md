@@ -217,6 +217,10 @@ against their timing are placed one frame line high (a slight comb on those fram
   (`pin_asrc_raw_standard`); PAL-M, PAL-N, NTSC-J and SECAM stay on acap (the session restarts on acap).
   With Auto the decoder finds the 60 Hz colour system itself (`MCD_AUTO_COLOUR`), without a restart;
   the session shows what it reports (`mcd_status_t.standard`, `pinnacle_analog_status_t.sw_std`).
+- **Whole frames** (`PIN_CTL_SW_FULL_FRAME`, `--full-frame`; `MCD_FULL_FRAME`): the source's geometry is
+  864 x 628 / 528, the picture at 144,46 / 144,38 (`pin_anacap_config_t.full_y`: bad records in the vertical
+  interval are then bad rows too). Fixed at open: a change is a new bring-up, as for the field order. Same
+  pixel aspect as 720; the preview's display aspect is widened to match. Layout: decode/ycdecode/README.md.
 - **Coder control** (register 2a): `pin_anacap_coder_poll` / `_coder_written`: off until the Y/C phase is
   known, then `pin_acap_coder_reg(3, ntsc, phase)`; after 0.5 s without a phase on with Y taken as the 1st
   byte, rewritten when the phase shows; later a phase change is followed only after a CLK record.

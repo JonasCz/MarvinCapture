@@ -237,6 +237,18 @@ within 1-2 codes of BT.601, found within a field, also when the source changed d
 tested on synthetic signals only (`tests/sys443.rs`). Without setup in the source, black is at 1, not 16.
 
 
+**Full frame** (2026-12-24; `--full-frame`, `MCD_FULL_FRAME`, decoder ABI 6): whole frames, 864 x 628 (525 lines:
+864 x 528). The picture is rendered as always, to the byte, at column 144, row 46 (38); ffmpeg's
+`crop=720:576:144:46` (`720:480:144:38`) gives the normal output back. Left of it is the line's horizontal blanking
+(front porch, hsync, burst; all of it, so the right edge is the picture's), above and below it the vertical
+interval, field line n of field f on row 2 (n - act_start) + f + 46 (38). Both are the raw signal through the
+line TBC with the luma's levels, no colour and no Y/C separation, so teletext, VITC and captions stay whole;
+composite shows the burst there, S-Video does not (it is in C). 525 lines have 858 samples: the first six
+columns are the line before's last. PAL's row 0 and last two, NTSC's last three have no line (black, never
+stale). Sync tips are below black (about -78) and clip: `--contrast 0.75 --brightness 70` shows them. The field is
+known about 9 lines into it, so when the field timing moves (a relock, an edit) the first lines of that field
+can be on the rows of the old one. Test: `tests/full.rs`.
+
 `YCDEC_VDEBUG=1`: one line per field (lines, syncs found where expected, vertical sync seen or
 coasted, unlocked) and every vertical sync taken / not believed. `ycdec --flags`: one line per
 frame; `--unlocked pass|black|repeat` as the app's setting.

@@ -4210,6 +4210,8 @@ static int analog_image_current_locked(const pin_session_t *s, pinnacle_std_t st
         why[0] = 0;
     if ((SW_OPT(s, PIN_CTL_FIELD_ORDER) != 0) != s->analog_bff)
         return 0;
+    if (s->analog_raw && (SW_OPT(s, PIN_CTL_SW_FULL_FRAME) != 0) != s->analog_full)
+        return 0;   /* the frame size */
     if (s->is_replay)
         return sw == (s->analog_sw_at_open != 0);
     int raw = pin_asrc_use_raw(sw, s->analog_araw_offered, s->analog_swdec_loaded != 0, s->input == PIN_INPUT_SVIDEO,
@@ -5736,6 +5738,7 @@ static int swdec_opts_locked(const pin_session_t *s, mcd_config_t *mc)
     mc->h_offset = (float)SW_OPT(s, PIN_CTL_SW_H_POSITION);
     mc->flags = (SW_OPT(s, PIN_CTL_SW_DELAY_LINE) ? 0u : MCD_NO_DELAY_LINE) |
                 (SW_OPT(s, PIN_CTL_FIELD_ORDER) ? MCD_BFF : 0u) |
+                (SW_OPT(s, PIN_CTL_SW_FULL_FRAME) ? MCD_FULL_FRAME : 0u) |
                 (s->requested_std == PIN_STD_AUTO ? MCD_AUTO_COLOUR : 0u) |
                 (s->want_picture.force_colour ? MCD_FORCE_COLOUR : 0u);
     return SW_OPT(s, PIN_CTL_SW_AUTO_GAIN) != 0;
@@ -5758,6 +5761,7 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
     s->analog_sw_at_open = sw;
     int bff = SW_OPT(s, PIN_CTL_FIELD_ORDER) != 0;
     s->analog_bff = bff;
+    s->analog_full = SW_OPT(s, PIN_CTL_SW_FULL_FRAME) != 0;
     pin_session_unlock(s);
     pin_previewer_set_analog_bff(s->preview, bff);
 
@@ -7133,6 +7137,13 @@ static int *ctl_field(pin_session_t *s, pin_control_t c)
     return picture_field(&s->want_picture, c);
 }
 
+/* A change of control c restarts the analog source (the other image, field order, frame size), so
+ * not while a capture runs. */
+static int ctl_restarts(pin_control_t c)
+{
+    return c == PIN_CTL_DECODER || c == PIN_CTL_FIELD_ORDER || c == PIN_CTL_SW_FULL_FRAME;
+}
+
 /* Whether control c does anything now (session locked): hue and the comb filter exist for
  * NTSC only (the chosen standard, or with Auto the detected one), the colour options not for
  * SECAM, a fixed gain only while its AGC is off, the white peak limiter only with the AGC, the
@@ -7144,7 +7155,7 @@ static int control_enabled(const pin_session_t *s, pin_control_t c)
         std = s->detected_std;
     int ntsc = std == PIN_STD_NTSC || std == PIN_STD_NTSC_443 || std == PIN_STD_NTSC_J;
     const pinnacle_picture_t *p = &s->want_picture;
-    if (c == PIN_CTL_FIELD_ORDER)
+    if (c == PIN_CTL_FIELD_ORDER || c == PIN_CTL_SW_FULL_FRAME)
         return s->state != PIN_STATE_STOPPING && !capture_active(s);
     if (c == PIN_CTL_DECODER && !pinnacle_mode_image(NULL, PINNACLE_MODE_ARAW, NULL, 0))
         return 0;   /* araw not on this platform (phones): the hardware decoder only */
@@ -7201,7 +7212,7 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
     if (!s || !pin_controls_desc(c)) return PIN_ERR_ARG;
     value = pin_controls_clamp(c, value);
     pin_session_lock(s);
-    if ((c == PIN_CTL_DECODER || c == PIN_CTL_FIELD_ORDER) && value != *ctl_field(s, c) &&
+    if (ctl_restarts(c) && value != *ctl_field(s, c) &&
         (s->state == PIN_STATE_STOPPING || capture_active(s))) {
         pin_session_unlock(s);
         return PIN_ERR_STATE;   /* the picture would restart in the middle of the file */
@@ -7217,7 +7228,7 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
         *ctl_field(s, c) = value;
         s->ctl_dirty_picture = 1; /* the worker applies it (analog_tick) */
     }
-    if ((c == PIN_CTL_DECODER || c == PIN_CTL_FIELD_ORDER) && s->state == PIN_STATE_READY &&
+    if (ctl_restarts(c) && s->state == PIN_STATE_READY &&
         s->input != PIN_INPUT_DV) {
         /* The other image (acap / araw) is due: a new bring-up. Said at once (PREPARING), so a
          * capture start right after this waits for it (pin_session_capture_start() needs READY;
@@ -7227,7 +7238,9 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
         if (!analog_image_current_locked(s, analog_target_std(s), NULL, 0)) {
             s->decoder_restart = 1;
             snprintf(s->step_text, sizeof(s->step_text),
-                     c == PIN_CTL_DECODER ? "Switching the decoder" : "Switching the field order");
+                     c == PIN_CTL_DECODER       ? "Switching the decoder"
+                     : c == PIN_CTL_FIELD_ORDER ? "Switching the field order"
+                                                : "Switching the frame size");
             s->progress_pct = -1;
             set_state(s, PIN_STATE_PREPARING);
         }

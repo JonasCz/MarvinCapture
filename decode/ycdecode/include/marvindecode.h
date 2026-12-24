@@ -12,7 +12,8 @@
 extern "C" {
 #endif
 
-#define MCD_ABI_VERSION 5u   /* 3: NTSC (standard 1), MCD_SEP_2D; 4: mcd_wait; 5: NTSC 4.43, PAL-60, MCD_AUTO_COLOUR */
+#define MCD_ABI_VERSION 6u   /* 3: NTSC (standard 1), MCD_SEP_2D; 4: mcd_wait; 5: NTSC 4.43, PAL-60, MCD_AUTO_COLOUR;
+                                6: MCD_FULL_FRAME */
 
 /* 1u: was MCD_NO_TBC (lines cut at the flywheel's prediction); removed, ignored: every line is measured */
 #define MCD_NO_DELAY_LINE 2u   /* no PAL delay line */
@@ -22,6 +23,16 @@ extern "C" {
 #define MCD_BFF          32u   /* frames start with the bottom field (else the top one) */
 #define MCD_AUTO_COLOUR  64u   /* 525 lines: find the colour system (NTSC-M, NTSC 4.43, PAL-60) from the signal, also
                                   while running; `standard` is what it starts with */
+#define MCD_FULL_FRAME  128u   /* whole frames: the picture as without it at column MCD_FULL_X, row MCD_FULL_Y_*, the
+                                  horizontal blanking left of it, the vertical interval above and below, both the raw
+                                  signal as luma, no colour (the picture's contrast and brightness). At mcd_create
+                                  only: mcd_set_config leaves it as it is */
+#define MCD_FULL_WIDTH      864
+#define MCD_FULL_HEIGHT_625 628   /* row 0 and the last two have no line: black */
+#define MCD_FULL_HEIGHT_525 528   /* the last three */
+#define MCD_FULL_X          144
+#define MCD_FULL_Y_625       46
+#define MCD_FULL_Y_525       38
 
 typedef struct {
     uint32_t size;          /* sizeof(mcd_config_t) */
@@ -47,7 +58,7 @@ typedef struct {
 
 typedef struct {
     uint32_t size;
-    int width, height;      /* 720 x 576 (PAL), 720 x 480 (NTSC) */
+    int width, height;      /* 720 x 576 (PAL), 720 x 480 (NTSC); MCD_FULL_FRAME: MCD_FULL_* */
     uint32_t flags;         /* MCD_FRAME_* */
     const uint8_t *yuyv;    /* width * 2 bytes a row, both fields woven (the top field
                                first in time, with MCD_BFF the bottom one);

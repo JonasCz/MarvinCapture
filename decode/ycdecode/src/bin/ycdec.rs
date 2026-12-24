@@ -3,7 +3,7 @@
 //!   ycdec IN [-o OUT.y4m|-] [--skip SEC] [-t SEC] [--y-phase even|odd] [--composite]
 //!         [--no-delay-line] [--chroma-delay N] [--hoffset N] [--stats] [--synth]
 //!         [--bench SEC] [--threads N] [--unlocked pass|black|repeat] [--flags] [--ntsc] [--sep 1d|2d|3d]
-//!         [--ntsc443|--pal60|--auto]
+//!         [--ntsc443|--pal60|--auto] [--full-frame] [--contrast N] [--brightness N]
 //!
 //! IN: the files MarvinCaptureCLI --write-raw-samples BASE writes (BASE or any of
 //! BASE.pal.y.u8 + BASE.pal.c.u8 (S-Video: luma, chroma) / BASE.pal.cvbs.u8 (composite), ntsc in
@@ -18,6 +18,10 @@
 //! tape's blank stretch, the first fields after sync came back): the picture as decoded (pass, the
 //! default), black, or the last locked frame (repeat). `--flags`: one line per frame on stderr
 //! (index, flags, rows not renewed).
+//! `--full-frame`: whole frames, 864 x 628 (525 lines: 864 x 528), the horizontal blanking left of the
+//! picture and the vertical interval above and below it; the picture alone is ffmpeg's
+//! crop=720:576:144:46 (720:480:144:38). `--contrast` (1 = nominal) and `--brightness` (output codes,
+//! 0): 0.75 and 70 bring the sync pulses, below black, into the 8 bits.
 
 use marvindecode::bench::Synth;
 use marvindecode::decoder::{
@@ -77,6 +81,9 @@ fn main() {
             "--chroma-delay" => cfg.chroma_delay = next(&mut i).parse().unwrap(),
             "--hoffset" => cfg.h_offset = next(&mut i).parse().unwrap(),
             "--saturation" => cfg.saturation = next(&mut i).parse().unwrap(),
+            "--contrast" => cfg.contrast = next(&mut i).parse().unwrap(),
+            "--brightness" => cfg.brightness = next(&mut i).parse().unwrap(),
+            "--full-frame" => cfg.full_frame = true,
             "--stats" => stats = true,
             "--synth" => synth = true,
             "--synth-jitter" => synth_jitter = next(&mut i).parse().unwrap(),

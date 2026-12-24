@@ -28,7 +28,8 @@ pub use crate::composite::Sep;
 use crate::composite::{PAD, TAIL};
 use crate::pipeline::Pipeline;
 use crate::render::{
-    lane_rotators, Chunk, Emit, LineJob, Op, C0, C1, CHUNK_LINES, FSC_443, NTSC_FSC, ROW_WORDS,
+    lane_rotators, Chunk, Emit, LineJob, Op, PlainJob, C0, C1, CHUNK_LINES, FSC_443, FULL_WIDTH,
+    FULL_X, NTSC_FSC, ROW_WORDS,
 };
 use crate::resample::TAPS;
 use std::collections::VecDeque;
@@ -89,6 +90,10 @@ pub struct Config {
     pub force_colour: bool,
     /// Frames start with the bottom field (the odd rows), else with the top one.
     pub bff: bool,
+    /// Whole frames: the horizontal blanking and the vertical interval too (864 x 628 / 528, the
+    /// 720 x 576 / 480 picture unchanged at column 144, row 46 / 38; `Geometry::full_y`). Fixed
+    /// when the decoder is made.
+    pub full_frame: bool,
     /// Rendering threads: 0 = auto (the cores but one, at most 8), 1 = all on the caller's thread.
     pub threads: usize,
     /// Composite: Y/C separation (`composite.rs`).
@@ -110,6 +115,7 @@ impl Default for Config {
             delay_line: true,
             force_colour: false,
             bff: false,
+            full_frame: false,
             threads: 0,
             sep: Sep::Transform3d,
         }
@@ -222,6 +228,21 @@ struct Geometry {
     setup: f64,
     burst_mv: f64,
     chroma_mv: f64,
+}
+
+impl Geometry {
+    /// Full frame: its height, a multiple of 4 (encoders), and the picture's first row in it. A
+    /// field's line n (from its vertical sync's) is on row 2 (n - act_start) + field + full_y.
+    fn full_y(&self) -> usize {
+        2 * self.act_start[1] as usize
+    }
+    fn full_height(&self) -> usize {
+        (self.field_len[0] + self.field_len[1] + 3) as usize / 4 * 4
+    }
+    /// Full frame: the row a field's line is on.
+    fn full_row(&self, field: usize, fline: i32) -> usize {
+        (2 * (fline - self.act_start[field]) + field as i32) as usize + self.full_y()
+    }
 }
 
 fn geometry(std: Standard) -> Geometry {
@@ -389,6 +410,8 @@ pub struct Decoder {
     fld_vsync: bool,
     /// Frame rows rendered since the last frame.
     rows_new: [u64; ROW_WORDS],
+    /// Rows a frame has a line for (all, but for a few at a full frame's top and bottom).
+    rows_used: [u64; ROW_WORDS],
     vdebug: bool,
 
     // the colour system
@@ -476,8 +499,21 @@ impl Decoder {
         let mut pipe = Pipeline::new(cfg.threads, cfg.standard.is_525());
         let std = cfg.standard;
         let chunk = pipe.chunk();
-        let height = g.act_lines * 2;
-        let mut frame = vec![0u8; WIDTH * 2 * height];
+        let (width, height) = Self::size_of(&cfg, &g);
+        let mut rows_used = [0u64; ROW_WORDS];
+        if cfg.full_frame {
+            for f in 0..2 {
+                for l in 0..g.field_len[f] {
+                    let r = g.full_row(f, l);
+                    rows_used[r / 64] |= 1 << (r % 64);
+                }
+            }
+        } else {
+            for r in 0..height {
+                rows_used[r / 64] |= 1 << (r % 64);
+            }
+        }
+        let mut frame = vec![0u8; width * 2 * height];
         for px in frame.chunks_exact_mut(2) {
             px[0] = 16;
             px[1] = 128;
@@ -534,6 +570,7 @@ impl Decoder {
             fld_hits: 0,
             fld_vsync: false,
             rows_new: [0; ROW_WORDS],
+            rows_used,
             vdebug: std::env::var_os("YCDEC_VDEBUG").is_some(),
             f,
             prev_beta: None,
@@ -600,14 +637,15 @@ impl Decoder {
         &self.cfg
     }
 
-    /// Picture options can change while running; the input, the Y phase and the lines (625 / 525)
-    /// cannot. Without `auto_colour` the colour system goes to `standard`'s.
+    /// Picture options can change while running; the input, the Y phase, the lines (625 / 525) and
+    /// `full_frame` cannot. Without `auto_colour` the colour system goes to `standard`'s.
     pub fn set_config(&mut self, cfg: Config) {
-        let (std, input, yp, th) = (
+        let (std, input, yp, th, full) = (
             self.cfg.standard,
             self.cfg.input,
             self.cfg.y_phase,
             self.cfg.threads,
+            self.cfg.full_frame,
         );
         self.cfg = cfg;
         if !(std.is_525() && self.cfg.standard.is_525()) {
@@ -620,10 +658,28 @@ impl Decoder {
         self.cfg.input = input;
         self.cfg.y_phase = yp;
         self.cfg.threads = th;
+        self.cfg.full_frame = full;
     }
 
     pub fn frame_size(&self) -> (usize, usize) {
-        (WIDTH, self.g.act_lines * 2)
+        Self::size_of(&self.cfg, &self.g)
+    }
+
+    fn size_of(cfg: &Config, g: &Geometry) -> (usize, usize) {
+        if cfg.full_frame {
+            (FULL_WIDTH, g.full_height())
+        } else {
+            (WIDTH, g.act_lines * 2)
+        }
+    }
+
+    /// Where the 720 x 576 / 480 picture starts in the frame: column, row.
+    pub fn picture_at(&self) -> (usize, usize) {
+        if self.cfg.full_frame {
+            (FULL_X, self.g.full_y())
+        } else {
+            (0, 0)
+        }
     }
 
     /// The front-end gain was changed (by the decoder's request or by hand): the level
@@ -763,21 +819,29 @@ impl Decoder {
     /// One rendered chunk (the next in order) into the frame; finished frames into the queue.
     fn take_chunk(&mut self, c: Chunk) {
         let row_bytes = WIDTH * 2;
+        let (width, height) = self.frame_size();
+        let (px, py) = self.picture_at();
+        let stride = width * 2;
         for op in &c.ops {
             match op {
                 Op::Row(i) => {
                     let i = *i as usize;
-                    let r = c.jobs[i].frow as usize;
-                    self.frame[r * row_bytes..(r + 1) * row_bytes]
+                    let at = (c.jobs[i].frow as usize + py) * stride + px * 2;
+                    self.frame[at..at + row_bytes]
                         .copy_from_slice(&c.out[i * row_bytes..(i + 1) * row_bytes]);
                 }
+                Op::Plain(i) => {
+                    let i = *i as usize;
+                    let (at, n) = (c.plain[i].row as usize * stride, c.plain[i].n as usize * 2);
+                    let from = i * FULL_WIDTH * 2;
+                    self.frame[at..at + n].copy_from_slice(&c.plain_out[from..from + n]);
+                }
                 Op::Emit(e) => {
-                    let height = self.g.act_lines * 2;
                     if let Some(last) = &self.last_frame {
                         for k in 0..e.repeats {
                             self.out.push_back(Frame {
                                 yuyv: last.clone(),
-                                width: WIDTH,
+                                width,
                                 height,
                                 pair_pos: e.pair_pos,
                                 index: e.repeat_from + k as u64,
@@ -793,7 +857,7 @@ impl Decoder {
                     self.last_frame = Some(f.clone());
                     self.out.push_back(Frame {
                         yuyv: f,
-                        width: WIDTH,
+                        width,
                         height,
                         pair_pos: e.pair_pos,
                         index: e.index,
@@ -1285,7 +1349,9 @@ impl Decoder {
         let a0 = self.g.act_start[self.field];
         let row = self.fline - a0;
         let active = row >= 0 && (row as usize) < self.g.act_lines;
-        if active {
+        if self.cfg.full_frame {
+            self.full_line(cur, nxt, active);
+        } else if active {
             let r = 2 * row as usize + self.field;
             self.rows_new[r / 64] |= 1 << (r % 64);
         }
@@ -1304,6 +1370,41 @@ impl Decoder {
             // the V switch goes on line by line through the lines not decoded
             self.s = -self.s;
         }
+    }
+
+    /// Full frame: this line's part outside the picture, the horizontal blanking before it (the
+    /// picture starts at the same place of the line, so they join) or, in the vertical interval,
+    /// the whole line.
+    fn full_line(&mut self, cur: f64, nxt: f64, active: bool) {
+        // (`process_line` keeps fline in the field; a vertical sync can set it anywhere)
+        if self.fline < 0 || self.fline >= self.g.field_len[self.field] {
+            return;
+        }
+        let row = self.g.full_row(self.field, self.fline);
+        self.rows_new[row / 64] |= 1 << (row % 64);
+        let step = (nxt - cur) / self.g.line;
+        let n = if active { FULL_X } else { FULL_WIDTH };
+        let x0 = self.g.act_x0 + self.cfg.h_offset as f64 - FULL_X as f64;
+        let start = cur + x0 * step;
+        let from = start.floor() as i64 - TAPS as i64;
+        let to = (start + (n - 1) as f64 * step).floor() as i64 + TAPS as i64 + 1;
+        let (_, _, ky, yoff) = self.scales();
+        let ch = &mut self.chunk;
+        let at = ch.data.len() as u32;
+        Self::copy_raw(&self.y, self.base, from, (to - from) as usize, &mut ch.data);
+        ch.ops.push(Op::Plain(ch.plain.len() as u32));
+        ch.plain.push(PlainJob {
+            row: row as u32,
+            n: n as u32,
+            at,
+            len: (to - from) as u32,
+            pos0: from as f64,
+            start,
+            step,
+            ky,
+            yoff,
+            blank: self.black,
+        });
     }
 
     /// The vertical sync's pulses around `at` (about where the first broad pulse starts), read
@@ -1717,11 +1818,11 @@ impl Decoder {
         let idx = self.last_index + 1 + repeats as i64;
         self.stats.frames_repeated += repeats as u64;
         self.stats.frames_out += repeats as u64 + 1;
-        let height = self.g.act_lines * 2;
+        let height = self.frame_size().1;
         let mut stale = [0u64; ROW_WORDS];
         let mut nstale = 0;
         for r in 0..height {
-            if self.rows_new[r / 64] & (1 << (r % 64)) == 0 {
+            if self.rows_used[r / 64] & !self.rows_new[r / 64] & (1 << (r % 64)) != 0 {
                 stale[r / 64] |= 1 << (r % 64);
                 nstale += 1;
             }

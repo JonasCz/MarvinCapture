@@ -15,7 +15,7 @@ use std::ffi::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Bumped on any change of the C structs or functions.
-pub const MCD_ABI_VERSION: u32 = 5;
+pub const MCD_ABI_VERSION: u32 = 6;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -42,6 +42,8 @@ pub const MCD_SEP_2D: u32 = 16;
 pub const MCD_BFF: u32 = 32;
 /// 525 lines: find the colour system (NTSC, NTSC 4.43, PAL-60) from the signal.
 pub const MCD_AUTO_COLOUR: u32 = 64;
+/// Whole frames, blanking and vertical interval included (`Config::full_frame`; at mcd_create only).
+pub const MCD_FULL_FRAME: u32 = 128;
 
 #[repr(C)]
 pub struct McdFrame {
@@ -118,6 +120,7 @@ fn to_config(c: &McdConfig) -> Config {
         delay_line: c.flags & MCD_NO_DELAY_LINE == 0,
         force_colour: c.flags & MCD_FORCE_COLOUR != 0,
         bff: c.flags & MCD_BFF != 0,
+        full_frame: c.flags & MCD_FULL_FRAME != 0,
         threads: 0,
         sep: if c.flags & MCD_SEP_1D != 0 {
             decoder::Sep::OneD
@@ -202,7 +205,7 @@ pub unsafe extern "C" fn mcd_destroy(d: *mut McdDecoder) {
     }
 }
 
-/// Picture options while running (the input, the Y phase and the lines stay as created; the colour
+/// Picture options while running (the input, the Y phase, the lines and MCD_FULL_FRAME stay as created; the colour
 /// system of 525 lines follows `standard` unless MCD_AUTO_COLOUR).
 #[no_mangle]
 pub unsafe extern "C" fn mcd_set_config(d: *mut McdDecoder, cfg: *const McdConfig) -> c_int {

@@ -161,7 +161,7 @@ typedef struct pin_asrc_ops {
     int (*counters)(void *ctx, pin_anacap_stats_t *out, int *raw);
     void (*close)(void *ctx);
     /* araw: the software decoder's own options while running (from an mcd_config_t: chroma_delay,
-     * h_offset, flags; the rest is the source's) and whether it steers the front-end gain; set
+     * h_offset, flags but MCD_FULL_FRAME; the rest is the source's) and whether it steers the front-end gain; set
      * before set_picture. Nothing for acap (may be NULL). */
     pinnacle_status_t (*set_swdec)(void *ctx, const void *swdec_cfg, int auto_gain);
     /* The host buffer (pin_asrc_hostbuf_t), any thread; 0, or -1 when the source has none (may be

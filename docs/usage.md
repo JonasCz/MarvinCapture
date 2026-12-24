@@ -28,6 +28,13 @@
   field starts a frame; the frames are built that way and the file is marked to match. Top field first
   is the default; use bottom field first for DV material (a DV camera or deck on the analog input). It
   cannot be read from the analog signal, and cannot change during a capture.
+- **Full frame with blanking** (analog, software decoder): "Full frame with blanking" under "Additional options"
+  (`--full-frame on`) records everything the source sends, not only the picture: the horizontal blanking left of it
+  and the vertical blanking interval above it (teletext, captions, timecode), as the raw signal without colour. Files
+  are 864 x 628 (PAL) or 864 x 528 (NTSC) with the usual picture unchanged inside; ffmpeg's `crop=720:576:144:46`
+  (NTSC `crop=720:480:144:38`) cuts it out again. The sync pulses are darker than black and cut off; Contrast 48
+  and Brightness 198 bring them into range (and make the picture pale). It cannot change during a capture, and
+  `MarvinPlayoutAnalog` does not take such files.
 - **Playout is on the command line only** (not in the GUIs yet): `MarvinPlayoutDV FILE` sends
   DV/HDV out over FireWire (the unit as a virtual tape deck, `dvout` image), and
   `MarvinPlayoutAnalog FILE` (or `-` for stdin, `--bars` for colour bars) plays out of the analog outputs

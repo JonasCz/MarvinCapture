@@ -102,6 +102,12 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
                               "frames are built this way and the file is marked to match. Use Bottom field "
                               "first for DV material (a DV camera or deck on the analog input). The "
                               "picture restarts when it changes." },
+    [PIN_CTL_SW_FULL_FRAME] = { "Full frame with blanking", 0, 1, 1, 0, PIN_CTL_KIND_TOGGLE, "full-frame",
+                                "Records everything the source sends, not only the picture: the horizontal "
+                                "blanking (left of the picture) and the vertical blanking interval (above it), "
+                                "where teletext, captions and timecode are. The blanking is shown as the raw "
+                                "signal, without colour. The file is 864 x 628 (PAL) or 864 x 528 (NTSC), with "
+                                "the usual picture unchanged inside it. The picture restarts when it changes." },
 };
 
 static const char *const g_decoder[] = { "Hardware", "Software" };
@@ -242,7 +248,7 @@ static const pin_control_t g_hw_list[] = {
 static const pin_control_t g_sw_list[] = {
     PIN_CTL_DECODER, PIN_CTL_SW_AUTO_GAIN, PIN_CTL_VIDEO_GAIN, PIN_CTL_FORCE_COLOUR,
     PIN_CTL_SW_DELAY_LINE, PIN_CTL_SW_CHROMA_DELAY, PIN_CTL_SW_H_POSITION, PIN_CTL_FIELD_ORDER,
-    PIN_CTL_UNLOCKED,
+    PIN_CTL_SW_FULL_FRAME, PIN_CTL_UNLOCKED,
 };
 
 int pin_controls_option_list(int software, pin_control_t *out, int cap)
@@ -282,6 +288,8 @@ const char *pin_controls_disabled_text(pin_control_t c)
         return "Can be changed when the capture has ended: the picture restarts with the other decoder.";
     if (c == PIN_CTL_FIELD_ORDER)
         return "Can be changed when the capture has ended: the picture restarts with the other order.";
+    if (c == PIN_CTL_SW_FULL_FRAME)
+        return "Can be changed when the capture has ended: the picture restarts at the other size.";
     return "";
 }
 
@@ -290,5 +298,8 @@ const char *pin_controls_note(pin_control_t c)
     if (c == PIN_CTL_DECODER)
         return "Software provides line & frame TBC functions, hardware uses the video decoder IC for "
                "processing.";
+    if (c == PIN_CTL_SW_FULL_FRAME)
+        return "The sync pulses are darker than black and are cut off. To see them, set Contrast to 48 and "
+               "Brightness to 198.";
     return "";
 }

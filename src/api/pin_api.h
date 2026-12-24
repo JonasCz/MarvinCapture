@@ -533,6 +533,10 @@ typedef enum {
                                0 top field first (default), 1 bottom field first (DV's order: an NTSC
                                or PAL DV deck). A change restarts the picture; not while capturing.
                                --field-order in the CLI */
+    PIN_CTL_SW_FULL_FRAME,  /* toggle, software decoder: whole frames, the horizontal blanking and the
+                               vertical interval too: 864 x 628 (625 lines) or 864 x 528 (525), the usual
+                               picture in it at 144,46 or 144,38 (default off). A change restarts the
+                               picture; not while capturing. --full-frame in the CLI */
     PIN_CTL_COUNT
 } pin_control_t;
 

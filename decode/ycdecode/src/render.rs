@@ -14,6 +14,10 @@ use crate::resample::{Sinc, TAPS};
 use std::f64::consts::PI;
 
 pub const WIDTH: usize = 720;
+/// Full frame: the row's width, and the picture's first column in it (the blanking is all left of
+/// it, as in BT.656; 525 lines have 138 samples of it, the six more are the line before's last).
+pub const FULL_WIDTH: usize = 864;
+pub const FULL_X: usize = 144;
 /// Grid window of the C samples a line keeps (burst + picture + filter margin).
 pub const C0: usize = 40;
 pub const C1: usize = 870;
@@ -115,6 +119,25 @@ pub struct LineJob {
     pub blank: f32,
 }
 
+/// Full frame (`Config::full_frame`): a stretch of a line outside the picture (the horizontal
+/// blanking left of a picture line, or a whole line of the vertical interval), the raw signal
+/// time-base corrected and scaled as the luma, no colour.
+#[derive(Clone, Debug, Default)]
+pub struct PlainJob {
+    /// Row of the output frame.
+    pub row: u32,
+    /// Pixels, from the row's first.
+    pub n: u32,
+    pub at: u32,
+    pub len: u32,
+    pub pos0: f64,
+    pub start: f64,
+    pub step: f64,
+    pub ky: f32,
+    pub yoff: f32,
+    pub blank: f32,
+}
+
 /// A finished frame on the frame grid (or stand-ins for a gap before it).
 #[derive(Clone, Debug)]
 pub struct Emit {
@@ -129,13 +152,15 @@ pub struct Emit {
     pub stale: [u64; ROW_WORDS],
 }
 
-/// Words of a frame's row bitmap (576 rows).
-pub const ROW_WORDS: usize = 9;
+/// Words of a frame's row bitmap (576 rows, 628 with the vertical interval).
+pub const ROW_WORDS: usize = 10;
 
 #[derive(Clone, Debug)]
 pub enum Op {
     /// Write the rendered row `jobs[i]` into the frame.
     Row(u32),
+    /// Write the rendered stretch `plain[i]` into the frame.
+    Plain(u32),
     /// The frame as it stands is finished.
     Emit(Emit),
 }
@@ -150,6 +175,9 @@ pub struct Chunk {
     pub ctx: Option<LineJob>,
     pub jobs: Vec<LineJob>,
     pub ops: Vec<Op>,
+    /// Full frame: the stretches outside the picture, and their pixels (FULL_WIDTH * 2 bytes each).
+    pub plain: Vec<PlainJob>,
+    pub plain_out: Vec<u8>,
     /// Rendered rows, WIDTH * 2 bytes per job.
     pub out: Vec<u8>,
     /// Composite: the chunk is a field (`composite.rs`); the jobs are consecutive field lines,
@@ -184,6 +212,8 @@ impl Chunk {
         self.ctx = None;
         self.jobs.clear();
         self.ops.clear();
+        self.plain.clear();
+        self.plain_out.clear();
         self.out.clear();
         self.composite = false;
     }
@@ -366,8 +396,33 @@ pub fn line_uv<T: Copy + Into<f32>>(
     }
 }
 
-/// Render a chunk's lines into `chunk.out`.
+/// The stretches outside the picture (`Chunk::plain`) into `chunk.plain_out`.
+fn render_plain(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
+    let row_bytes = FULL_WIDTH * 2;
+    chunk.plain_out.resize(chunk.plain.len() * row_bytes, 0);
+    let mut px = [0f32; FULL_WIDTH];
+    for (j, line) in chunk
+        .plain
+        .iter()
+        .zip(chunk.plain_out.chunks_exact_mut(row_bytes))
+    {
+        let raw = &chunk.data[j.at as usize..(j.at + j.len) as usize];
+        s.yf.clear();
+        s.yf.extend(raw.iter().map(|&v| v as f32));
+        let px = &mut px[..j.n as usize];
+        k.sinc.line(&s.yf, j.pos0, j.start, j.step, px);
+        for (v, o) in px.iter().zip(line.chunks_exact_mut(2)) {
+            o[0] = (j.yoff + (v - j.blank) * j.ky).round().clamp(1.0, 254.0) as u8;
+            o[1] = 128;
+        }
+    }
+}
+
+/// Render a chunk's lines into `chunk.out` (and `chunk.plain_out`).
 pub fn render_chunk(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
+    if !chunk.plain.is_empty() {
+        render_plain(k, chunk, s);
+    }
     if chunk.composite {
         crate::composite::render_field(k, chunk, s);
         return;

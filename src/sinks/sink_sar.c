@@ -53,7 +53,8 @@ void pin_sink_sar_for(pin_kind_t kind, int is_pal, pin_aspect_t aspect, int widt
     int dar_num = (aspect == PIN_ASPECT_16_9) ? 16 : 4;
     int dar_den = (aspect == PIN_ASPECT_16_9) ? 9 : 3;
 
-    if (kind != PIN_KIND_HDV && width == 720) {
+    /* (864: whole analog frames, the 720-pixel picture and its blanking: the same pixels) */
+    if (kind != PIN_KIND_HDV && (width == 720 || width == 864)) {
         if (is_pal) {
             *sar_num = (aspect == PIN_ASPECT_16_9) ? 64 : 16;
             *sar_den = (aspect == PIN_ASPECT_16_9) ? 45 : 15;

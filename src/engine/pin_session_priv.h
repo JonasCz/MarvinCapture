@@ -257,6 +257,7 @@ struct pin_session {
     int analog_raw;               /* the open source runs araw (else acap) */
     int analog_sw_at_open;        /* PIN_CTL_DECODER when the source was opened (a change: a new bring-up) */
     int analog_bff;               /* PIN_CTL_FIELD_ORDER when the source was opened (likewise) */
+    int analog_full;              /* PIN_CTL_SW_FULL_FRAME when the source was opened (likewise; matters with araw) */
     /* at open: araw is offered on this unit (pinnacle_mode_image) and the software decoder library
      * is loaded (-1: not looked for yet); with the decoder choice, the input and the standard they say which image the
      * user's choices ask for (analog_image_current_locked()) */

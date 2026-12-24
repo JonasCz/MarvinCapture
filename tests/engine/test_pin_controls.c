@@ -89,19 +89,25 @@ int main(void)
     CHECK(pin_controls_desc(PIN_CTL_FIELD_ORDER)->def == 0, "field order: top first by default");
     CHECK(pin_controls_parse_value(PIN_CTL_FIELD_ORDER, "bff", &v) && v == 1, "field order bff");
 
+    CHECK(pin_controls_from_option("full-frame", &c) && c == PIN_CTL_SW_FULL_FRAME, "full-frame option");
+    CHECK(pin_controls_desc(PIN_CTL_SW_FULL_FRAME)->def == 0, "full frame: off by default");
+    CHECK(strstr(pin_controls_note(PIN_CTL_SW_FULL_FRAME), "Contrast"), "full frame: how to see the sync");
+
     /* the option lists of the two decoders */
     for (int sw = 0; sw < 2; sw++) {
         pin_control_t list[PIN_CTL_COUNT];
         int n = pin_controls_option_list(sw, list, PIN_CTL_COUNT);
         CHECK(n > 2 && n <= PIN_CTL_COUNT && list[0] == PIN_CTL_DECODER, "the decoder choice comes first");
-        int seen_sw = 0, seen_hw_only = 0, has_unlocked = 0;
+        int seen_sw = 0, seen_hw_only = 0, has_unlocked = 0, has_full = 0;
         for (int i = 0; i < n; i++) {
             CHECK(list[i] >= PIN_CTL_FIRST_DECODER_OPTION, "only Additional options");
             CHECK(list[i] != PIN_CTL_RESERVED_1, "the unused slot is not listed");
             seen_sw |= list[i] > PIN_CTL_DECODER && list[i] < PIN_CTL_UNLOCKED;   /* both decoders' */
             seen_hw_only |= list[i] == PIN_CTL_WHITE_PEAK || list[i] == PIN_CTL_COMB_FILTER;
             has_unlocked |= list[i] == PIN_CTL_UNLOCKED;
+            has_full |= list[i] == PIN_CTL_SW_FULL_FRAME;
         }
+        CHECK(has_full == sw, "full frame: the software decoder only");
         CHECK(sw ? seen_sw && !seen_hw_only : !seen_sw && seen_hw_only, "each decoder its own options");
         CHECK(has_unlocked && *pin_controls_group(PIN_CTL_UNLOCKED, sw), "unlocked in both lists, its own group");
         CHECK(*pin_controls_group(list[1], sw), "the first option opens a group");

@@ -86,6 +86,8 @@ impl Pipeline {
                             .is_ok();
                             if !ok {
                                 c.out.resize(c.jobs.len() * crate::render::WIDTH * 2, 0);
+                                c.plain_out
+                                    .resize(c.plain.len() * crate::render::FULL_WIDTH * 2, 0);
                                 s = Scratch::new();
                             }
                             if dtx.send(c).is_err() {

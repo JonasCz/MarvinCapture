@@ -440,6 +440,7 @@ const char *pin_script_help_text(void)
         "  --delay-line on|off      PAL delay line: averages the colour of neighbouring lines against hue errors (default on)\n"
         "  --chroma-delay N         colour against brightness, in tenths of a pixel, -40 to 40 (default 0)\n"
         "  --h-position N           picture position, in pixels, -40 to 40 (default 0)\n"
+        "  --full-frame on|off      record whole frames, not only the picture (default off): the horizontal blanking left of it and the vertical blanking interval above it (teletext, captions, timecode), as the raw signal without colour. 864 x 628 (PAL) or 864 x 528 (NTSC), the usual picture unchanged inside it (ffmpeg: crop=720:576:144:46 or crop=720:480:144:38). The sync pulses are darker than black and cut off; --contrast 48 --brightness 198 shows them\n"
         "  --write-raw-samples BASE developer option, with --decoder software: also write the raw samples the software decoder gets, one byte per sample at 13.5 MHz: BASE.pal.y.u8 and BASE.pal.c.u8 (S-Video: luma, chroma) or BASE.pal.cvbs.u8 (composite); ntsc in place of pal for NTSC. They grow by 27 MB (S-Video) or 13.5 MB (composite) a second, from the moment the input comes up, not only while capturing. Decode them offline with ycdec (decode/ycdecode/README.md). Existing files are never written over. Only before the first action\n"
         "\n"
         "Deck actions (DV/HDV input):\n"
