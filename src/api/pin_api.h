@@ -961,6 +961,16 @@ typedef struct {
      * otherwise the caller plays the tape so (pin_deck_speed()). All times are of the tape then: idle_stop_minutes,
      * max_duration_minutes, elapsed_s. A caller compiled before it passes the old size and gets 0. */
     int slow_play;
+    /* Appended fields, ABI-compatible: DV only, and only on a deck with slow motion.
+     *   retry_slow       with retry: the tape plays at normal speed, and every re-read of a bad section in slow
+     *                    motion. The first of them plays on past its section until the deck's best speed is
+     *                    found (slow_play_speed 0). Ignored with slow_play: everything is slow then.
+     *   slow_play_speed  the speed for slow_play and retry_slow: 0 (the default) finds the one this deck reads
+     *                    best at, else a slow play item of the speed menu (pin_deck_speed_label()); one the
+     *                    deck refuses counts as 0. For slow_play the capture must play the tape itself
+     *                    (start_deck). */
+    int retry_slow;
+    int slow_play_speed;
 } pin_capture_opts_t;
 
 /* How a retry winds the tape back (pin_capture_opts_t.retry_wind). */
@@ -1024,15 +1034,50 @@ PIN_API void pin_retry_setting_range(int which, int *min, int *max, int *def);
 /* Ready-made help texts for the retry settings (tooltips / help lines): which as above, 3 the
  * trigger choice, 4 the retry checkbox itself, 5 the mode choice, 6 the storage choice, 7 the
  * note under "whole tape" (less deck wear), 8 the ignore-near-edges seconds, 9 the wind-back
- * choice (pin_retry_back_t). The short texts shown in the "DV/HDV error repair" settings: 10 under
- * the retry check box, 11 under "Play tape in slow motion", 12 its note about retries, 13 why it is greyed
- * out on a deck without it, 14 for HDV. Static strings, never NULL. */
+ * choice (pin_retry_back_t). Static strings, never NULL. */
 PIN_API const char *pin_retry_setting_help(int which);
 
-/* Whether "Play tape in slow motion" can be chosen: DV, and not on a deck that said it has no such play
- * (deck_slow_play of the status snapshot; -1, not known, allows it). It has an effect only while
- * this says 1. */
-PIN_API int pin_slow_play_allowed(pin_kind_t kind, int deck_slow_play);
+/* ---- "DV error repair" / "HDV error repair" of the GUIs ----
+ * A check box per kind; behind its gear a mode, and what belongs to the mode chosen. */
+typedef enum {
+    PIN_REPAIR_RETRY = 0,       /* bad sections are read again */
+    PIN_REPAIR_RETRY_SLOW,      /* ... in slow motion */
+    PIN_REPAIR_SLOW,            /* the whole tape in slow motion */
+    PIN_REPAIR_SLOW_RETRY,      /* ... and bad sections are read again */
+    PIN_REPAIR_COUNT
+} pin_repair_mode_t;
+
+/* "Retry errors", ... in the order of the enum; "" out of range. */
+PIN_API const char *pin_repair_mode_label(int mode);
+/* Whether the mode can be chosen. HDV: only PIN_REPAIR_RETRY. DV: the slow ones not on a deck that said it has
+ * no slow motion (deck_slow_play of the status snapshot; -1, not known, allows them). */
+PIN_API int pin_repair_mode_allowed(pin_kind_t kind, int mode, int deck_slow_play);
+/* The mode in effect (and shown) for the one chosen, which is kept while it is not allowed: PIN_REPAIR_RETRY then. */
+PIN_API int pin_repair_mode_effective(pin_kind_t kind, int mode, int deck_slow_play);
+/* What belongs to a mode: whether bad sections are read again (attempts, ignored damage), whether slow play is
+ * used (its speed), whether the whole tape plays slowly (the minutes are tape time, pin_stop_minutes_label()). */
+PIN_API int pin_repair_mode_retries(int mode);
+PIN_API int pin_repair_mode_slow(int mode);
+PIN_API int pin_repair_mode_slow_tape(int mode);
+/* What the mode does, for below the drop-down. */
+PIN_API const char *pin_repair_mode_text(int mode);
+/* A note below it, "" for none: HDV has only the one mode, or the deck has no slow motion. */
+PIN_API const char *pin_repair_mode_note(pin_kind_t kind, int deck_slow_play);
+/* Into the capture options: retry, retry_slow, slow_play, slow_play_speed. on: the check box of the kind;
+ * mode and speed: as chosen; kind and deck_slow_play decide what of it applies. */
+PIN_API void pin_repair_apply(pin_capture_opts_t *o, pin_kind_t kind, int on, int mode, int speed,
+                              int deck_slow_play);
+
+/* "Speed to use for slow play": item 0 is "Auto", then the slow play speeds. pin_slow_speed_value() is what
+ * goes into slow_play_speed (and the settings), pin_slow_speed_item() the item of such a value (0 if
+ * there is none). allowed: not a speed the deck does not have (missing: the status's deck_speed_missing). */
+PIN_API int pin_slow_speed_count(void);
+PIN_API const char *pin_slow_speed_label(int item);
+PIN_API int pin_slow_speed_value(int item);
+PIN_API int pin_slow_speed_item(int value);
+PIN_API int pin_slow_speed_allowed(int item, uint32_t missing);
+/* What the item does, for below the drop-down (what "Auto" does, or what a speed of one's own means). */
+PIN_API const char *pin_slow_speed_text(int item);
 
 /* The labels of the two stop fields, which 0 "Stop after (mins)", 1 "Stop no signal (mins)"; with
  * slow_play (slow_play will be on) they say that the minutes are tape time. Static strings. */

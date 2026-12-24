@@ -5,7 +5,7 @@
     xmlns:vm="using:PinnacleCapture.ViewModels">
 
     <!-- One "Settings for: DV | HDV" page: format (its settings and display aspect ratio behind the gear), scene split,
-         the two stops, error repair (retry, slow motion) behind its gear. -->
+         the two stops, error repair (its mode and settings behind the gear). -->
     <StackPanel Spacing="10">
         <Grid ColumnSpacing="4">
             <Grid.ColumnDefinitions>
@@ -92,16 +92,22 @@
                 ToolTipService.ToolTip="Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically)." />
         </Grid>
 
-        <!-- Error repair: retry and slow motion, behind the gear. -->
+        <!-- Error repair: on or off; how, behind the gear. -->
         <Grid ColumnSpacing="4">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock Text="DV/HDV error repair" VerticalAlignment="Center" />
+            <Grid Background="Transparent" HorizontalAlignment="Left" ToolTipService.ToolTip="{x:Bind ViewModel.RepairText, Mode=OneWay}">
+                <CheckBox
+                    Content="{x:Bind ViewModel.RepairLabel}"
+                    IsChecked="{x:Bind ViewModel.RepairOn, Mode=TwoWay}"
+                    IsEnabled="{x:Bind Both(ViewModel.RepairEnabled, IsEditable), Mode=OneWay}"
+                    AutomationProperties.HelpText="{x:Bind ViewModel.RepairText, Mode=OneWay}" />
+            </Grid>
             <Button Grid.Column="1" Width="36" Height="32" Padding="0"
                     AutomationProperties.Name="{x:Bind RepairSettingsAutomationName}"
-                    AutomationProperties.HelpText="Retry of errors, and playing the tape in slow motion"
+                    AutomationProperties.HelpText="How errors are repaired: retries, slow play"
                     ToolTipService.ToolTip="Error repair settings">
                 <FontIcon Glyph="&#xE713;" FontSize="14" />
                 <Button.Flyout>

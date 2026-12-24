@@ -191,7 +191,7 @@ final class WindowModel {
             refreshDevices()   // the open device's badge reads "Capturing"
             // The format settings apply at capture start: locked while capturing, like the other options.
             for o in allFormatOptions { o.isEditable = !isCapturing }
-            retryOptions.isEditable = !isCapturing
+            for k in kindTabs { k.retryOptions.isEditable = !isCapturing }
         }
     }
     var isIdle: Bool { !isCapturing }
@@ -391,8 +391,6 @@ final class WindowModel {
 
     /// The format settings the user chose (deinterlace, quality, FFV1 compression), stored per device.
     let formatChoices: FormatChoices
-    /// How the retry of bad sections works, shared by the DV and HDV tabs (the gear next to the toggle).
-    let retryOptions: RetryOptionsModel
     /// The analog format's settings, behind the gear next to its picker.
     let analogFormatOptions: FormatOptionsModel
     private var allFormatOptions: [FormatOptionsModel] {
@@ -463,6 +461,12 @@ final class WindowModel {
     private(set) var isFfChecked = false
     private(set) var deckBusy = false
     @ObservationIgnored private var lastStreamKind: pin_kind_t = PIN_KIND_DV
+    /// DV or HDV is arriving now (the last status).
+    @ObservationIgnored private var streaming = false
+    /// The tab whose options a capture takes: that of the stream arriving, else the one shown.
+    private var captureKind: KindSettingsModel {
+        (streaming ? lastStreamKind == PIN_KIND_HDV : selectedKindTabIndex == 1) ? hdvSettings : dvSettings
+    }
 
     // MARK: preview strip
 
@@ -695,10 +699,8 @@ final class WindowModel {
         let choices = FormatChoices()
         formatChoices = choices
         analogFormatOptions = FormatOptionsModel(choices: choices, analog: true)
-        let retry = RetryOptionsModel()
-        retryOptions = retry
-        dvSettings = KindSettingsModel(kind: PIN_KIND_DV, tabHeader: "DV", choices: choices, retry: retry)
-        hdvSettings = KindSettingsModel(kind: PIN_KIND_HDV, tabHeader: "HDV", choices: choices, retry: retry)
+        dvSettings = KindSettingsModel(kind: PIN_KIND_DV, tabHeader: "DV", choices: choices)
+        hdvSettings = KindSettingsModel(kind: PIN_KIND_HDV, tabHeader: "HDV", choices: choices)
 
         let std = Pin.stdList().map { StdItem(std: $0, name: Pin.stdName($0)) }
         standards = std
@@ -717,19 +719,11 @@ final class WindowModel {
 
         for tab in kindTabs {
             tab.onChanged = { [unowned self] k, field in self.kindChanged(k, field) }
+            tab.retryOptions.onChanged = { [unowned self, unowned tab] _ in self.saveKindSettings(tab) }
         }
         formatChoices.onChanged = { [unowned self] field in self.formatChoiceChanged(field) }
-        retryOptions.onChanged = { [unowned self] field in self.retryOptionChanged(field) }
         refreshInputs()
         probeEncoders()
-    }
-
-    private func retryOptionChanged(_ field: RetryOptionsModel.Field) {
-        let r = retryOptions
-        switch field {
-        case .attempts: saveSetting("gui.retry_attempts", String(r.attempts))
-        case .ignoreStart: saveSetting("gui.retry_ignore", String(r.ignoreStartSeconds))
-        }
     }
 
     private func formatChoiceChanged(_ field: FormatChoices.Field) {
@@ -1146,18 +1140,16 @@ final class WindowModel {
         // The DV input auto-detects DV vs HDV, and a tape can switch between them. Each file gets its own
         // kind's aspect (aspect: analog or the DV tab, aspect_hdv: the HDV tab; Auto where the format stores
         // none) and the name as its title (the core leaves it out of formats that have none). Scene split,
-        // the two stops and the retry come from the tab matching what is arriving right now.
-        let kind = lastStreamKind == PIN_KIND_HDV ? hdvSettings : dvSettings
+        // the two stops and the error repair come from the tab matching what is arriving right now (nothing
+        // yet: the one shown).
+        let kind = captureKind
         setCString(&o.title, analog ? analogName : dvName)
         o.aspect = pin_aspect_t(rawValue: UInt32(clamping: analog ? analogEffectiveAspectIndex : dvSettings.effectiveAspectIndex))
         o.aspect_hdv = pin_aspect_t(rawValue: UInt32(clamping: hdvSettings.effectiveAspectIndex))
         o.scene_split = !analog && kind.splitChecked && (kind.selectedFormat?.supportsSceneSplit ?? false) ? 1 : 0
         o.idle_stop_minutes = Int32(clamping: Swift.max(0, analog ? analogIdleStopMinutes : kind.idleStopMinutes))
         o.max_duration_minutes = Int32(clamping: Swift.max(0, analog ? analogMaxDurationMinutes : kind.maxDurationMinutes))
-        // the retry winds the deck: only for "Play and capture" (the core ignores it otherwise too)
-        o.retry = !analog && startDeck && kind.retry && kind.retryEnabled ? 1 : 0
-        retryOptions.apply(to: &o)
-        o.slow_play = !analog && dvSettings.slowPlayOn ? 1 : 0   // the core ignores it for HDV
+        if !analog { kind.applyRepair(to: &o, startDeck: startDeck) }
         o.start_deck = startDeck ? 1 : 0
         o.rewind_first = rewindFirst ? 1 : 0   // "Automatic rewind & capture": start of tape, then play
 
@@ -1408,11 +1400,17 @@ final class WindowModel {
         set(\.tapePercent, Int(st.tape_percent))
         let is60Hz = st.is_60hz != 0   // the format settings' data-rate line
         for o in allFormatOptions where o.is60Hz != is60Hz { o.is60Hz = is60Hz }
-        if lastStreamKind != st.stream_kind {
+        // The DV / HDV tab follows the stream: when its kind changes, and when it begins to arrive (the
+        // other tab may have been opened meanwhile).
+        let isDvKind = st.stream_kind == PIN_KIND_DV || st.stream_kind == PIN_KIND_HDV
+        let nowStreaming = isDvInput && st.signal != 0 && isDvKind
+        let streamKindChanged = lastStreamKind != st.stream_kind
+        if isDvKind && (streamKindChanged || (nowStreaming && !streaming)) {
+            set(\.selectedKindTabIndex, st.stream_kind == PIN_KIND_HDV ? 1 : 0)
+        }
+        streaming = nowStreaming
+        if streamKindChanged {
             lastStreamKind = st.stream_kind
-            if st.stream_kind == PIN_KIND_DV || st.stream_kind == PIN_KIND_HDV {
-                set(\.selectedKindTabIndex, st.stream_kind == PIN_KIND_HDV ? 1 : 0)
-            }
             applyPreviewAspect()
             pushOutputHint()
         }
@@ -1460,6 +1458,7 @@ final class WindowModel {
         set(\.deckSpeedMissing, isDvInput ? st.deck_speed_missing : 0)
         let slow = isDvInput ? st.deck_slow_play : -1
         if dvSettings.deckSlowPlay != slow { dvSettings.deckSlowPlay = slow }
+        if dvSettings.deckSpeedMissing != deckSpeedMissing { dvSettings.deckSpeedMissing = deckSpeedMissing }
 
         set(\.windowTitle, Pin.formatWindowTitle(st, deviceName: selectedDevice?.displayName))
     }
@@ -1648,8 +1647,11 @@ final class WindowModel {
         let p = k.settingsPrefix
         if let f = k.selectedFormat { saveSetting("gui.format_\(p)", String(f.format.rawValue)) }
         saveSetting("gui.split_\(p)", k.splitIntoScenes ? "1" : "0")
-        saveSetting("gui.retry_\(p)", k.retry ? "1" : "0")
-        saveSetting("gui.slow_play_\(p)", k.slowPlay ? "1" : "0")
+        saveSetting("gui.retry_\(p)", k.repairOn ? "1" : "0")
+        saveSetting("gui.repair_mode_\(p)", String(k.repairMode))
+        saveSetting("gui.slow_speed_\(p)", String(k.slowSpeed))
+        saveSetting("gui.retry_attempts_\(p)", String(k.retryOptions.attempts))
+        saveSetting("gui.retry_ignore_\(p)", String(k.retryOptions.ignoreStartSeconds))
         saveSetting("gui.idle_\(p)", String(k.idleStopMinutes))
         saveSetting("gui.duration_\(p)", String(k.maxDurationMinutes))
         saveSetting("gui.aspect_\(p)", String(k.aspectIndex))
@@ -1695,20 +1697,21 @@ final class WindowModel {
         formatChoices.qualityAnalog = loadInt("gui.quality_analog", -1)
         formatChoices.qualityDv = loadInt("gui.quality_dv", -1)
 
-        // 0 / missing = the core's default (pin_retry_setting_range)
-        let ra = loadInt("gui.retry_attempts", 0)
-        retryOptions.attempts = ra > 0 ? ra : retryOptions.attemptsDefault
-        retryOptions.ignoreStartSeconds = Swift.min(Swift.max(loadInt("gui.retry_ignore", retryOptions.ignoreStartDefault),
-                                                              retryOptions.ignoreStartRange.lowerBound),
-                                                    retryOptions.ignoreStartRange.upperBound)
-
         for k in kindTabs {
             let p = k.settingsPrefix
             let f = loadInt("gui.format_\(p)", -1)
             if f >= 0 { k.applyFormat(pin_format_t(rawValue: UInt32(clamping: f))) }
             k.splitIntoScenes = loadInt("gui.split_\(p)", 1) != 0
-            k.retry = loadInt("gui.retry_\(p)", 0) != 0
-            k.slowPlay = loadInt("gui.slow_play_\(p)", 0) != 0
+            k.repairOn = loadInt("gui.retry_\(p)", 0) != 0
+            k.repairMode = Swift.min(Swift.max(loadInt("gui.repair_mode_\(p)", 0), 0), Pin.repairModeCount - 1)
+            k.slowSpeed = loadInt("gui.slow_speed_\(p)", 0)
+            // 0 / missing = the core's default (pin_retry_setting_range)
+            let r = k.retryOptions
+            let ra = loadInt("gui.retry_attempts_\(p)", 0)
+            r.attempts = ra > 0 ? ra : r.attemptsDefault
+            r.ignoreStartSeconds = Swift.min(Swift.max(loadInt("gui.retry_ignore_\(p)", r.ignoreStartDefault),
+                                                       r.ignoreStartRange.lowerBound),
+                                             r.ignoreStartRange.upperBound)
             k.idleStopMinutes = Swift.max(0, loadInt("gui.idle_\(p)", 5))
             k.maxDurationMinutes = Swift.max(0, loadInt("gui.duration_\(p)", 0))
             k.aspectIndex = Swift.min(Swift.max(loadInt("gui.aspect_\(p)", 0), 0), 2)

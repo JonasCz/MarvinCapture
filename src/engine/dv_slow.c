@@ -182,6 +182,9 @@ static void copy_add(dv_slow_t *h, const uint8_t *f, int first)
         int bad = 0;
         for (size_t i = 0; i < h->len / DV_BLOCK_SIZE && !bad; i++)
             bad = h->map[i] > DV_BLOCK_SUSPECT;
+        /* TODO: this loop and the one in merge_into() (pin_retry.c) could become one function next to the
+         * grading (dv_error.h), something like dv_error_merge(best, map, other, other_map, len, audio);
+         * audio: by block, all of it or none (the retry's audio_whole). */
         if (bad && dv_error_block_map(f, h->len, NULL, m) >= 0)
             for (size_t i = 0; i < h->len / DV_BLOCK_SIZE; i++)
                 if (m[i] < h->map[i]) {
@@ -335,11 +338,13 @@ static void finish(dv_slow_t *h, int at_end, dv_slow_out_fn out, void *user)
         }
     }
     int slow = cls == SPEED_SLOW || h->copies > 1 || (cls == SPEED_UNKNOWN && dv_slow_now(h));
+    h->sound = DV_SLOW_SOUND_TAPE;
     if (!slow) {
         h->passed++;
     } else {
         /* (one copy at the start does not tell which sound it is, but that others are missing) */
         if (h->audio == DV_SLOW_AUDIO_SLOWED || (h->audio == DV_SLOW_AUDIO_UNKNOWN && said > h->copies)) {
+            h->sound = DV_SLOW_SOUND_LATE;
             int n = said ? said : typical_copies(h);
             if (!n)
                 n = h->copies < 2 ? 2 : h->copies > DV_SLOW_COPIES ? DV_SLOW_COPIES : h->copies;
@@ -357,6 +362,8 @@ static void finish(dv_slow_t *h, int at_end, dv_slow_out_fn out, void *user)
                 h->fifo_n = 0;
                 h->incomplete++;
             }
+        } else if (h->audio == DV_SLOW_AUDIO_UNKNOWN) {
+            h->sound = DV_SLOW_SOUND_UNSURE;
         }
         fix_packs(h->best, nseq);
     }
@@ -368,6 +375,7 @@ void dv_slow_push(dv_slow_t *h, const uint8_t *frame, size_t len, dv_slow_out_fn
 {
     if ((len != DV_SEQ_COUNT_PAL * DV_SEQ_SIZE && len != DV_SEQ_COUNT_NTSC * DV_SEQ_SIZE) || bufs(h) != 0) {
         dv_slow_flush(h, 0, out, user);
+        h->sound = DV_SLOW_SOUND_TAPE;
         out(user, frame, len);   /* no whole frame: the session counts it */
         return;
     }

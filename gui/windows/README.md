@@ -287,14 +287,13 @@ MarvinCaptureGUI/
   no-signal timeout counts), for an automatic capture "Stopping capture and tape
   in ..."; the analog "Stop capture" shows
   "Stopping in ...". Idle, the analog button says "Capture S-Video input to file".
-- "DV/HDV error repair" has a gear with two things. "Play tape in slow motion" (`gui.slow_play_dv`;
-  `KindSettingsViewModel.SlowPlayOn` is what applies): `SlowPlay` in the capture options, automatic
-  and manual (a speed chosen in the "..." menu); the Play button is always normal speed, see `docs/slow-play.md`. And
-  "Retry errors" (per kind, `gui.retry_dv` / `gui.retry_hdv`) with the
-  retry settings (attempts per section, ignore damage at start/end/scene changes; the rest is automatic in the core),
-  one `RetryOptionsViewModel` shared by both tabs, ranges and help texts from the core
-  (`pin_retry_setting_range`, `pin_retry_setting_help`). It goes into the capture options
-  for "Automatic rewind & capture" only (`BuildCaptureOpts`). While the retry works on a
+- "DV error repair" / "HDV error repair" (`gui.retry_dv` / `gui.retry_hdv`) is a check box with a gear, each tab its
+  own. Behind the gear: the mode (`gui.repair_mode_*`; HDV has only "Retry errors"), what it does, and the settings
+  that belong to it: attempts per section and ignored damage (`gui.retry_attempts_*`, `gui.retry_ignore_*`,
+  `RetryOptionsViewModel`; the rest is automatic in the core), and the speed for slow play (`gui.slow_speed_*`). Modes, speeds,
+  texts, ranges and what is greyed out come from the core (`pin_repair_*`, `pin_slow_speed_*`, `pin_retry_setting_*`).
+  `KindSettingsViewModel.ApplyRepair` puts it into the capture options; retries only for "Automatic rewind &
+  capture". The Play button is always normal speed, see `docs/slow-play.md`. While the retry works on a
   section the status bar's file item says what it does (`pin_format_status_short`);
   `Native.FormatRetryTooltip` has the counts. See `docs/retry.md`.
 - A capture that ends abnormally (`Native.StopReasonAbnormal`: device or

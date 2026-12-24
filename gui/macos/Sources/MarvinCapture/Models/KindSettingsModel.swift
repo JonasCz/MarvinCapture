@@ -19,11 +19,11 @@ import Observation
 import CMarvinCore
 
 /// The per-kind (DV, HDV) file options: format (its settings behind the gear: `formatOptions`), scene
-/// split, no-signal timeout, time limit, retry of bad sections (its settings behind the gear, shared by both
-/// tabs: `retryOptions`), aspect. Port of KindSettingsViewModel.
+/// split, no-signal timeout, time limit, error repair (toggle; mode, retry settings and slow play speed
+/// behind the gear, each tab its own), aspect. Port of KindSettingsViewModel.
 @MainActor @Observable
 final class KindSettingsModel: Identifiable {
-    enum Field { case format, split, idle, duration, retry, slowPlay, aspect }
+    enum Field { case format, split, idle, duration, repair, aspect }
 
     let kind: pin_kind_t
     let tabHeader: String
@@ -50,22 +50,25 @@ final class KindSettingsModel: Identifiable {
     var idleStopMinutes = 5 { didSet { onChanged?(self, .idle) } }
     /// Stop after this long of capture time (minutes), signal or not; 0 = never.
     var maxDurationMinutes = 0 { didSet { onChanged?(self, .duration) } }
-    /// "Retry bad sections": re-read damaged stretches of tape and keep the best of every read.
-    var retry = false { didSet { onChanged?(self, .retry) } }
-    /// "Play tape in slow motion" (DV only): the user's choice, kept while the deck cannot.
-    var slowPlay = false { didSet { onChanged?(self, .slowPlay) } }
+    /// "DV error repair" / "HDV error repair": what `repairMode` says is on.
+    var repairOn = false { didSet { onChanged?(self, .repair) } }
+    /// The mode the user chose (pin_repair_mode_t), kept while the deck cannot; `repairModeIndex` applies.
+    var repairMode = 0 { didSet { onChanged?(self, .repair) } }
+    /// The speed for slow play the user chose (`Pin.slowSpeedValue`; 0 = Auto), kept while the deck does not have it.
+    var slowSpeed = 0 { didSet { onChanged?(self, .repair) } }
     /// The status' deck_slow_play: 1 the deck has it, 0 not, -1 not known.
     var deckSlowPlay: Int32 = -1
-    /// How the retry works (the error repair settings); one object shared by the DV and HDV tabs.
-    let retryOptions: RetryOptionsModel
+    /// The status' deck_speed_missing: the playback speeds the deck does not have.
+    var deckSpeedMissing: UInt32 = 0
+    /// How the retry works (attempts, ignored damage): this tab's own.
+    let retryOptions = RetryOptionsModel()
     /// Aspect override (pin_aspect_t order: Auto, 4:3, 16:9): the user's choice, kept (and saved) while the
     /// picker is disabled, so it comes back with a format that stores an aspect.
     var aspectIndex = 0 { didSet { onChanged?(self, .aspect) } }
 
-    init(kind: pin_kind_t, tabHeader: String, choices: FormatChoices, retry: RetryOptionsModel) {
+    init(kind: pin_kind_t, tabHeader: String, choices: FormatChoices) {
         self.kind = kind
         self.tabHeader = tabHeader
-        retryOptions = retry
         formatOptions = FormatOptionsModel(choices: choices, analog: false)   // DV and HDV share the DV choices
     }
 
@@ -97,24 +100,47 @@ final class KindSettingsModel: Identifiable {
     var formatHelp: String { Pin.formatKindHelp(kind) }
     /// The toggle's tooltip, from the core: what it does, or why it is always on.
     var splitHelp: String { selectedFormat.map { Pin.formatSceneSplitHelp($0.format) } ?? "" }
-    /// The toggle is enabled for a DV / HDV format (all of them retry).
-    var retryEnabled: Bool { selectedFormat?.supportsRetry ?? false }
-    /// The toggle's tooltip, from the core.
-    var retryHelp: String { Pin.retrySettingHelp(4) }
-
-    var slowPlayEnabled: Bool { Pin.slowPlayAllowed(kind: kind, deck: deckSlowPlay) }
-    /// What applies: the choice, off while it cannot be chosen.
-    var slowPlayOn: Bool { slowPlay && slowPlayEnabled }
-    var slowPlayChecked: Bool {
-        get { slowPlayOn }
-        set { if slowPlayEnabled { slowPlay = newValue } }
+    /// "DV error repair" / "HDV error repair".
+    var repairLabel: String { "\(tabHeader) error repair" }
+    /// The toggle is enabled for a DV / HDV format (all of them can be repaired).
+    var repairEnabled: Bool { selectedFormat?.supportsRetry ?? false }
+    /// The modes in the picker: the first ones of the core's (HDV: only "Retry errors").
+    var repairModes: Range<Int> { 0..<(kind == PIN_KIND_HDV ? 1 : Pin.repairModeCount) }
+    func repairModeAllowed(_ mode: Int) -> Bool { Pin.repairModeAllowed(kind: kind, mode, deck: deckSlowPlay) }
+    /// The picker: shows what applies, takes only what can be chosen.
+    var repairModeIndex: Int {
+        get { Pin.repairModeEffective(kind: kind, repairMode, deck: deckSlowPlay) }
+        set { if newValue != repairModeIndex && repairModeAllowed(newValue) { repairMode = newValue } }
     }
-    var retryText: String { Pin.retrySettingHelp(10) }
-    var slowPlayText: String { Pin.retrySettingHelp(11) }
-    /// The note under it: retries may not work, or why it is greyed out.
-    var slowPlayNote: String { Pin.retrySettingHelp(slowPlayEnabled ? 12 : kind == PIN_KIND_DV ? 13 : 14) }
-    var stopAfterLabel: String { Pin.stopMinutesLabel(0, slowPlay: slowPlayOn) }
-    var stopNoSignalLabel: String { Pin.stopMinutesLabel(1, slowPlay: slowPlayOn) }
+    var repairText: String { Pin.repairModeText(repairModeIndex) }
+    var repairNote: String { Pin.repairModeNote(kind: kind, deck: deckSlowPlay) }
+    /// Which settings belong to the mode: those of the retry, the speed for slow play.
+    var repairRetries: Bool { Pin.repairModeRetries(repairModeIndex) }
+    var repairSlow: Bool { Pin.repairModeSlow(repairModeIndex) }
+
+    func slowSpeedAllowed(_ item: Int) -> Bool { Pin.slowSpeedAllowed(item, missing: deckSpeedMissing) }
+    /// "Speed to use for slow play": the item, Auto (0) while the deck does not have the speed chosen.
+    var slowSpeedIndex: Int {
+        get {
+            let item = Pin.slowSpeedItem(slowSpeed)
+            return slowSpeedAllowed(item) ? item : 0
+        }
+        set { if newValue != slowSpeedIndex && slowSpeedAllowed(newValue) { slowSpeed = Pin.slowSpeedValue(newValue) } }
+    }
+    var slowSpeedText: String { Pin.slowSpeedText(slowSpeedIndex) }
+
+    /// The whole tape will play slowly: the minutes of the two stops are tape time.
+    private var slowTape: Bool { repairOn && Pin.repairModeSlowTape(repairModeIndex) }
+    var stopAfterLabel: String { Pin.stopMinutesLabel(0, slowPlay: slowTape) }
+    var stopNoSignalLabel: String { Pin.stopMinutesLabel(1, slowPlay: slowTape) }
+
+    /// Into the capture options. The retry winds the deck: only with `startDeck`.
+    func applyRepair(to o: inout pin_capture_opts_t, startDeck: Bool) {
+        retryOptions.apply(to: &o)
+        pin_repair_apply(&o, kind, repairOn && repairEnabled ? 1 : 0, Int32(repairMode),
+                         Int32(Pin.slowSpeedValue(slowSpeedIndex)), deckSlowPlay)
+        if !startDeck { o.retry = 0 }   // (the core then leaves out retry_slow too)
+    }
 
     /// "dv" / "hdv": the settings key suffix.
     var settingsPrefix: String { kind == PIN_KIND_DV ? "dv" : "hdv" }

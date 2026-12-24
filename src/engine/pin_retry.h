@@ -73,6 +73,21 @@
  * deck and tape wear, the file is written at the end. AUTO (the default) starts with sections
  * and turns to WHOLE for the rest of the capture on a very poor tape (the join gap at its
  * maximum for several sections in a row).
+ *
+ * Slow re-reads (pin_retry_cfg_t.slow, DV): the tape plays at normal speed, a re-read in slow motion
+ * (docs/slow-play.md). Two things follow from that:
+ *   While the session still looks for the deck's best slow mode (pin_retry_set_slow() trying), a
+ *   re-read that reaches the section's end plays on, and the section grows by that tape, until the
+ *   mode is found. Damage left then gets one more attempt than set, in the mode found.
+ *   A deck that slows the sound down sends it late (pin_retry_unit_t.sound). Such a re-read mends the picture at
+ *   once; its sound is kept until the re-read is over (30 s at most at a time) and then mended with the delay
+ *   taken out, measured per channel on frames whose sound is good in the first read (pin_sndalign.h). Late sound
+ *   never goes into the file as it is: where no delay can be measured the sound stays as first read, and in frames only
+ *   the slow read has, it carries the error code until the join pass below reads it at normal speed.
+ *   After the section the deck goes back to normal speed (PIN_RETRY_ACT_PLAY_ON). It may skip or
+ *   damage frames as it changes. What comes meanwhile is held; if a frame is missing or bad there, the
+ *   deck winds back once more and reads that stretch at normal speed, over the seam (the "join"
+ *   pass; one only, whatever it brings). What is still bad after it is damage like any other.
  */
 
 #ifndef PIN_RETRY_H
@@ -126,6 +141,7 @@ typedef struct {
                            timecode / HDV DTS or the DV recording date and time); 0 = off */
     int audio_whole;    /* DV: the audio of two reads of a frame differs even where both are good (slowed
                            sound, dv_slow.h): mend a frame's audio all or not at all */
+    int slow;           /* DV: re-reads play in slow motion (see above) */
     char spool_dir[1024]; /* folder of the temporary file ("" = the current one) */
 } pin_retry_cfg_t;
 
@@ -162,6 +178,7 @@ typedef enum {
     PIN_RETRY_ACT_PLAY,
     PIN_RETRY_ACT_STOP,
     PIN_RETRY_ACT_SEARCH,   /* PLAY with the reverse search operand pin_retry_search_operand() */
+    PIN_RETRY_ACT_PLAY_ON,  /* the deck plays slowly after a slow re-read: normal speed from here */
 } pin_retry_action_t;
 
 /* The reverse search operands tried (AV/C tape PLAY, opcode C3): fastest first. */
@@ -186,6 +203,13 @@ typedef struct {
     double search_spread_s[PIN_RETRY_SEARCH_OPS];
 } pin_retry_learned_t;
 
+/* The sound of a DV frame (dv_slow_sound_t). Looked at with cfg.slow only. */
+typedef enum {
+    PIN_RETRY_SOUND_TAPE = 0,   /* the frame's */
+    PIN_RETRY_SOUND_LATE,       /* slowed by the deck: the tape's samples, but of a moment before */
+    PIN_RETRY_SOUND_UNSURE,     /* not known which */
+} pin_retry_sound_t;
+
 /* One unit as it arrived. */
 typedef struct {
     int hdv;                /* 0 DV frame, 1 HDV unit */
@@ -208,6 +232,7 @@ typedef struct {
      * where the timecode runs on */
     int clock_valid;
     int64_t clock;
+    int sound;              /* DV: a pin_retry_sound_t */
     double fps;             /* frames per second of the stream (DV 25 / 29.97, HDV its rate) */
 } pin_retry_unit_t;
 
@@ -227,6 +252,7 @@ typedef struct {
     int at_start;           /* stopped at the tape start (BOT) after a REW */
     int cmd_failed;         /* the last REW / PLAY was refused or not answered */
     int can_send;           /* nothing in flight: a command can go out */
+    int slow;               /* the tape plays slowly, or it is not known yet that it does not any more */
 } pin_retry_deck_t;
 
 typedef struct {
@@ -262,6 +288,16 @@ pin_retry_t *pin_retry_new(const pin_retry_cfg_t *cfg, pin_retry_release_fn rele
 void pin_retry_free(pin_retry_t *r);
 /* pin_retry_cfg_t.audio_whole, once it is known. */
 void pin_retry_set_audio_whole(pin_retry_t *r, int on);
+
+/* Slow re-reads (pin_retry_cfg_t.slow), before each pin_retry_tick(): on 0: the deck turned out to have no
+ * slow motion; trying: the deck's best slow mode is being looked for right now; speed: the slow
+ * speed (0.33 ...), 0 not known. */
+void pin_retry_set_slow(pin_retry_t *r, int on, int trying, double speed);
+/* The deck was told another slow speed: its sound has another delay from here on, and none to rely on for
+ * a moment. */
+void pin_retry_sound_break(pin_retry_t *r, double now);
+/* Whether the PIN_RETRY_ACT_PLAY that pin_retry_tick() just returned is to be in slow motion. */
+int pin_retry_plays_slow(const pin_retry_t *r);
 
 /* Rewind speed and cycle cost learned earlier (from another capture of this session, or the
  * settings for this camera model); 0 = unknown. */

@@ -588,8 +588,7 @@ public static unsafe partial class Native
     private static partial nint pin_retry_setting_help(int which);
 
     /// <summary>Which retry setting: the order pin_retry_setting_range() / _help() number them.</summary>
-    public enum RetrySetting { Attempts = 0, WindowSeconds = 1, PrerollSeconds = 2, Trigger = 3, Checkbox = 4, Mode = 5, Storage = 6, WholeTapeNote = 7, IgnoreStartSeconds = 8, Wind = 9,
-        RetryText = 10, SlowPlayText = 11, SlowPlayRetryNote = 12, SlowPlayNoDeck = 13, SlowPlayDvOnly = 14 }
+    public enum RetrySetting { Attempts = 0, WindowSeconds = 1, PrerollSeconds = 2, Trigger = 3, Checkbox = 4, Mode = 5, Storage = 6, WholeTapeNote = 7, IgnoreStartSeconds = 8, Wind = 9 }
 
     /// <summary>Range and default of a retry setting (attempts, window, preroll), from the core.</summary>
     public static (int Min, int Max, int Default) RetrySettingRange(RetrySetting which)
@@ -1353,10 +1352,71 @@ public static unsafe partial class Native
     private static partial void pin_set_aspect(SafeHandle s, PinAspect aspect);
     public static void SetAspect(SafeHandle s, PinAspect aspect) => pin_set_aspect(s, aspect);
 
+    // The error repair modes and the speeds for slow play: items, texts and rules are the core's (pin_repair_*, pin_slow_speed_*).
     [LibraryImport(Lib)]
-    private static partial int pin_slow_play_allowed(PinKind kind, int deckSlowPlay);
-    /// <summary>Whether "Play tape in slow motion" can be chosen (DV, and not on a deck without it).</summary>
-    public static bool SlowPlayAllowed(PinKind kind, int deckSlowPlay) => pin_slow_play_allowed(kind, deckSlowPlay) != 0;
+    private static partial nint pin_repair_mode_label(int mode);
+    public static string RepairModeLabel(PinRepairMode mode) => PtrToUtf8(pin_repair_mode_label((int)mode));
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_repair_mode_text(int mode);
+    public static string RepairModeText(PinRepairMode mode) => PtrToUtf8(pin_repair_mode_text((int)mode));
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_repair_mode_note(PinKind kind, int deckSlowPlay);
+    /// <summary>Why only one mode can be chosen (HDV, a deck without slow play), else "".</summary>
+    public static string RepairModeNote(PinKind kind, int deckSlowPlay) => PtrToUtf8(pin_repair_mode_note(kind, deckSlowPlay));
+
+    [LibraryImport(Lib)]
+    private static partial int pin_repair_mode_allowed(PinKind kind, int mode, int deckSlowPlay);
+    public static bool RepairModeAllowed(PinKind kind, PinRepairMode mode, int deckSlowPlay) => pin_repair_mode_allowed(kind, (int)mode, deckSlowPlay) != 0;
+
+    [LibraryImport(Lib)]
+    private static partial int pin_repair_mode_effective(PinKind kind, int mode, int deckSlowPlay);
+    /// <summary>The mode in effect for the one chosen.</summary>
+    public static PinRepairMode RepairModeEffective(PinKind kind, PinRepairMode mode, int deckSlowPlay) =>
+        (PinRepairMode)pin_repair_mode_effective(kind, (int)mode, deckSlowPlay);
+
+    [LibraryImport(Lib)]
+    private static partial int pin_repair_mode_retries(int mode);
+    public static bool RepairModeRetries(PinRepairMode mode) => pin_repair_mode_retries((int)mode) != 0;
+
+    [LibraryImport(Lib)]
+    private static partial int pin_repair_mode_slow(int mode);
+    public static bool RepairModeSlow(PinRepairMode mode) => pin_repair_mode_slow((int)mode) != 0;
+
+    [LibraryImport(Lib)]
+    private static partial int pin_repair_mode_slow_tape(int mode);
+    public static bool RepairModeSlowTape(PinRepairMode mode) => pin_repair_mode_slow_tape((int)mode) != 0;
+
+    [LibraryImport(Lib)]
+    private static partial void pin_repair_apply(ref PinCaptureOpts o, PinKind kind, int on, int mode, int speed, int deckSlowPlay);
+    /// <summary>Into the capture options: Retry, RetrySlow, SlowPlay, SlowPlaySpeed (speed: a SlowSpeedValue).</summary>
+    public static void RepairApply(ref PinCaptureOpts o, PinKind kind, bool on, PinRepairMode mode, int speed, int deckSlowPlay) =>
+        pin_repair_apply(ref o, kind, on ? 1 : 0, (int)mode, speed, deckSlowPlay);
+
+    [LibraryImport(Lib)]
+    private static partial int pin_slow_speed_count();
+    public static int SlowSpeedCount() => pin_slow_speed_count();
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_slow_speed_label(int item);
+    public static string SlowSpeedLabel(int item) => PtrToUtf8(pin_slow_speed_label(item));
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_slow_speed_text(int item);
+    public static string SlowSpeedText(int item) => PtrToUtf8(pin_slow_speed_text(item));
+
+    [LibraryImport(Lib)]
+    private static partial int pin_slow_speed_value(int item);
+    public static int SlowSpeedValue(int item) => pin_slow_speed_value(item);
+
+    [LibraryImport(Lib)]
+    private static partial int pin_slow_speed_item(int value);
+    public static int SlowSpeedItem(int value) => pin_slow_speed_item(value);
+
+    [LibraryImport(Lib)]
+    private static partial int pin_slow_speed_allowed(int item, uint missing);
+    public static bool SlowSpeedAllowed(int item, uint missing) => pin_slow_speed_allowed(item, missing) != 0;
 
     [LibraryImport(Lib)]
     private static partial nint pin_stop_minutes_label(int which, int slowPlay);

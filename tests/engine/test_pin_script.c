@@ -573,6 +573,20 @@ static void test_settings_state(void)
     a = find_step(sc, 0);
     CHECK(a && a->step_kind == PIN_SSTEP_MODE && a->mode_opcode == 0, "the session finds the mode");
     pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--retry-slow", "--slow-speed", "2", "--play", "--capture", "a.dv", "--wait",
+                "captured=00:01:00", "--stop") == PIN_OK, "--retry-slow");
+    a = find_step(sc, 1);
+    CHECK(a && a->cap.retry && a->cap.retry_slow && !a->cap.slow_play &&
+              strcmp(pin_deck_speed_label(a->cap.slow_play_speed), "Slow play 2") == 0, "--retry-slow --slow-speed 2");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--double-speed", "--retry-slow", "--slow-speed=auto", "--capture", "a.dv", "--wait",
+                "captured=00:01:00", "--stop") == PIN_OK, "--double-speed --retry-slow");
+    a = find_step(sc, 0);
+    CHECK(a && a->cap.retry && !a->cap.retry_slow && a->cap.slow_play && a->cap.slow_play_speed == 0,
+          "with --double-speed all is slow anyway");
+    pin_script_destroy(sc);
+    EXPECT_ERROR("--slow-speed: expected auto or a whole number from 1 to 7", "--slow-speed", "8", "--capture", "a.dv",
+                 "--wait");
     EXPECT_ERROR("--double-speed takes no value", "--double-speed=2", "--capture", "a.dv", "--wait");
     EXPECT_ERROR("put --double-speed before --capture a.dv", "--capture", "a.dv", "--wait", "--double-speed");
 

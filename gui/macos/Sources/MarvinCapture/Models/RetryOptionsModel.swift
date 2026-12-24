@@ -2,12 +2,12 @@ import Foundation
 import Observation
 import CMarvinCore
 
-/// The retry of bad sections (the gear next to the "Retry bad sections" toggle), shared by the DV and HDV
-/// tabs: attempts per section and the seconds at the start of a capture whose damage is not re-read.
+/// The retry of bad sections, in the error repair settings of a tab (DV and HDV have their own):
+/// attempts per section and the seconds at the start of a capture whose damage is not re-read.
 /// Everything else (how far and how to wind back, the preroll, where held tape is kept, what damage counts)
 /// is automatic in the core; the CLI can still set it. Ranges, defaults and help texts come from the core
-/// (pin_retry_setting_range / _help); stored per device by WindowModel (gui.retry_attempts,
-/// gui.retry_ignore). Port of RetryOptionsViewModel (Windows).
+/// (pin_retry_setting_range / _help); stored per device by WindowModel (gui.retry_attempts_dv,
+/// gui.retry_ignore_dv, the same with _hdv). Port of RetryOptionsViewModel (Windows).
 @MainActor @Observable
 final class RetryOptionsModel {
     enum Field { case attempts, ignoreStart }

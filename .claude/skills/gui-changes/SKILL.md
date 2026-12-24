@@ -52,12 +52,14 @@ only a thin wrapper in `Core/Pin.swift`, if any). Prefer reusing an existing cal
   (keys `gui.*`, stored via the core settings); `ApplyLaunch` applies command
   line presets.
 - `ViewModels/KindSettingsViewModel.cs` + `Views/KindSettingsView.xaml`: the
-  per-kind (DV, HDV) format / aspect / split / idle / retry options (the retry settings behind
-  the gear are one `RetryOptionsViewModel` shared by both tabs, keys `gui.retry_attempts`,
-  `gui.retry_ignore`; window, preroll, storage, mode, trigger and wind are automatic, CLI only; the check box `gui.retry_<kind>`; next to them "Play tape in slow motion", `SlowPlayOn`, docs/slow-play.md). Aspect and title are
+  per-kind (DV, HDV) format / aspect / split / idle / retry options ("<Kind> error repair": check box
+  `gui.retry_<kind>`; behind the gear, each kind its own, the mode `gui.repair_mode_<kind>`, `gui.retry_attempts_<kind>`,
+  `gui.retry_ignore_<kind>`, `gui.slow_speed_<kind>`; modes and rules `pin_repair_*` / `pin_slow_speed_*`; window, preroll,
+  storage, trigger and wind are automatic, CLI only; docs/retry.md, docs/slow-play.md). Aspect and title are
   per kind in the capture options too (`Aspect` = analog / DV files, `AspectHdv` = HDV
   files; the name always goes into `Title`, the core drops it where the format has none);
-  split, idle, duration and retry come from the tab of the kind arriving at the start. The
+  split, idle, duration and error repair come from the tab of the kind arriving at the start (nothing yet: the tab
+  shown; the tab follows the stream). The
   aspect drop-down ("Display aspect ratio") is in the format's settings flyout (the gear), hidden while its format has no `SupportsAspect` (raw `.dv` /
   `.m2t`), and `EffectiveAspect` (Auto then) is what the capture and the preview get. The
   name and aspect tooltips are the core's (`pin_format_title_help`, `pin_format_aspect_help`).

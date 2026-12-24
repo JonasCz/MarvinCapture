@@ -21,6 +21,9 @@
 #define _FILE_OFFSET_BITS 64
 #include "pin_retry.h"
 #include "dv_error.h"
+#include "dv_audio.h"
+#include "dv_subcode.h"
+#include "pin_sndalign.h"
 #include "../core/pin_fs.h"
 #include <stdarg.h>
 
@@ -36,6 +39,12 @@
 #define SEEK64(f, o) fseeko((f), (off_t)(o), SEEK_SET)
 #endif
 
+#define SND_FRAMES 750        /* frames whose late sound is kept (up to 17 MB); it is mended in pieces of that */
+#define SND_KEEP 100          /* ... which overlap by this many */
+#define SND_REFS 12           /* undamaged frames tried on either side of damaged sound */
+#define SND_RUN_ON 8          /* frames read past the section when its last frames' sound is damaged: the
+                                 delay (3 frames) and a frame to measure it on */
+#define SND_BREAK_S 2.0       /* after another slow speed was sent */
 #define ANCHOR_S 1.0          /* good tape kept in front of a section to line a re-read up on */
 #define REW_GUESS 20.0        /* wind speed before one was measured: landing short costs one
                                  more short wind, overshooting costs reading it all at 1x */
@@ -55,6 +64,12 @@
                                  PLAY right after it, the NV-GS17 of 2026-12-18, left the deck
                                  reporting "stopped" while it played) */
 #define PREROLL_MIN_S 1.0
+#define PREROLL_SLOW_S 1.5    /* learned preroll, slow re-read: this much more, for the deck to change
+                                 from PLAY to slow motion before the section (never slow play straight
+                                 from a search, docs/slow-play.md) */
+#define SLOWEST 15.0          /* a slow mode not known yet may run at 1/15 */
+#define PLAY_ON_MIN_S 0.5     /* back to normal speed: not before this after the command ... */
+#define PLAY_ON_MAX_S 10.0    /* ... and not waited for longer than this */
 #define PREROLL_REW_S 6.0     /* learned preroll before a landing was measured: REW ... */
 #define PREROLL_SEARCH_S 3.0  /* ... reverse search (DV pictures show where it is) */
 #define DENSE_GUESS_S 10.0    /* sections closer than this (or the measured retry cycle) are dense */
@@ -101,7 +116,40 @@ typedef struct {
     unsigned read;
     int mended;
     size_t bytes;
+    /* DV sound, with cfg.slow (sound_mend()) */
+    pin_snd_layout_t snd;   /* n: the samples per channel */
+    int snd_sure;           /* snd is this frame's as on the tape (0: none found, or a slow read's) */
+    int late;               /* only a slow read has this frame: its sound was late, the error code is in its place */
+    int no_match;           /* its sound could not be mended for want of a delay */
+    unsigned heard;         /* the frame in r->snd with the slow read of it, 0 none */
 } slot_t;
+
+/* The late sound of a slow re-read. */
+typedef struct {
+    int at, n;              /* its samples in sound_t.pcm */
+    int ok[2];              /* the block group's samples are all good */
+    int follows;            /* the sound runs on from the frame before */
+    int breaks;             /* ... and not into the next */
+    int key_valid;
+    int64_t key;
+    pin_snd_layout_t snd;
+    int match[4];           /* where the held frame's channel was found, + 1; 0 not tried, -1 not found */
+    uint8_t hdr[PIN_SND_AUDIO_BLOCKS][8];
+} heard_t;
+
+typedef struct {
+    int16_t *pcm[4];
+    int cap, used;
+    heard_t f[SND_FRAMES];
+    int n;
+    unsigned base;          /* the number of f[0] (slot_t.heard), never used twice */
+    dv_audio_pcm_t held;    /* the sound of held_of */
+    const slot_t *held_of;
+    /* of the attempt, for its log line */
+    int delay[4], delay_known[4];
+    unsigned fixed, kept;
+    const char *why;
+} sound_t;
 
 struct pin_retry {
     pin_retry_cfg_t cfg;
@@ -170,6 +218,25 @@ struct pin_retry {
     double seek_s;          /* tape seconds read since PLAY before the first match */
     unsigned mended_now;    /* slots mended in this attempt */
     unsigned mended_sec;    /* ... in this section */
+
+    /* slow re-reads (cfg.slow; see the header) */
+    int slow_trying;        /* the slow mode is being looked for */
+    double slow_speed;      /* 0 not known */
+    int slow_play;          /* the last PLAY handed out was a slow one */
+    int bonus;              /* 1: this section gets one attempt more, the mode was looked for in it */
+    int ext;                /* the re-read passed the section and plays on until the mode is found ... */
+    double ext_pos;         /* ... from this tape position on */
+    int settling;           /* the section is done, the deck goes back to normal speed (HOLDING) */
+    double settle_pos;      /* tape position where the section ended */
+    double settle_t;        /* the command for it went out (0: not yet) */
+    sound_t *snd;           /* the slow read's sound, NULL until there is some */
+    unsigned heard;         /* the frame arriving is this one in it, 0 none */
+    int run_on;             /* frames read past the section for it */
+    double snd_from;        /* no use before this time (pin_retry_sound_break()) */
+    uint8_t *mutebuf;       /* a frame with the error code for its sound */
+    size_t mutecap;
+    int slow_asked;         /* cfg.slow as given */
+    int join_pass;          /* the attempt running reads the seam, at normal speed */
     slot_t *pend;           /* HDV: the re-read GOP being assembled */
 
     int64_t deck_tc;
@@ -423,15 +490,37 @@ static double *spread_p(pin_retry_t *r, int op)
     return op >= 0 ? &r->srch_spread[op] : &r->rew_spread;
 }
 
+int pin_retry_plays_slow(const pin_retry_t *r)
+{
+    return r && r->cfg.slow && !r->hdv && !r->join_pass;
+}
+
+void pin_retry_set_slow(pin_retry_t *r, int on, int trying, double speed)
+{
+    if (!r)
+        return;
+    if (!on)
+        r->cfg.slow = 0;
+    r->slow_trying = trying && r->cfg.slow;
+    r->slow_speed = speed;
+}
+
+/* A section nothing could be done for (the join pass is not one of the sections counted). */
+static void count_failed(pin_retry_t *r)
+{
+    if (!r->join_pass)
+        r->st.sections_failed++;
+}
+
 /* The preroll for winding by op (-1 REW): as set, or learned from how far landings scatter. */
 static double preroll_for(pin_retry_t *r, int op)
 {
     if (r->cfg.preroll_s > 0)
         return r->cfg.preroll_s;
-    double sp = *spread_p(r, op);
+    double sp = *spread_p(r, op), slow = pin_retry_plays_slow(r) ? PREROLL_SLOW_S : 0;
     if (!(sp > 0))
-        return op >= 0 ? PREROLL_SEARCH_S : PREROLL_REW_S;
-    double p = SETTLE_S + 2 * sp;
+        return (op >= 0 ? PREROLL_SEARCH_S : PREROLL_REW_S) + slow;
+    double p = SETTLE_S + 2 * sp + slow;
     return p < PREROLL_MIN_S ? PREROLL_MIN_S : p > PIN_RETRY_PREROLL_MAX ? PIN_RETRY_PREROLL_MAX : p;
 }
 
@@ -636,6 +725,7 @@ static int slot_add(pin_retry_t *r, slot_t *s, const pin_retry_unit_t *u, int di
 /* The slot asks for a re-read. */
 static int slot_bad(const pin_retry_t *r, const slot_t *s)
 {
+    if (s->late) return 1;      /* no usable sound yet: near an edge too, it is not the tape's damage */
     if (s->edge) return 0;      /* the start / end of a recording, a scene change: ignored */
     if (s->hole) return 1;
     if (r->hdv) return s->damaged > 0;
@@ -747,6 +837,7 @@ pin_retry_t *pin_retry_new(const pin_retry_cfg_t *cfg, pin_retry_release_fn rele
     if (!r) return NULL;
     if (cfg) r->cfg = *cfg; else pin_retry_cfg_defaults(&r->cfg);
     pin_retry_cfg_clamp(&r->cfg);
+    r->slow_asked = r->cfg.slow;
     r->release = release;
     r->user = user;
     r->budget = SIZE_MAX;
@@ -772,6 +863,11 @@ void pin_retry_free(pin_retry_t *r)
     free(r->mapbuf);
     free(r->iobuf);
     free(r->mbuf);
+    if (r->snd)
+        for (int c = 0; c < 4; c++)
+            free(r->snd->pcm[c]);
+    free(r->snd);
+    free(r->mutebuf);
     spool_close(r);
     free(r);
 }
@@ -841,21 +937,52 @@ void pin_retry_lost(pin_retry_t *r, unsigned long frames)
 
 /* ---- sections --------------------------------------------------------- */
 
+static int anchor_start(const pin_retry_t *r, int bad);
+static void judge_slot(pin_retry_t *r, int i, double now);
+static void count_mended(pin_retry_t *r, slot_t *s);
+
+/* No section any more; what is held is let go as it is. */
+static void section_reset(pin_retry_t *r)
+{
+    r->phase = PIN_RETRY_IDLE;
+    r->attempt = 0;
+    r->act = PIN_RETRY_ACT_NONE;
+    r->matched = 0;
+    r->cursor = -1;
+    r->ext = r->bonus = r->join_pass = r->settling = 0;
+    slot_free(r->pend);
+    r->pend = NULL;
+}
+
 static void section_close(pin_retry_t *r)
 {
+    /* what has only a slow read's late sound is read at normal speed with the seam */
+    int seam = r->sec_end + 1 < r->n ? r->sec_end + 1 : r->n;
+    if (seam < 0)
+        seam = 0;
+    for (int i = r->sec_start > 0 ? r->sec_start : 0; i < seam; i++)
+        if (r->s[i]->late)
+            seam = i;
     for (int i = r->sec_start; i <= r->sec_end && i < r->n; i++)
         if (i >= 0) r->s[i]->retried = 1;
     if (r->sec_end >= 0 && r->sec_end < r->n) {
         r->last_sec_end = r->s[r->sec_end]->pos + r->s[r->sec_end]->dur;
         r->have_last_sec = 1;
     }
-    r->phase = PIN_RETRY_IDLE;
-    r->attempt = 0;
-    r->act = PIN_RETRY_ACT_NONE;
-    r->matched = 0;
-    r->cursor = -1;
-    slot_free(r->pend);
-    r->pend = NULL;
+    section_reset(r);
+    if (r->slow_play) {
+        /* back to normal speed; what comes until then is held (settle_check()) */
+        r->act = PIN_RETRY_ACT_PLAY_ON;
+        if (r->n) {
+            r->phase = PIN_RETRY_HOLDING;
+            r->settling = 1;
+            r->settle_pos = seam < r->n ? r->s[seam]->pos : r->pos;
+            r->settle_t = 0;
+            r->last_bad = r->sec_end = r->n - 1;
+            r->first_bad = seam < r->n ? seam : r->n - 1;
+            r->sec_start = anchor_start(r, r->first_bad);
+        }
+    }
 }
 
 static unsigned section_bad(const pin_retry_t *r, int *first)
@@ -888,9 +1015,31 @@ static int section_keyed(const pin_retry_t *r)
     return 0;
 }
 
+/* Drops the k oldest frames of the slow read's sound. */
+static void sound_forget(sound_t *q, int k)
+{
+    int gone = k < q->n ? q->f[k].at : q->used;
+    for (int c = 0; c < 4; c++)
+        if (q->pcm[c])
+            memmove(q->pcm[c], q->pcm[c] + gone, (size_t)(q->used - gone) * sizeof(int16_t));
+    q->used -= gone;
+    memmove(q->f, q->f + k, (size_t)(q->n - k) * sizeof(q->f[0]));
+    q->n -= k;
+    q->base += (unsigned)k;
+    for (int i = 0; i < q->n; i++) {
+        q->f[i].at -= gone;
+        memset(q->f[i].match, 0, sizeof(q->f[i].match));
+    }
+    if (q->n)
+        q->f[0].follows = 0;
+}
+
 /* Wind back from where the deck is now (`at` tape seconds) to the section's start. */
 static void wind_back(pin_retry_t *r, double now, double at, int tail)
 {
+    if (r->snd)
+        sound_forget(r->snd, r->snd->n);
+    r->run_on = 0;
     r->phase = PIN_RETRY_REWINDING;
     r->pos_at_rew = at;
     double base = at - r->s[r->sec_start]->pos;
@@ -907,7 +1056,7 @@ static void wind_back(pin_retry_t *r, double now, double at, int tail)
         rlog(r,
                  "retry: section %llu attempt %d/%d: wind back %.1f s (deck at %.1f s, section at "
                  "%.1f s, preroll %.1f s%s) by %s, speed %.1fx%s, stop lead %.2f s%s\n",
-                 (unsigned long long)r->st.sections, r->attempt, r->cfg.attempts, r->dist_s, at,
+                 (unsigned long long)r->st.sections, r->attempt, r->cfg.attempts + r->bonus, r->dist_s, at,
                  r->s[r->sec_start]->pos, r->preroll, r->cfg.preroll_s > 0 ? " set" : "",
                  way_name(r->wind_op, w, sizeof(w)), wind_rate(r), v > 0 ? "" : " (guess)",
                  *wind_lead_p(r), r->reseeks ? " (again)" : "");
@@ -952,6 +1101,81 @@ static void attempt_begin(pin_retry_t *r, double now)
     wind_back(r, now, r->pos + blank, 1);
 }
 
+/* Frames the deck itself skipped (it changed its speed): the timecode runs ahead from one slot to the
+ * next, from tape position `from` on, and goes on from there. Marked as holes, which a re-read fills. */
+static unsigned mark_gaps(pin_retry_t *r, double from)
+{
+    unsigned n = 0;
+    for (int i = 1; i < r->n; i++) {
+        const slot_t *p = r->s[i - 1], *q = i + 1 < r->n ? r->s[i + 1] : NULL;
+        slot_t *s = r->s[i];
+        if (s->pos < from - 1e-9 || s->hole || !p->key_valid || !s->key_valid)
+            continue;
+        double d = key_seconds(r, s->key, p->key);
+        double step = (p->dur > 0 ? p->dur : 1.0 / r->fps) + 0.5 / r->fps + (r->fps > 27 ? 2.0 / 30 : 0);
+        if (d <= step || d >= BREAK_HOLE_S)
+            continue;
+        if (q && q->key_valid) {
+            double e = key_seconds(r, q->key, s->key);
+            if (e <= 0 || e >= BREAK_HOLE_S)
+                continue;       /* a misread timecode */
+        }
+        s->hole = 1;
+        n++;
+    }
+    return n;
+}
+
+/* The join pass is over, or cannot be done: what is still bad after the section is new damage. */
+static void join_done(pin_retry_t *r, double now)
+{
+    double from = r->settle_pos;
+    section_reset(r);
+    for (int i = 0; i < r->n; i++)
+        if (r->s[i]->pos >= from - 1e-9) {
+            r->s[i]->hole = 0;      /* not on the tape either, or it cannot be had: kept as read */
+            r->s[i]->retried = 0;
+            r->s[i]->late = 0;      /* had its chance at normal speed: plain damage now */
+        }
+    for (int i = 0; i < r->n; i++)
+        if (r->s[i]->pos >= from - 1e-9)
+            judge_slot(r, i, now);
+}
+
+/* After a slow section, each tick: once the tape plays at normal speed again, see whether the change cost
+ * anything, and read the seam once more if so. */
+static void settle_check(pin_retry_t *r, double now, int slow)
+{
+    double dt = now - r->settle_t;
+    if (r->settle_t <= 0 || dt < PLAY_ON_MIN_S || (slow && dt < PLAY_ON_MAX_S))
+        return;
+    unsigned gaps = mark_gaps(r, r->settle_pos), bad = 0;
+    int first = -1;
+    for (int i = 0; i < r->n; i++)
+        if (r->s[i]->pos >= r->settle_pos - 1e-9 && slot_bad(r, r->s[i])) {
+            if (first < 0) first = i;
+            bad++;
+        }
+    if (first < 0) {
+        section_reset(r);
+        return;
+    }
+    r->settling = 0;
+    r->first_bad = first;
+    r->last_bad = r->sec_end = r->n - 1;
+    r->sec_start = anchor_start(r, first);
+    if (!section_keyed(r)) {
+        join_done(r, now);
+        return;
+    }
+    rlog(r, "retry: back at normal speed: %u place(s) with frames skipped, %u bad frame(s): read once more at "
+             "normal speed\n", gaps, bad);
+    r->join_pass = 1;
+    r->trigger_t = now;
+    r->attempt = 0;
+    attempt_begin(r, now);
+}
+
 /* The section is complete (join gap, window, signal end): retry it or let it go. */
 static void section_trigger(pin_retry_t *r, double now)
 {
@@ -964,6 +1188,7 @@ static void section_trigger(pin_retry_t *r, double now)
     r->st.sections++;
     r->trigger_t = now;
     r->attempt = 0;
+    r->bonus = r->ext = 0;
     r->mended_sec = 0;
     r->mended_now = 0;
     {
@@ -979,15 +1204,452 @@ static void section_trigger(pin_retry_t *r, double now)
     attempt_begin(r, now);
 }
 
+/* ---- the late sound of a slow re-read (see the header) ------------------ */
+
+/* Damage in the audio blocks of a group (pin_sndalign.h). */
+static int audio_bad(const slot_t *s, int group)
+{
+    if (!s->map || !s->n)
+        return 0;
+    int half = (int)(s->u[0].len / DV_SEQ_SIZE) / 2;
+    for (int i = group * half; i < (group + 1) * half; i++)
+        for (int j = 0; j < 9; j++)
+            if (s->map[i * DV_SEQ_BLOCKS + 6 + j * 16] > DV_BLOCK_SUSPECT)
+                return 1;
+    return 0;
+}
+
+static int video_bad(const slot_t *s)
+{
+    if (!s->map || !s->n)
+        return 0;
+    for (size_t b = 0; b < s->u[0].len / DV_BLOCK_SIZE; b++)
+        if (s->map[b] > DV_BLOCK_SUSPECT && !(b % DV_SEQ_BLOCKS >= 6 && (b % DV_SEQ_BLOCKS - 6) % 16 == 0))
+            return 1;
+    return 0;
+}
+
+void pin_retry_sound_break(pin_retry_t *r, double now)
+{
+    if (!r)
+        return;
+    r->snd_from = now + SND_BREAK_S;
+    if (r->snd && r->snd->n)
+        r->snd->f[r->snd->n - 1].breaks = 1;
+}
+
+static heard_t *heard_of(const pin_retry_t *r, const slot_t *s)
+{
+    sound_t *q = r->snd;
+    if (!q || !s->heard || s->heard < q->base || s->heard - q->base >= (unsigned)q->n)
+        return NULL;
+    return &q->f[s->heard - q->base];
+}
+
+/* The samples around f that run on without a break and are all good, for a group. */
+static void good_stretch(const sound_t *q, const heard_t *f, int group, int *lo, int *hi)
+{
+    int a = (int)(f - q->f), b = a;
+    while (a > 0 && q->f[a].follows && q->f[a - 1].ok[group])
+        a--;
+    while (b + 1 < q->n && q->f[b + 1].follows && q->f[b + 1].ok[group])
+        b++;
+    *lo = q->f[a].at;
+    *hi = q->f[b].at + q->f[b].n;
+}
+
+/* Where the sound of a frame can be in the slow read, from the start of its slow read: a little before
+ * to 9000 samples at 48 kHz after (twice the longest delay seen). */
+static int delay_min(const pin_snd_layout_t *l) { return -l->rate / 50; }
+static int delay_max(const pin_snd_layout_t *l) { return l->rate * 3 / 16; }
+
+/* The start of held slot i's sound in the slow read, for a channel; -1 not found. */
+static int sound_find(pin_retry_t *r, int i, int group, int ch)
+{
+    sound_t *q = r->snd;
+    slot_t *s = r->s[i];
+    heard_t *f = heard_of(r, s);
+    if (!f || !f->ok[group] || audio_bad(s, group) || !pin_snd_same_kind(&f->snd, &s->snd))
+        return -1;
+    if (f->match[ch])
+        return f->match[ch] - (f->match[ch] > 0);
+    f->match[ch] = -1;
+    if (q->held_of != s) {
+        uint8_t *d = unit_get(r, &s->u[0], &r->mbuf, &r->mcap);
+        q->held_of = NULL;
+        if (!d || dv_audio_extract(d, s->u[0].len, &q->held) != 0 || !q->held.valid)
+            return -1;
+        q->held_of = s;
+    }
+    int16_t ref[DV_AUDIO_MAX_PAIR_SAMPLES];
+    const int16_t *p = ch >= 2 ? q->held.pair2 : q->held.pair1;
+    for (int k = 0; k < s->snd.n; k++)
+        ref[k] = p[2 * k + (ch & 1)];
+    int lo, hi, at = 0;
+    good_stretch(q, f, group, &lo, &hi);
+    pin_snd_match_t m = pin_snd_match(ref, s->snd.n, q->pcm[ch], lo, hi, f->at + delay_min(&f->snd),
+                                      f->at + delay_max(&f->snd), &at);
+    if (m != PIN_SND_MATCH) {
+        q->why = m == PIN_SND_AMBIGUOUS ? "silent or repeating sound" : "no match";
+        return -1;
+    }
+    q->delay[ch] = at - f->at;
+    q->delay_known[ch] = 1;
+    f->match[ch] = at + 1;
+    return at;
+}
+
+/* Slot i's sound runs on from the one before it, as far as is known. */
+static int sound_runs_on(const pin_retry_t *r, int i)
+{
+    const slot_t *p = r->s[i - 1], *s = r->s[i];
+    if (s->hole)
+        return 0;
+    if (!p->key_valid || !s->key_valid)
+        return 1;
+    double d = key_seconds(r, s->key, p->key);
+    return d > 0 && d < 1.5 / r->fps + (r->fps > 27 ? 2.0 / 30 : 0);
+}
+
+typedef struct {
+    int found;
+    int at;             /* where in the slow read the damaged stretch begins, or what follows it */
+    int lo, hi;         /* the samples around it that can be used */
+} side_t;
+
+/* Measures the delay on the undamaged frames before slot a (dir -1), or from slot a on (dir 1). */
+static side_t sound_side(pin_retry_t *r, int a, int dir, int group, int ch)
+{
+    side_t d = { 0, 0, 0, 0 };
+    int sum = 0;
+    for (int k = 0; k < SND_REFS; k++) {
+        int i = dir < 0 ? a - 1 - k : a + k;
+        if (i < r->sec_start || i < 0 || i >= r->n || (dir < 0 ? !sound_runs_on(r, i + 1) : i > 0 && !sound_runs_on(r, i)) ||
+            !r->s[i]->snd_sure)
+            break;
+        if (dir < 0)
+            sum += r->s[i]->snd.n;
+        int at = sound_find(r, i, group, ch);
+        if (at >= 0) {
+            d.found = 1;
+            d.at = at + dir * -sum;
+            good_stretch(r->snd, heard_of(r, r->s[i]), group, &d.lo, &d.hi);
+            return d;
+        }
+        if (dir > 0)
+            sum += r->s[i]->snd.n;
+    }
+    return d;
+}
+
+/* The slow read has one value all over where this frame's sound can be: any delay gives the same. */
+static int sound_flat(const pin_retry_t *r, const slot_t *s, int group, int ch)
+{
+    const heard_t *f = heard_of(r, s);
+    int lo, hi;
+    if (!f || !f->ok[group])
+        return 0;
+    good_stretch(r->snd, f, group, &lo, &hi);
+    int a = f->at + delay_min(&f->snd), b = f->at + f->n + delay_max(&f->snd);
+    if (b > hi)
+        return 0;
+    const int16_t *p = r->snd->pcm[ch];
+    for (int k = a > lo ? a : lo; k < b; k++)
+        if (p[k] != p[f->at])
+            return 0;
+    return 1;
+}
+
+/* A group's sound of slot s is good now. */
+static void sound_fixed(pin_retry_t *r, slot_t *s, int group)
+{
+    int was_bad = slot_bad(r, s), worst = 0;
+    size_t nb = s->u[0].len / DV_BLOCK_SIZE;
+    int half = (int)(nb / DV_SEQ_BLOCKS) / 2;
+    for (int i = group * half; i < (group + 1) * half; i++)
+        for (int j = 0; j < 9; j++)
+            s->map[i * DV_SEQ_BLOCKS + 6 + j * 16] = DV_BLOCK_GOOD;
+    for (size_t b = 0; b < nb; b++)
+        if (s->map[b] > worst) worst = s->map[b];
+    s->grade = worst;
+    if (!audio_bad(s, 0) && !audio_bad(s, 1))
+        s->late = 0;
+    if (worst == DV_BLOCK_GOOD) {
+        free(s->map);
+        s->map = NULL;
+    }
+    if (!s->mended) s->mended = 1;
+    if (s->mend_read != r->read + 1)
+        r->st.frames_mended++;
+    if (was_bad) count_mended(r, s);
+    r->snd->fixed++;
+}
+
+/* Mends a group's sound in slots a .. b, all of them damaged in it. open: what follows b is not known. */
+static void sound_stretch(pin_retry_t *r, int group, int a, int b, int open)
+{
+    sound_t *q = r->snd;
+    side_t before[2], after[2];
+    int ch[2], unsure = 0, total = 0, agreed = 0, delta = 0;
+    const pin_snd_layout_t *l = NULL;
+    const char *why = NULL;
+    for (int i = a; i <= b; i++) {
+        slot_t *s = r->s[i];
+        const heard_t *f = heard_of(r, s);
+        if (!s->snd_sure) {
+            if (!f || !f->n) {
+                why = "a frame not read";
+                break;
+            }
+            s->snd = f->snd;
+            unsure++;
+        }
+        if (i > a && !sound_runs_on(r, i)) {
+            why = "frames missing";
+            break;
+        }
+        if (l && !pin_snd_same_kind(l, &s->snd)) {
+            why = "another kind of sound";
+            break;
+        }
+        l = &s->snd;
+        total += s->snd.n;
+    }
+    if (why) {
+        q->why = why;
+        q->kept += (unsigned)(b - a + 1);
+        return;
+    }
+    int nch = pin_snd_group_channels(l, group, ch);
+    for (int c = 0; c < nch; c++) {
+        before[c] = sound_side(r, a, -1, group, ch[c]);
+        after[c] = open ? (side_t){ 0, 0, 0, 0 } : sound_side(r, b + 1, 1, group, ch[c]);
+        if (before[c].found && after[c].found && before[c].lo == after[c].lo) {
+            int d = after[c].at - (before[c].at + total);
+            if (agreed && d != delta)
+                why = "the channels do not agree";
+            agreed = 1;
+            delta = d;
+        }
+    }
+    /* both sides measured: the frames between them have to fill the time exactly. Those whose sample count is not
+     * known take up a difference (the slow read has another count than the tape). */
+    if (!why && delta) {
+        for (int i = a; i <= b && delta && unsure; i++) {
+            slot_t *s = r->s[i];
+            int lo, hi;
+            if (s->snd_sure || dv_audio_sample_range(s->u[0].len == (size_t)DV_SEQ_COUNT_PAL * DV_SEQ_SIZE, s->snd.rate,
+                                                     s->snd.bits, &lo, &hi) != 0)
+                continue;
+            int n = s->snd.n + delta;
+            n = n < lo ? lo : n > hi ? hi : n;
+            delta -= n - s->snd.n;
+            total += n - s->snd.n;
+            s->snd.n = n;
+        }
+        if (delta)
+            why = "the delay before and after the damage differs";
+    } else if (!why && nch && unsure && !agreed && !open) {
+        why = "the delay is not known on both sides";
+    }
+    int sum = 0;
+    for (int i = a; i <= b; i++) {
+        slot_t *s = r->s[i];
+        const heard_t *f = heard_of(r, s);
+        const int n = s->snd.n;
+        const int16_t *src[2] = { NULL, NULL };
+        int ok = !why, matched = !why;
+        for (int c = 0; c < nch && ok; c++) {
+            int p = before[c].at + sum, e = after[c].at - total + sum;
+            if (before[c].found && p >= before[c].lo && p + n <= before[c].hi) {
+                src[c] = q->pcm[ch[c]] + p;
+            } else if (after[c].found && e >= after[c].lo && e + n <= after[c].hi) {
+                src[c] = q->pcm[ch[c]] + e;
+            } else if (sound_flat(r, s, group, ch[c])) {
+                src[c] = q->pcm[ch[c]] + f->at;
+            } else {
+                ok = 0;
+                matched = before[c].found || after[c].found;
+            }
+        }
+        sum += n;
+        uint8_t *d = ok ? unit_get(r, &s->u[0], &r->mbuf, &r->mcap) : NULL;
+        if (d && pin_snd_put(d, s->u[0].len, group, f ? (const uint8_t (*)[8])f->hdr : NULL, src[0], src[1], n) == 0) {
+            unit_set(r, &s->u[0], d);
+            q->held_of = NULL;
+            s->snd_sure = 1;
+            s->no_match = 0;
+            sound_fixed(r, s, group);
+        } else {
+            q->kept++;
+            s->no_match = !matched;
+            if (why)
+                q->why = why;
+            else if (matched)
+                q->why = "the slow read is damaged there too";
+        }
+    }
+}
+
+/* Mends the held sound with what was heard so far; last: the attempt is over, else the newest frames
+ * wait for the next time. */
+static void sound_mend(pin_retry_t *r, int last)
+{
+    sound_t *q = r->snd;
+    q->held_of = NULL;
+    int first = -1, end = -1;
+    for (int i = r->sec_start; i < r->n; i++)
+        if (heard_of(r, r->s[i])) {
+            if (first < 0) first = i;
+            end = i;
+        }
+    if (first < 0)
+        return;
+    if (!last)
+        end -= SND_KEEP / 2;
+    for (int g = 0; g < 2; g++)
+        for (int i = first; i <= end; i++) {
+            if (!audio_bad(r->s[i], g))
+                continue;
+            int b = i;
+            while (b < end && audio_bad(r->s[b + 1], g))
+                b++;
+            sound_stretch(r, g, i, b, b + 1 >= r->n || audio_bad(r->s[b + 1], g));
+            i = b;
+        }
+}
+
+static void sound_log(pin_retry_t *r)
+{
+    sound_t *q = r->snd;
+    char d[96];
+    size_t o = 0;
+    d[0] = 0;
+    for (int c = 0; c < 4; c++)
+        if (q->delay_known[c] && o < sizeof(d))
+            o += (size_t)snprintf(d + o, sizeof(d) - o, "%s%d: %d", o ? ", " : "", c + 1, q->delay[c]);
+    rlog(r, "retry: the slow read's sound is late (samples, by channel): %s; damaged sound (frames x channels or "
+             "pairs): %u mended, %u kept as it was%s%s%s\n", o ? d : "not measured", q->fixed, q->kept,
+             q->kept && q->why ? " (" : "", q->kept && q->why ? q->why : "", q->kept && q->why ? ")" : "");
+    memset(q->delay_known, 0, sizeof(q->delay_known));
+    q->fixed = q->kept = 0;
+    q->why = NULL;
+}
+
+/* A frame of the slow re-read with late sound, before the error code goes in its place: r->heard is its number. */
+static void sound_keep(pin_retry_t *r, const pin_retry_unit_t *u, double now)
+{
+    if (!r->snd) {
+        r->snd = calloc(1, sizeof(*r->snd));
+        if (!r->snd)
+            return;
+        r->snd->base = 1;
+    }
+    sound_t *q = r->snd;
+    if (q->n >= SND_FRAMES) {
+        sound_mend(r, 0);
+        sound_forget(q, q->n - SND_KEEP);
+    } else if (!r->matched && q->n >= SND_KEEP) {
+        sound_forget(q, q->n - SND_RUN_ON);     /* still before the section */
+    }
+    heard_t *f = &q->f[q->n];
+    const heard_t *p = q->n ? f - 1 : NULL;
+    memset(f, 0, sizeof(*f));
+    f->at = q->used;
+    f->key_valid = u->key_valid;
+    f->key = u->key;
+    f->breaks = 1;
+    uint8_t map[DV_SEQ_COUNT_PAL * DV_SEQ_BLOCKS];
+    if (u->sound == PIN_RETRY_SOUND_LATE && now >= r->snd_from && pin_snd_layout(u->data, u->len, &f->snd) &&
+        dv_error_block_map(u->data, u->len, NULL, map) >= 0 &&
+        dv_audio_extract(u->data, u->len, &q->held) == 0 && q->held.valid) {
+        int nseq = (int)(u->len / DV_SEQ_SIZE), good = 0;
+        q->held_of = NULL;
+        f->ok[0] = f->ok[1] = 1;
+        for (int i = 0; i < nseq; i++)
+            for (int j = 0; j < 9; j++) {
+                int bad = map[i * DV_SEQ_BLOCKS + 6 + j * 16] > DV_BLOCK_SUSPECT;
+                f->ok[i / (nseq / 2)] &= !bad;
+                good += !bad;
+            }
+        int need = q->used + f->snd.n;
+        if (need > q->cap) {
+            int cap = need + need / 2 + 64 * DV_AUDIO_MAX_PAIR_SAMPLES;
+            for (int c = 0; c < 4; c++) {
+                int16_t *b = realloc(q->pcm[c], (size_t)cap * sizeof(int16_t));
+                if (!b)
+                    return;
+                q->pcm[c] = b;
+            }
+            q->cap = cap;
+        }
+        for (int k = 0; k < f->snd.n; k++) {
+            q->pcm[0][q->used + k] = q->held.pair1[2 * k];
+            q->pcm[1][q->used + k] = q->held.pair1[2 * k + 1];
+            q->pcm[2][q->used + k] = q->held.pair2[2 * k];
+            q->pcm[3][q->used + k] = q->held.pair2[2 * k + 1];
+        }
+        f->n = f->snd.n;
+        q->used += f->n;
+        pin_snd_headers(u->data, u->len, f->hdr);
+        f->breaks = !good;      /* dv_slow.h lost a copy: the samples do not run on after it */
+        double d = p && p->key_valid && f->key_valid ? key_seconds(r, f->key, p->key) : 0;
+        f->follows = p && !p->breaks && good && !u->lost_before && pin_snd_same_kind(&p->snd, &f->snd) &&
+                     d > 0 && d < 1.5 / r->fps + (r->fps > 27 ? 2.0 / 30 : 0);
+    }
+    r->heard = q->base + (unsigned)q->n;
+    q->n++;
+}
+
+/* The re-read is at the section's end, but the sound of its last damaged frames is still to come. */
+static int sound_wants_more(const pin_retry_t *r)
+{
+    if (!r->heard || r->run_on >= SND_RUN_ON || !pin_retry_plays_slow(r))
+        return 0;
+    for (int i = r->sec_end; i >= r->sec_start && i > r->sec_end - SND_RUN_ON; i--)
+        if (audio_bad(r->s[i], 0) || audio_bad(r->s[i], 1))
+            return 1;
+    return 0;
+}
+
+/* All that is still bad in the section is sound for which no delay could be measured: the first read's sound
+ * decides that, so another slow read would not either. */
+static int only_unmatched_sound(const pin_retry_t *r)
+{
+    for (int i = r->sec_start; i <= r->sec_end && i < r->n; i++) {
+        const slot_t *s = r->s[i];
+        if (slot_bad(r, s) && (s->hole || video_bad(s) || !s->no_match))
+            return 0;
+    }
+    return 1;
+}
+
 /* After a re-read passed the section: again, or let it go. */
 static void attempt_end(pin_retry_t *r, double now)
 {
     int first;
+    if (r->join_pass) {
+        join_done(r, now);
+        return;
+    }
+    if (r->ext)
+        mark_gaps(r, r->ext_pos);
+    r->ext = 0;
+    if (r->snd && r->snd->n) {
+        sound_mend(r, 1);
+        sound_log(r);
+    }
+    /* the last frames of a stretch only the slow read has: their sound comes after its end. No damage to wind back
+     * for slowly, the join pass reads them at normal speed */
+    if (r->slow_play)
+        while (r->sec_end > r->sec_start && r->sec_end < r->n && r->s[r->sec_end]->late &&
+               !r->s[r->sec_end]->hole && !video_bad(r->s[r->sec_end]))
+            r->sec_end--;
     unsigned bad = section_bad(r, &first);
     r->st.bad_slots = bad;
     rlog(r, "retry: section %llu attempt %d/%d: %u mended, %u bad left, %.1f s since "
              "the section was triggered\n", (unsigned long long)r->st.sections, r->attempt,
-             r->cfg.attempts, r->mended_now, bad, now - r->trigger_t);
+             r->cfg.attempts + r->bonus, r->mended_now, bad, now - r->trigger_t);
     if (bad == 0) {
         r->st.sections_fixed++;
         rlog(r, "retry: section %llu: all mended after %d attempt(s)\n",
@@ -997,7 +1659,7 @@ static void attempt_end(pin_retry_t *r, double now)
     }
     /* Dirt can take more than one more read to come off (a clog that clears on the third pass):
      * every attempt is used while damage is left. */
-    if (r->attempt < r->cfg.attempts) {
+    if (r->attempt < r->cfg.attempts + r->bonus && (r->bonus || !only_unmatched_sound(r))) {
         /* again, from the first slot still bad; what is before it is done */
         r->sec_start = anchor_start(r, first);
         r->first_bad = first;
@@ -1008,7 +1670,7 @@ static void attempt_end(pin_retry_t *r, double now)
     if (r->mended_sec + r->mended_now > 0)
         r->st.sections_partly++;
     else
-        r->st.sections_failed++;
+        count_failed(r);
     rlog(r, "retry: section %llu: %s after %d attempt(s), %u bad left\n",
              (unsigned long long)r->st.sections,
              r->mended_sec + r->mended_now > 0 ? "partly mended" : "nothing mended", r->attempt, bad);
@@ -1061,7 +1723,7 @@ static void judge_slot(pin_retry_t *r, int i, double now)
 /* nosig: seconds the signal has been away (0 while it is there). */
 static void holding_check(pin_retry_t *r, double now, double nosig)
 {
-    if (r->phase != PIN_RETRY_HOLDING)
+    if (r->phase != PIN_RETRY_HOLDING || r->settling)
         return;
     r->sec_end = r->n - 1;
     if (r->whole) {
@@ -1097,7 +1759,7 @@ static void holding_check(pin_retry_t *r, double now, double nosig)
  * go without a retry; otherwise it starts at its first damage that counts. */
 static void holding_recheck(pin_retry_t *r)
 {
-    if (r->phase != PIN_RETRY_HOLDING)
+    if (r->phase != PIN_RETRY_HOLDING || r->settling)
         return;
     int first = -1, last = -1;
     for (int i = r->sec_start; i < r->n; i++) {
@@ -1289,6 +1951,11 @@ static slot_t *make_slot(pin_retry_t *r, const pin_retry_unit_t *u, double now, 
     } else {
         s->dur = 1.0 / r->fps;
         dv_grade(r, s, u->data, u->len);
+        if (r->slow_asked) {
+            s->snd_sure = pin_snd_layout(u->data, u->len, &s->snd) && u->sound == PIN_RETRY_SOUND_TAPE;
+            s->late = u->sound != PIN_RETRY_SOUND_TAPE;
+            s->heard = r->heard;
+        }
     }
     return s;
 }
@@ -1504,9 +2171,16 @@ static void merge_into(pin_retry_t *r, int i, slot_t *n)
         }
         return;
     }
-    /* DV: block by block. A slot without a map is all good: nothing to mend. */
+    /* DV: block by block. (A slow read's late sound carries the error code here: it never wins.) */
+    if (n->heard)
+        s->heard = n->heard;
+    /* a slot without a map is all good: nothing to mend */
     if (!s->map)
         return;
+    if (r->slow_asked && !n->late && n->snd_sure && !s->snd_sure && s->u[0].len == n->u[0].len) {
+        s->snd = n->snd;
+        s->snd_sure = 1;
+    }
     int was_bad = slot_bad(r, s);
     uint8_t *nd = n->u[0].data;     /* a re-read is always in RAM */
     if (s->u[0].len != n->u[0].len || !nd) {
@@ -1528,6 +2202,7 @@ static void merge_into(pin_retry_t *r, int i, slot_t *n)
         free(s->map);
         s->map = NULL;
         s->grade = DV_BLOCK_GOOD;
+        s->late = 0;
         if (!s->mended) s->mended = 1;
         r->st.frames_mended++;
         if (was_bad) count_mended(r, s);
@@ -1548,6 +2223,7 @@ static void merge_into(pin_retry_t *r, int i, slot_t *n)
             }
         aud = an < as ? 2 : 0;
     }
+    /* TODO: could be shared with copy_add() (dv_slow.c), see there: dv_error_merge() */
     for (size_t b = 0; b < nb; b++) {
         int is_audio = b % 150 >= 6 && (b % 150 - 6) % 16 == 0;
         if (is_audio && aud != 1 ? aud == 2 : n->map[b] < s->map[b]) {
@@ -1558,6 +2234,8 @@ static void merge_into(pin_retry_t *r, int i, slot_t *n)
         if (s->map[b] > worst) worst = s->map[b];
     }
     s->grade = worst;
+    if (s->late && !audio_bad(s, 0) && !audio_bad(s, 1))
+        s->late = 0;
     if (changed)
         unit_set(r, &s->u[0], sd);
     if (worst == DV_BLOCK_GOOD) {
@@ -1626,7 +2304,7 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
             if (lv && key_near(r, n->key, last) && key_diff(r, n->key, last) > 0) {
                 if (r->reseeks++ >= MAX_RESEEKS) {
                     /* past the section and cannot get back to it: carry on from here */
-                    r->st.sections_failed++;
+                    count_failed(r);
                     section_close(r);
                     return 1;
                 }
@@ -1811,9 +2489,26 @@ static void reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
         if (!n) return;
         n->read = r->read;
         if (reread_slot(r, n, now)) {
-            /* the first frame after the section: wind again, or carry on */
             slot_free(n);
-            if (r->phase != PIN_RETRY_IDLE)
+            if (r->phase == PIN_RETRY_REREADING && r->slow_trying && pin_retry_plays_slow(r)) {
+                /* past the section, but the slow mode is still being looked for: on, and this is part
+                 * of the section (pin_retry_tick() ends it) */
+                if (!r->ext) {
+                    r->ext = 1;
+                    r->ext_pos = r->pos;
+                }
+                append_live(r, u, now);
+                r->sec_end = r->cursor = r->n - 1;
+                return;
+            }
+            if (r->phase == PIN_RETRY_REREADING && sound_wants_more(r)) {
+                /* new tape, after the section: it goes live, and its sound is that of the section's end */
+                r->run_on++;
+                append_live(r, u, now);
+                return;
+            }
+            /* the first frame after the section: wind again, or carry on */
+            if (pin_retry_busy(r))
                 attempt_end(r, now);
             append_live(r, u, now);
             if (r->phase == PIN_RETRY_REWINDING)
@@ -1893,11 +2588,29 @@ void pin_retry_push(pin_retry_t *r, double now, const pin_retry_unit_t *u)
         r->hdv = u->hdv;
         r->prev_len = 0;
     }
-    if ((r->phase == PIN_RETRY_IDLE || r->phase == PIN_RETRY_HOLDING) && r->n &&
+    if ((r->phase == PIN_RETRY_IDLE || r->phase == PIN_RETRY_HOLDING) && r->n && !r->settling &&
         r->last_push > 0 && now - r->last_push >= NOSIG_TRIGGER_S)
         signal_back(r);
     r->gap_marked = 0;
     r->last_push = now;
+    pin_retry_unit_t muted;
+    r->heard = 0;
+    if (!r->hdv && r->slow_asked && u->sound != PIN_RETRY_SOUND_TAPE) {
+        if (r->phase == PIN_RETRY_SEEKING || r->phase == PIN_RETRY_REREADING)
+            sound_keep(r, u, now);
+        if (r->mutecap < u->len) {
+            uint8_t *b = realloc(r->mutebuf, u->len);
+            if (!b)
+                return;
+            r->mutebuf = b;
+            r->mutecap = u->len;
+        }
+        memcpy(r->mutebuf, u->data, u->len);
+        pin_snd_mute(r->mutebuf, u->len);
+        muted = *u;
+        muted.data = r->mutebuf;
+        u = &muted;
+    }
     switch (r->phase) {
     case PIN_RETRY_IDLE:
     case PIN_RETRY_HOLDING:
@@ -1911,7 +2624,7 @@ void pin_retry_push(pin_retry_t *r, double now, const pin_retry_unit_t *u)
                 /* the deck goes on playing (a REW it ignored): give up this section */
                 rlog(r, "retry: section %llu: the deck plays on after the wind "
                          "command, given up\n", (unsigned long long)r->st.sections);
-                r->st.sections_failed++;
+                count_failed(r);
                 section_close(r);
             } else {
                 tail_fix(r);
@@ -1970,9 +2683,16 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
         r->deck_tc_valid = 1;
     }
 
+    if (r->slow_trying && (r->phase == PIN_RETRY_SEEKING || r->phase == PIN_RETRY_REREADING))
+        r->bonus = 1;
+
     switch (r->phase) {
     case PIN_RETRY_IDLE:
     case PIN_RETRY_HOLDING: {
+        if (r->settling) {
+            settle_check(r, now, d->slow);
+            break;
+        }
         double nosig = d->signal ? 0.0 : now - r->last_push;
         if (r->phase == PIN_RETRY_HOLDING && r->n && nosig >= NOSIG_TRIGGER_S && r->hdv &&
             !r->s[r->n - 1]->complete) {
@@ -2014,7 +2734,7 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
                 r->act = PIN_RETRY_ACT_STOP;
                 break;
             }
-            r->st.sections_failed++;
+            count_failed(r);
             section_close(r);
             break;
         }
@@ -2123,7 +2843,7 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
              * tape after the recording (it played on into it before the wind). Back again, by
              * that much more. */
             if (r->reseeks++ >= MAX_RESEEKS) {
-                r->st.sections_failed++;
+                count_failed(r);
                 section_close(r);
                 break;
             }
@@ -2131,14 +2851,15 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
             wind_back(r, now, e->pos + e->dur + (now - r->play_t) + r->dist_s, 0);
             break;
         }
-        if (r->play_t > 0 && now - r->play_t > 30.0 + 2 * r->dist_s) {
+        if (r->play_t > 0 && now - r->play_t > 30.0 + 2 * r->dist_s *
+                                 (!pin_retry_plays_slow(r) ? 1.0 : r->slow_speed > 0 ? 1.0 / r->slow_speed : SLOWEST)) {
             /* never found the section: let it go as it is */
-            r->st.sections_failed++;
+            count_failed(r);
             section_close(r);
         }
         break;
     case PIN_RETRY_REREADING:
-        if (now - r->last_push > REREAD_NOSIG_S)
+        if (now - r->last_push > REREAD_NOSIG_S || (r->ext && !r->slow_trying))
             attempt_end(r, now);
         break;
     }
@@ -2168,6 +2889,10 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
         } else if (a == PIN_RETRY_ACT_PLAY) {
             r->play_t = now;
             r->last_push = now;
+            r->slow_play = pin_retry_plays_slow(r);
+        } else if (a == PIN_RETRY_ACT_PLAY_ON) {
+            r->slow_play = 0;
+            r->settle_t = now;
         } else if (a == PIN_RETRY_ACT_STOP) {
             r->act = PIN_RETRY_ACT_PLAY;   /* PLAY follows once STOP was answered, and settled */
             r->stop_wait = 1;
@@ -2178,12 +2903,20 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
     return a;
 }
 
+/* Ends any section, with everything held about to go: nothing to wait for after a slow one. */
+static void section_drop(pin_retry_t *r)
+{
+    if (r->phase != PIN_RETRY_IDLE)
+        section_close(r);
+    r->phase = PIN_RETRY_IDLE;
+    r->settling = 0;
+}
+
 void pin_retry_flush(pin_retry_t *r)
 {
     if (!r)
         return;
-    if (r->phase != PIN_RETRY_IDLE)
-        section_close(r);
+    section_drop(r);
     size_t b = r->budget;
     r->budget = SIZE_MAX;
     if (r->n && r->hdv)
@@ -2201,8 +2934,7 @@ int pin_retry_flush_some(pin_retry_t *r)
 {
     if (!r)
         return 0;
-    if (r->phase != PIN_RETRY_IDLE)
-        section_close(r);
+    section_drop(r);
     if (r->n && r->hdv)
         r->s[r->n - 1]->complete = 1;
     size_t spent = 0;
@@ -2236,7 +2968,7 @@ void pin_retry_get_stats(const pin_retry_t *r, pin_retry_stats_t *out)
     *out = r->st;
     out->phase = r->phase;
     out->attempt = r->phase == PIN_RETRY_IDLE || r->phase == PIN_RETRY_HOLDING ? 0 : r->attempt;
-    out->attempts = r->cfg.attempts;
+    out->attempts = r->join_pass ? 1 : r->cfg.attempts + r->bonus;
     out->held_s = r->n ? r->pos - r->s[0]->pos : 0;
     if (r->phase != PIN_RETRY_IDLE && r->n && r->sec_start < r->n) {
         int e = r->sec_end < r->n ? r->sec_end : r->n - 1;

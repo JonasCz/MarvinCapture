@@ -16,7 +16,7 @@
 
 import SwiftUI
 
-/// The gear of "DV/HDV error repair": opens its settings in a popover.
+/// The gear of "DV error repair" / "HDV error repair": opens its settings in a popover.
 struct RetryOptionsButton: View {
     let kind: KindSettingsModel
     let accessibilityName: String
@@ -28,38 +28,50 @@ struct RetryOptionsButton: View {
         }
         .help("Error repair settings")
         .accessibilityLabel(accessibilityName)
-        .accessibilityHint("Retry of errors, and playing the tape in slow motion")
+        .accessibilityHint("How errors are repaired: retries, slow play")
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             RetryOptionsView(kind: kind, options: kind.retryOptions)
         }
     }
 }
 
-/// DV/HDV error repair, in the gear's popover: the retry of bad sections (the toggle per tab, its numbers
-/// shared by both), and playing a DV tape in slow motion. Texts, ranges and what is allowed come from the
-/// core. Locked while capturing. Port of RetryOptionsView.xaml.
+/// The error repair settings of a tab, in the gear's popover: the mode, what it does, and the settings that
+/// belong to it. Modes, speeds, texts, ranges and what is allowed come from the core. Locked while
+/// capturing. Port of RetryOptionsView.xaml.
 struct RetryOptionsView: View {
     @Bindable var kind: KindSettingsModel
     @Bindable var options: RetryOptionsModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle("Retry errors", isOn: $kind.retry)
-                .help(kind.retryHelp)
-                .disabled(!kind.retryEnabled)
-            note(kind.retryText)
-            Group {
+            Field("Error repair mode") {
+                Picker("Error repair mode", selection: $kind.repairModeIndex) {
+                    ForEach(kind.repairModes, id: \.self) { m in
+                        Text(Pin.repairModeLabel(m)).tag(m).selectionDisabled(!kind.repairModeAllowed(m))
+                    }
+                }
+                .labelsHidden()
+                .disabled(kind.repairModes.count < 2)
+            }
+            if !kind.repairNote.isEmpty { note(kind.repairNote, color: .orange) }
+            note(kind.repairText)
+            if kind.repairRetries {
                 NumberField(title: "Attempts per section", value: $options.attempts, range: options.attemptsRange,
                             help: options.attemptsHelp, width: 52)
                 NumberField(title: "Ignore damage at start/end/scene changes (seconds)", value: $options.ignoreStartSeconds,
                             range: options.ignoreStartRange, help: options.ignoreStartHelp, width: 52)
             }
-            .disabled(!kind.retry)
-            Divider().padding(.vertical, 4)
-            Toggle("Play tape in slow motion", isOn: $kind.slowPlayChecked)
-                .disabled(!kind.slowPlayEnabled)
-            note(kind.slowPlayText)
-            note(kind.slowPlayNote, color: .orange)
+            if kind.repairSlow {
+                Field("Speed to use for slow play") {
+                    Picker("Speed to use for slow play", selection: $kind.slowSpeedIndex) {
+                        ForEach(0..<Pin.slowSpeedCount, id: \.self) { i in
+                            Text(Pin.slowSpeedLabel(i)).tag(i).selectionDisabled(!kind.slowSpeedAllowed(i))
+                        }
+                    }
+                    .labelsHidden()
+                }
+                note(kind.slowSpeedText)
+            }
         }
         .disabled(!options.isEditable)
         .padding(16)

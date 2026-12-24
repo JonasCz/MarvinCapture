@@ -54,6 +54,10 @@ extern "C" {
 
 typedef enum { DV_SLOW_AUDIO_UNKNOWN = 0, DV_SLOW_AUDIO_REPEATED, DV_SLOW_AUDIO_SLOWED } dv_slow_audio_t;
 
+/* The sound of a frame that goes out: the tape's for this picture; the tape's own samples, but late against it
+ * (slowed sound, docs/slow-play.md); or it could not be told which. */
+typedef enum { DV_SLOW_SOUND_TAPE = 0, DV_SLOW_SOUND_LATE, DV_SLOW_SOUND_UNSURE } dv_slow_sound_t;
+
 typedef struct {
     /* the tape frame that is arriving: its copies so far */
     uint8_t *best;          /* the best of every block */
@@ -72,6 +76,7 @@ typedef struct {
     int parity;             /* which of two samples is the tape's */
     int fifo_n;             /* samples not in a frame yet */
     int16_t fifo[DV_AUDIO_MAX_PAIR_SAMPLES * 2][4];
+    dv_slow_sound_t sound;  /* of the frame that goes out */
     uint64_t out, copies_in, passed, incomplete;
 } dv_slow_t;
 

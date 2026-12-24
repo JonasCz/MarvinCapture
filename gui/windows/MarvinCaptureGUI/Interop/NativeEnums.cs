@@ -238,6 +238,16 @@ public enum PinRetryMode : int
     WholeTape = 2,
 }
 
+/// <summary>pin_repair_mode_t: what "DV error repair" / "HDV error repair" does.</summary>
+public enum PinRepairMode : int
+{
+    Retry = 0,
+    RetrySlow,
+    Slow,
+    SlowRetry,
+    Count,
+}
+
 /// <summary>How a retry winds the tape back (pin_retry_back_t).</summary>
 public enum PinRetryBack : int
 {

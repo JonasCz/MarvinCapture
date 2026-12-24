@@ -1151,8 +1151,67 @@ static void test_window_title(void)
     CHECK_STR(b, "Capturing 00:01:02:03 - Pinnacle 500-USB - MarvinCapture", "title: capturing");
 }
 
+/* The error repair settings: modes, speeds, and what they make of the capture options. */
+static void test_repair(void)
+{
+    for (int m = 0; m < PIN_REPAIR_COUNT; m++) {
+        CHECK(pin_repair_mode_label(m)[0] && pin_repair_mode_text(m)[0], "repair: every mode has its texts");
+        CHECK(pin_repair_mode_allowed(PIN_KIND_DV, m, 1) && pin_repair_mode_allowed(PIN_KIND_DV, m, -1),
+              "repair: DV has all modes, also while the deck is not known");
+        CHECK(pin_repair_mode_allowed(PIN_KIND_DV, m, 0) == (m == PIN_REPAIR_RETRY), "repair: a deck without slow play");
+        CHECK(pin_repair_mode_allowed(PIN_KIND_HDV, m, 1) == (m == PIN_REPAIR_RETRY), "repair: HDV only retries");
+        CHECK(pin_repair_mode_effective(PIN_KIND_DV, m, 1) == m &&
+              pin_repair_mode_effective(PIN_KIND_DV, m, 0) == PIN_REPAIR_RETRY, "repair: the mode in effect");
+    }
+    CHECK(!pin_repair_mode_label(-1)[0] && !pin_repair_mode_text(PIN_REPAIR_COUNT)[0] &&
+          !pin_repair_mode_allowed(PIN_KIND_DV, PIN_REPAIR_COUNT, 1), "repair: out of range");
+    CHECK(pin_repair_mode_note(PIN_KIND_HDV, -1)[0] && pin_repair_mode_note(PIN_KIND_DV, 0)[0] &&
+          !pin_repair_mode_note(PIN_KIND_DV, 1)[0] && !pin_repair_mode_note(PIN_KIND_DV, -1)[0], "repair: the note");
+
+    const int speed = pin_slow_speed_value(3);
+    static const struct { int mode, retry, retry_slow, slow_play, has_speed; } want[] = {
+        { PIN_REPAIR_RETRY, 1, 0, 0, 0 },
+        { PIN_REPAIR_RETRY_SLOW, 1, 1, 0, 1 },
+        { PIN_REPAIR_SLOW, 0, 0, 1, 1 },
+        { PIN_REPAIR_SLOW_RETRY, 1, 0, 1, 1 },
+    };
+    for (int i = 0; i < 4; i++) {
+        pin_capture_opts_t o;
+        memset(&o, 0, sizeof(o));
+        pin_capture_opts_defaults(&o);
+        pin_repair_apply(&o, PIN_KIND_DV, 1, want[i].mode, speed, 1);
+        CHECK(o.retry == want[i].retry && o.retry_slow == want[i].retry_slow && o.slow_play == want[i].slow_play &&
+              o.slow_play_speed == (want[i].has_speed ? speed : 0), "repair: the capture options of a mode");
+        CHECK(!pin_capture_opts_normalize(&o), "repair: they are consistent");
+        pin_repair_apply(&o, PIN_KIND_HDV, 1, want[i].mode, speed, 1);
+        CHECK(o.retry && !o.retry_slow && !o.slow_play && !o.slow_play_speed, "repair: HDV retries");
+        pin_repair_apply(&o, PIN_KIND_DV, 0, want[i].mode, speed, 1);
+        CHECK(!o.retry && !o.retry_slow && !o.slow_play && !o.slow_play_speed, "repair: off");
+    }
+    pin_capture_opts_t o;
+    memset(&o, 0, sizeof(o));
+    pin_capture_opts_defaults(&o);
+    o.retry_slow = 1;
+    o.slow_play_speed = 1;      /* fast forward */
+    pin_capture_opts_normalize(&o);
+    CHECK(!o.retry_slow && !o.slow_play_speed, "repair: slow re-reads need the retry, the speed a slow one");
+
+    CHECK(pin_slow_speed_count() == 8 && strcmp(pin_slow_speed_label(0), "Auto") == 0 &&
+          strcmp(pin_slow_speed_label(1), "Slow play 1 (fastest)") == 0 &&
+          strcmp(pin_slow_speed_label(7), "Slow play 7 (slowest)") == 0 && !pin_slow_speed_label(8)[0] &&
+          !pin_slow_speed_label(-1)[0], "slow speeds: Auto, then the seven");
+    for (int i = 0; i < pin_slow_speed_count(); i++) {
+        CHECK(pin_slow_speed_item(pin_slow_speed_value(i)) == i && pin_slow_speed_text(i)[0], "slow speeds: value and item");
+        CHECK(pin_slow_speed_allowed(i, 0) &&
+              pin_slow_speed_allowed(i, UINT32_C(1) << pin_slow_speed_value(i)) == (i == 0), "slow speeds: greyed out");
+    }
+    CHECK(pin_slow_speed_item(1) == 0 && pin_slow_speed_item(99) == 0 && !pin_slow_speed_allowed(8, 0),
+          "slow speeds: out of range");
+}
+
 int main(void)
 {
+    test_repair();
     test_formats();
     test_next_file_number();
     test_rules();

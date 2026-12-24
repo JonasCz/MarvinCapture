@@ -17,7 +17,7 @@
 import SwiftUI
 
 /// One kind's (DV or HDV) file options: format (its settings and display aspect ratio behind the gear), scene split, the two
-/// the two minute limits, error repair (retry, slow motion; behind the gear). Port of KindSettingsView.xaml.
+/// the two minute limits, error repair (its mode and settings behind the gear). Port of KindSettingsView.xaml.
 /// The caller disables the whole view while capturing.
 struct KindSettingsView: View {
     @Bindable var settings: KindSettingsModel
@@ -64,9 +64,11 @@ struct KindSettingsView: View {
                             width: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // Error repair: retry and slow motion, behind the gear.
+            // Error repair: on or off; how, behind the gear.
             HStack(spacing: 4) {
-                Text("DV/HDV error repair")
+                Toggle(settings.repairLabel, isOn: $settings.repairOn)
+                    .disabled(!settings.repairEnabled)
+                    .help(settings.repairText)
                 Spacer(minLength: 4)
                 RetryOptionsButton(kind: settings, accessibilityName: "\(settings.tabHeader) error repair settings")
             }

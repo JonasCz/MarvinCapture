@@ -1,13 +1,13 @@
 # Retry of bad sections
 
-A DV or HDV capture with **Retry errors** on (GUI: DV / HDV tab, behind the gear of
-"DV/HDV error repair"; `MarvinCaptureCLI --retry` (2 re-reads) or `--retry-attempts N`; `pin_capture_opts_t.retry`) reads a
+A DV or HDV capture with **Retry errors** on (GUI: "DV error repair" / "HDV error repair" in the DV / HDV tab,
+the mode behind its gear; `MarvinCaptureCLI --retry` (2 re-reads) or `--retry-attempts N`; `pin_capture_opts_t.retry`) reads a
 damaged stretch of tape again, and keeps the best of every read in the file: DV block by block,
 HDV GOP by GOP. It replaces the old "capture passes" (capture the whole tape N times, merge
 afterwards with dvrescue): only the damaged spots are read again, the merge happens during the
 capture, and the result is one file, also for MOV / MKV / AVI.
 
-The GUIs have two settings: **Attempts per section** and **Ignore damage at start/end/scene
+The GUIs have two settings, separate for DV and HDV: **Attempts per section** and **Ignore damage at start/end/scene
 changes** (N seconds). Everything else is automatic (the CLI can still set it: `--retry-window`,
 `--retry-preroll`, `--retry-store`, `--retry-on`, `--retry-mode`, `--retry-wind`, see
 [cli.md](cli.md)).
@@ -111,6 +111,33 @@ deck in `tests/engine/test_pin_retry.c`); the session feeds it the units and dri
    clear). Then the section leaves the FIFO and the capture
    simply goes on: what the deck plays now is the tape after the section, so nothing is read twice
    into the file and nothing is skipped.
+
+### Slow re-reads (DV)
+
+"Retry errors, with slow play" (`--retry-slow`, `retry_slow`): the tape plays at normal speed, every re-read in slow
+play ([slow-play.md](slow-play.md)). Written 2026-12-24; **tested neither in the simulation nor on a deck yet**.
+
+- PLAY goes out first and slow play once pictures arrive, so the learned preroll is 1.5 s longer.
+- With the speed on "Auto" the first slow re-read also looks for the deck's best speed. It plays on past its section
+  until that is found, and the section grows by that tape. If damage is left then, in the section or in the tape
+  after it, the section gets one attempt more than set, at the speed found.
+- After the section the deck goes back to normal speed. What arrives until then is held. If frames are missing there
+  (the timecode jumps) or damaged, the deck winds back once more and reads over the seam at normal speed: one
+  pass, whatever it brings. What is still damaged after it is a new section.
+- **A deck that slows the sound down** (Sony, 700-USB) sends it late, each channel by its own time
+  ([slow-play.md](slow-play.md#what-decks-send)). The picture is mended at once, the sound at the end of the re-read (or
+  every 30 s of it) with the delay taken out (`src/engine/pin_sndalign.[ch]`, `sound_mend()` in `pin_retry.c`):
+  - The delay is measured in every re-read, per channel, on up to 12 undamaged frames before and after the damage. Their
+    samples are looked for in the slow read from 20 ms before to 187 ms after. At most 5 % may differ, and
+    no second place may have even half of them right: silence and tones that repeat are no match.
+  - Both sides measured: they must agree to the sample, or the frames between must have an unknown length that explains
+    it. One side is enough if the damaged frames say how many samples they have.
+  - Where the slow read is one constant value (silence) as far as the delay can reach, no delay is needed.
+  - Not measured: the first read's sound stays, only the picture is mended. If nothing else is damaged, no
+    further attempt is spent on it.
+  - Late sound never goes into the file as it is. Frames only the slow read has carry the error code until their sound is
+    lined up, or until the seam is read at normal speed. So on such a deck every section costs that extra pass.
+  - 32 and 44.1 kHz and 12 bit work the same; with 12 bit a pair of channels is mended together or not at all.
 
 ### Preroll
 

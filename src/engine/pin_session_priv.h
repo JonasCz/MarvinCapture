@@ -439,6 +439,10 @@ struct pin_session {
                                    * retry's PLAY too; 0: slow_try's */
     int deck_search;              /* ... or a PLAY search or reverse */
     int slow_play_button;         /* pin_session_set_slow_play(): PLAY plays in slow motion */
+    unsigned slow_fixed_sent;     /* ... or one of slow_manual's: its operand, 0 not */
+    int slow_route;               /* retry_slow: DV frames go through `slow`, from a slow PLAY until the tape
+                                   * plays at normal speed again */
+    int slow_to_normal;           /* ... the normal PLAY after it went out */
     unsigned slow_play_sent;      /* the last PLAY of ours was a slow one: its operand, 0 not */
     int deck_slow_play;          /* pin_status_snapshot_t.deck_slow_play */
     uint32_t deck_speed_missing; /* pin_status_snapshot_t.deck_speed_missing */

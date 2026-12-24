@@ -32,6 +32,9 @@ const pin_deck_mode_t *pin_deck_modes_at(int i);
 const pin_deck_mode_t *pin_deck_modes_find(const char *name);   /* case does not matter */
 const pin_deck_mode_t *pin_deck_modes_by_code(uint8_t opcode, uint8_t operand);
 
+/* The slow play speeds among them (forward), in a row: the first one's index, and how many. */
+int pin_deck_speeds_slow_first(void);
+int pin_deck_speeds_slow_count(void);
 /* The playback speed menu; pin_api.h's pin_deck_speed_*() wrap it. */
 int pin_deck_speeds_count(void);
 const char *pin_deck_speeds_label(int i);       /* "" out of range */

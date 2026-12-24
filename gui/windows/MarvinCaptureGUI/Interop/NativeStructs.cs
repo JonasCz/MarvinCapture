@@ -133,6 +133,9 @@ public unsafe struct PinCaptureOpts
     public int RetryWind;
     // Appended later: DV played in slow motion, written at normal speed.
     public int SlowPlay;
+    // Appended later: re-reads in slow motion, and the speed for it and SlowPlay (0 = automatic); Native.RepairApply() sets them.
+    public int RetrySlow;
+    public int SlowPlaySpeed;
 
     public string Path
     {

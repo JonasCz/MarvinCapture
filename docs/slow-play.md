@@ -3,14 +3,17 @@
 Some decks read certain tapes much better in slow motion. The tape plays slowly and the file still comes out at
 normal speed, in every DV format, raw `.dv` included.
 
-- GUI (Windows, macOS): **Play tape in slow motion** under "DV/HDV error repair". "Automatic rewind & capture" then
-  plays slowly and finds the best speed itself. For a speed of your own choose it in the "..." menu and use "Manual
-  capture": the file comes out at normal speed too. The Play button always plays at normal speed. Greyed out
-  for HDV and on a deck that says it has no slow motion (`deck_slow_play` in the status, asked once per camera).
+- GUI (Windows, macOS): "DV error repair", mode **Slow play whole tape** (with or without retries). "Automatic rewind
+  & capture" then plays slowly, at the **Speed to use for slow play**: "Auto" finds the best one, one the deck refuses counts
+  as "Auto". For "Manual capture" choose the speed in the "..." menu: the file comes out at normal speed too.
+  The Play button always plays at normal speed. Greyed out on a deck that says it has no slow motion
+  (`deck_slow_play` in the status, asked once per camera); HDV does not have it.
+- Only the re-reads of a retry in slow play: mode **Retry errors, with slow play**, see [retry.md](retry.md#slow-re-reads-dv).
 - CLI: `--double-speed --play-mode slow --capture tape.dv --wait captured=00:10:00 --stop`. The flag corrects
   the file, `--play-mode slow` finds the deck's best slow mode; `slow-fwd-1` etc. ask for one. Retries play slowly
   too, at the speed asked for.
-- API: `pin_capture_opts_t.slow_play`, `pin_deck_speed()`, `pin_slow_play_allowed()`.
+- API: `pin_capture_opts_t.slow_play`, `retry_slow`, `slow_play_speed`; `pin_repair_*()`, `pin_slow_speed_*()`,
+  `pin_deck_speed()`.
 
 ## What it is good for
 
@@ -72,7 +75,8 @@ All answer IMPLEMENTED for every slow mode, so that says nothing about the speed
 
 The Sony's slowed sound is a linear interpolation: every other sample is the tape's, the ones between are
 means. It comes late against the picture: left 2881 and right 1921 samples of the tape (60 and 40 ms) when slow
-play starts from pause or stop (11 of 12 runs, two tapes), 3392 / 2432 when it starts from play, 4486 / 3526 once. The delay is **left in the file**.
+play starts from pause or stop (11 of 12 runs, two tapes), 3392 / 2432 when it starts from play, 4486 / 3526 once. The delay is **left in the file** when the whole tape plays slowly; slow
+re-reads of a tape that plays at normal speed take it out ([retry.md](retry.md#slow-re-reads-dv)).
 
 ## What goes into the file (`src/engine/dv_slow.[ch]`)
 

@@ -37,8 +37,8 @@ public sealed partial class FormatItem
 /// <summary>
 /// One tab of the "Settings for: DV | HDV" TabView: format (with its settings behind the
 /// gear, <see cref="FormatOptions"/>), aspect (disabled for a format that stores none), scene
-/// split, the two stops and the retry of bad sections (its settings behind the gear, shared by both
-/// tabs: <see cref="RetryOptions"/>).
+/// split, the two stops and the error repair (check box; mode, retry settings and slow play speed behind
+/// the gear, each tab its own). Modes, texts and rules come from the core (pin_repair_*, pin_slow_speed_*).
 /// </summary>
 public sealed partial class KindSettingsViewModel : ObservableObject
 {
@@ -48,7 +48,7 @@ public sealed partial class KindSettingsViewModel : ObservableObject
     public ObservableCollection<FormatItem> Formats { get; } = new();
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(SplitEnabled), nameof(RetryEnabled),
+    [NotifyPropertyChangedFor(nameof(SplitEnabled), nameof(RepairEnabled),
                               nameof(AspectEnabled), nameof(EffectiveAspect), nameof(AspectHelp),
                               nameof(SplitForced), nameof(SplitChecked), nameof(SplitHelp))]
     private FormatItem? _selectedFormat;
@@ -81,57 +81,105 @@ public sealed partial class KindSettingsViewModel : ObservableObject
     [ObservableProperty]
     private double _maxDurationMinutes;
 
-    /// <summary>"Retry bad sections": re-read damaged stretches of tape and keep the best of every read.</summary>
+    /// <summary>"DV error repair" / "HDV error repair": what <see cref="RepairMode"/> says is on.</summary>
     [ObservableProperty]
-    private bool _retry;
+    [NotifyPropertyChangedFor(nameof(StopAfterLabel), nameof(StopNoSignalLabel))]
+    private bool _repairOn;
 
-    /// <summary>"Play tape in slow motion" (DV only): the user's choice, kept while the deck cannot.</summary>
+    /// <summary>The mode the user chose, kept while the deck cannot; <see cref="EffectiveRepairMode"/> applies.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(SlowPlayOn), nameof(SlowPlayChecked), nameof(StopAfterLabel), nameof(StopNoSignalLabel))]
-    private bool _slowPlay;
+    [NotifyPropertyChangedFor(nameof(EffectiveRepairMode), nameof(RepairModeIndex), nameof(RepairText), nameof(RepairRetries),
+                              nameof(RepairSlow), nameof(StopAfterLabel), nameof(StopNoSignalLabel))]
+    private PinRepairMode _repairMode;
+
+    /// <summary>The speed for slow play the user chose (Native.SlowSpeedValue; 0 = Auto), kept while the deck does not have it.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SlowSpeedIndex), nameof(SlowSpeedText))]
+    private int _slowSpeed;
 
     /// <summary>The status' DeckSlowPlay: 1 the deck has it, 0 not, -1 not known.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(SlowPlayOn), nameof(SlowPlayChecked), nameof(SlowPlayEnabled), nameof(SlowPlayNote),
-                              nameof(StopAfterLabel), nameof(StopNoSignalLabel))]
+    [NotifyPropertyChangedFor(nameof(EffectiveRepairMode), nameof(RepairModeIndex), nameof(RepairText), nameof(RepairRetries),
+                              nameof(RepairSlow), nameof(RepairNote), nameof(HasRepairNote), nameof(StopAfterLabel), nameof(StopNoSignalLabel))]
     private int _deckSlowPlay = -1;
 
-    public bool SlowPlayEnabled => Native.SlowPlayAllowed(Kind, DeckSlowPlay);
+    /// <summary>The status' DeckSpeedMissing: the playback speeds the deck does not have.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SlowSpeedIndex), nameof(SlowSpeedText))]
+    private uint _deckSpeedMissing;
 
-    /// <summary>What applies: the choice, off while it cannot be chosen.</summary>
-    public bool SlowPlayOn => SlowPlay && SlowPlayEnabled;
+    /// <summary>"DV error repair" / "HDV error repair".</summary>
+    public string RepairLabel => $"{TabHeader} error repair";
 
-    public bool SlowPlayChecked
+    public PinRepairMode EffectiveRepairMode => Native.RepairModeEffective(Kind, RepairMode, DeckSlowPlay);
+
+    /// <summary>The modes in the drop-down: the first <see cref="RepairModeCount"/> of the core's (HDV: only "Retry errors").</summary>
+    public int RepairModeCount => Kind == PinKind.Hdv ? 1 : (int)PinRepairMode.Count;
+    public bool HasRepairModes => RepairModeCount > 1;
+    public bool RepairModeAllowed(int mode) => Native.RepairModeAllowed(Kind, (PinRepairMode)mode, DeckSlowPlay);
+
+    /// <summary>The drop-down: shows what applies, takes only what can be chosen.</summary>
+    public int RepairModeIndex
     {
-        get => SlowPlayOn;
+        get => (int)EffectiveRepairMode;
         set
         {
-            if (SlowPlayEnabled)
+            if (value != RepairModeIndex && RepairModeAllowed(value))
             {
-                SlowPlay = value;
+                RepairMode = (PinRepairMode)value;
             }
         }
     }
 
-    public string RetryText => Native.RetrySettingHelp(Native.RetrySetting.RetryText);
-    public string SlowPlayText => Native.RetrySettingHelp(Native.RetrySetting.SlowPlayText);
+    public string RepairText => Native.RepairModeText(EffectiveRepairMode);
+    public string RepairNote => Native.RepairModeNote(Kind, DeckSlowPlay);
+    public bool HasRepairNote => RepairNote.Length > 0;
+    /// <summary>Which settings belong to the mode: those of the retry, the speed for slow play.</summary>
+    public bool RepairRetries => Native.RepairModeRetries(EffectiveRepairMode);
+    public bool RepairSlow => Native.RepairModeSlow(EffectiveRepairMode);
 
-    /// <summary>The note under it: retries may not work, or why it is greyed out.</summary>
-    public string SlowPlayNote => Native.RetrySettingHelp(
-        SlowPlayEnabled ? Native.RetrySetting.SlowPlayRetryNote
-        : Kind == PinKind.Dv ? Native.RetrySetting.SlowPlayNoDeck : Native.RetrySetting.SlowPlayDvOnly);
+    public bool SlowSpeedAllowed(int item) => Native.SlowSpeedAllowed(item, DeckSpeedMissing);
 
-    public string StopAfterLabel => Native.StopMinutesLabel(0, SlowPlayOn);
-    public string StopNoSignalLabel => Native.StopMinutesLabel(1, SlowPlayOn);
+    /// <summary>"Speed to use for slow play": the item, Auto (0) while the deck does not have the speed chosen.</summary>
+    public int SlowSpeedIndex
+    {
+        get
+        {
+            int item = Native.SlowSpeedItem(SlowSpeed);
+            return SlowSpeedAllowed(item) ? item : 0;
+        }
+        set
+        {
+            if (value >= 0 && value != SlowSpeedIndex && SlowSpeedAllowed(value))
+            {
+                SlowSpeed = Native.SlowSpeedValue(value);
+            }
+        }
+    }
 
-    /// <summary>How the retry works (the error repair settings); one object shared by the DV and HDV tabs.</summary>
-    public RetryOptionsViewModel RetryOptions { get; }
+    public string SlowSpeedText => Native.SlowSpeedText(SlowSpeedIndex);
 
-    /// <summary>The check box is enabled for a DV / HDV format (all of them retry).</summary>
-    public bool RetryEnabled => SelectedFormat?.SupportsRetry ?? false;
+    /// <summary>The whole tape will play slowly: the minutes of the two stops are tape time.</summary>
+    private bool SlowTape => RepairOn && Native.RepairModeSlowTape(EffectiveRepairMode);
+    public string StopAfterLabel => Native.StopMinutesLabel(0, SlowTape);
+    public string StopNoSignalLabel => Native.StopMinutesLabel(1, SlowTape);
 
-    /// <summary>The check box's tooltip, from the core.</summary>
-    public string RetryHelp => Native.RetrySettingHelp(Native.RetrySetting.Checkbox);
+    /// <summary>How the retry works (attempts, ignored damage): this tab's own.</summary>
+    public RetryOptionsViewModel RetryOptions { get; } = new();
+
+    /// <summary>The check box is enabled for a DV / HDV format (all of them can be repaired).</summary>
+    public bool RepairEnabled => SelectedFormat?.SupportsRetry ?? false;
+
+    /// <summary>Into the capture options. The retry winds the deck: only with <paramref name="startDeck"/>.</summary>
+    public void ApplyRepair(ref PinCaptureOpts o, bool startDeck)
+    {
+        RetryOptions.ApplyTo(ref o);
+        Native.RepairApply(ref o, Kind, RepairOn && RepairEnabled, RepairMode, Native.SlowSpeedValue(SlowSpeedIndex), DeckSlowPlay);
+        if (!startDeck)
+        {
+            o.Retry = 0; // (the core then leaves out RetrySlow too)
+        }
+    }
 
     /// <summary>Aspect override for this kind (PinAspect order: Auto, 4:3, 16:9): the user's choice, kept
     /// (and saved) while the drop-down is disabled, so it comes back with a format that stores an aspect.</summary>
@@ -186,11 +234,10 @@ public sealed partial class KindSettingsViewModel : ObservableObject
 
     /// <summary>The list stays empty until <see cref="RefreshFormats"/>: pin_formats() would run the
     /// encoder probe on the UI thread.</summary>
-    public KindSettingsViewModel(PinKind kind, string tabHeader, FormatChoices choices, RetryOptionsViewModel retry)
+    public KindSettingsViewModel(PinKind kind, string tabHeader, FormatChoices choices)
     {
         Kind = kind;
         TabHeader = tabHeader;
-        RetryOptions = retry;
         FormatOptions = new FormatOptionsViewModel(choices, analog: false) // DV and HDV share the DV choices
         {
             AspectChosen = v => AspectIndex = v,   // the display aspect ratio, in the format's settings

@@ -171,6 +171,24 @@ int pin_deck_speeds_operand(int i)
     return i >= 0 && i < pin_deck_speeds_count() ? SPEEDS[i].operand : -1;
 }
 
+#define GROUP_SLOW 2
+
+int pin_deck_speeds_slow_first(void)
+{
+    int i = 0;
+    while (SPEEDS[i].group != GROUP_SLOW)
+        i++;
+    return i;
+}
+
+int pin_deck_speeds_slow_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < pin_deck_speeds_count(); i++)
+        n += SPEEDS[i].group == GROUP_SLOW;
+    return n;
+}
+
 uint32_t pin_deck_speeds_answer(uint32_t missing, const uint8_t *cmd, const uint8_t *resp, int resp_len)
 {
     if (!cmd || !resp || resp_len < 4 || cmd[0] != 0x02 || cmd[2] != 0xc3)

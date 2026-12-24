@@ -2275,7 +2275,7 @@ static void dv_reasm_discard(dv_ctx_t *ctx)
  * the lock. */
 static int slow_on(const pin_session_t *s)
 {
-    return s->capture_opts.slow_play && s->input == PIN_INPUT_DV && capture_active(s) &&
+    return (s->capture_opts.slow_play || s->slow_route) && s->input == PIN_INPUT_DV && capture_active(s) &&
            !(s->stream_kind_known && s->stream_kind == PIN_KIND_HDV);
 }
 
@@ -2867,6 +2867,9 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
     pin_retry_unit_t ru;          /* what the retry engine needs (retry_routes()) */
     memset(&ru, 0, sizeof(ru));
     ru.fps = 25;
+    if (ctx->slow_out)
+        ru.sound = s->slow.sound == DV_SLOW_SOUND_TAPE ? PIN_RETRY_SOUND_TAPE
+                 : s->slow.sound == DV_SLOW_SOUND_LATE ? PIN_RETRY_SOUND_LATE : PIN_RETRY_SOUND_UNSURE;
 
     if (kind == PIN_KIND_DV) {
         dv_frame_info_t info;
@@ -3240,7 +3243,7 @@ static void dv_on_unit(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, v
     if (v > 0)
         s->slow_speed = v;
     if (s->retry)
-        pin_retry_set_audio_whole(s->retry, s->slow.audio == DV_SLOW_AUDIO_SLOWED);
+        pin_retry_set_audio_whole(s->retry, s->capture_opts.slow_play && s->slow.audio == DV_SLOW_AUDIO_SLOWED);
     if (!s->slow_said && v > 0 && v < 0.75 && s->slow.audio != DV_SLOW_AUDIO_UNKNOWN && s->slow.nruns >= 12) {
         s->slow_said = 1;
         pin_logf(PIN_LOG_INFO, "session: slow motion: the tape plays at %.2fx, each frame comes %.1f times, "
@@ -3250,6 +3253,14 @@ static void dv_on_unit(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, v
     if (trying)
         slow_try_act(s, pin_slowtry_frame(&s->slow_try, pin_session_now(), s->slow.copies == 1,
                                           judged ? &ctx->slow_done : NULL));
+    /* a slow re-read is over and the tape plays at normal speed again: straight on from the next frame */
+    int back = s->slow_route && s->slow_to_normal && v > 0.9 && !s->capture_opts.slow_play;
+    pin_session_unlock(s);
+    if (!back)
+        return;
+    slow_flush(ctx, 0);
+    pin_session_lock(s);
+    s->slow_route = s->slow_to_normal = 0;
     pin_session_unlock(s);
 }
 
@@ -3314,7 +3325,11 @@ static void deck_send(pin_session_t *s, uint16_t node, pin_deck_cmd_t cmd)
 {
     uint8_t b[8];
     unsigned len = pin_deck_build_cmd(cmd, b);
-    s->slow_play_sent = 0;
+    s->slow_play_sent = s->slow_fixed_sent = 0;
+    if (cmd == PIN_DECK_CMD_PLAY && s->slow_route) {
+        s->slow_to_normal = 1;
+        dv_slow_restart_speed(&s->slow);
+    }
     pin_slowtry_stop(&s->slow_try);
     deck_send_bytes(s, node, b, len, 0);
 }
@@ -3341,7 +3356,7 @@ static void slow_send(pin_session_t *s, uint16_t node, unsigned op, int trial)
 {
     pin_slowstart_t st = s->slow_start;   /* a command sent ends its phase */
     const uint8_t b[4] = { 0x00, 0x20, 0xc3, (uint8_t)op };
-    s->slow_play_sent = 0;
+    s->slow_play_sent = s->slow_fixed_sent = 0;
     pin_slowtry_stop(&s->slow_try);
     deck_send_bytes(s, node, b, sizeof(b), 0);
     s->slow_start = st;
@@ -3349,8 +3364,14 @@ static void slow_send(pin_session_t *s, uint16_t node, unsigned op, int trial)
     if (op == PIN_SLOWSTART_PLAY)
         return;
     dv_slow_restart_speed(&s->slow);
+    s->slow_to_normal = 0;
+    if (s->retry)
+        pin_retry_sound_break(s->retry, pin_session_now());     /* the sound has another delay from here */
+    if (s->capture_opts.retry_slow && capture_active(s))
+        s->slow_route = 1;
     if (!trial) {
         s->slow_speed = 0;   /* another mode than the one measured, maybe */
+        s->slow_fixed_sent = op;
         return;
     }
     s->slow_play_sent = op;
@@ -3405,6 +3426,22 @@ static void deck_play(pin_session_t *s, uint16_t node, int slow)
         return;
     }
     slow_send(s, node, slow_first(s, op), 1);
+}
+
+/* The deck's best slow mode is being looked for right now. Caller holds the lock. */
+static int slow_searching(const pin_session_t *s)
+{
+    return !s->slow_manual && s->deck_slow_play != 0 && !s->slow_try.chosen &&
+           pin_slowtry_operand(&s->slow_try) && (s->slow_try.measuring || s->slow_start.phase);
+}
+
+/* Whether a retry can re-read in slow motion, as asked for: DV, and a deck that has (or may have) it.
+ * Caller holds the lock. */
+static int slow_rereads(const pin_session_t *s)
+{
+    return s->capture_opts.retry_slow && s->deck_slow_play != 0 &&
+           !(s->stream_kind_known && s->stream_kind == PIN_KIND_HDV) &&
+           (s->slow_manual || pin_slowtry_operand(&s->slow_try));
 }
 
 /* What the trial of the slow modes asks for. Caller holds the lock. */
@@ -3628,6 +3665,7 @@ static void retry_start(pin_session_t *s, uint16_t camera_node)
     dir_of(s->naming_base[0] ? s->naming_base : s->capture_opts.path, cfg.spool_dir,
            sizeof(cfg.spool_dir));
     cfg.audio_whole = slow_on(s) && s->slow.audio != DV_SLOW_AUDIO_REPEATED;
+    cfg.slow = slow_rereads(s);
     pin_retry_cfg_clamp(&cfg);
     s->retry = pin_retry_new(&cfg, retry_release, s);
     if (!s->retry)
@@ -3662,7 +3700,7 @@ static void retry_start(pin_session_t *s, uint16_t camera_node)
         snprintf(ign, sizeof(ign), ", %.0f s at start/end/scene changes ignored", cfg.ignore_s);
     else ign[0] = 0;
     pin_logf(PIN_LOG_INFO, "session: retry of bad sections on (%d attempts, window %s, preroll %s, %s, "
-             "%s, %s, wind back %s%s)\n",
+             "%s, %s, wind back %s%s%s)\n",
              cfg.attempts, win, pre,
              cfg.trigger == PIN_RETRY_TRIGGER_UNCORRECTED ? "uncorrected damage" : "any damage",
              cfg.mode == PIN_RETRY_MODE_WHOLE ? "whole tape" : cfg.mode == PIN_RETRY_MODE_SECTIONS
@@ -3670,7 +3708,7 @@ static void retry_start(pin_session_t *s, uint16_t camera_node)
              cfg.storage == PIN_RETRY_STORE_FILE ? "temporary file"
                  : cfg.storage == PIN_RETRY_STORE_RAM ? "memory" : "memory, then temporary file",
              cfg.wind == PIN_RETRY_WIND_REW ? "by rewind" : cfg.wind == PIN_RETRY_WIND_SEARCH
-                 ? "by reverse search" : "automatic", ign);
+                 ? "by reverse search" : "automatic", ign, cfg.slow ? ", re-reads in slow motion" : "");
     retry_log_learned(s, "known before this capture");
 }
 
@@ -4241,18 +4279,22 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
     } else if (kind == PIN_CMD_CAPTURE_START) {
         s->capture_opts = cmd.capture;
         if (s->capture_opts.start_deck)
-            s->slow_manual = 0;   /* it plays the tape itself, and finds the mode itself */
+            s->slow_manual = 0;   /* it plays the tape itself, at the speed of the options or the one it finds */
+        if ((s->capture_opts.slow_play || s->capture_opts.retry_slow) && s->capture_opts.slow_play_speed > 0)
+            s->slow_manual = (unsigned)pin_deck_speeds_operand(s->capture_opts.slow_play_speed);
         if (pin_path_is_stdout(s->capture_opts.path)) {
             /* a stream has no files to split, keep or number, and cannot hold back for a retry
              * (a reader waits for it) */
             s->capture_opts.scene_split = 0;
             s->capture_opts.keep_raw = 0;
             s->capture_opts.retry = 0;
+            s->capture_opts.retry_slow = 0;
             s->capture_opts.first_number = 0;
         }
         dv_slow_reset(&s->slow);
         s->slow_tick_s = 0;
         s->slow_said = 0;
+        s->slow_route = s->slow_to_normal = 0;
         s->stop_reason = PIN_STOP_NONE;
         s->stop_no_video = 0;
         s->units_total = 0;
@@ -4312,7 +4354,7 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
             s->raw_len = cmd.deck_raw_len;
             s->raw_resp_len = 0;
             s->raw_waiting = 1;
-            s->slow_play_sent = 0;
+            s->slow_play_sent = s->slow_fixed_sent = 0;
             pin_slowtry_stop(&s->slow_try);
             if (slow_fwd)
                 slow_send(s, node, first, 0);
@@ -4354,7 +4396,10 @@ static void retry_tick(pin_session_t *s, uint16_t node, double now)
     dk.cmd_failed = s->retry_cmd_failed;
     s->retry_cmd_failed = 0;
     dk.can_send = !s->deck_q_valid && !s->retry_cmd_inflight;
+    dk.slow = s->slow_route;
     retry_budget(s);
+    pin_retry_set_slow(s->retry, slow_rereads(s), slow_searching(s),
+                       !s->slow_manual && s->slow_try.chosen ? s->slow_try.speed[s->slow_try.chosen - 1] : 0);
     pin_retry_action_t a = pin_retry_tick(s->retry, now, &dk);
     if (a == PIN_RETRY_ACT_SEARCH && node) {
         /* PLAY with a reverse search operand; one NOT_IMPLEMENTED retry: a deck without it says
@@ -4362,16 +4407,24 @@ static void retry_tick(pin_session_t *s, uint16_t node, double now)
         unsigned op = pin_retry_search_operand(s->retry);
         uint8_t b[4] = { 0x00, 0x20, 0xc3, (uint8_t)op };
         pin_slowtry_stop(&s->slow_try);
-        s->slow_play_sent = 0;
+        s->slow_play_sent = s->slow_fixed_sent = 0;
         deck_send_bytes(s, node, b, sizeof(b), 1);
         s->retry_cmd_inflight = 1;
         s->retry_rew_s = now;
         pin_logf(PIN_LOG_INFO, "session: retry: reverse search (PLAY %02x)\n", op);
+    } else if (a == PIN_RETRY_ACT_PLAY_ON) {
+        /* (nothing to send if it plays at normal speed already: the deck had no slow mode to use) */
+        if (node && s->slow_route && !s->slow_to_normal) {
+            deck_send(s, node, PIN_DECK_CMD_PLAY);
+            s->retry_cmd_inflight = 1;
+            pin_logf(PIN_LOG_INFO, "session: retry: on at normal speed\n");
+        }
+        s->retry_rew_s = 0;
     } else if (a != PIN_RETRY_ACT_NONE && node) {
         pin_deck_cmd_t cmd = a == PIN_RETRY_ACT_REW ? PIN_DECK_CMD_REW
                            : a == PIN_RETRY_ACT_PLAY ? PIN_DECK_CMD_PLAY : PIN_DECK_CMD_STOP;
         if (cmd == PIN_DECK_CMD_PLAY)
-            deck_play(s, node, slow_on(s));
+            deck_play(s, node, pin_retry_plays_slow(s->retry) || (s->capture_opts.slow_play && slow_on(s)));
         else
             deck_send(s, node, cmd);
         s->retry_cmd_inflight = 1;
@@ -4563,7 +4616,11 @@ static void dv_tick(void *user)
             const int slow_refused = st == PIN_DECK_ASYNC_FAILED && s->slow_play_sent && !s->deck_q_valid &&
                                      s->deck_async.cmd[0] == 0x00 && s->deck_async.cmd[2] == 0xc3 &&
                                      s->deck_async.cmd[3] == s->slow_play_sent;
-            if (s->deck_async.cmd[0] == 0x00 && s->retry_cmd_inflight && !slow_refused) {
+            /* the same for the speed of the options (slow_play_speed), in a capture */
+            const int fixed_refused = st == PIN_DECK_ASYNC_FAILED && s->slow_fixed_sent && !s->deck_q_valid &&
+                                      capture_active(s) && s->deck_async.cmd[0] == 0x00 &&
+                                      s->deck_async.cmd[2] == 0xc3 && s->deck_async.cmd[3] == s->slow_fixed_sent;
+            if (s->deck_async.cmd[0] == 0x00 && s->retry_cmd_inflight && !slow_refused && !fixed_refused) {
                 /* the retry's REW / PLAY / STOP: refused or not answered, it must know */
                 s->retry_cmd_inflight = 0;
                 if (st == PIN_DECK_ASYNC_FAILED)
@@ -4657,6 +4714,11 @@ static void dv_tick(void *user)
                 s->slow_start = start;
             } else if (slow_refused) {
                 slow_try_act(s, pin_slowtry_refused(&s->slow_try));
+            } else if (fixed_refused) {
+                pin_logf(PIN_LOG_WARN, "session: slow motion: the deck refuses %s, looking for another speed\n",
+                         pin_slowtry_name(s->slow_manual));
+                s->slow_manual = 0;
+                deck_play(s, node, 1);
             }
         }
     } else if (node && (!s->eject_asked || s->eject_node != node ||

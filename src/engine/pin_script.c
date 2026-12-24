@@ -377,6 +377,7 @@ const char *pin_script_help_text(void)
         "  --split                  scene split (DV/HDV): a confirmed timecode or recording-date break (HDV: or a jump of the camera's clock) starts a new file. Always on for hdv-mov and hdv-mkv. Files are named NAME-0001.EXT, NAME-0002.EXT, ... (NAME is the --capture path without its extension). A new file is only started once the new scene is at least 1 s and 1 MB long; shorter scraps are appended to the previous file.\n"
         "  --title T                metadata title, stored by avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv and the analog NUT stream on stdout, and by raw .ts/.m2t (hdv-ts, also on stdout) as the DVB service name (ffprobe: the program's service_name; MediaInfo: \"Service name\"). Raw .dv (dv) files have no title. A tape that switches between DV and HDV gets it in each file whose format stores one.\n"
         "  --double-speed           Write a DV tape that plays in slow motion at normal speed: each frame once (a deck repeats it 2 to 16 times), its original sound, or every other sample where the deck slows the sound down (such decks may also delay it a little). Intended for use with --play-mode slow (or slow-fwd-1 ...): some decks read certain tapes much better in slow motion. The speed is measured from the frames; captured= and the times shown are of the tape. DV only.\n"
+        "  --slow-speed auto|1..7   the slow play speed for --retry-slow (and for the re-reads of --double-speed --retry): auto (default) finds the one the deck reads the tape best at, 1 is its fastest, 7 its slowest (slow-fwd-1 to slowest-fwd of --play-mode); several can be the same on a deck, and one it refuses counts as auto\n"
         "  --keep-raw               keep the raw .dv/.ts next to a rewrapped file\n"
         "\n"
         "DV / HDV: retrying bad sections (before the first action; every capture):\n"
@@ -389,6 +390,7 @@ const char *pin_script_help_text(void)
         "                           how a retry winds back: search = reverse search (PLAY FAST REVERSE: the tape stays threaded, no unloading and reloading as with stop and rewind, less wear; the search speeds are tried fastest first, those the camera does not have are left out, without one it rewinds), rew = rewind, auto (default) = search, rewind when that is much quicker (a long way back)\n"
         "  --retry-on any|uncorrected\n"
         "                           what damage asks for a re-read: any (default; also what the camera concealed) or uncorrected (errors nobody concealed, lost frames)\n"
+        "  --retry-slow             re-read bad sections in slow motion while the rest of the tape plays at normal speed (turns --retry on; DV only, on a deck with slow motion; --slow-speed sets the speed). With --slow-speed auto the first re-read plays on past its section until the best speed is found, and is repeated once more, on top of the set number, if damage is left. Not with --double-speed, where every re-read is slow anyway.\n"
         "  --retry-mode auto|section|whole\n"
         "                           section: rewind as soon as a bad stretch is over (quickest for a few bad spots; a lone spot is re-read at once, the more damage follows the more is re-read in one go). whole: read to the end of the recording, then rewind once and re-read from the first damage, pass after pass: far fewer rewinds, less deck and tape wear, the file is written at the end and the drive needs room for the tape twice. auto (default): section, and whole once the tape turns out very poor\n"
         "  --retry-store auto|ram|file\n"
@@ -521,7 +523,7 @@ typedef struct {
     int overwrite;
     int deinterlace;
     int video_quality;
-    int slow_play;
+    int slow_play, retry_slow, slow_speed;
     int retry, retry_attempts, retry_window_s, retry_preroll_s, retry_trigger, retry_mode, retry_storage, retry_ignore_s, retry_wind;
     int started;
     int capture_open;
@@ -729,7 +731,8 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
         static const char *const value_opts[] = { "--device", "--log", "--write-raw-samples", "--input", "--std", "--format", "--aspect",
             "--title", "--brightness", "--contrast", "--saturation", "--hue", "--sharpness", "--audio-gain", "--sync-mode",
             "--quality", "--deinterlace", "--retry-attempts", "--retry-window",
-            "--retry-preroll", "--retry-on", "--retry-mode", "--retry-store", "--retry-ignore", "--retry-ignore-start", "--retry-wind" };
+            "--retry-preroll", "--retry-on", "--retry-mode", "--retry-store", "--retry-ignore", "--retry-ignore-start", "--retry-wind",
+            "--slow-speed" };
         int takes_value = 0;
         for (unsigned k = 0; k < sizeof(value_opts) / sizeof(value_opts[0]); k++)
             if (strcmp(name, value_opts[k]) == 0)
@@ -747,12 +750,14 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
                 FAIL("%s needs a value", name);
         }
         int is_setting = takes_value || strcmp(name, "--split") == 0 || strcmp(name, "--keep-raw") == 0 ||
-                         strcmp(name, "--double-speed") == 0 || strcmp(name, "--overwrite") == 0 || strcmp(name, "--retry") == 0;
+                         strcmp(name, "--double-speed") == 0 || strcmp(name, "--overwrite") == 0 || strcmp(name, "--retry") == 0 ||
+                         strcmp(name, "--retry-slow") == 0;
         if (is_setting && p.capture_open)
             FAIL("%s comes after --capture %s, but a setting only applies to the --capture after it: "
                  "put %s before --capture %s", name, p.open_path, name, p.open_path);
         int is_flag = strcmp(name, "--split") == 0 || strcmp(name, "--keep-raw") == 0 ||
                       strcmp(name, "--double-speed") == 0 || strcmp(name, "--retry") == 0 ||
+                      strcmp(name, "--retry-slow") == 0 ||
                       strcmp(name, "--overwrite") == 0 || strcmp(name, "--debug") == 0 ||
                       strcmp(name, "--exit-when-done") == 0;
         if (is_flag && inl)
@@ -860,6 +865,14 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             if (!p.started) { sc->initial.has_deinterlace = 1; sc->initial.deinterlace = d; }
         } else if (strcmp(name, "--double-speed") == 0) {
             p.slow_play = 1;
+        } else if (strcmp(name, "--slow-speed") == 0) {
+            int32_t v = 0;
+            if (!ieq(val, "auto") && (!parse_int(val, &v) || v < 1 || v > pin_deck_speeds_slow_count()))
+                FAIL("--slow-speed: expected auto or a whole number from 1 to %d, got \"%s\"",
+                     pin_deck_speeds_slow_count(), val);
+            p.slow_speed = v ? pin_deck_speeds_slow_first() + (int)v - 1 : 0;
+        } else if (strcmp(name, "--retry-slow") == 0) {
+            p.retry = p.retry_slow = 1;
         } else if (strcmp(name, "--retry") == 0) {
             /* on, with the default number of re-reads (unless --retry-attempts gives one) */
             p.retry = 1;
@@ -1093,6 +1106,8 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             c->deinterlace = p.deinterlace;
             c->video_quality = p.video_quality;
             c->slow_play = p.slow_play;
+            c->retry_slow = p.retry && p.retry_slow && !p.slow_play;
+            c->slow_play_speed = p.slow_speed;
             c->retry = p.retry;
             c->retry_attempts = p.retry_attempts;
             c->retry_window_s = p.retry_window_s;

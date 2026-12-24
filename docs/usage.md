@@ -81,7 +81,7 @@ Both run on the same core library:
   play 1 to 7, and the same in reverse; the speeds the deck says it does not have are greyed out. How fast
   each one is depends on the deck, and several may be the same. "Normal speed"
   goes back to normal play. "Manual capture" at another speed records the
-  pictures as they come (see "Play tape in slow motion" below for a file at normal speed). During a
+  pictures as they come (see "DV error repair" below for a file at normal speed). During a
   capture the deck buttons are disabled; "Manual capture"
   records without touching the tape and "Automatic rewind & capture" drives
   the deck (their stop labels: "Stop capture & continue tape" / "Stop capture
@@ -100,19 +100,24 @@ Both run on the same core library:
   the end of the tape): the capture stops at once ("the end of the tape was
   reached") and the camera is left alone. A section still being retried there is
   re-read first. Not tested on a camera yet.
-  "Retry errors" (DV / HDV tab, behind the gear of "DV/HDV error repair")
-  makes "Automatic rewind & capture" wind back over damaged stretches of tape,
-  read them again and keep the best of every read: a lone bad spot at once, a
-  damaged stretch in longer goes, on a very poor tape the whole recording first
-  and the damaged parts again in passes at the end. The gear has the attempts
-  per section and how many seconds at the start to leave alone; how far and how
-  to wind back is learned as it goes: see [retry.md](retry.md).
-  The time a retry spends winding back counts towards neither limit.
-- **Play tape in slow motion** (DV only, same gear; greyed out on a deck without it): some decks read certain
-  tapes much better so, and the file still comes out at normal speed. It takes 2 to 10 times as long. The two
-  stop fields then count minutes of tape. "Automatic rewind & capture" finds the best speed itself; to choose one, turn
-  this on, choose the speed in the "..." menu and use "Manual capture". See [slow-play.md](slow-play.md); in the CLI: `--double-speed
-  --play-mode slow`.
+- **DV error repair / HDV error repair** (a check box in each tab, its settings behind the gear). The modes:
+  - **Retry errors** makes "Automatic rewind & capture" wind back over damaged stretches of tape,
+    read them again and keep the best of every read: a lone bad spot at once, a
+    damaged stretch in longer goes, on a very poor tape the whole recording first
+    and the damaged parts again in passes at the end. See [retry.md](retry.md). The only mode for HDV.
+  - **Retry errors, with slow play**: the tape plays at normal speed, the damaged stretches are read again in
+    slow play.
+  - **Slow play whole tape**: some decks read certain tapes much better so, and the file still comes out at
+    normal speed. It takes 2 to 15 times as long. The two stop fields then count minutes of tape.
+  - **Slow play whole tape, retry errors**: both.
+
+  The modes with slow play are greyed out on a deck without it. The retry has the attempts per section and how
+  many seconds around the start, the end and scene changes to leave alone; how far and how to wind back is learned
+  as it goes. The time a retry spends winding back counts towards neither limit. **Speed to use for slow play**:
+  "Auto" finds the speed the deck reads the tape best at; speeds the deck does not have are greyed out. "Manual
+  capture" never retries, and for slow play choose the speed in the "..." menu there. See
+  [slow-play.md](slow-play.md); in the CLI: `--retry`, `--retry-slow`, `--double-speed --play-mode slow`,
+  `--slow-speed`.
 
 On Windows the device needs the WinUSB driver, which the setup installs:
 [windows-driver.md](windows-driver.md).

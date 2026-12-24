@@ -360,16 +360,41 @@ enum Pin {
         return (Int(lo), Int(hi), Int(def))
     }
 
-    /// "Play tape in slow motion" can be chosen: DV, and not on a deck without it (status deck_slow_play).
-    static func slowPlayAllowed(kind: pin_kind_t, deck: Int32) -> Bool { pin_slow_play_allowed(kind, deck) != 0 }
+    // The error repair modes (pin_repair_mode_t) and the speeds for slow play: items, texts and rules are
+    // the core's. deck: the status' deck_slow_play.
+    static let repairModeCount = Int(PIN_REPAIR_COUNT.rawValue)
+    static func repairModeLabel(_ mode: Int) -> String { string(pin_repair_mode_label(Int32(mode))) }
+    static func repairModeText(_ mode: Int) -> String { string(pin_repair_mode_text(Int32(mode))) }
+    /// Why only one mode can be chosen (HDV, a deck without slow play), else "".
+    static func repairModeNote(kind: pin_kind_t, deck: Int32) -> String { string(pin_repair_mode_note(kind, deck)) }
+    static func repairModeAllowed(kind: pin_kind_t, _ mode: Int, deck: Int32) -> Bool {
+        pin_repair_mode_allowed(kind, Int32(mode), deck) != 0
+    }
+    /// The mode in effect for the one chosen.
+    static func repairModeEffective(kind: pin_kind_t, _ mode: Int, deck: Int32) -> Int {
+        Int(pin_repair_mode_effective(kind, Int32(mode), deck))
+    }
+    static func repairModeRetries(_ mode: Int) -> Bool { pin_repair_mode_retries(Int32(mode)) != 0 }
+    static func repairModeSlow(_ mode: Int) -> Bool { pin_repair_mode_slow(Int32(mode)) != 0 }
+    static func repairModeSlowTape(_ mode: Int) -> Bool { pin_repair_mode_slow_tape(Int32(mode)) != 0 }
+
+    static let slowSpeedCount = Int(pin_slow_speed_count())
+    static func slowSpeedLabel(_ item: Int) -> String { string(pin_slow_speed_label(Int32(item))) }
+    static func slowSpeedText(_ item: Int) -> String { string(pin_slow_speed_text(Int32(item))) }
+    static func slowSpeedValue(_ item: Int) -> Int { Int(pin_slow_speed_value(Int32(item))) }
+    static func slowSpeedItem(_ value: Int) -> Int { Int(pin_slow_speed_item(Int32(clamping: value))) }
+    /// missing: the status' deck_speed_missing.
+    static func slowSpeedAllowed(_ item: Int, missing: UInt32) -> Bool { pin_slow_speed_allowed(Int32(item), missing) != 0 }
+
+    private static func string(_ p: UnsafePointer<CChar>?) -> String { p.map { String(cString: $0) } ?? "" }
+
     /// The label of "Stop after" (0) or "Stop no signal" (1): the minutes are tape time in slow motion.
     static func stopMinutesLabel(_ which: Int, slowPlay: Bool) -> String {
         guard let p = pin_stop_minutes_label(Int32(which), slowPlay ? 1 : 0) else { return "" }
         return String(cString: p)
     }
 
-    /// The core's help text of a retry setting (0-2 as above, 3 the trigger) or the retry toggle (4);
-    /// 10-14 the short texts of the error repair settings (pin_api.h).
+    /// The core's help text of a retry setting (0-2 as above, 3 the trigger, 8 the ignored damage; pin_api.h).
     static func retrySettingHelp(_ which: Int) -> String {
         guard let p = pin_retry_setting_help(Int32(which)) else { return "" }
         return String(cString: p)

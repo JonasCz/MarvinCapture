@@ -213,7 +213,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RefreshDevices();
         // The format settings apply at capture start: locked while capturing, like the other options.
         AnalogFormatOptions.IsEditable = DvSettings.FormatOptions.IsEditable = HdvSettings.FormatOptions.IsEditable = !value;
-        RetryOptions.IsEditable = !value;
+        DvSettings.RetryOptions.IsEditable = HdvSettings.RetryOptions.IsEditable = !value;
     }
     /// <summary>Analog button's second line: what Capture records, or while capturing the stop countdown (none otherwise).</summary>
     public string AnalogSubtitle => IsFinishing ? "" : IsCapturing ? _analogStopLine
@@ -415,9 +415,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>The format settings the user chose (deinterlace, quality), stored per device.</summary>
     public FormatChoices FormatChoices { get; } = new();
 
-    /// <summary>How the retry of bad sections works, shared by the DV and HDV tabs (the gear next to the check box).</summary>
-    public RetryOptionsViewModel RetryOptions { get; } = new();
-
     /// <summary>The analog format's settings, behind the gear next to its drop-down.</summary>
     public FormatOptionsViewModel AnalogFormatOptions { get; }
 
@@ -552,6 +549,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _applyingDeckStatus;
 
     private PinKind _lastStreamKind = PinKind.Dv;
+    /// <summary>DV or HDV is arriving now (the last status).</summary>
+    private bool _streaming;
+
+    /// <summary>The tab whose options a capture takes: that of the stream arriving, else the one shown.</summary>
+    private KindSettingsViewModel CaptureKind =>
+        (_streaming ? _lastStreamKind == PinKind.Hdv : SelectedKindTabIndex == 1) ? HdvSettings : DvSettings;
 
     // ================================================================== preview strip
 
@@ -752,12 +755,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             AspectChosen = v => AnalogAspectIndex = v,   // the display aspect ratio, in the format's settings
         };
-        DvSettings = new KindSettingsViewModel(PinKind.Dv, "DV", FormatChoices, RetryOptions);
-        HdvSettings = new KindSettingsViewModel(PinKind.Hdv, "HDV", FormatChoices, RetryOptions);
+        DvSettings = new KindSettingsViewModel(PinKind.Dv, "DV", FormatChoices);
+        HdvSettings = new KindSettingsViewModel(PinKind.Hdv, "HDV", FormatChoices);
         KindTabs.Add(DvSettings);
         KindTabs.Add(HdvSettings);
         FormatChoices.PropertyChanged += (_, e) => OnFormatChoiceChanged(e.PropertyName);
-        RetryOptions.PropertyChanged += (_, e) => OnRetryOptionChanged(e.PropertyName);
 
         foreach (var c in new[] { PinControl.Brightness, PinControl.Contrast, PinControl.Saturation,
                                   PinControl.Hue, PinControl.Sharpness })
@@ -785,6 +787,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         foreach (var tab in KindTabs)
         {
+            tab.RetryOptions.PropertyChanged += (_, _) => SaveKindSettings(tab);
             tab.PropertyChanged += (s, e) =>
             {
                 SaveKindSettings((KindSettingsViewModel)s!);
@@ -817,22 +820,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             RebuildDecoderOptions();
         }
         SaveSetting($"gui.control_{(int)c}", value.ToString(CultureInfo.InvariantCulture));
-    }
-
-    private void OnRetryOptionChanged(string? property)
-    {
-        var r = RetryOptions;
-        static string Whole(double v) => double.IsNaN(v) ? "0" : ((int)Math.Round(v)).ToString(CultureInfo.InvariantCulture);
-        var (key, value) = property switch
-        {
-            nameof(RetryOptionsViewModel.Attempts) => ("gui.retry_attempts", Whole(r.Attempts)),
-            nameof(RetryOptionsViewModel.IgnoreStartSeconds) => ("gui.retry_ignore", Whole(r.IgnoreStartSeconds)),
-            _ => ("", ""),
-        };
-        if (key.Length > 0)
-        {
-            SaveSetting(key, value);
-        }
     }
 
     private void OnFormatChoiceChanged(string? property)
@@ -1192,18 +1179,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // The DV input auto-detects DV vs HDV, and a tape can switch between them. Each file gets its
         // own kind's aspect (Aspect: analog or the DV tab, AspectHdv: the HDV tab; Auto where the format
         // stores none) and the name as its title (the core leaves it out of formats that have none).
-        // Scene split, the two stops and the retry come from the tab matching what is arriving now.
-        var kind = _lastStreamKind == PinKind.Hdv ? HdvSettings : DvSettings;
+        // Scene split, the two stops and the error repair come from the tab matching what is arriving now
+        // (nothing yet: the one shown).
+        var kind = CaptureKind;
         o.Title = analog ? AnalogName : DvName;
         o.Aspect = analog ? AnalogEffectiveAspect : DvSettings.EffectiveAspect;
         o.AspectHdv = HdvSettings.EffectiveAspect;
         o.SceneSplit = !analog && kind.SplitChecked && (kind.SelectedFormat?.SupportsSceneSplit ?? false) ? 1 : 0;
         o.IdleStopMinutes = (int)Math.Max(0, analog ? AnalogIdleStopMinutes : kind.IdleStopMinutes);
         o.MaxDurationMinutes = (int)Math.Max(0, analog ? AnalogMaxDurationMinutes : kind.MaxDurationMinutes);
-        // the retry winds the deck: only for "Play and capture" (the core ignores it otherwise too)
-        o.Retry = !analog && startDeck && kind.Retry && kind.RetryEnabled ? 1 : 0;
-        RetryOptions.ApplyTo(ref o);
-        o.SlowPlay = !analog && DvSettings.SlowPlayOn ? 1 : 0; // the core ignores it for HDV
+        if (!analog)
+        {
+            kind.ApplyRepair(ref o, startDeck);
+        }
         o.StartDeck = startDeck ? 1 : 0;
         o.RewindFirst = rewindFirst ? 1 : 0; // "Play and capture": start of tape, then play
 
@@ -1408,13 +1396,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         TapePercent = st.TapePercent;
         bool is60Hz = st.Is60Hz != 0; // the format settings' data rate line
         AnalogFormatOptions.Is60Hz = DvSettings.FormatOptions.Is60Hz = HdvSettings.FormatOptions.Is60Hz = is60Hz;
-        if (_lastStreamKind != st.StreamKind)
+        // The DV / HDV tab follows the stream: when its kind changes, and when it begins to arrive (the
+        // other tab may have been opened meanwhile).
+        bool streaming = IsDvInput && st.Signal != 0 && st.StreamKind is PinKind.Dv or PinKind.Hdv;
+        bool kindChanged = _lastStreamKind != st.StreamKind;
+        if (st.StreamKind is PinKind.Dv or PinKind.Hdv && (kindChanged || (streaming && !_streaming)))
+        {
+            SelectedKindTabIndex = st.StreamKind == PinKind.Hdv ? 1 : 0;
+        }
+        _streaming = streaming;
+        if (kindChanged)
         {
             _lastStreamKind = st.StreamKind;
-            if (st.StreamKind is PinKind.Dv or PinKind.Hdv)
-            {
-                SelectedKindTabIndex = st.StreamKind == PinKind.Hdv ? 1 : 0;
-            }
             ApplyPreviewAspect();
             PushOutputHint();
         }
@@ -1457,6 +1450,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         DeckCanEject = IsDvInput ? st.DeckCanEject : 0;
         _deckSpeedMissing = IsDvInput ? st.DeckSpeedMissing : 0;
         DvSettings.DeckSlowPlay = IsDvInput ? st.DeckSlowPlay : -1;
+        DvSettings.DeckSpeedMissing = _deckSpeedMissing;
 
         WindowTitle = Native.FormatWindowTitle(in st, SelectedDevice?.DisplayName);
     }
@@ -1683,8 +1677,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             SaveSetting($"gui.format_{p}", ((int)k.SelectedFormat.Format).ToString(CultureInfo.InvariantCulture));
         }
         SaveSetting($"gui.split_{p}", k.SplitIntoScenes ? "1" : "0");
-        SaveSetting($"gui.retry_{p}", k.Retry ? "1" : "0");
-        SaveSetting($"gui.slow_play_{p}", k.SlowPlay ? "1" : "0");
+        static string Whole(double v) => double.IsNaN(v) ? "0" : ((int)Math.Round(v)).ToString(CultureInfo.InvariantCulture);
+        SaveSetting($"gui.retry_{p}", k.RepairOn ? "1" : "0");
+        SaveSetting($"gui.repair_mode_{p}", ((int)k.RepairMode).ToString(CultureInfo.InvariantCulture));
+        SaveSetting($"gui.slow_speed_{p}", k.SlowSpeed.ToString(CultureInfo.InvariantCulture));
+        SaveSetting($"gui.retry_attempts_{p}", Whole(k.RetryOptions.Attempts));
+        SaveSetting($"gui.retry_ignore_{p}", Whole(k.RetryOptions.IgnoreStartSeconds));
         SaveSetting($"gui.idle_{p}", ((int)k.IdleStopMinutes).ToString(CultureInfo.InvariantCulture));
         SaveSetting($"gui.duration_{p}", ((int)k.MaxDurationMinutes).ToString(CultureInfo.InvariantCulture));
         SaveSetting($"gui.aspect_{p}", k.AspectIndex.ToString(CultureInfo.InvariantCulture));
@@ -1742,12 +1740,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             FormatChoices.QualityAnalog = LoadInt("gui.quality_analog", -1);
             FormatChoices.QualityDv = LoadInt("gui.quality_dv", -1);
 
-            // 0 / missing = the core's default (pin_retry_setting_range)
-            var (_, _, da) = Native.RetrySettingRange(Native.RetrySetting.Attempts);
-            int ra = LoadInt("gui.retry_attempts", 0);
-            RetryOptions.Attempts = ra > 0 ? ra : da;
-            RetryOptions.IgnoreStartSeconds = Math.Clamp(LoadInt("gui.retry_ignore", Native.RetrySettingRange(Native.RetrySetting.IgnoreStartSeconds).Default), RetryOptions.IgnoreMin, RetryOptions.IgnoreMax);
-
             foreach (var k in KindTabs)
             {
                 var p = k.SettingsPrefix;
@@ -1757,8 +1749,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     k.ApplyFormat((PinFormat)f);
                 }
                 k.SplitIntoScenes = LoadInt($"gui.split_{p}", 1) != 0;
-                k.Retry = LoadInt($"gui.retry_{p}", 0) != 0;
-                k.SlowPlay = LoadInt($"gui.slow_play_{p}", 0) != 0;
+                k.RepairOn = LoadInt($"gui.retry_{p}", 0) != 0;
+                k.RepairMode = (PinRepairMode)Math.Clamp(LoadInt($"gui.repair_mode_{p}", 0), 0, (int)PinRepairMode.Count - 1);
+                k.SlowSpeed = LoadInt($"gui.slow_speed_{p}", 0);
+                // 0 / missing = the core's default (pin_retry_setting_range)
+                var r = k.RetryOptions;
+                int ra = LoadInt($"gui.retry_attempts_{p}", 0);
+                r.Attempts = ra > 0 ? ra : Native.RetrySettingRange(Native.RetrySetting.Attempts).Default;
+                r.IgnoreStartSeconds = Math.Clamp(LoadInt($"gui.retry_ignore_{p}", Native.RetrySettingRange(Native.RetrySetting.IgnoreStartSeconds).Default),
+                                                  r.IgnoreMin, r.IgnoreMax);
                 k.IdleStopMinutes = Math.Max(0, LoadInt($"gui.idle_{p}", 5));
                 k.MaxDurationMinutes = Math.Max(0, LoadInt($"gui.duration_{p}", 0));
                 k.AspectIndex = Math.Clamp(LoadInt($"gui.aspect_{p}", 0), 0, 2);

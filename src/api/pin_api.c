@@ -998,6 +998,7 @@ void pin_format_quality_hint(pin_format_t f, int video_quality, int deinterlace,
 #define CAPTURE_OPTS_SIZE_V5 offsetof(pin_capture_opts_t, retry_attempts)
 #define CAPTURE_OPTS_SIZE_V6 offsetof(pin_capture_opts_t, retry_ignore_s)
 #define CAPTURE_OPTS_SIZE_V7 offsetof(pin_capture_opts_t, slow_play)
+#define CAPTURE_OPTS_SIZE_V8 offsetof(pin_capture_opts_t, retry_slow)
 
 static void opts_full_defaults(pin_capture_opts_t *o)
 {
@@ -1032,7 +1033,7 @@ static size_t opts_caller_size(const pin_capture_opts_t *o)
 {
     return o->size == CAPTURE_OPTS_SIZE_V3 || o->size == CAPTURE_OPTS_SIZE_V4 ||
                    o->size == CAPTURE_OPTS_SIZE_V5 || o->size == CAPTURE_OPTS_SIZE_V6 ||
-                   o->size == CAPTURE_OPTS_SIZE_V7
+                   o->size == CAPTURE_OPTS_SIZE_V7 || o->size == CAPTURE_OPTS_SIZE_V8
                ? o->size
                : sizeof(*o);
 }
@@ -1099,6 +1100,9 @@ int pin_capture_opts_normalize(pin_capture_opts_t *o)
     if (o->retry_wind != PIN_RETRY_BACK_REWIND && o->retry_wind != PIN_RETRY_BACK_SEARCH)
         o->retry_wind = PIN_RETRY_BACK_AUTO;
     o->slow_play = o->slow_play ? 1 : 0;
+    o->retry_slow = o->retry_slow && o->retry && !o->slow_play ? 1 : 0;
+    if (pin_slow_speed_item(o->slow_play_speed) == 0)
+        o->slow_play_speed = 0;
     return memcmp(&before, o, sizeof(*o)) != 0;
 }
 
@@ -1117,9 +1121,113 @@ void pin_retry_setting_range(int which, int *min, int *max, int *def)
     if (def) *def = d;
 }
 
-int pin_slow_play_allowed(pin_kind_t kind, int deck_slow_play)
+/* ---- error repair: the modes, and the speed for slow play ---------------- */
+
+static const struct {
+    const char *label, *text;
+    int retries, slow, slow_tape;
+} REPAIR[PIN_REPAIR_COUNT] = {
+    { "Retry errors",
+      "When the camera reads damaged tape, wind back, read the section again and keep the best of every read. "
+      "Works with \"Automatic rewind & capture\".",
+      1, 0, 0 },
+    { "Retry errors, with slow play",
+      "The tape plays at normal speed. When the camera reads damaged tape, wind back, read the section again in slow "
+      "play and keep the best of every read: some decks read certain tapes better slowly. Takes longer per bad "
+      "section than normal retries, but much less time than playing the whole tape slowly. Works with \"Automatic "
+      "rewind & capture\".",
+      1, 1, 0 },
+    { "Slow play whole tape",
+      "Some decks read certain tapes better in slow play. The file still comes out at normal speed, picture and sound. "
+      "Capturing takes 2 to 15 times as long, depending on the deck and the speed. \"Automatic rewind & capture\" "
+      "plays the tape slowly by itself; for \"Manual capture\", choose a speed in the ... menu.",
+      0, 1, 1 },
+    { "Slow play whole tape, retry errors",
+      "Plays the whole tape in slow play, and where the camera still reads damage, winds back, reads the section again "
+      "(slowly too) and keeps the best of every read. The file still comes out at normal speed, picture and sound. "
+      "Capturing takes 2 to 15 times as long, plus the retries. Decks may not report every error in slow play; "
+      "those are not retried. Works with \"Automatic rewind & capture\".",
+      1, 1, 1 },
+};
+
+static int repair_ok(int mode)
 {
-    return kind == PIN_KIND_DV && deck_slow_play != 0;
+    return mode >= 0 && mode < PIN_REPAIR_COUNT;
+}
+
+const char *pin_repair_mode_label(int mode) { return repair_ok(mode) ? REPAIR[mode].label : ""; }
+const char *pin_repair_mode_text(int mode) { return repair_ok(mode) ? REPAIR[mode].text : ""; }
+int pin_repair_mode_retries(int mode) { return repair_ok(mode) && REPAIR[mode].retries; }
+int pin_repair_mode_slow(int mode) { return repair_ok(mode) && REPAIR[mode].slow; }
+int pin_repair_mode_slow_tape(int mode) { return repair_ok(mode) && REPAIR[mode].slow_tape; }
+
+int pin_repair_mode_allowed(pin_kind_t kind, int mode, int deck_slow_play)
+{
+    if (!repair_ok(mode) || (kind != PIN_KIND_DV && kind != PIN_KIND_HDV))
+        return 0;
+    return !REPAIR[mode].slow || (kind == PIN_KIND_DV && deck_slow_play != 0);
+}
+
+int pin_repair_mode_effective(pin_kind_t kind, int mode, int deck_slow_play)
+{
+    return pin_repair_mode_allowed(kind, mode, deck_slow_play) ? mode : PIN_REPAIR_RETRY;
+}
+
+const char *pin_repair_mode_note(pin_kind_t kind, int deck_slow_play)
+{
+    if (kind == PIN_KIND_HDV)
+        return "For HDV, retrying errors is the only option: HDV tapes cannot be played in slow play.";
+    if (kind == PIN_KIND_DV && deck_slow_play == 0)
+        return "This deck has no slow play, so retrying errors at normal speed is the only option.";
+    return "";
+}
+
+void pin_repair_apply(pin_capture_opts_t *o, pin_kind_t kind, int on, int mode, int speed, int deck_slow_play)
+{
+    if (!o)
+        return;
+    int m = on ? pin_repair_mode_effective(kind, mode, deck_slow_play) : -1;
+    o->retry = pin_repair_mode_retries(m);
+    o->slow_play = pin_repair_mode_slow_tape(m);
+    o->retry_slow = pin_repair_mode_slow(m) && !o->slow_play;
+    o->slow_play_speed = pin_repair_mode_slow(m) ? speed : 0;
+}
+
+int pin_slow_speed_count(void)
+{
+    return 1 + pin_deck_speeds_slow_count();
+}
+
+int pin_slow_speed_value(int item)
+{
+    return item > 0 && item < pin_slow_speed_count() ? pin_deck_speeds_slow_first() + item - 1 : 0;
+}
+
+int pin_slow_speed_item(int value)
+{
+    int item = value - pin_deck_speeds_slow_first() + 1;
+    return item > 0 && item < pin_slow_speed_count() ? item : 0;
+}
+
+const char *pin_slow_speed_label(int item)
+{
+    return item == 0 ? "Auto" : pin_deck_speeds_label(item > 0 && item < pin_slow_speed_count()
+                                                          ? pin_slow_speed_value(item) : -1);
+}
+
+int pin_slow_speed_allowed(int item, uint32_t missing)
+{
+    return item == 0 || (item > 0 && item < pin_slow_speed_count() && !(missing >> pin_slow_speed_value(item) & 1));
+}
+
+const char *pin_slow_speed_text(int item)
+{
+    return item == 0
+        ? "Auto tries the deck's slow play speeds, fastest first, while it captures, and takes the one that reads "
+          "the tape with the least damage, or the fastest of those that read it about equally well. This takes "
+          "5 to 35 seconds on most decks (90 at most), once per camera."
+        : "How fast each speed is depends on the deck, and several can be the same. If the deck refuses the "
+          "one chosen, the best one is found as with Auto.";
 }
 
 const char *pin_stop_minutes_label(int which, int slow_play)
@@ -1178,21 +1286,6 @@ const char *pin_retry_setting_help(int which)
                "closer. The search speeds are tried fastest first, and those the camera does not "
                "have are left out; without one it rewinds. Automatic: search, rewind when that is "
                "much quicker (a long way back).";
-    case 10:
-        return "When the camera reads damaged tape, wind back, read the section again and keep the best "
-               "of every read. Works with \"Automatic rewind & capture\".";
-    case 11:
-        return "Some decks read certain tapes better in slow motion. The file still comes out at normal "
-               "speed, picture and sound. Capturing takes 2 to 10 times as long, depending on the deck. "
-               "This works in automatic rewind and capture mode, and finds the optimal playback speed "
-               "automatically. To manually choose a speed, turn on this option, then choose the speed "
-               "in the ... menu.";
-    case 12:
-        return "Decks may not report errors in slow play mode, so using this may make retries not work.";
-    case 13:
-        return "This deck has no slow motion.";
-    case 14:
-        return "DV only: HDV tapes cannot be played in slow motion.";
     default:
         return "";
     }
