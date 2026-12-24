@@ -710,6 +710,7 @@ static int do_capture(run_t *r, const pin_script_capture_t *c)
     o.aspect_hdv = c->aspect;
     o.scene_split = c->split;
     o.slow_play = c->slow_play;
+    o.slow_play_speed = c->slow_play_speed;
     o.keep_raw = c->keep_raw;
     o.deinterlace = c->deinterlace;
     o.video_quality = c->video_quality;
@@ -726,6 +727,7 @@ static int do_capture(run_t *r, const pin_script_capture_t *c)
         o.retry_storage = c->retry_storage;
         o.retry_ignore_s = c->retry_ignore_s;
         o.retry_wind = c->retry_wind;
+        o.retry_slow = c->retry_slow;
     }
     o.idle_stop_minutes = 0;
     o.max_duration_minutes = 0;

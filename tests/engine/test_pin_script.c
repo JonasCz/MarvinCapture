@@ -20,6 +20,7 @@
  * error, extension -> format mapping, timecodes and durations, --help. */
 
 #include "pin_script.h"
+#include "pin_deck_modes.h"
 #include "pin_format_opts.h"
 #include <math.h>
 #include <stdio.h>
@@ -577,7 +578,7 @@ static void test_settings_state(void)
                 "captured=00:01:00", "--stop") == PIN_OK, "--retry-slow");
     a = find_step(sc, 1);
     CHECK(a && a->cap.retry && a->cap.retry_slow && !a->cap.slow_play &&
-              strcmp(pin_deck_speed_label(a->cap.slow_play_speed), "Slow play 2") == 0, "--retry-slow --slow-speed 2");
+              strcmp(pin_deck_speeds_label(a->cap.slow_play_speed), "Slow play 2") == 0, "--retry-slow --slow-speed 2");
     pin_script_destroy(sc);
     CHECK(PARSE(sc, err, "--double-speed", "--retry-slow", "--slow-speed=auto", "--capture", "a.dv", "--wait",
                 "captured=00:01:00", "--stop") == PIN_OK, "--double-speed --retry-slow");

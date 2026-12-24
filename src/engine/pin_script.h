@@ -136,6 +136,8 @@ typedef struct {
     int retry_ignore_s;         /* --retry-ignore: seconds, 0 = off */
     int retry_wind;             /* --retry-wind: pin_retry_back_t */
     int slow_play;           /* --double-speed */
+    int retry_slow;          /* --retry-slow (0 with --double-speed: everything is slow then) */
+    int slow_play_speed;     /* --slow-speed: 0 auto, else a speed menu item (pin_deck_speed_label) */
 } pin_script_capture_t;
 
 typedef struct {
