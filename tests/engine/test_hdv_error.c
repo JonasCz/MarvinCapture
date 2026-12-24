@@ -106,27 +106,27 @@ static void test_propagation(void)
 
     /* the I's last video packet is lost: the gap shows on the next unit's first packet */
     make_pic(u, 1, 1, 0);
-    hdv_error_analyze(&st, u, 3, VPID, &e);
+    hdv_error_analyze(&st, u, 3, VPID, APID, &e);
     CHECK(!e.frame_error, "I without its tail reads clean");
     make_pic(u, 3, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(e.frame_error && e.video_damaged, "the gap is charged to the leading B");
     make_pic(u, 2, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(e.frame_error && e.tainted, "the P after it uses the damaged I");
     make_pic(u, 1, 1, 1);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error, "the next I is clean");
 
     /* a gap in front of a unit after a B leaves the references alone */
     make_pic(u, 3, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     cc_v++;
     make_pic(u, 3, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(e.frame_error && e.video_damaged, "B with a gap in front");
     make_pic(u, 2, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error, "a B's lost tail taints nothing");
 
     /* the I loses its PES start: one frame's decode time goes missing */
@@ -135,7 +135,7 @@ static void test_propagation(void)
     const int types[] = { 1, 3, 3, 2, 3 };
     for (int k = 0; k < 5; k++, t += 3600) {
         make_pic_ts(u, types[k], k == 0, t);
-        hdv_error_analyze(&st, u, 4, VPID, &e);
+        hdv_error_analyze(&st, u, 4, VPID, APID, &e);
         CHECK(!e.frame_error, "clean GOP with time stamps");
     }
     /* the B at t - 3600 above is followed by the I at t, whose first packet is lost: its other
@@ -144,45 +144,45 @@ static void test_propagation(void)
     t = 900000;
     for (int k = 0; k < 4; k++, t += 3600) {
         make_pic_ts(u, types[k], k == 0, t);
-        hdv_error_analyze(&st, u, 4, VPID, &e);
+        hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     }
     make_pic_ts(u, 3, 0, t);
     t += 3600;
     make_pic_ts(u + 4 * 188, 1, 1, t);
     t += 3600;
     memmove(u + 4 * 188, u + 5 * 188, 3 * 188);
-    hdv_error_analyze(&st, u, 7, VPID, &e);
+    hdv_error_analyze(&st, u, 7, VPID, APID, &e);
     CHECK(e.frame_error && e.video_damaged, "the B that took the I's rest");
     const int after[] = { 3, 3, 2, 3, 3, 2 };
     int tainted = 0;
     for (int k = 0; k < 6; k++, t += 3600) {
         make_pic_ts(u, after[k], 0, t);
-        hdv_error_analyze(&st, u, 4, VPID, &e);
+        hdv_error_analyze(&st, u, 4, VPID, APID, &e);
         tainted += e.tainted;
     }
     CHECK(tainted == 6, "every picture of the GOP whose I was lost has an error");
     make_pic_ts(u, 1, 1, t);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error, "the next intact I is clean");
 
     /* TEI on an audio packet: an error in that unit, the references stay clean */
     hdv_error_init(&st);
     make_pic(u, 1, 1, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     make_pic(u, 2, 0, 0);
     u[376 + 1] |= 0x80;
-    hdv_error_analyze(&st, u, 4, VPID, &e);
-    CHECK(e.frame_error && e.tei == 1 && !e.video_damaged, "TEI on audio: error, video clean");
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
+    CHECK(e.frame_error && e.tei == 1 && !e.video_damaged && e.audio_error && !e.video_error, "TEI on audio: error, video clean");
     make_pic(u, 3, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error, "TEI on audio does not taint");
     /* a bad sync byte on an audio packet: the same */
     make_pic(u, 2, 0, 0);
     u[376] = 0x00;
-    hdv_error_analyze(&st, u, 4, VPID, &e);
-    CHECK(e.frame_error && e.sync_lost == 1 && !e.video_damaged, "bad sync on audio");
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
+    CHECK(e.frame_error && e.sync_lost == 1 && !e.video_damaged && e.audio_error && !e.video_error, "bad sync on audio");
     make_pic(u, 3, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     /* (the packet without sync is lost to the audio counter: its next packet shows a gap) */
     CHECK(!e.tainted && !e.video_damaged, "bad sync on audio does not taint");
 }
@@ -196,40 +196,40 @@ static void test_synthetic(void)
     hdv_unit_errors_t e;
 
     make_pic(u, 1, 1, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error && e.pic_type == 1, "clean I");
     make_pic(u, 2, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error && e.pic_type == 2, "clean P");
     make_pic(u, 3, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error && e.pic_type == 3, "clean B");
 
     /* lose a video packet in the next P: it, the following B and the P after
      * that are bad, until the next I */
     make_pic(u, 2, 0, 0);
     memmove(u + 188, u + 376, 188 * 2); /* drop the 2nd video packet */
-    hdv_error_analyze(&st, u, 3, VPID, &e);
-    CHECK(e.frame_error && e.cc_errors == 1 && e.video_damaged, "P with a lost packet");
+    hdv_error_analyze(&st, u, 3, VPID, APID, &e);
+    CHECK(e.frame_error && e.cc_errors == 1 && e.video_damaged && e.video_error && !e.audio_error, "P with a lost packet");
     make_pic(u, 3, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
-    CHECK(e.frame_error && e.tainted && !e.video_damaged, "B after damaged refs is tainted");
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
+    CHECK(e.frame_error && e.tainted && !e.video_damaged && e.video_error && !e.audio_error, "B after damaged refs is tainted");
     make_pic(u, 2, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(e.frame_error && e.tainted, "P after damaged P is tainted");
     make_pic(u, 1, 1, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error, "I recovers");
     make_pic(u, 3, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(e.frame_error && e.tainted, "open-GOP B after I still uses the damaged previous ref");
     make_pic(u, 2, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error, "P after the new I is fine");
     make_pic(u, 1, 1, 1);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     make_pic(u, 3, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error, "clean closed-GOP B");
 
     /* audio-only loss: the unit has an error, references untouched */
@@ -237,11 +237,29 @@ static void test_synthetic(void)
     cc_a += 2;
     u[2 * 188 + 3] = (uint8_t)(0x10 | (cc_a & 15));
     cc_a++;
-    hdv_error_analyze(&st, u, 4, VPID, &e);
-    CHECK(e.frame_error && !e.video_damaged && e.cc_errors == 1, "audio gap counted");
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
+    CHECK(e.frame_error && !e.video_damaged && e.cc_errors == 1 && e.audio_error && !e.video_error, "audio gap counted");
     make_pic(u, 3, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error, "audio gap does not taint");
+    /* the kinds: both at once, the PMT (neither: video), an audio PID not known yet (video) */
+    make_pic(u, 2, 0, 0);
+    u[188 + 1] |= 0x80;
+    u[376 + 1] |= 0x80;
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
+    CHECK(e.video_error && e.audio_error, "TEI on video and audio: both");
+    make_pic(u, 1, 1, 1);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
+    make_pic(u, 1, 1, 1);
+    pkt(u + 376, 0x81, 0, 0, u + 4);
+    u[376 + 1] |= 0x80;
+    cc_a--;
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
+    CHECK(e.frame_error && e.video_error && !e.audio_error && !e.video_damaged, "TEI on the PMT: counted as video");
+    make_pic(u, 1, 1, 1);
+    u[376 + 1] |= 0x80;
+    hdv_error_analyze(&st, u, 4, VPID, -1, &e);
+    CHECK(e.frame_error && e.video_error && !e.audio_error && !e.video_damaged, "audio PID unknown: counted as video");
 
     /* a counter jump on a packet that sets discontinuity_indicator is the camera's own break */
     make_pic(u, 2, 0, 0);
@@ -251,44 +269,44 @@ static void test_synthetic(void)
     u[188 + 5] = 0x80;                                       /* discontinuity_indicator */
     u[564 + 3] = (uint8_t)(0x10 | ((base + 1 + 5 + 1) & 15));   /* continues from the jump */
     cc_v = base + 1 + 5 + 2;
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error && e.cc_errors == 0 && !e.video_damaged, "a flagged discontinuity is no error");
     make_pic(u, 3, 0, 0);
     base = cc_v - 3;
     u[188 + 3] = (uint8_t)(0x10 | ((base + 1 + 5) & 15));   /* the same jump, not flagged */
     u[564 + 3] = (uint8_t)(0x10 | ((base + 1 + 5 + 1) & 15));
     cc_v = base + 1 + 5 + 2;
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(e.frame_error && e.cc_errors == 1 && e.video_damaged, "the same jump without the flag is");
 
     /* TEI */
     make_pic(u, 2, 0, 0);
     u[188 + 1] |= 0x80;
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(e.frame_error && e.tei == 1 && e.video_damaged, "TEI");
 
     /* no picture header at all */
     make_pic(u, 1, 1, 0);
     memset(u + 4 + 9, 0x55, 30);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(e.frame_error && e.pes_errors, "no picture header");
 
     /* data lost in transit that the continuity counters cannot see (16 packets of every PID):
      * the caller's flag damages the unit, it propagates like a lost video packet, and it is
      * used once */
     make_pic(u, 1, 1, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error, "clean I before the hole");
     make_pic(u, 2, 0, 0);
     st.lost_data = 1;
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(e.frame_error && e.video_damaged && e.lost_data && e.cc_errors == 0, "P with lost data");
     CHECK(!st.lost_data, "the flag is used up");
     make_pic(u, 3, 0, 0);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(e.frame_error && e.tainted && !e.lost_data, "B after it is tainted");
     make_pic(u, 1, 1, 1);
-    hdv_error_analyze(&st, u, 4, VPID, &e);
+    hdv_error_analyze(&st, u, 4, VPID, APID, &e);
     CHECK(!e.frame_error, "the next I is clean");
 
     /* set on a state that was never initialised: still counted */
@@ -296,7 +314,7 @@ static void test_synthetic(void)
     memset(&fresh, 0, sizeof(fresh));
     fresh.lost_data = 1;
     make_pic(u, 1, 1, 0);
-    hdv_error_analyze(&fresh, u, 4, VPID, &e);
+    hdv_error_analyze(&fresh, u, 4, VPID, APID, &e);
     CHECK(e.frame_error && e.lost_data, "lost data on a fresh state");
 }
 

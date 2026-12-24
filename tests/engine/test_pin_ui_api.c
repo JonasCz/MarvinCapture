@@ -400,9 +400,12 @@ static void test_counters(void)
     st.window_size = 7500;
     st.window_frames = 1234;
     st.window_frames_error = 2;
+    st.frames_error_video = st.window_frames_error_video = 2;
+    st.frames_error_audio = 1;
     pin_format_frames_detail(&st, b, sizeof(b));
     CHECK_STR(b, "Since the input was selected (3:05)\n1.2k frames\n"
-                 "2 with errors (0.162 %) \xc2\xb7 2 in the last 5 min (0.162 %)\n"
+                 "2 w. video errors (0.162 %) \xe2\x80\xa2 2 last 5 mins (0.162 %)\n"
+                 "1 w. audio errors (0.081 %) \xe2\x80\xa2 0 last 5 mins (0.000 %)\n"
                  "0 lost in transfer (the computer didn't read in time)", "DV tooltip, no capture");
     /* capturing, with a file open and frames the disk refused */
     st.state = PIN_STATE_CAPTURING;
@@ -411,17 +414,25 @@ static void test_counters(void)
     st.frames_error = 45;
     st.window_frames = 7500;
     st.window_frames_error = 12;
+    st.frames_error_video = 45;
+    st.frames_error_audio = 9000;
+    st.window_frames_error_video = 12;
+    st.window_frames_error_audio = 735;
     st.write_dropped = 3;
     st.scene = 3;
     st.clip_frames = 12000;
     st.clip_frames_error = 8;
+    st.clip_frames_error_video = 8;
+    st.clip_frames_error_audio = 120;
     st.clip_frames_dropped = 3;
     pin_format_frames_detail(&st, b, sizeof(b));
     CHECK_STR(b, "Since capture start (41:12)\n61.8k frames\n"
-                 "45 with errors (0.073 %) \xc2\xb7 12 in the last 5 min (0.160 %)\n"
+                 "45 w. video errors (0.073 %) \xe2\x80\xa2 12 last 5 mins (0.160 %)\n"
+                 "9.0k w. audio errors (14.6 %) \xe2\x80\xa2 735 last 5 mins (9.80 %)\n"
                  "0 lost in transfer (the computer didn't read in time)\n"
                  "3 not written: the disk was too slow\n\n"
-                 "This file (scene 3)\n12.0k frames\n8 with errors (0.067 %)\n3 lost in transfer",
+                 "This file (scene 3)\n12.0k frames\n8 w. video errors (0.067 %)\n"
+                 "120 w. audio errors (1.00 %)\n3 lost in transfer",
               "DV tooltip, capturing");
     pin_format_frames(&st, b, sizeof(b));
     CHECK_STR(b, "61.8k frames \xc2\xb7 45 err \xc2\xb7 3 drop", "DV bar, capturing");
@@ -444,7 +455,26 @@ static void test_counters(void)
     /* HDV MOV: the file counts its own errors, no window */
     st.window_valid = 0;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK(strstr(b, "45 with errors (0.073 %)\n") != NULL && strstr(b, "last 5 min") == NULL, "no window");
+    CHECK(strstr(b, "\n45 w. video errors (0.073 %)\n9.0k w. audio errors (14.6 %)\n") != NULL &&
+          strstr(b, "last 5 min") == NULL, "no window");
+    /* the precision of the percentages, also where rounding would add a digit in front */
+    {
+        static const struct { uint64_t n, of; const char *want; } P[] = {
+            { 0, 7500, "(0.000 %)" }, { 812, 100000, "(0.812 %)" }, { 9994, 1000000, "(0.999 %)" },
+            { 9996, 1000000, "(1.00 %)" }, { 1, 100, "(1.00 %)" }, { 981, 10000, "(9.81 %)" },
+            { 9994, 100000, "(9.99 %)" }, { 9996, 100000, "(10.0 %)" }, { 1, 10, "(10.0 %)" },
+            { 981, 1000, "(98.1 %)" }, { 7, 7, "(100.0 %)" }, { 0, 0, "(0.000 %)" },
+        };
+        pin_status_snapshot_t ps = st;
+        for (size_t i = 0; i < sizeof(P) / sizeof(P[0]); i++) {
+            ps.frames_error_video = P[i].n;
+            ps.frames = P[i].of;
+            pin_format_frames_detail(&ps, b, sizeof(b));
+            char want[40];
+            snprintf(want, sizeof(want), " w. video errors %s\n", P[i].want);
+            CHECK(strstr(b, want) != NULL, want);
+        }
+    }
     /* the capture ended: frozen, no window, no file */
     st.window_valid = 1;
     st.state = PIN_STATE_READY;
@@ -454,7 +484,8 @@ static void test_counters(void)
     st.capture_end_time = 0;    /* the clock time is the local one: left out here */
     st.write_dropped = 0;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK_STR(b, "Last capture (41:12 long, 3 files)\n61.8k frames\n45 with errors (0.073 %)\n"
+    CHECK_STR(b, "Last capture (41:12 long, 3 files)\n61.8k frames\n45 w. video errors (0.073 %)\n"
+                 "9.0k w. audio errors (14.6 %)\n"
                  "0 lost in transfer (the computer didn't read in time)", "DV tooltip, frozen");
     st.capture_end_time = 1766000000;
     pin_format_frames_detail(&st, b, sizeof(b));

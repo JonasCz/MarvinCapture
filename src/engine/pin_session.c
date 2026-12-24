@@ -1004,6 +1004,8 @@ static void closer_collect_counts(pin_session_t *s)
     s->bytes_closed = (uint64_t)((int64_t)s->bytes_closed + bytes);
     s->units_total = (uint64_t)((int64_t)s->units_total + units);
     s->sinkf_error = (uint64_t)((int64_t)s->sinkf_error + fr.error);
+    s->sinkf_error_v = (uint64_t)((int64_t)s->sinkf_error_v + fr.error_video);
+    s->sinkf_error_a = (uint64_t)((int64_t)s->sinkf_error_a + fr.error_audio);
     s->sinkf_repeated = (uint64_t)((int64_t)s->sinkf_repeated + fr.repeated);
     s->files_closed += (uint64_t)pin_closer_take_files(s->closer);
 }
@@ -1101,8 +1103,11 @@ static void hand_over_file(pin_session_t *s)
     /* a file that counts its own frames (HDV MOV / MKV): what it has counted so far is the
      * session's from now on; the closer adds what the close still brings */
     s->sinkf_error += sst.frames_error;
+    s->sinkf_error_v += sst.frames_error_video;
+    s->sinkf_error_a += sst.frames_error_audio;
     s->sinkf_repeated += sst.frames_repeated;
     pin_closer_frames_t fr = { (int64_t)sst.frames_out, (int64_t)sst.frames_error,
+                               (int64_t)sst.frames_error_video, (int64_t)sst.frames_error_audio,
                                (int64_t)sst.frames_repeated };
     pin_closer_submit(s->closer, s->writer, s->sink, s->current_file, s->file_announced,
                       sst.bytes_written, sst.units_written, reserve, &fr);
@@ -1758,7 +1763,8 @@ static void reset_frame_counters(pin_session_t *s)
     s->frames = s->frames_dropped = s->frames_damaged = s->lost_blocks = s->ts_errors = 0;
     s->captured_s = 0;
     s->write_dropped = s->audio_write_dropped = 0;
-    s->frames_error = 0;
+    s->frames_error = s->frames_error_v = s->frames_error_a = 0;
+    s->clip_frames_error_v = s->clip_frames_error_a = 0;
     s->clip_frames = s->clip_frames_error = s->clip_frames_dropped = s->clip_write_dropped = 0;
     s->frames_unlocked = s->clip_frames_unlocked = 0;
     s->frames_unlocked_rep = s->frames_lost_transfer = s->frames_source_gap = 0;
@@ -1767,8 +1773,10 @@ static void reset_frame_counters(pin_session_t *s)
     s->counters_t0 = pin_session_now();
     memset(s->errwin_f, 0, sizeof(s->errwin_f));
     memset(s->errwin_e, 0, sizeof(s->errwin_e));
+    memset(s->errwin_ev, 0, sizeof(s->errwin_ev));
+    memset(s->errwin_ea, 0, sizeof(s->errwin_ea));
     s->errwin_head = 0;
-    s->sinkf_error = s->sinkf_repeated = 0;
+    s->sinkf_error = s->sinkf_error_v = s->sinkf_error_a = s->sinkf_repeated = 0;
     s->err_video_blocks = s->err_audio_blocks = s->err_missing_blocks = 0;
     memset(&s->drops, 0, sizeof(s->drops));
     s->drop_lines = 0;
@@ -1808,8 +1816,9 @@ static uint64_t devbuf_begin(pin_session_t *s, int kind, uint64_t count)
     return s->devbuf_pos;
 }
 
-/* One video unit (DV frame / HDV picture / analog frame) arrived. Caller holds the lock. */
-static void count_frame(pin_session_t *s, int err, int dropped)
+/* One video unit (DV frame / HDV picture / analog frame) arrived. err_v, err_a: which kind of error
+ * (DV / HDV; analog 0). Caller holds the lock. */
+static void count_frame(pin_session_t *s, int err, int err_v, int err_a, int dropped)
 {
     if (!counting(s))
         return;
@@ -1821,14 +1830,19 @@ static void count_frame(pin_session_t *s, int err, int dropped)
     if (s->sink)
         s->captured_s += unit_seconds(s);
     if (err) { s->frames_error++; s->clip_frames_error++; }
+    if (err_v) { s->frames_error_v++; s->clip_frames_error_v++; }
+    if (err_a) { s->frames_error_a++; s->clip_frames_error_a++; }
     if (dropped) { s->frames_dropped++; s->clip_frames_dropped++; }
     /* the rolling window of the last frames (pin_status_snapshot_t.window_frames) */
     if (s->errwin_f[s->errwin_head] >= PIN_ERRWIN_BUCKET) {
         s->errwin_head = (s->errwin_head + 1) % PIN_ERRWIN_BUCKETS;
         s->errwin_f[s->errwin_head] = s->errwin_e[s->errwin_head] = 0;
+        s->errwin_ev[s->errwin_head] = s->errwin_ea[s->errwin_head] = 0;
     }
     s->errwin_f[s->errwin_head]++;
     if (err) s->errwin_e[s->errwin_head]++;
+    if (err_v) s->errwin_ev[s->errwin_head]++;
+    if (err_a) s->errwin_ea[s->errwin_head]++;
 }
 
 /* Frames that are not in the output at all (lost in transit, a DV unit no sink can take, an HDV
@@ -1858,6 +1872,7 @@ static void uncount_frame(pin_session_t *s)
  * (apply_unit_counts()). */
 typedef struct {
     int err, dropped;
+    int err_v, err_a;            /* the kinds of err: video, audio (one of them at least) */
     int unparsed;                /* a DV unit of neither 10 nor 12 sequences: no sink writes it */
     int hdv;                     /* an HDV picture: into HDV MOV / MKV the file counts instead */
     uint64_t video, audio, missing;
@@ -1876,7 +1891,7 @@ static void apply_unit_counts(pin_session_t *s, const unit_counts_t *uc, const c
     }
     int file_counts = uc->hdv && s->sink && s->file_kind == PIN_KIND_HDV &&
                       (s->active_format == PIN_FMT_HDV_MOV || s->active_format == PIN_FMT_HDV_MKV);
-    count_frame(s, file_counts ? 0 : uc->err, uc->dropped);
+    count_frame(s, !file_counts && uc->err, !file_counts && uc->err_v, !file_counts && uc->err_a, uc->dropped);
     if (uc->err && !file_counts && s->sink && s->err_lines < DROP_LOG_MAX) {
         /* what went into the file with errors (with retry: after every re-read of it) */
         s->err_lines++;
@@ -2087,6 +2102,7 @@ static void open_sink_for_scene(pin_session_t *s)
     /* the clip counters restart with every file (frames still held back by a
      * pending split were counted into the previous clip: at most ~1 s) */
     s->clip_frames = s->clip_frames_error = s->clip_frames_dropped = s->clip_write_dropped = 0;
+    s->clip_frames_error_v = s->clip_frames_error_a = 0;
     s->clip_frames_unlocked = 0;
     /* a file is announced when its first unit has been written; stdout has no file to wait for */
     s->file_announced = to_stdout;
@@ -2690,6 +2706,8 @@ static void retry_release(void *user, uint8_t *data, size_t len, const void *met
         dv_frame_errors_t derr;
         if (dv_error_analyze(data, len, &derr) == 0) {
             m.uc.err = derr.frame_error;
+            m.uc.err_v = derr.video_error;
+            m.uc.err_a = derr.audio_error;
             m.uc.dropped = derr.frame_dropped;
             m.uc.video = derr.video_err + derr.video_concealed;
             m.uc.audio = derr.audio_err + derr.audio_mute;
@@ -2887,6 +2905,8 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
             if (dv_error_analyze(data, len, &derr) != 0)
                 memset(&derr, 0, sizeof(derr));
             uc.err = derr.frame_error;
+            uc.err_v = derr.video_error;
+            uc.err_a = derr.audio_error;
             uc.dropped = derr.frame_dropped;
             uc.video = derr.video_err + derr.video_concealed;
             uc.audio = derr.audio_err + derr.audio_mute;
@@ -2981,11 +3001,13 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
                 hdv_loss = 0;   /* the DBC jumps across the break too */
             }
             ctx->hdv_err.lost_data = hdv_loss;
-            hdv_error_analyze(&ctx->hdv_err, data, len / 188, vpid, &herr);
+            hdv_error_analyze(&ctx->hdv_err, data, len / 188, vpid, map.audio_pid, &herr);
             /* into HDV MOV / MKV: whether it is "with error" is the file's to say (what it
              * re-encoded or played with silence, sink_hdvmux.c), not the packets' */
             uc.hdv = 1;
             uc.err = herr.frame_error;
+            uc.err_v = herr.video_error;
+            uc.err_a = herr.audio_error;
             uc.video = herr.video_damaged || herr.tainted;
             uc.missing = herr.cc_errors + herr.tei + herr.sync_lost + (unsigned)herr.lost_data;
         }
@@ -3682,7 +3704,7 @@ static void level_analog_file(pin_session_t *s)
             s->av_frames += pad_frames;
             s->repeat_index += (uint32_t)pad_frames;
             for (uint64_t i = 0; i < pad_frames; i++)
-                count_frame(s, 0, 1);
+                count_frame(s, 0, 0, 0, 1);
         }
     } else if (pad_samples) {
         static const uint8_t zero[1920 * 4];
@@ -5103,7 +5125,7 @@ static int analog_video_cb(const pin_asrc_frame_t *f, void *user)
          * shown as received) is one with errors (the concealment policy, pin_anacap.h). One that
          * came while the decoder was unlocked is counted as that only (each frame has one cause). */
         int c = counting(s);
-        count_frame(s, f->damaged && !lost && !f->unlocked, lost);
+        count_frame(s, f->damaged && !lost && !f->unlocked, 0, 0, lost);
         if (f->unlocked) {                  /* in the file as the unlocked policy made it */
             if (c) {
                 s->frames_unlocked++;
@@ -7649,16 +7671,20 @@ pin_status_t pin_session_capture_stop(pin_session_t *s, pin_stop_deck_t stop_dec
 static void frame_window(const pin_session_t *s, pin_status_snapshot_t *out, int valid)
 {
     uint32_t want = s->is_60hz ? 8991u : 7500u;   /* 300 s at 29.97 / 25 frames per second */
-    uint64_t f = 0, e = 0;
+    uint64_t f = 0, e = 0, ev = 0, ea = 0;
     unsigned h = s->errwin_head;
     for (unsigned i = 0; i < PIN_ERRWIN_BUCKETS && f < want; i++) {
         unsigned b = (h + PIN_ERRWIN_BUCKETS - i) % PIN_ERRWIN_BUCKETS;
         f += s->errwin_f[b];
         e += s->errwin_e[b];
+        ev += s->errwin_ev[b];
+        ea += s->errwin_ea[b];
     }
     out->window_size = want;
     out->window_frames = f;
     out->window_frames_error = e;
+    out->window_frames_error_video = ev;
+    out->window_frames_error_audio = ea;
     out->window_valid = valid;
 }
 
@@ -7717,6 +7743,10 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->frames_error = s->frames_error;
     out->clip_frames = s->clip_frames;
     out->clip_frames_error = s->clip_frames_error;
+    out->frames_error_video = s->frames_error_v;
+    out->frames_error_audio = s->frames_error_a;
+    out->clip_frames_error_video = s->clip_frames_error_v;
+    out->clip_frames_error_audio = s->clip_frames_error_a;
     out->clip_frames_dropped = s->clip_frames_dropped + s->clip_write_dropped;
     {
         /* HDV MOV / MKV count their frames with error themselves, and DV to H.264 / HEVC the
@@ -7739,6 +7769,10 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         out->frames_error += s->sinkf_error + fst.frames_error;
         out->frames_dropped += s->sinkf_repeated + fst.frames_repeated;
         out->clip_frames_error += fst.frames_error;
+        out->frames_error_video += s->sinkf_error_v + fst.frames_error_video;
+        out->frames_error_audio += s->sinkf_error_a + fst.frames_error_audio;
+        out->clip_frames_error_video += fst.frames_error_video;
+        out->clip_frames_error_audio += fst.frames_error_audio;
         out->clip_frames_dropped += fst.frames_repeated;
     }
     out->err_video_blocks = s->err_video_blocks;

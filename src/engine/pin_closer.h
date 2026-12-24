@@ -53,9 +53,9 @@ typedef struct {
 } pin_closer_done_t;
 
 /* Frame counts of a sink that counts what its file got (sink_hdvmux: frames_out, frames_error,
- * frames_repeated of pin_sink_status_t). */
+ * _video, _audio, frames_repeated of pin_sink_status_t). */
 typedef struct {
-    int64_t frames, error, repeated;
+    int64_t frames, error, error_video, error_audio, repeated;
 } pin_closer_frames_t;
 
 /* Called on the closer thread, without its lock, after each file; the file's counts are in

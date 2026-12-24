@@ -73,6 +73,7 @@ int dv_error_analyze(const uint8_t *frame, size_t len, dv_frame_errors_t *out)
             if ((unsigned)(blk[0] >> 5) != esct || (unsigned)(blk[1] >> 4) != si ||
                 (blk[1] & 7) != 7 || blk[2] != edbn) {
                 out->missing_blocks++;
+                out->missing_audio += esct == 3;
                 continue;
             }
             if (esct == 4) {
@@ -99,8 +100,10 @@ int dv_error_analyze(const uint8_t *frame, size_t len, dv_frame_errors_t *out)
     if (out->video_blocks && sta14 * 100 >= out->video_blocks * 99u)
         out->reencoded = 1;
     out->frame_dropped = out->missing_blocks * 10u >= out->blocks * 9u;
-    out->frame_error = out->missing_blocks || out->video_err || out->video_concealed ||
-                       out->audio_err || out->audio_mute || out->reencoded;
+    out->video_error = out->missing_blocks > out->missing_audio || out->video_err || out->video_concealed ||
+                       out->reencoded;
+    out->audio_error = out->missing_audio || out->audio_err || out->audio_mute;
+    out->frame_error = out->video_error || out->audio_error;
     return 0;
 }
 

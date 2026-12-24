@@ -94,6 +94,8 @@ static pin_status_t fake_close(pin_sink_t *s)
         s->final_status->bytes_written += 1000;   /* what closing wrote */
         s->final_status->frames_out = 100;
         s->final_status->frames_error = 12;
+        s->final_status->frames_error_video = 9;
+        s->final_status->frames_error_audio = 5;
         s->final_status->frames_repeated = 3;
     }
     pin_status_t st = f->close_st;
@@ -191,11 +193,12 @@ int main(void)
      * closing, beyond what was counted at hand-over */
     pin_sink_t *h = fake_sink(0);
     ((fake_t *)h->priv)->counts_frames = 1;
-    pin_closer_frames_t counted = { 90, 10, 3 };
+    pin_closer_frames_t counted = { .frames = 90, .error = 10, .error_video = 8, .error_audio = 2, .repeated = 3 };
     pin_closer_submit(c, NULL, h, "hdv", 1, 0, 0, 0, &counted);
     pin_closer_wait(c);
     pin_closer_take(c, &bytes, &units, &fr);
-    CHECK(fr.frames == 10 && fr.error == 2 && fr.repeated == 0, "frames counted while closing");
+    CHECK(fr.frames == 10 && fr.error == 2 && fr.error_video == 1 && fr.error_audio == 3 && fr.repeated == 0,
+          "frames counted while closing");
     CHECK(bytes == 1000, "bytes written while closing");
 
     /* a file whose close fails is counted and remembered (the first one), once */

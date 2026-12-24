@@ -323,7 +323,8 @@ The status bar shows the counts short, numbers first (`pin_format_frames`): DV /
 14:32, 41:12 long, 3 files)": when a capture ends its totals stay as they were, nothing more is
 counted, until the next capture or input switch) and then, one line per cause:
 
-- **DV / HDV**: frames with errors (percent, and the last 5 minutes of frames: 7,500 PAL, 8,991
+- **DV / HDV**: frames with video errors and frames with audio errors, one line each (`432 w. video errors
+  (98.2 %) • 432 last 5 mins (98.2 %)`: percent, and the last 5 minutes of frames, 7,500 PAL, 8,991
   NTSC; not for HDV MOV / MKV or DV to H.264 / HEVC, whose files count their own), frames lost in
   transfer (the computer did not read in time), frames the disk refused (only when any), and
   the open file's counts while capturing.
@@ -343,7 +344,16 @@ FIFO and the FireWire chip's receive FIFO together. A peak near 100 % means the 
 enough that the unit nearly (or at 100 %: really) had to drop data. Only with the images that report
 it (dv HDL revision 8, acap / araw 7); [device-buffers.md](reference/device-buffers.md).
 
-The fields are in `pin_status_snapshot_t` ("Frame counters by cause", `device_buffer_peak` / `_avg`).
+A frame with both kinds of error is in both lines, and once in the status bar's "err". What is not sound counts
+as video, so every "err" frame is in at least one line:
+
+| | audio error | video error |
+|---|---|---|
+| DV | an audio block missing, with the error code, or muted | any other: STA status, a missing video, VAUX, subcode or header block |
+| HDV `.m2t` | gap, transport error or bad sync byte on the audio PID | any other: the picture's own damage or its reference's, data lost in transit (which PID is unknown; if audio went too, its counter shows it), damage on PAT / PMT / AUX |
+| HDV MOV / MKV | audio replaced by silence | re-encoded picture |
+
+The fields are in `pin_status_snapshot_t` (`frames_error_video` / `_audio`, "Frame counters by cause", `device_buffer_peak` / `_avg`).
 
 ### Sizes and time left (live)
 

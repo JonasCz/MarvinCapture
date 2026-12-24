@@ -84,6 +84,8 @@ static pin_status_t close_job(const job_t *j, int64_t *bytes, int64_t *units, ui
         *bytes = (int64_t)fst.bytes_written - (int64_t)j->bytes;
     frames->frames = (int64_t)fst.frames_out - j->frames.frames;
     frames->error = (int64_t)fst.frames_error - j->frames.error;
+    frames->error_video = (int64_t)fst.frames_error_video - j->frames.error_video;
+    frames->error_audio = (int64_t)fst.frames_error_audio - j->frames.error_audio;
     frames->repeated = (int64_t)fst.frames_repeated - j->frames.repeated;
     /* A sink that ended the capture on purpose because something the file must have is missing
      * (no audio, ...) still finishes the frames it took: that file is complete, and the stop
@@ -120,6 +122,8 @@ static void add_counts(pin_closer_t *c, const job_t *j, int64_t bytes, int64_t u
         c->more_files++;      /* its first unit came out of the queue: the caller did not count it */
     c->more_frames.frames += fr->frames;
     c->more_frames.error += fr->error;
+    c->more_frames.error_video += fr->error_video;
+    c->more_frames.error_audio += fr->error_audio;
     c->more_frames.repeated += fr->repeated;
     pthread_mutex_unlock(&c->lock);
 }
@@ -201,7 +205,7 @@ void pin_closer_submit(pin_closer_t *c, pin_writer_t *writer, pin_sink_t *sink, 
                        int announced, uint64_t bytes, uint64_t units, uint64_t reserve,
                        const pin_closer_frames_t *frames)
 {
-    pin_closer_frames_t counted = { 0, 0, 0 };
+    pin_closer_frames_t counted = { 0 };
     if (frames)
         counted = *frames;
     job_t *j = calloc(1, sizeof(*j));

@@ -12,6 +12,11 @@ Code: `src/engine/dv_error.[ch]` (stateless, per DV frame) and
 `open_sink_for_scene()` (every new file). Fields: `pin_api.h` (appended after
 `duration_remaining_s`), mirrored in `Interop/NativeStructs.cs`.
 
+Two kinds: `frames_error_video` / `frames_error_audio` (+ `clip_`, `window_`), shown in the tooltip; a frame with both
+is in both, and whatever is not sound (VAUX, subcode, PAT / PMT, HDV data lost in transit) counts as video,
+so every error frame has a kind (`video_error || audio_error` == `frame_error`; table in docs/usage.md). A frame is
+counted when the retry engine lets it go; `retry_release()` analyses a mended DV frame anew.
+
 Traps (all learned the hard way):
 
 - DIF block layout per sequence of 150: 0 header, 1-2 subcode, 3-5 VAUX, then 9

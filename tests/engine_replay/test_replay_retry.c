@@ -135,6 +135,8 @@ static void compare(const char *src, int hdv, const char *ext)
     }
     CHECK_EQ_I(on.frames, off.frames);
     CHECK_EQ_I(on.frames_error, off.frames_error);
+    CHECK_EQ_I(on.frames_error_video, off.frames_error_video);
+    CHECK_EQ_I(on.frames_error_audio, off.frames_error_audio);
     CHECK_EQ_I(on.frames_dropped, off.frames_dropped);
     CHECK_EQ_I(on.retry_mended, 0);
     remove(a);

@@ -73,6 +73,7 @@ static void test_synthetic(unsigned nseq)
     blk(f, 2, 20)[3] = 0x70; /* STA 7: error */
     dv_error_analyze(f, len, &e);
     CHECK(e.frame_error && e.video_err == 1 && e.video_concealed == 0, "STA 7");
+    CHECK(e.video_error && !e.audio_error, "STA 7 is a video error");
     blk(f, 2, 20)[3] = 0x00;
     blk(f, 3, 30)[3] = 0x20; /* STA 2: concealed */
     dv_error_analyze(f, len, &e);
@@ -84,6 +85,7 @@ static void test_synthetic(unsigned nseq)
     for (int i = 0; i < 36; i++) { blk(f, 1, 6)[8 + 2 * i] = 0x80; blk(f, 1, 6)[9 + 2 * i] = 0; }
     dv_error_analyze(f, len, &e);
     CHECK(e.frame_error && e.audio_err == 1, "0x8000 audio error fill");
+    CHECK(e.audio_error && !e.video_error, "the error fill is an audio error");
     free(f);
 
     /* a constant non-zero block (DC offset, 0xFFFF) is real audio */
@@ -119,6 +121,7 @@ static void test_synthetic(unsigned nseq)
     memset(f + 4 * DV_SEQ_SIZE, 0, DV_SEQ_SIZE);
     dv_error_analyze(f, len, &e);
     CHECK(e.frame_error && e.missing_blocks == 150 && !e.frame_dropped, "zero-padded sequence");
+    CHECK(e.missing_audio == 9 && e.video_error && e.audio_error, "a lost sequence is both kinds");
     memset(f, 0, len); /* everything lost = dropped */
     dv_error_analyze(f, len, &e);
     CHECK(e.frame_error && e.frame_dropped, "all zero = dropped");
@@ -129,6 +132,7 @@ static void test_synthetic(unsigned nseq)
     memset(blk(f, 0, 6) + 8, 0, 72);
     dv_error_analyze(f, len, &e);
     CHECK(e.frame_error && e.audio_mute == 1, "partial mute");
+    CHECK(e.audio_error && !e.video_error, "a mute is an audio error");
     free(f);
     /* an all-zero first pair is silence */
     f = make_frame(nseq);
@@ -154,6 +158,7 @@ static void test_synthetic(unsigned nseq)
             if (blk(f, si, b)[0] >> 5 == 4) blk(f, si, b)[3] = 0xE0;
     dv_error_analyze(f, len, &e);
     CHECK(e.frame_error && e.reencoded, "STA 14 re-encode flagged");
+    CHECK(e.video_error && !e.audio_error, "a re-encoded frame is a video error");
     free(f);
 }
 

@@ -28,7 +28,7 @@ void hdv_error_init(hdv_err_state_t *st)
 }
 
 void hdv_error_analyze(hdv_err_state_t *st, const uint8_t *ts, size_t n,
-                       int video_pid, hdv_unit_errors_t *out)
+                       int video_pid, int audio_pid, hdv_unit_errors_t *out)
 {
     memset(out, 0, sizeof(*out));
     int lost = st->lost_data;
@@ -48,18 +48,21 @@ void hdv_error_analyze(hdv_err_state_t *st, const uint8_t *ts, size_t n,
     /* a TEI or a bad sync byte damages the picture only on a video packet: on an audio or PSI
      * packet it is an error in this unit that no later picture depends on. A video packet whose
      * own header was hit (its PID unreadable) still shows as a continuity gap of the video PID. */
-    int video_hit = 0, video_seen = 0, video_cc_first = 0;
+    int video_hit = 0, video_seen = 0, video_cc_first = 0, other_hit = 0;
     for (size_t i = 0; i < n; i++) {
         const uint8_t *p = ts + i * 188;
         int pid = ((p[1] & 0x1F) << 8) | p[2];
         int is_video = video_pid <= 0 || pid == video_pid;
+        int is_audio = audio_pid > 0 && pid == audio_pid;
         if (p[0] != 0x47) {
             out->sync_lost++;
+            *(is_audio ? &out->audio_error : &other_hit) = 1;
             if (is_video) video_hit = 1;
             continue;
         }
         if (p[1] & 0x80) {
             out->tei++;
+            *(is_audio ? &out->audio_error : &other_hit) = 1;
             if (is_video) video_hit = 1;
         }
         int afc = (p[3] >> 4) & 3;
@@ -73,6 +76,7 @@ void hdv_error_analyze(hdv_err_state_t *st, const uint8_t *ts, size_t n,
             int gap = last >= 0 && cc != last && cc != ((last + 1) & 15) && !flagged;
             if (gap) {
                 out->cc_errors++;
+                *(is_audio ? &out->audio_error : &other_hit) = 1;
                 if (pid == video_pid) video_cc_err = 1;
             }
             if (pid == video_pid && !video_seen) {
@@ -223,7 +227,8 @@ void hdv_error_analyze(hdv_err_state_t *st, const uint8_t *ts, size_t n,
         break;
     }
     out->tainted = tainted;
-    out->frame_error = own || tainted || out->cc_errors || out->tei || out->sync_lost;
+    out->video_error = own || tainted || other_hit;
+    out->frame_error = out->video_error || out->audio_error;
 }
 
 int hdv_unit_has_seq_header(const uint8_t *ts, size_t n, int pid)

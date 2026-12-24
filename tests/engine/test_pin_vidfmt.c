@@ -121,16 +121,16 @@ static void test_sequence_header(void)
     uint8_t u[188];
     hdv_error_init(&st);
     seq_unit(u, 1440, 1080, 3);
-    hdv_error_analyze(&st, u, 1, VPID, &e);
+    hdv_error_analyze(&st, u, 1, VPID, -1, &e);
     CHECK(e.seq_found && e.seq_width == 1440 && e.seq_height == 1080 && e.seq_frame_rate_code == 3,
           "1440x1080 25");
     seq_unit(u, 1280, 720, 7);
-    hdv_error_analyze(&st, u, 1, VPID, &e);
+    hdv_error_analyze(&st, u, 1, VPID, -1, &e);
     CHECK(e.seq_found && e.seq_width == 1280 && e.seq_height == 720 && e.seq_frame_rate_code == 7,
           "1280x720 59.94");
     CHECK(!e.seqext_found && !e.picext_found, "no extensions");
     u[4 + 9 + 3] = 0xB8; /* not a sequence header any more */
-    hdv_error_analyze(&st, u, 1, VPID, &e);
+    hdv_error_analyze(&st, u, 1, VPID, -1, &e);
     CHECK(!e.seq_found, "no sequence header");
 
     /* the extensions: 720p59.94 progressive, then 1080i29.97 top field first */
@@ -139,7 +139,7 @@ static void test_sequence_header(void)
     int num, den;
     hdv_error_init(&st);
     ext_unit(u2, 1280, 720, 7, 1, 0, 1);
-    hdv_error_analyze(&st, u2, 2, VPID, &e);
+    hdv_error_analyze(&st, u2, 2, VPID, -1, &e);
     CHECK(!e.frame_error && e.pic_type == 1, "a clean I picture");
     CHECK(e.seq_found && e.seq_width == 1280 && e.seq_height == 720 && e.seq_aspect == 3, "720p header");
     CHECK(e.seqext_found && e.seq_progressive == 1 && e.seq_fr_ext_n == 0 && e.seq_fr_ext_d == 0,
@@ -153,7 +153,7 @@ static void test_sequence_header(void)
 
     ext_unit(u2, 1440, 1080, 4, 0, 1, 0);
     u2[188 + 4 + 7] = 0x2A;      /* frame_rate_extension_n 1, _d 10 */
-    hdv_error_analyze(&st, u2, 2, VPID, &e);
+    hdv_error_analyze(&st, u2, 2, VPID, -1, &e);
     CHECK(e.seqext_found && e.seq_progressive == 0 && e.seq_fr_ext_n == 1 && e.seq_fr_ext_d == 10,
           "1080i sequence extension");
     CHECK(e.picext_found && e.pic_structure == 3 && e.pic_progressive == 0 && e.pic_tff == 1,

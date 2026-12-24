@@ -109,6 +109,17 @@ int main(int argc, char **argv)
     CHECK_EQ_I(snap.clip_frames_dropped, 3);
     CHECK_EQ_I(snap.frames_error, 2);
     CHECK_EQ_I(snap.clip_frames_error, 2);
+    /* whole sequences are gone: video and audio blocks, so both frames are in both counts */
+    CHECK_EQ_I(snap.frames_error_video, 2);
+    CHECK_EQ_I(snap.frames_error_audio, 2);
+    CHECK_EQ_I(snap.clip_frames_error_video, 2);
+    CHECK_EQ_I(snap.clip_frames_error_audio, 2);
+    CHECK_EQ_I(snap.window_frames_error_video, 2);
+    CHECK_EQ_I(snap.window_frames_error_audio, 2);
+    char tip[1024];
+    pin_format_frames_detail(&snap, tip, sizeof(tip));
+    printf("tooltip:\n%s\n", tip);
+    CHECK(strstr(tip, "\n2 w. video errors (") && strstr(tip, "\n2 w. audio errors ("));
     CHECK(snap.lost_blocks > 0);
     pin_close(s);
 

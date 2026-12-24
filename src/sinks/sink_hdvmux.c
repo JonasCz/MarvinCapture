@@ -171,7 +171,7 @@ typedef struct {
     int64_t anchor_cam, anchor_out;  /* camera time <-> output frame */
     int anchor_valid;
     int64_t video_end;         /* output frames written */
-    uint8_t *eflag;            /* per output frame: 1 with error (re-encoded, or audio silenced) */
+    uint8_t *eflag;            /* per output frame, with error: EF_VIDEO re-encoded, EF_AUDIO audio silenced */
     size_t eflag_cap;
     AVFormatContext *fmt;
     AVStream *vst, *ast;
@@ -554,8 +554,10 @@ static void mux(hdvmux_t *m, AVPacket *pkt, AVStream *s, AVRational from)
     }
 }
 
-/* Output frames [a, b) are "with error" (re-encoded, or their audio silenced). */
-static void mark_error(hdvmux_t *m, int64_t a, int64_t b)
+enum { EF_VIDEO = 1, EF_AUDIO = 2 };
+
+/* Output frames [a, b) are "with error": EF_VIDEO re-encoded, EF_AUDIO their audio silenced. */
+static void mark_error(hdvmux_t *m, int64_t a, int64_t b, int kind)
 {
     if (a < 0)
         a = 0;
@@ -574,14 +576,15 @@ static void mark_error(hdvmux_t *m, int64_t a, int64_t b)
         m->eflag = e;
         m->eflag_cap = cap;
     }
-    uint64_t n = 0;
-    for (int64_t i = a; i < b; i++)
-        if (!m->eflag[i]) {
-            m->eflag[i] = 1;
-            n++;
-        }
+    uint64_t n = 0, nk = 0;
+    for (int64_t i = a; i < b; i++) {
+        n += !m->eflag[i];
+        nk += !(m->eflag[i] & kind);
+        m->eflag[i] |= (uint8_t)kind;
+    }
     pthread_mutex_lock(&m->lock);
     m->st.frames_error += n;
+    *(kind == EF_VIDEO ? &m->st.frames_error_video : &m->st.frames_error_audio) += nk;
     pthread_mutex_unlock(&m->lock);
 }
 
@@ -626,7 +629,7 @@ static void put_silence(hdvmux_t *m, int n, int sr, int edge, const hdv_seq_t *s
     pthread_mutex_lock(&m->lock);
     before = (int64_t)m->st.frames_error;
     pthread_mutex_unlock(&m->lock);
-    mark_error(m, f0, f1);
+    mark_error(m, f0, f1, EF_AUDIO);
     pthread_mutex_lock(&m->lock);
     m->frames_silenced += m->st.frames_error - (uint64_t)before;
     pthread_mutex_unlock(&m->lock);
@@ -787,7 +790,7 @@ static void drain(hdvmux_t *m, int final, const hdv_seq_t *si)
             m->st.frames_repeated += (uint64_t)it->job.repeated;
         pthread_mutex_unlock(&m->lock);
         if (it->kind == ITEM_SPAN)
-            mark_error(m, it->out_start, it->out_start + it->frames);
+            mark_error(m, it->out_start, it->out_start + it->frames, EF_VIDEO);
 
         /* audio up to the end of this item, through its clock */
         if (it->cam0 != NOPTS) {

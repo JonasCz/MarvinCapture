@@ -1856,10 +1856,12 @@ static void fmt_clock(double sec, char *out, size_t cap)
         snprintf(out, cap, "%lld:%02lld", t / 60, t % 60);
 }
 
-/* "0.073 %" of n in total (0 frames: "0.000 %") */
+/* n of total in percent, about three digits: "0.812 %", "9.81 %", "98.1 %" (none: "0.000 %"). The
+ * limits are where the rounded number would get another digit in front. */
 static void fmt_pct(uint64_t n, uint64_t total, char *out, size_t cap)
 {
-    snprintf(out, cap, "%.3f %%", total ? 100.0 * (double)n / (double)total : 0.0);
+    double v = total ? 100.0 * (double)n / (double)total : 0.0;
+    snprintf(out, cap, "%.*f %%", v < 0.9995 ? 3 : v < 9.995 ? 2 : 1, v);
 }
 
 /* appends one line "<count><text>" */
@@ -1909,6 +1911,22 @@ static size_t add_devbuf(const pin_status_snapshot_t *st, char *out, size_t cap,
     return add_text(out, cap, n, " (device buffer, last 5 min)");
 }
 
+#define BULLET "\xe2\x80\xa2"
+
+/* "432 w. video errors (98.2 %) • 432 last 5 mins (98.2 %)"; window 0: without that part. */
+static size_t add_errors(char *out, size_t cap, size_t n, const char *kind, uint64_t err, uint64_t frames,
+                         int window, uint64_t werr, uint64_t wframes)
+{
+    char p[24], w[24], wp[24];
+    fmt_pct(err, frames, p, sizeof(p));
+    n = add_line(out, cap, n, err, " w. %s errors (%s)", kind, p);
+    if (!window)
+        return n;
+    pin_ui_format_count_short(werr, w, sizeof(w));
+    fmt_pct(werr, wframes, wp, sizeof(wp));
+    return add_text(out, cap, n, " " BULLET " %s last 5 mins (%s)", w, wp);
+}
+
 void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t cap)
 {
     if (!st || !out || cap == 0)
@@ -1918,7 +1936,7 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
     int frozen = causes && st->counters_frozen;
     int capturing = pin_state_is_capturing(st->state);
     size_t n = 0;
-    char t[24], p[24];
+    char t[24];
 
     /* heading: whose totals these are */
     if (frozen) {
@@ -1984,14 +2002,13 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
     }
 
     /* DV / HDV */
-    fmt_pct(st->frames_error, st->frames, p, sizeof(p));
-    if (causes && st->window_valid && !frozen) {
-        char w[24], wp[24];
-        pin_ui_format_count_short(st->window_frames_error, w, sizeof(w));
-        fmt_pct(st->window_frames_error, st->window_frames, wp, sizeof(wp));
-        n = add_line(out, cap, n, st->frames_error, " with errors (%s) " MIDDOT " %s in the last 5 min (%s)", p, w, wp);
-    } else {
-        n = add_line(out, cap, n, st->frames_error, " with errors (%s)", p);
+    int kinds = ST_HAS(st, window_frames_error_audio);
+    if (kinds) {
+        int w = st->window_valid && !frozen;
+        n = add_errors(out, cap, n, "video", st->frames_error_video, st->frames, w,
+                       st->window_frames_error_video, st->window_frames);
+        n = add_errors(out, cap, n, "audio", st->frames_error_audio, st->frames, w,
+                       st->window_frames_error_audio, st->window_frames);
     }
     n = add_line(out, cap, n, st->frames_dropped, " lost in transfer (the computer didn't read in time)");
     if (st->write_dropped)
@@ -2006,8 +2023,10 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
         if (st->scene > 0)
             n = add_text(out, cap, n, " (scene %d)", st->scene);
         n = add_line(out, cap, n, st->clip_frames, " frames");
-        fmt_pct(st->clip_frames_error, st->clip_frames, p, sizeof(p));
-        n = add_line(out, cap, n, st->clip_frames_error, " with errors (%s)", p);
+        if (kinds) {
+            n = add_errors(out, cap, n, "video", st->clip_frames_error_video, st->clip_frames, 0, 0, 0);
+            n = add_errors(out, cap, n, "audio", st->clip_frames_error_audio, st->clip_frames, 0, 0, 0);
+        }
         n = add_line(out, cap, n, st->clip_frames_dropped, " lost in transfer");
     }
 }

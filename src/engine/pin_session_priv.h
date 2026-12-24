@@ -167,6 +167,7 @@ struct pin_session {
 #define PIN_ERRWIN_BUCKET 125
 #define PIN_ERRWIN_BUCKETS 73
     uint32_t errwin_f[PIN_ERRWIN_BUCKETS], errwin_e[PIN_ERRWIN_BUCKETS];
+    uint32_t errwin_ev[PIN_ERRWIN_BUCKETS], errwin_ea[PIN_ERRWIN_BUCKETS];  /* DV / HDV: video, audio errors */
     unsigned errwin_head;
     uint64_t audio_write_dropped; /* audio blocks it refused (analog), logged at the end */
     /* error stats (see dv_error.h / hdv_error.h): total = since capture start
@@ -174,10 +175,12 @@ struct pin_session {
      * opened. frames / frames_dropped above are the totals' other two. */
     uint64_t frames_error;
     uint64_t clip_frames, clip_frames_error, clip_frames_dropped;
+    /* DV / HDV: of frames_error those with video errors and those with audio errors (some have both) */
+    uint64_t frames_error_v, frames_error_a, clip_frames_error_v, clip_frames_error_a;
     /* HDV to MOV / MKV: the files' own counts (sink_hdvmux: frames re-encoded or with audio
      * silenced, frames repeated for lost pictures) of the files closed so far; the open file's
      * are asked from its sink. Its units are not "with error" at arrival. */
-    uint64_t sinkf_error, sinkf_repeated;
+    uint64_t sinkf_error, sinkf_error_v, sinkf_error_a, sinkf_repeated;
     uint64_t err_video_blocks, err_audio_blocks, err_missing_blocks;
     /* why frames were dropped, for the log (log_drop(), the summary at a capture's end); reset
      * with the counters above */

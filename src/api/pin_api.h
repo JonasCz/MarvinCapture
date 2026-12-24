@@ -1443,6 +1443,20 @@ typedef struct {
      * answered NOT IMPLEMENTED for speed i (asked once per camera, like deck_can_eject). A speed not
      * asked yet, or without a clear answer, has no bit, nor has normal speed. For pin_deck_speed_allowed(). */
     uint32_t deck_speed_missing;
+    /* Appended. DV / HDV: which kind of error the frames with errors have (frames_error,
+     * clip_frames_error, window_frames_error above); a frame with both is in both, and each is in at
+     * least one. Analog: 0.
+     *   DV   audio: an audio block missing, carrying the error code or muted; video: everything else (a
+     *        video block with an STA error or concealment, a missing block of any other kind)
+     *   HDV  audio: a continuity gap, transport error or bad sync byte on the audio PID; video: everything
+     *        else (the picture's own damage or that of a picture it depends on, data lost in transit, damage on
+     *        PAT / PMT / AUX). HDV MOV / MKV: re-encoded frames, frames whose audio is silence instead */
+    uint64_t frames_error_video;
+    uint64_t frames_error_audio;
+    uint64_t clip_frames_error_video;
+    uint64_t clip_frames_error_audio;
+    uint64_t window_frames_error_video;
+    uint64_t window_frames_error_audio;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -2286,7 +2300,8 @@ PIN_API int pin_preview_message(const pin_status_snapshot_t *st, int has_picture
  * pin_format_frames_detail(): its multi-line tooltip, the same short counts. A heading "Since capture
  * start (41:12)" / "Since the input was selected (3:05)" / "Last capture (ended 14:32, 41:12 long,
  * 3 files)" (counters_frozen), then the frames by cause (pin_status_snapshot_t "Frame counters by
- * cause"): DV / HDV with errors (percent, and the last 5 minutes while counting), lost in transfer,
+ * cause"): DV / HDV with video errors and, on a line of their own, with audio errors ("432 w. video errors
+ * (98.2 %) • 432 last 5 mins (98.2 %)", the last 5 minutes while counting only), lost in transfer,
  * not written (only when any), and "This file" while a capture has one open; analog the unlocked /
  * lost / damaged / signal gap lines, the source speed and the audio silence filled in ms. Both then the
  * device buffer's peak and average over the last 5 minutes ("62 % peak · 18 % average (device

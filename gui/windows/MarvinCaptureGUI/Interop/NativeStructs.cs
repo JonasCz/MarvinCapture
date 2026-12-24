@@ -412,6 +412,14 @@ public unsafe struct PinStatusSnapshot
     public int DeckSlowPlay;
     // Appended later: the playback speeds the deck does not have, bit i = pin_deck_speed_label(i).
     public uint DeckSpeedMissing;
+    // Appended later, DV / HDV: the frames with video errors and with audio errors (a frame with both is in
+    // both): capture, current file, last 5 minutes. pin_format_frames_detail() shows them.
+    public ulong FramesErrorVideo;
+    public ulong FramesErrorAudio;
+    public ulong ClipFramesErrorVideo;
+    public ulong ClipFramesErrorAudio;
+    public ulong WindowFramesErrorVideo;
+    public ulong WindowFramesErrorAudio;
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 

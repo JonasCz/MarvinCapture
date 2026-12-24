@@ -58,6 +58,7 @@ extern "C" {
 typedef struct {
     unsigned blocks;            /* DIF blocks examined */
     unsigned missing_blocks;
+    unsigned missing_audio;     /* of these, at the place of an audio block */
     unsigned video_blocks;      /* video blocks present (not missing) */
     unsigned video_err;         /* STA 7 / 15 */
     unsigned video_concealed;   /* other non-zero STA */
@@ -65,7 +66,10 @@ typedef struct {
     unsigned audio_err;         /* every sample the error code */
     unsigned audio_mute;        /* partial all-zero pattern, see above */
     int reencoded;              /* ~all video blocks STA 14 */
-    int frame_error;            /* any of the above */
+    int frame_error;            /* any of the above; which kind: */
+    int video_error;            /* STA, re-encoded, or a missing block that is no audio block: video, but also
+                                   VAUX, subcode and header, so a frame with error has at least one kind */
+    int audio_error;            /* error code, mute, or a missing audio block */
     int frame_dropped;          /* >= 90 % of the blocks missing */
 } dv_frame_errors_t;
 

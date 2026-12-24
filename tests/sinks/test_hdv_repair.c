@@ -558,6 +558,14 @@ static void scenario(const char *name, blob_t ts, pin_format_t fmt, const pin_si
     CHECK(fst.frames_error <= (uint64_t)nonexact + 2u * (uint64_t)silent + 2u);
     if (silent == 0 && nonexact == 0)
         CHECK_EQ_I(fst.frames_error, 0);
+    /* which kind: re-encoded video, silenced audio, or both */
+    CHECK(fst.frames_error_video >= (uint64_t)nonexact);
+    CHECK(fst.frames_error_video <= fst.frames_error && fst.frames_error_audio <= fst.frames_error);
+    CHECK(fst.frames_error_video + fst.frames_error_audio >= fst.frames_error);
+    if (e.reencoded == 0)
+        CHECK_EQ_I(fst.frames_error_video, 0);
+    if (silent == 0 && abad == 0)
+        CHECK_EQ_I(fst.frames_error_audio, 0);
     CHECK(fst.frames_repeated <= fst.frames_error);
     CHECK(m.sr == 48000);
     CHECK(fabs(adur - vdur) <= 2 * 1152.0 / m.sr);

@@ -151,6 +151,8 @@ int main(int argc, char **argv)
     pin_status_snapshot_t hole = capture("hdv_loss_hole.bin", "hdv_loss_hole");
     CHECK_EQ_I(hole.frames, clean.frames);
     CHECK_EQ_I(hole.frames_error, 1);
+    CHECK_EQ_I(hole.frames_error_video, 1);
+    CHECK_EQ_I(hole.frames_error_audio, 0);
     CHECK_EQ_I(hole.frames_dropped + hole.write_dropped, 0);
     printf("OK: 16 lost video packets (unseen by the continuity counters) make their picture a "
            "frame with error, and only that one\n");

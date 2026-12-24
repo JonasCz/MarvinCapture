@@ -38,6 +38,11 @@
  * sync byte on another PID (audio, PSI) marks the unit "with error" but leaves the
  * references alone.
  *
+ * For the counts, a unit with error has a video error, an audio error or both. Audio: a gap, TEI or
+ * bad sync byte on the audio PID. Video: everything else, that is its own or its references' damage,
+ * data lost in transit (which PID lost it is unknown; if audio did, its counter shows a gap too), and
+ * the damage that belongs to neither (PAT / PMT, AUX and null packets).
+ *
  * Propagation (coded order): an I picture is self-contained, a P depends on the
  * previous reference (I or P), a B on both neighbouring references (the last
  * two seen). So a damaged I/P taints later P pictures until the next I and the
@@ -83,7 +88,9 @@ typedef struct {
     int closed_gop;         /* a GOP header with closed_gop was in the unit */
     int video_damaged;      /* the unit's own video data is damaged */
     int tainted;            /* damaged only through a reference it depends on */
-    int frame_error;        /* video_damaged || tainted || any other error */
+    int frame_error;        /* video_damaged || tainted || any other error; which kind: */
+    int video_error;        /* video_damaged, tainted, or damage on a PID that is not the audio's */
+    int audio_error;        /* damage on the audio PID */
     int lost_data;          /* the caller's lost_data was set for this unit */
     int seq_found;          /* an MPEG-2 sequence header was in the unit: */
     int seq_width, seq_height;  /* its horizontal_size / vertical_size */
@@ -103,11 +110,11 @@ typedef struct {
 void hdv_error_init(hdv_err_state_t *st);
 
 /* Call once per unit, in stream order. video_pid < 0 = not known yet (video
- * checks are skipped). Also reports what the video headers in the unit say
+ * checks are skipped); audio_pid < 0 = not known (its damage then counts as video). Also reports what the video headers in the unit say
  * (seq_*, pic_*: the stream's format), read by the same start code scanner,
  * which runs across TS packet boundaries. */
 void hdv_error_analyze(hdv_err_state_t *st, const uint8_t *ts, size_t n_packets,
-                       int video_pid, hdv_unit_errors_t *out);
+                       int video_pid, int audio_pid, hdv_unit_errors_t *out);
 
 /* 1 if the payload of PID `pid` in the unit carries an MPEG-2 sequence header (00 00 01 B3),
  * past the PES headers (their time stamps are no start codes) and across TS packet

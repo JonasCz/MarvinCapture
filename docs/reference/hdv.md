@@ -207,7 +207,7 @@ re-encoded, including frames repeated for lost pictures, and every frame that pl
 its audio replaced by silence (at the very start and end of a file only beyond 2 audio
 frames, where a camera's audio just begins or ends a little after or before its video).
 `frames_dropped` counts the repeated frames. They come from the sink
-(`pin_sink_status_t.frames_error`, `frames_repeated`; a closed file's last counts through
+(`pin_sink_status_t.frames_error`, of these `_video` re-encoded and `_audio` silenced, `frames_repeated`; a closed file's last counts through
 `final_status` and the closer), so they lag the picture count by a GOP or a repair.
 
 **Containers.** MOV gets the HDV sample description Final Cut writes (`hdv3` 1080i50,

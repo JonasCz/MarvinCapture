@@ -79,10 +79,10 @@ typedef struct {
                                     last_error PIN_ERR_CODEC, because something the file must have
                                     is missing (no audio, ...); 0 otherwise */
     /* sink_hdvmux (HDV MOV / MKV), what the file got: frames written; of them, frames "with
-     * error" (re-encoded, or played with audio replaced by silence); and frames that repeat a
+     * error" (re-encoded: _video, played with audio replaced by silence: _audio, maybe both); and frames that repeat a
      * neighbour because their picture was lost (they are "with error" too). Other sinks: 0. */
     uint64_t frames_out;
-    uint64_t frames_error;
+    uint64_t frames_error, frames_error_video, frames_error_audio;
     uint64_t frames_repeated;
     pin_status_t last_error;
 } pin_sink_status_t;
