@@ -167,7 +167,8 @@ picture. On a tablet (a persistent taskbar) it stays between the bars.
   the last. The library button (a stack of two videos) has a count badge (the captures in the chosen place); it is disabled while capturing.
 - **Deck controls** (option "Use deck controls", `gui.deck_controls`, off by default; DV input only): a row
   above the buttons with rewind, play, stop and fast forward (`pin_deck`, enabled by `pin_deck_cmd_allowed`,
-  lit with the deck's state), and the capture button becomes "rewind and capture"
+  lit with the deck's state), Eject for a deck that ejects on command, and "...", the playback speeds
+  (a `PopupMenu` of `pin_deck_speed_*`; those the deck does not have are greyed out), and the capture button becomes "rewind and capture"
   (`start_deck` + `rewind_first`, enabled by `pin_capture_action_allowed(START_AUTO)`); stopping it stops the
   tape too. Holding the capture button records what arrives without rewinding (a manual capture; it needs a
   signal, `pin_manual_capture_allowed`). Without the option the button is always a manual capture.

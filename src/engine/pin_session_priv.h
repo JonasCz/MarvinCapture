@@ -391,7 +391,7 @@ struct pin_session {
     int eject_asked;              /* the deck probe (pin_deck_probe()) started for eject_node */
     int probe_next;               /* the next probe to send */
     int probe_inflight;           /* a probe is the command in flight */
-    char probe_res[40][48];       /* the answers, for the log once all are in */
+    char probe_res[PIN_DECK_PROBE_MAX][48]; /* the answers, for the log once all are in */
     uint16_t eject_node;
     int deck_q_valid;             /* a command waiting for the in-flight one (deck_send()) */
     uint8_t deck_q_cmd[8];        /* ... its AV/C bytes */
@@ -431,6 +431,7 @@ struct pin_session {
     int slow_play_button;         /* pin_set_slow_play(): the Play button plays in slow motion */
     unsigned slow_play_sent;      /* the last PLAY of ours was a slow one: its operand, 0 not */
     int deck_slow_play;          /* pin_status_snapshot_t.deck_slow_play */
+    uint32_t deck_speed_missing; /* pin_status_snapshot_t.deck_speed_missing */
     double slow_tick_s;           /* slow_clock(): its last call, 0 none */
     int retry_trace;              /* units after a retry's PLAY still to log (debug) */
     double retry_rate, retry_cycle; /* learned on this deck, kept across captures */

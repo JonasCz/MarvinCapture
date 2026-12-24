@@ -38,6 +38,7 @@
 #include "pin_keepup.h"
 #include "pin_vidfmt.h"
 #include "pin_ui_text.h"
+#include "pin_deck_modes.h"
 #include "pin_naming.h"
 #include "pin_settings.h"
 #include "pin_controls.h"
@@ -4462,6 +4463,8 @@ static void dv_tick(void *user)
                 if (i >= 0 && i < (int)(sizeof(s->probe_res) / sizeof(s->probe_res[0])))
                     pin_deck_probe_answer(i, st == PIN_DECK_ASYNC_DONE, s->deck_async.resp,
                                           s->deck_async.resp_len, s->probe_res[i], sizeof(s->probe_res[i]));
+                s->deck_speed_missing = pin_deck_speeds_answer(s->deck_speed_missing, s->deck_async.cmd,
+                                                               s->deck_async.resp, s->deck_async.resp_len);
                 if (i == PIN_DECK_PROBE_SLOW && s->deck_async.resp_len >= 4 &&
                     (s->deck_async.resp[0] == 0x0c || s->deck_async.resp[0] == 0x08)) {
                     s->deck_slow_play = s->deck_async.resp[0] == 0x0c;
@@ -4535,6 +4538,7 @@ static void dv_tick(void *user)
             s->eject_node = node;
             s->deck_can_eject = -1;
             s->deck_slow_play = -1;
+            s->deck_speed_missing = 0;
             memset(&s->slow_try, 0, sizeof(s->slow_try));
             s->slow_speed = 0;
             s->probe_next = 0;
@@ -7690,6 +7694,8 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         out->deck_slow_play = s->is_replay ? 1
                              : s->dev.camera_node && s->eject_asked &&
                                s->eject_node == s->dev.camera_node ? s->deck_slow_play : -1;
+        out->deck_speed_missing = !s->is_replay && s->dev.camera_node && s->eject_asked &&
+                                  s->eject_node == s->dev.camera_node ? s->deck_speed_missing : 0;
         /* the ROM's vendor name, else the brand of its company id (a ROM without text leaves) */
         const char *vendor = s->dev.camera_vendor[0] ? s->dev.camera_vendor
                                                      : pin_ui_camera_vendor_name(s->dev.camera_vendor_id);

@@ -533,6 +533,11 @@ public final class CaptureService extends Service {
         return session != 0 ? Core.deck(session, cmd) : Core.ERR_STATE;
     }
 
+    /** Item i of the playback speed menu. */
+    int deckSpeed(int i) {
+        return session != 0 ? Core.deckSpeed(session, i) : Core.ERR_STATE;
+    }
+
     void stopCapture() {
         if (session != 0) Core.captureStop(session);
     }

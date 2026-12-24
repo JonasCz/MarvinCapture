@@ -362,6 +362,23 @@ public static unsafe partial class Native
     private static partial PinStatus pin_deck(SafeHandle s, PinDeckCmd cmd);
     public static PinStatus Deck(SafeHandle s, PinDeckCmd cmd) => pin_deck(s, cmd);
 
+    // the playback speed menu: items, labels and separators are the core's
+    [LibraryImport(Lib)]
+    private static partial int pin_deck_speed_count();
+    public static int DeckSpeedCount() => pin_deck_speed_count();
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_deck_speed_label(int i);
+    public static string DeckSpeedLabel(int i) => PtrToUtf8(pin_deck_speed_label(i));
+
+    [LibraryImport(Lib)]
+    private static partial int pin_deck_speed_starts_group(int i);
+    public static bool DeckSpeedStartsGroup(int i) => pin_deck_speed_starts_group(i) != 0;
+
+    [LibraryImport(Lib)]
+    private static partial PinStatus pin_deck_speed(SafeHandle s, int i);
+    public static PinStatus DeckSpeed(SafeHandle s, int i) => pin_deck_speed(s, i);
+
     // ---- formats ------------------------------------------------------------
 
     [LibraryImport(Lib)]
@@ -876,6 +893,20 @@ public static unsafe partial class Native
         enabled = en != 0;
         return shown;
     }
+
+    [LibraryImport(Lib)]
+    private static partial int pin_deck_speed_button(PinState state, int deckAvailable, PinDeckState deck);
+
+    /// <summary>Whether the playback speed button is enabled (core rule).</summary>
+    public static bool DeckSpeedButton(PinState state, bool deckAvailable, PinDeckState deck) =>
+        pin_deck_speed_button(state, deckAvailable ? 1 : 0, deck) != 0;
+
+    [LibraryImport(Lib)]
+    private static partial int pin_deck_speed_allowed(PinState state, int deckAvailable, PinDeckState deck, uint missing, int i);
+
+    /// <summary>Whether item i of the playback speed menu is enabled (core rule; missing = the status' DeckSpeedMissing).</summary>
+    public static bool DeckSpeedAllowed(PinState state, bool deckAvailable, PinDeckState deck, uint missing, int i) =>
+        pin_deck_speed_allowed(state, deckAvailable ? 1 : 0, deck, missing, i) != 0;
 
     [LibraryImport(Lib)]
     private static partial int pin_deck_cmd_allowed(PinState state, int deckAvailable, PinDeckState deck, PinDeckCmd cmd);

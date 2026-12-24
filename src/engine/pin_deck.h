@@ -147,6 +147,7 @@ typedef struct {
     unsigned len;
 } pin_deck_probe_t;
 
+#define PIN_DECK_PROBE_MAX 48   /* room for the answers (pin_session_priv.h probe_res) */
 int pin_deck_probe_count(void);
 const pin_deck_probe_t *pin_deck_probe(int i);
 /* The answer as words ("yes", "no", "rejected", "no answer", or a status answer decoded: "DVC

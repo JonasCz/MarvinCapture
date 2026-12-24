@@ -573,6 +573,25 @@ MJ_FN(jint, deck)(JNIEnv *env, jclass c, jlong s, jint cmd)
     (void)env; (void)c;
     return (jint)pin_deck(S(s), (pin_deck_cmd_t)cmd);
 }
+
+MJ_FN(jint, deckSpeedCount)(JNIEnv *env, jclass c) { (void)env; (void)c; return pin_deck_speed_count(); }
+MJ_FN(jstring, deckSpeedLabel)(JNIEnv *env, jclass c, jint i) { (void)c; return mj_string(env, pin_deck_speed_label(i)); }
+MJ_FN(jboolean, deckSpeedStartsGroup)(JNIEnv *env, jclass c, jint i)
+{
+    (void)env; (void)c;
+    return pin_deck_speed_starts_group(i) != 0;
+}
+/* The menu opens only from its enabled button, so a deck is there (deck_available 1). */
+MJ_FN(jboolean, deckSpeedAllowed)(JNIEnv *env, jclass c, jint state, jint deck, jint missing, jint i)
+{
+    (void)env; (void)c;
+    return pin_deck_speed_allowed((pin_state_t)state, 1, (pin_deck_state_t)deck, (uint32_t)missing, i) != 0;
+}
+MJ_FN(jint, deckSpeed)(JNIEnv *env, jclass c, jlong s, jint i)
+{
+    (void)env; (void)c;
+    return (jint)pin_deck_speed(S(s), i);
+}
 MJ_FN(jint, captureStop)(JNIEnv *env, jclass c, jlong s) { (void)env; (void)c; return (jint)pin_capture_stop(S(s)); }
 
 /* {min, max, step, def, value, enabled} (Core.CT_*), or null. */
@@ -701,7 +720,7 @@ MJ_FN(jint, pollEvent)(JNIEnv *env, jclass c, jlong s, jintArray a, jobjectArray
 
 /* The status snapshot plus everything derived from it by the core's text and enable rules.
  * Index order = Core.ST_* (ints), SL_* (longs), SD_* (doubles), SS_* (strings). */
-#define N_INTS 32
+#define N_INTS 34
 #define N_LONGS 7
 #define N_DOUBLES 11
 #define N_STRS 20
@@ -738,6 +757,7 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
         pin_deck_cmd_allowed(st.state, deck_available, st.deck, PIN_DECK_CMD_FF),
         pin_capture_action_allowed(st.state, deck_available, PIN_CAPTURE_START_AUTO),
         eject_shown, eject_ok,
+        pin_deck_speed_button(st.state, deck_available, st.deck), (jint)st.deck_speed_missing,
     };
     jlong lv[N_LONGS] = {
         (jlong)st.frames, (jlong)st.frames_error, (jlong)st.frames_dropped, (jlong)st.bytes_written,

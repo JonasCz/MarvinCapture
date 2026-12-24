@@ -258,6 +258,28 @@ enum Pin {
         let shown = pin_deck_eject_button(state, deckAvailable ? 1 : 0, deck, canEject, &en) != 0
         return (shown, en != 0)
     }
+    /// One item of the playback speed menu; `index` is what `deckSpeed` takes.
+    struct DeckSpeed: Identifiable {
+        let index: Int32
+        let label: String
+        let startsGroup: Bool   // a separator goes above it
+        var id: Int32 { index }
+    }
+    /// The playback speed menu's items (the core's table).
+    static let deckSpeeds: [DeckSpeed] = (0..<pin_deck_speed_count()).map {
+        DeckSpeed(index: $0, label: String(cString: pin_deck_speed_label($0)),
+                  startsGroup: pin_deck_speed_starts_group($0) != 0)
+    }
+    static func deckSpeed(_ s: Session, _ index: Int32) -> pin_status_t { pin_deck_speed(s, index) }
+    /// The playback speed button (core rule).
+    static func deckSpeedButton(state: pin_state_t, deckAvailable: Bool, deck: pin_deck_state_t) -> Bool {
+        pin_deck_speed_button(state, deckAvailable ? 1 : 0, deck) != 0
+    }
+    /// An item of its menu (core rule); missing: the status' deck_speed_missing.
+    static func deckSpeedAllowed(state: pin_state_t, deckAvailable: Bool, deck: pin_deck_state_t,
+                                 missing: UInt32, index: Int32) -> Bool {
+        pin_deck_speed_allowed(state, deckAvailable ? 1 : 0, deck, missing, index) != 0
+    }
     static func captureActionAllowed(state: pin_state_t, deckAvailable: Bool,
                                      action: pin_capture_action_t) -> Bool {
         pin_capture_action_allowed(state, deckAvailable ? 1 : 0, action) != 0

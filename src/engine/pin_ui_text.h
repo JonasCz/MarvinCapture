@@ -60,6 +60,8 @@ uint32_t pin_ui_next_file_number(const char *path, const char *const *exts, int 
 /* Rules of pin_deck_cmd_allowed() / pin_capture_action_allowed(). */
 int pin_ui_deck_cmd_allowed(pin_state_t state, int deck_available, pin_deck_state_t deck,
                             pin_deck_cmd_t cmd);
+/* The playback speed menu (pin_deck_speed_button()). */
+int pin_ui_deck_speed_allowed(pin_state_t state, int deck_available, pin_deck_state_t deck);
 int pin_ui_capture_action_allowed(pin_state_t state, int deck_available,
                                   pin_capture_action_t action);
 /* DV/HDV "Manual capture" (see pin_manual_capture_allowed()). */

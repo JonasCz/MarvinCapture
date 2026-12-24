@@ -32,6 +32,15 @@ const pin_deck_mode_t *pin_deck_modes_at(int i);
 const pin_deck_mode_t *pin_deck_modes_find(const char *name);   /* case does not matter */
 const pin_deck_mode_t *pin_deck_modes_by_code(uint8_t opcode, uint8_t operand);
 
+/* The playback speed menu; pin_api.h's pin_deck_speed_*() wrap it. */
+int pin_deck_speeds_count(void);
+const char *pin_deck_speeds_label(int i);       /* "" out of range */
+int pin_deck_speeds_starts_group(int i);
+int pin_deck_speeds_operand(int i);             /* of PLAY (c3); -1 out of range */
+/* The deck's answer to a SPECIFIC INQUIRY (cmd: 02 20 c3 xx): missing with the bit of that speed
+ * set for NOT IMPLEMENTED, cleared for IMPLEMENTED, else (another command, no clear answer) as it was. */
+uint32_t pin_deck_speeds_answer(uint32_t missing, const uint8_t *cmd, const uint8_t *resp, int resp_len);
+
 #ifdef __cplusplus
 }
 #endif

@@ -110,3 +110,80 @@ const pin_deck_mode_t *pin_deck_modes_by_code(uint8_t opcode, uint8_t operand)
     return NULL;
 }
 
+/* ---- the GUIs' playback speed menu (pin_api.h pin_deck_speed_*()) ------------------------------
+ * PLAY operands: normal play, fast forward from slow to fast, slow play from fast to slow, then the
+ * same in reverse. At most 32 (the bits of pin_status_snapshot_t.deck_speed_missing); each one needs
+ * its inquiry in pin_deck.c PROBES. */
+static const struct {
+    const char *label;
+    uint8_t operand;
+    uint8_t group;
+} SPEEDS[] = {
+    { "Normal speed", 0x75, 0 },
+    { "Fast forward 1 (slowest)", 0x39, 1 },
+    { "Fast forward 2", 0x3a, 1 },
+    { "Fast forward 3", 0x3b, 1 },
+    { "Fast forward 4", 0x3c, 1 },
+    { "Fast forward 5", 0x3d, 1 },
+    { "Fast forward 6", 0x3e, 1 },
+    { "Fast forward 7 (fastest)", 0x3f, 1 },
+    { "Slow play 1 (fastest)", 0x37, 2 },
+    { "Slow play 2", 0x36, 2 },
+    { "Slow play 3", 0x35, 2 },
+    { "Slow play 4", 0x34, 2 },
+    { "Slow play 5", 0x33, 2 },
+    { "Slow play 6", 0x32, 2 },
+    { "Slow play 7 (slowest)", 0x31, 2 },
+    { "Reverse, normal speed", 0x65, 3 },
+    { "Fast reverse 1 (slowest)", 0x49, 3 },
+    { "Fast reverse 2", 0x4a, 3 },
+    { "Fast reverse 3", 0x4b, 3 },
+    { "Fast reverse 4", 0x4c, 3 },
+    { "Fast reverse 5", 0x4d, 3 },
+    { "Fast reverse 6", 0x4e, 3 },
+    { "Fast reverse 7 (fastest)", 0x4f, 3 },
+    { "Slow reverse 1 (fastest)", 0x47, 4 },
+    { "Slow reverse 2", 0x46, 4 },
+    { "Slow reverse 3", 0x45, 4 },
+    { "Slow reverse 4", 0x44, 4 },
+    { "Slow reverse 5", 0x43, 4 },
+    { "Slow reverse 6", 0x42, 4 },
+    { "Slow reverse 7 (slowest)", 0x41, 4 },
+};
+
+int pin_deck_speeds_count(void)
+{
+    return (int)(sizeof(SPEEDS) / sizeof(SPEEDS[0]));
+}
+
+const char *pin_deck_speeds_label(int i)
+{
+    return i >= 0 && i < pin_deck_speeds_count() ? SPEEDS[i].label : "";
+}
+
+int pin_deck_speeds_starts_group(int i)
+{
+    return i > 0 && i < pin_deck_speeds_count() && SPEEDS[i].group != SPEEDS[i - 1].group;
+}
+
+int pin_deck_speeds_operand(int i)
+{
+    return i >= 0 && i < pin_deck_speeds_count() ? SPEEDS[i].operand : -1;
+}
+
+uint32_t pin_deck_speeds_answer(uint32_t missing, const uint8_t *cmd, const uint8_t *resp, int resp_len)
+{
+    if (!cmd || !resp || resp_len < 4 || cmd[0] != 0x02 || cmd[2] != 0xc3)
+        return missing;
+    for (int i = 0; i < pin_deck_speeds_count(); i++) {
+        /* normal play every deck has (mandatory), and it is the way back from the others: never
+         * missing, whatever a deck that is busy answers */
+        if (SPEEDS[i].operand != cmd[3] || SPEEDS[i].group == 0)
+            continue;
+        if (resp[0] == 0x08)
+            missing |= UINT32_C(1) << i;
+        else if (resp[0] == 0x0c)
+            missing &= ~(UINT32_C(1) << i);
+    }
+    return missing;
+}

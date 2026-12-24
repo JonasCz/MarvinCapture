@@ -270,6 +270,8 @@ MarvinCaptureGUI/
   capture buttons stay active. Outside a capture the deck buttons are enabled
   when idle and READY, and each one is disabled when the deck already reports
   that state (Stop when stopped, Play when playing, ...; none with no tape).
+- The "..." button after Eject is the playback speed menu (`pin_deck_speed_*`): `BuildSpeedMenu` makes
+  the items from the core's list, `SpeedMenu_Opening` greys out the speeds the deck does not have.
 - "Automatic rewind & capture" sets `rewind_first = 1` and `start_deck = 1`, so
   the core rewinds to the start of the tape, sends PLAY, then starts the
   writer. While recording it becomes the red "Stop capture & stop tape" (the

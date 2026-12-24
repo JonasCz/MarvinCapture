@@ -498,10 +498,11 @@
                                                    Foreground="{ThemeResource TextFillColorDisabledBrush}"
                                                    Visibility="{x:Bind local:MainWindow.Shown(VM.DeckBusy), Mode=OneWay}" />
                                     </StackPanel>
-                                    <!-- the deck buttons, and Eject for a deck that ejects on command -->
+                                    <!-- the deck buttons, Eject for a deck that ejects on command, and the playback speeds -->
                                     <Grid ColumnSpacing="0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Button Grid.Column="1" Margin="8,0,0,0" Height="36" Padding="14,0" Click="Eject_Click"
@@ -509,6 +510,16 @@
                                             IsEnabled="{x:Bind VM.DeckEjectEnabled, Mode=OneWay}"
                                             AutomationProperties.Name="Eject" ToolTipService.ToolTip="Eject the cassette">
                                         <FontIcon FontFamily="Segoe UI Symbol" Glyph="&#x23CF;" FontSize="16" />
+                                    </Button>
+                                    <!-- its items come from the core (BuildSpeedMenu) -->
+                                    <Button Grid.Column="2" Margin="8,0,0,0" Height="36" Padding="10,0"
+                                            IsEnabled="{x:Bind VM.DeckSpeedEnabled, Mode=OneWay}"
+                                            AutomationProperties.Name="Playback speed" ToolTipService.ToolTip="Playback speed"
+                                            AutomationProperties.HelpText="Plays the tape at another speed: fast forward, slow play or reverse. Speeds the deck does not have are greyed out">
+                                        <FontIcon Glyph="&#xE712;" FontSize="16" />
+                                        <Button.Flyout>
+                                            <MenuFlyout x:Name="SpeedMenu" Placement="BottomEdgeAlignedRight" Opening="SpeedMenu_Opening" />
+                                        </Button.Flyout>
                                     </Button>
                                     <Grid ColumnSpacing="8" x:Name="DeckRow">
                                         <Grid.ColumnDefinitions>

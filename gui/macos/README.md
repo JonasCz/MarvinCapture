@@ -221,7 +221,7 @@ The menu bar (`App/MainMenu.swift`) has MarvinCapture, File (New Window, Choose
 Output Folder, Relabel Device, Close), Capture (rebuilt for the current input each time it opens),
 Deck, Input, View (mute, full screen), Window and Help (command-line help, project
 website). Enable rules are the model's, i.e. the core's, the same as for the
-buttons. The DV/HDV Capture menu has Manual Capture, Automatic Rewind & Capture, then Stop Capture (no deck command) and Stop Capture & Stop Tape (any capture, with a camera). About is in the MarvinCapture menu; New Window and Command-Line Help are in File and Help (there is no "…" button in the window).
+buttons. The DV/HDV Capture menu has Manual Capture, Automatic Rewind & Capture, then Stop Capture (no deck command) and Stop Capture & Stop Tape (any capture, with a camera). About is in the MarvinCapture menu; New Window and Command-Line Help are in File and Help (there is no "…" button for them in the window; the "…" after the deck buttons is the playback speed menu, `pin_deck_speed_*`, with the speeds the deck does not have greyed out).
 
 There are only the standard macOS shortcuts (New Window, Close, Quit, Hide, Hide
 Others, Minimize, full screen, Help), on purpose: a stray key must never start or

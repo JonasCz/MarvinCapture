@@ -200,6 +200,8 @@ final class WindowModel {
     private(set) var deckAvailable = true
     /// The deck ejects on command (status deck_can_eject: 1 yes, 0 no, -1 not known yet).
     private(set) var deckCanEject: Int32 = -1
+    /// The playback speeds the deck does not have (status deck_speed_missing).
+    private(set) var deckSpeedMissing: UInt32 = 0
 
     // MARK: enable rules (all from the core)
 
@@ -228,6 +230,14 @@ final class WindowModel {
     var deckPlayEnabled: Bool { deckAllowed(PIN_DECK_CMD_PLAY) }
     var deckStopEnabled: Bool { deckAllowed(PIN_DECK_CMD_STOP) }
     var deckFfEnabled: Bool { deckAllowed(PIN_DECK_CMD_FF) }
+    /// The "…" button with the playback speeds, and the items of its menu (one the deck lacks is greyed out).
+    var deckSpeedEnabled: Bool {
+        Pin.deckSpeedButton(state: sessionState, deckAvailable: deckAvailable, deck: deckState)
+    }
+    func deckSpeedAllowed(_ speed: Pin.DeckSpeed) -> Bool {
+        Pin.deckSpeedAllowed(state: sessionState, deckAvailable: deckAvailable, deck: deckState,
+                             missing: deckSpeedMissing, index: speed.index)
+    }
     /// The Eject button (pin_deck_eject_button): only for a deck that ejects on command.
     var deckEjectShown: Bool {
         Pin.deckEjectButton(state: sessionState, deckAvailable: deckAvailable, deck: deckState,
@@ -1100,6 +1110,12 @@ final class WindowModel {
         report(Pin.deck(s, cmd.native), "Deck command")
     }
 
+    /// An item of the playback speed menu.
+    func userRequestedDeckSpeed(_ speed: Pin.DeckSpeed) {
+        guard let s = session, !isCapturing else { return }
+        report(Pin.deckSpeed(s, speed.index), "Deck command")
+    }
+
     /// What the open session was told about the Play button (pin_set_slow_play).
     @ObservationIgnored private var slowPlaySession: Session?
     @ObservationIgnored private var slowPlayPlay = false
@@ -1446,6 +1462,7 @@ final class WindowModel {
         // Deck buttons have nothing to talk to without a camera (analog inputs report -1).
         set(\.deckAvailable, !isDvInput || st.camera_present != 0)
         set(\.deckCanEject, isDvInput ? st.deck_can_eject : 0)
+        set(\.deckSpeedMissing, isDvInput ? st.deck_speed_missing : 0)
         let slow = isDvInput ? st.deck_slow_play : -1
         if dvSettings.deckSlowPlay != slow { dvSettings.deckSlowPlay = slow }
         if let s = session, slowPlaySession != s || slowPlayPlay != dvSettings.slowPlayOn {

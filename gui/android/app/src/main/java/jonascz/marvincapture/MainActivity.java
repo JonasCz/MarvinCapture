@@ -44,6 +44,7 @@ import android.os.IBinder;
 import android.text.method.LinkMovementMethod;
 import android.text.util.Linkify;
 import android.view.Gravity;
+import android.view.Menu;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -52,6 +53,7 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -100,7 +102,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     private LevelMeterView meters;
     private Glyphs.Button speaker, gear;
     private LinearLayout deckGroup;
-    private Glyphs.Button deckRew, deckPlay, deckStop, deckFf, deckEject;
+    private Glyphs.Button deckRew, deckPlay, deckStop, deckFf, deckEject, deckSpeed;
     private static final int BUTTON_DP = 46;   // the small round buttons (all but the capture button)
     private boolean autoCapture, forceManual, optionsShown, dualApplied;   // the capture button is "rewind and capture" (deck controls on, DV input)
     private Glyphs.RecordButton record;
@@ -586,6 +588,10 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         // a fifth column only for a deck that ejects on command
         deckEject = deckButton(deckRow, Glyphs.EJECT, "Eject", Core.DECK_EJECT);
         ((View) deckEject.getParent()).setVisibility(View.GONE);
+        deckSpeed = new Glyphs.Button(this, Glyphs.MORE, BUTTON_DP);
+        deckSpeed.setContentDescription("Playback speed");
+        deckSpeed.setOnClickListener(this::openSpeedMenu);
+        gridCell(deckRow, deckSpeed, 1);
         deckGroup.addView(deckRow, Ui.fillWidth());
         deckGroup.setVisibility(View.GONE);
         controls.addView(deckGroup, Ui.fillWidth());
@@ -757,6 +763,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
             deckFf.setEnabled(st.i[Core.ST_DECK_FF_OK] != 0);
             ((View) deckEject.getParent()).setVisibility(st.i[Core.ST_DECK_EJECT_SHOWN] != 0 ? View.VISIBLE : View.GONE);
             deckEject.setEnabled(st.i[Core.ST_DECK_EJECT_OK] != 0);
+            deckSpeed.setEnabled(st.i[Core.ST_DECK_SPEED_OK] != 0);
             int ds = st.i[Core.ST_DECK];
             deckRew.setChecked(ds == Core.DECK_STATE_REWINDING);
             deckPlay.setChecked(ds == Core.DECK_STATE_PLAYING || ds == Core.DECK_STATE_RECORDING);
@@ -916,6 +923,28 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         });
         gridCell(row, b, 1);
         return b;
+    }
+
+    /** The playback speeds (the core's list); the ones the deck does not have are greyed out. */
+    private void openSpeedMenu(View anchor) {
+        if (svc == null || !svc.hasSession()) return;
+        Status st = svc.status();
+        PopupMenu popup = new PopupMenu(this, anchor);
+        Menu menu = popup.getMenu();
+        menu.setGroupDividerEnabled(true);
+        int group = 0;
+        for (int i = 0; i < Core.deckSpeedCount(); i++) {
+            if (Core.deckSpeedStartsGroup(i)) group++;
+            menu.add(group, i, i, Core.deckSpeedLabel(i)).setEnabled(Core.deckSpeedAllowed(
+                    st.i[Core.ST_STATE], st.i[Core.ST_DECK], st.i[Core.ST_DECK_SPEED_MISSING], i));
+        }
+        popup.setOnMenuItemClickListener(item -> {
+            if (svc == null) return true;
+            int r = svc.deckSpeed(item.getItemId());
+            if (r != Core.OK) showInfo("Deck", Core.strerror(r), r != Core.ERR_STATE);
+            return true;
+        });
+        popup.show();
     }
 
     /** The count on the library button: the captures in the chosen storage place. */

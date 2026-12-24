@@ -886,6 +886,16 @@ pin_status_t pin_deck_send_mode(pin_session_t *s, uint8_t opcode, uint8_t operan
     WATCHED(pin_status_t, pin_session_deck_bytes(s, b, sizeof(b), 0, NULL));
 }
 
+int pin_deck_speed_count(void) { return pin_deck_speeds_count(); }
+const char *pin_deck_speed_label(int i) { return pin_deck_speeds_label(i); }
+int pin_deck_speed_starts_group(int i) { return pin_deck_speeds_starts_group(i); }
+
+pin_status_t pin_deck_speed(pin_session_t *s, int i)
+{
+    int operand = pin_deck_speeds_operand(i);
+    return operand < 0 ? PIN_ERR_ARG : pin_deck_send_mode(s, 0xc3, (uint8_t)operand);
+}
+
 /* ========================================================================
  * formats
  * ==================================================================== */
@@ -1533,6 +1543,18 @@ int pin_deck_eject_button(pin_state_t state, int deck_available, pin_deck_state_
     if (enabled)
         *enabled = shown && pin_ui_deck_cmd_allowed(state, deck_available, deck, PIN_DECK_CMD_EJECT);
     return shown;
+}
+
+int pin_deck_speed_button(pin_state_t state, int deck_available, pin_deck_state_t deck)
+{
+    return pin_ui_deck_speed_allowed(state, deck_available, deck);
+}
+
+int pin_deck_speed_allowed(pin_state_t state, int deck_available, pin_deck_state_t deck,
+                           uint32_t missing, int i)
+{
+    return i >= 0 && i < pin_deck_speeds_count() && !(missing >> i & 1) &&
+           pin_ui_deck_speed_allowed(state, deck_available, deck);
 }
 
 int pin_capture_action_allowed(pin_state_t state, int deck_available, pin_capture_action_t action)

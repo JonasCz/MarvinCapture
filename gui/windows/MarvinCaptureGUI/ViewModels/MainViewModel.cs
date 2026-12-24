@@ -96,14 +96,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                               nameof(PrimaryDvTitle), nameof(PrimaryDvGlyph), nameof(DeviceSelectEnabled),
                               nameof(ManualCaptureTitle), nameof(ManualCaptureGlyph), nameof(ManualCaptureTip), nameof(DvAutoCaptureTip), nameof(DvAutoStopRed), nameof(DvAutoIdle),
                               nameof(AnalogSubtitle),
-                              nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckEjectEnabled), nameof(DeckEjectShown), nameof(DvAutoCaptureEnabled))]
+                              nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckSpeedEnabled), nameof(DeckEjectEnabled), nameof(DeckEjectShown), nameof(DvAutoCaptureEnabled))]
     private bool _isCapturing;
 
     public bool IsIdle => !IsCapturing;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(PlayAndCaptureEnabled), nameof(ManualCaptureTip), nameof(CaptureEnabled), nameof(CanStop),
-                              nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckEjectEnabled), nameof(DeckEjectShown), nameof(DvAutoCaptureEnabled))]
+                              nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckSpeedEnabled), nameof(DeckEjectEnabled), nameof(DeckEjectShown), nameof(DvAutoCaptureEnabled))]
     private PinState _sessionState = PinState.Closed;
 
     /// <summary>The core's rule for a capture button (pin_capture_action_allowed).</summary>
@@ -153,7 +153,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>False only when the core knows for sure that no camera is on the FireWire bus.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckEjectEnabled), nameof(DeckEjectShown), nameof(DvAutoCaptureEnabled),
+    [NotifyPropertyChangedFor(nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckSpeedEnabled), nameof(DeckEjectEnabled), nameof(DeckEjectShown), nameof(DvAutoCaptureEnabled),
                               nameof(PlayAndCaptureEnabled), nameof(ManualCaptureTip))]
     private bool _deckAvailable = true;
 
@@ -164,6 +164,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool DeckPlayEnabled => DeckCmdAllowed(PinDeckCmd.Play);
     public bool DeckStopEnabled => DeckCmdAllowed(PinDeckCmd.Stop);
     public bool DeckFfEnabled => DeckCmdAllowed(PinDeckCmd.Ff);
+
+    /// <summary>The "..." button with the playback speeds (pin_deck_speed_button).</summary>
+    public bool DeckSpeedEnabled => Native.DeckSpeedButton(SessionState, DeckAvailable, DeckState);
+
+    // the speeds the deck does not have (status deck_speed_missing); read when the menu opens
+    private uint _deckSpeedMissing;
+
+    /// <summary>Whether item i of the playback speed menu can be chosen: not one the deck lacks.</summary>
+    public bool DeckSpeedAllowed(int i) =>
+        Native.DeckSpeedAllowed(SessionState, DeckAvailable, DeckState, _deckSpeedMissing, i);
 
     /// <summary>Whether the deck ejects on command (status deck_can_eject: 1 yes, 0 no, -1 not known yet).</summary>
     [ObservableProperty]
@@ -524,7 +534,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SaveSetting("gui.last_kind", value.ToString(CultureInfo.InvariantCulture));
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled),
+    [NotifyPropertyChangedFor(nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckSpeedEnabled),
                               nameof(PlayAndCaptureEnabled), nameof(ManualCaptureTip))]
     private PinDeckState _deckState = PinDeckState.Unknown;
     [ObservableProperty] private bool _isRewChecked;
@@ -1130,6 +1140,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Report(Native.Deck(Session, cmd), "Deck command");
     }
 
+    /// <summary>Called by the view when the user picks item i of the playback speed menu.</summary>
+    public void UserRequestedDeckSpeed(int i)
+    {
+        if (Session is not { IsInvalid: false } || IsCapturing)
+        {
+            return;
+        }
+        Report(Native.DeckSpeed(Session, i), "Deck command");
+    }
+
     // what the open session was told about the Play button (pin_set_slow_play)
     private object? _slowPlaySession;
     private bool _slowPlayPlay;
@@ -1439,6 +1459,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // Deck buttons have nothing to talk to without a camera (analog inputs report -1).
         DeckAvailable = !IsDvInput || st.CameraPresent != 0;
         DeckCanEject = IsDvInput ? st.DeckCanEject : 0;
+        _deckSpeedMissing = IsDvInput ? st.DeckSpeedMissing : 0;
         DvSettings.DeckSlowPlay = IsDvInput ? st.DeckSlowPlay : -1;
         if (Session is { IsInvalid: false } &&
             (!ReferenceEquals(_slowPlaySession, Session) || _slowPlayPlay != DvSettings.SlowPlayOn))

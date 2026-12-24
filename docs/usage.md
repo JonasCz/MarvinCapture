@@ -76,7 +76,12 @@ Both run on the same core library:
   for each camera/capture unit, keyed by the unit's FireWire GUID, so switching
   device in the list loads that unit's own options (defaults for a new one). They ask before capturing when the output drive has under 25 GB
   free. A deck that ejects on command gets an Eject button next to the
-  transport buttons (most camcorders eject by hand and show none). During a
+  transport buttons (most camcorders eject by hand and show none). The "..." button
+  after it plays the tape at another speed: normal, fast forward 1 to 7 or slow
+  play 1 to 7, and the same in reverse; the speeds the deck says it does not have are greyed out. How fast
+  each one is depends on the deck, and several may be the same. "Normal speed"
+  goes back to normal play. "Manual capture" at another speed records the
+  pictures as they come (see "Play tape in slow motion" below for a file at normal speed). During a
   capture the deck buttons are disabled; "Manual capture"
   records without touching the tape and "Automatic rewind & capture" drives
   the deck (their stop labels: "Stop capture & continue tape" / "Stop capture

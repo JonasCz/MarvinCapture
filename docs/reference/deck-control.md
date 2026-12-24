@@ -547,6 +547,17 @@ transport buttons only for a deck that can (`pin_deck_eject_button()`; macOS als
 Eject). `PIN_DECK_CMD_EJECT` sends `00 20 c1 60`, after a WIND stop when the tape moves. The CLI
 action `--eject` does the same, and fails (exit 3) on a deck that cannot. Not tried on hardware.
 
+## Playback speed menu
+
+The "..." button next to Eject in the GUIs lists normal speed (`c3 75`), fast forward 1 to 6 and fastest
+(`c3 39`-`3f`, "7") and slow forward 1 to 6 and slowest (`c3 37`-`31`, "7"), then the same in
+reverse: normal speed (`c3 65`), fast (`c3 49`-`4f`) and slow (`c3 47`-`41`); the table is `SPEEDS` in
+`src/engine/pin_deck_modes.c`, the API `pin_deck_speed_*()`. Each is in the probe below: NOT IMPLEMENTED
+sets its bit in the status's `deck_speed_missing`, which greys it out; without a clear answer it stays
+enabled (normal speed always does). The decks measured so far answer IMPLEMENTED for all of them, whatever speeds they really have
+([slow-play.md](../slow-play.md)). The deck reports a slow mode as playing, so Play is disabled then and
+"Normal speed" is the way back. Fast reverse is reported as rewinding. Not tried on hardware.
+
 ## What a deck supports (probe)
 
 Once per camera the session sends a SPECIFIC INQUIRY for each tape command it might use, and a few

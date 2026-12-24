@@ -21,6 +21,7 @@
  * taskbar progress rule, the PLAY / WIND mode names and the poll-failure log rule. */
 
 #include "pin_deck.h"
+#include "pin_deck_modes.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -220,6 +221,48 @@ int main(void)
         CHECK(pin_status_progress(&st, 0, 0, NULL) == PIN_PROGRESS_PAUSED, "rewinding");
         st.state = PIN_STATE_STOPPING;
         CHECK(pin_status_progress(&st, 0, 0, &f) == PIN_PROGRESS_INDETERMINATE, "stopping");
+    }
+
+    /* the playback speed menu: labels, groups, and what the deck's answers grey out */
+    {
+        int n = pin_deck_speed_count(), groups = 0;
+        CHECK(n == 30, "normal, 7 fast, 7 slow, and the same in reverse");
+        CHECK(pin_deck_probe_count() <= PIN_DECK_PROBE_MAX, "the session has room for every probe answer");
+        for (int i = 0; i < n; i++) {
+            int op = pin_deck_speeds_operand(i), asked = 0;
+            CHECK(pin_deck_speed_label(i)[0] != '\0', "speed label");
+            CHECK(pin_deck_mode_by_code(0xc3, (uint8_t)op) != NULL, "speed is a PLAY mode");
+            groups += pin_deck_speed_starts_group(i);
+            for (int k = 0; k < pin_deck_probe_count(); k++) {
+                const pin_deck_probe_t *p = pin_deck_probe(k);
+                asked += p->cmd[0] == 0x02 && p->cmd[2] == 0xc3 && p->cmd[3] == op;
+            }
+            CHECK(asked == 1, "the deck is asked about every speed once");
+            const uint8_t q[4] = { 0x02, 0x20, 0xc3, (uint8_t)op };
+            const uint8_t has[4] = { 0x0c, 0x20, 0xc3, (uint8_t)op }, not[4] = { 0x08, 0x20, 0xc3, (uint8_t)op };
+            const uint8_t rej[4] = { 0x0a, 0x20, 0xc3, (uint8_t)op };
+            uint32_t m = pin_deck_speeds_answer(0, q, not, 4);
+            CHECK(m == (i ? UINT32_C(1) << i : 0), "NOT IMPLEMENTED: missing (normal speed never)");
+            CHECK(pin_deck_speeds_answer(m, q, has, 4) == 0, "IMPLEMENTED: not missing");
+            CHECK(pin_deck_speeds_answer(0, q, rej, 4) == 0 && pin_deck_speeds_answer(m, q, not, -1) == m,
+                  "no clear answer changes nothing");
+            CHECK(pin_deck_speed_allowed(PIN_STATE_READY, 1, PIN_DECK_PLAYING, m, i) == (i == 0) &&
+                  pin_deck_speed_allowed(PIN_STATE_READY, 1, PIN_DECK_PLAYING, 0, i), "greyed out");
+        }
+        CHECK(groups == 4, "five groups");
+        CHECK(pin_deck_speeds_operand(0) == 0x75, "normal speed first");
+        CHECK(pin_deck_speeds_operand(15) == 0x65 && pin_deck_speeds_operand(22) == 0x4f &&
+              pin_deck_speeds_operand(29) == 0x41, "reverse speeds last");
+        CHECK(pin_deck_speed_label(-1)[0] == '\0' && pin_deck_speed_label(n)[0] == '\0' &&
+              pin_deck_speeds_operand(n) == -1 && pin_deck_speed(NULL, n) == PIN_ERR_ARG &&
+              !pin_deck_speed_allowed(PIN_STATE_READY, 1, PIN_DECK_PLAYING, 0, n), "speed out of range");
+        const uint8_t eq[4] = { 0x02, 0x20, 0xc1, 0x60 }, en[4] = { 0x08, 0x20, 0xc1, 0x60 };
+        CHECK(pin_deck_speeds_answer(0, eq, en, 4) == 0, "another command's answer");
+        CHECK(pin_deck_speed_button(PIN_STATE_READY, 1, PIN_DECK_STOPPED) == 1, "speed menu: stopped");
+        CHECK(pin_deck_speed_button(PIN_STATE_READY, 1, PIN_DECK_NO_TAPE) == 0 &&
+              pin_deck_speed_button(PIN_STATE_READY, 1, PIN_DECK_RECORDING) == 0 &&
+              pin_deck_speed_button(PIN_STATE_READY, 0, PIN_DECK_STOPPED) == 0 &&
+              pin_deck_speed_button(PIN_STATE_CAPTURING, 1, PIN_DECK_PLAYING) == 0, "speed menu: disabled");
     }
 
     /* every PLAY / WIND mode by name (--play-mode, --list-play-modes) */

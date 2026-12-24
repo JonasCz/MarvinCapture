@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        BuildSpeedMenu();
         // Which H.264 / HEVC encoders exist: probed once on a worker thread (it opens each encoder),
         // then the format lists are filled. Until then they are empty, so the UI thread never waits.
         VM.ProbeEncoders(DispatcherQueue);
@@ -1023,6 +1024,34 @@ public sealed partial class MainWindow : Window
             PinDeckCmd.Ff => VM.IsFfChecked,
             _ => VM.IsStopChecked,
         };
+    }
+
+    /// <summary>The playback speed menu's items, from the core; made once, before it can open.</summary>
+    private void BuildSpeedMenu()
+    {
+        for (int i = 0; i < Native.DeckSpeedCount(); i++)
+        {
+            if (Native.DeckSpeedStartsGroup(i))
+            {
+                SpeedMenu.Items.Add(new MenuFlyoutSeparator());
+            }
+            int speed = i;
+            var item = new MenuFlyoutItem { Text = Native.DeckSpeedLabel(i), Tag = i };
+            item.Click += (_, _) => VM.UserRequestedDeckSpeed(speed);
+            SpeedMenu.Items.Add(item);
+        }
+    }
+
+    /// <summary>Greys out the speeds this deck does not have.</summary>
+    private void SpeedMenu_Opening(object? sender, object e)
+    {
+        foreach (var entry in SpeedMenu.Items)
+        {
+            if (entry is MenuFlyoutItem { Tag: int i } item)
+            {
+                item.IsEnabled = VM.DeckSpeedAllowed(i);
+            }
+        }
     }
 
     private async void Eject_Click(object sender, RoutedEventArgs e)

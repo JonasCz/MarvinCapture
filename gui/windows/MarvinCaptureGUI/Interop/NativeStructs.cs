@@ -410,6 +410,8 @@ public unsafe struct PinStatusSnapshot
     public int DeviceBufferAvg;
     // Appended later: the deck has slow motion: 1 yes, 0 no, -1 not known yet.
     public int DeckSlowPlay;
+    // Appended later: the playback speeds the deck does not have, bit i = pin_deck_speed_label(i).
+    public uint DeckSpeedMissing;
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 

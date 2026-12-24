@@ -665,6 +665,17 @@ PIN_API const pin_deck_mode_t *pin_deck_mode_by_code(uint8_t opcode, uint8_t ope
  * not have (the status's deck state stays as it was). */
 PIN_API pin_status_t pin_deck_send_mode(pin_session_t *s, uint8_t opcode, uint8_t operand);
 
+/* The playback speed menu of the GUIs (the "..." button next to Eject): normal speed, then every fast
+ * forward and every slow play mode of PLAY, then the same in reverse. The names are the AV/C ones: how fast a
+ * mode is depends on the deck, and a deck may run several at the same speed. Index 0 .. count - 1;
+ * out of range the label is "" and the send PIN_ERR_ARG. */
+PIN_API int pin_deck_speed_count(void);
+PIN_API const char *pin_deck_speed_label(int i);        /* "Fast forward 2" */
+PIN_API int pin_deck_speed_starts_group(int i);         /* 1: a separator goes above this item */
+/* Plays the tape at that speed: pin_deck_send_mode() with its PLAY operand. "Normal speed" is a plain
+ * PLAY also when the Play button plays in slow motion (pin_set_slow_play()). */
+PIN_API pin_status_t pin_deck_speed(pin_session_t *s, int i);
+
 /* ---- output formats ----------------------------------------------------- */
 
 typedef enum {
@@ -1427,6 +1438,10 @@ typedef struct {
      * pin_capture_opts_t.slow_play): 1 yes, 0 no, -1 not known yet (asked once per camera, like
      * deck_can_eject). */
     int deck_slow_play;
+    /* Appended. The playback speeds (pin_deck_speed_label()) the deck does not have: bit i set once it
+     * answered NOT IMPLEMENTED for speed i (asked once per camera, like deck_can_eject). A speed not
+     * asked yet, or without a clear answer, has no bit, nor has normal speed. For pin_deck_speed_allowed(). */
+    uint32_t deck_speed_missing;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -2182,6 +2197,13 @@ PIN_API int pin_deck_cmd_allowed(pin_state_t state, int deck_available, pin_deck
  * tape in). Returns whether it is shown; *enabled (may be NULL) whether it can be pressed. */
 PIN_API int pin_deck_eject_button(pin_state_t state, int deck_available, pin_deck_state_t deck,
                                   int can_eject, int *enabled);
+
+/* The playback speed menu: whether its button is enabled (READY, a camera, a tape in, not recording),
+ * and whether its item i is: the button's rule, and not a speed the deck said it does not have
+ * (missing = the status snapshot's deck_speed_missing). */
+PIN_API int pin_deck_speed_button(pin_state_t state, int deck_available, pin_deck_state_t deck);
+PIN_API int pin_deck_speed_allowed(pin_state_t state, int deck_available, pin_deck_state_t deck,
+                                   uint32_t missing, int i);
 
 /* The capture buttons. A button that starts a capture turns into the matching stop
  * button while one runs, so a GUI asks for the start action when state is READY or

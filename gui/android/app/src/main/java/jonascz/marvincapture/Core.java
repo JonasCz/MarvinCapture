@@ -94,7 +94,7 @@ final class Core {
             ST_DECK_BUSY = 19, ST_WIDTH = 20, ST_HEIGHT = 21, ST_INTERLACED = 22, ST_STOP_ABNORMAL = 23,
             ST_HUB = 24, ST_DECK_REW_OK = 25, ST_DECK_PLAY_OK = 26, ST_DECK_STOP_OK = 27,
             ST_DECK_FF_OK = 28, ST_AUTO_ALLOWED = 29, ST_DECK_EJECT_SHOWN = 30, ST_DECK_EJECT_OK = 31,
-            ST_COUNT = 32;
+            ST_DECK_SPEED_OK = 32, ST_DECK_SPEED_MISSING = 33, ST_COUNT = 34;
     // longs
     static final int SL_FRAMES = 0, SL_FRAMES_ERROR = 1, SL_FRAMES_DROPPED = 2, SL_BYTES_WRITTEN = 3,
             SL_TOTAL_BYTES = 4, SL_DISK_FREE = 5, SL_WRITE_DROPPED = 6, SL_COUNT = 7;
@@ -190,6 +190,13 @@ final class Core {
     static native int captureStart(long s, String path, String title, int[] opts, boolean overwrite);
     static native int captureStop(long s);
     static native int deck(long s, int cmd);
+    // the playback speed menu: items, separators and rules are the core's (pin_deck_speed_*)
+    static native int deckSpeedCount();
+    static native String deckSpeedLabel(int i);
+    static native boolean deckSpeedStartsGroup(int i);
+    /** Item i can be chosen; missing: ST_DECK_SPEED_MISSING. Only while the button is enabled. */
+    static native boolean deckSpeedAllowed(int state, int deck, int missing, int i);
+    static native int deckSpeed(long s, int i);
     static native int pollEvent(long s, int[] a, String[] text);
     static native int getStatus(long s, int[] ints, long[] longs, double[] doubles, String[] strings);
 

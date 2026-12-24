@@ -84,7 +84,7 @@ struct DvPanel: View {
 }
 
 /// Rewind, Play, Stop, Fast forward: lit while the deck reports that state, enabled by the core's rules; Eject
-/// for a deck that ejects on command.
+/// for a deck that ejects on command; "…" with the playback speeds.
 struct DeckRow: View {
     let model: WindowModel
 
@@ -103,6 +103,22 @@ struct DeckRow: View {
                 .help("Eject the cassette")
                 .accessibilityLabel("Eject")
             }
+            Menu {
+                ForEach(Pin.deckSpeeds) { speed in
+                    if speed.startsGroup { Divider() }
+                    Button(speed.label) { model.userRequestedDeckSpeed(speed) }
+                        .disabled(!model.deckSpeedAllowed(speed))
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .controlSize(.large)
+            .disabled(!model.deckSpeedEnabled)
+            .help("Playback speed")
+            .accessibilityLabel("Playback speed")
         }
     }
 
