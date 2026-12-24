@@ -23,17 +23,22 @@ The video was clean in both. At normal speed every second track lost all its aud
 the head meets the track badly where it enters, and in slow motion it passes each track several times. Two
 normal passes merged, as a retry does, still had 74 %.
 
+It depends on the deck, not only the tape: a Canon MV890 reads the same tape, at the same two places, without that
+damage at normal speed (2026-12-24; its video and sound equal the Panasonic's slow captures bit for bit). What it had was a
+single damaged frame in 2 of 4 normal passes over 00:31:55, a different frame each time and gone on the next read; none in
+its two slow passes, too few to say that slow motion prevents them. A retry mends such a frame.
+
 ## What decks send
 
-Measured 2026-12-23. The video is never encoded again: bit for bit the tape's, each frame several times.
+Measured 2026-12-23 and 24. The video is never encoded again: bit for bit the tape's, each frame several times.
 
-| | Sony (700-USB) | Canon ZR85 | Panasonic NV-GS17 |
+| | Sony (700-USB) | Canon ZR85 (NTSC), MV890 (PAL) | Panasonic NV-GS17 |
 |---|---|---|---|
 | slow-fwd-1 | 1/2 | 1/3 | 1/5 (4 to 6 copies) |
-| slower ones | not measured | slow 2, 4, slowest: 1/3 | slow 2: 1/5; slow 4, 6, slowest: 1/15, most frames damaged |
+| slower ones | not measured | slow 2, 4, slowest (MV890 also slow 6): 1/3 | slow 2: 1/5; slow 4, 6, slowest: 1/15, most frames damaged |
 | sound | slowed down | repeated with the frame | repeated with the frame |
 | AAUX speed | `90` (normal `a0`) | `ff` | `ff` |
-| VAUX SOURCE CONTROL PC3 | `7d` / `fd` (normal `fd`) | `3c` (normal `fc`) | `7d` (normal `fd`) |
+| VAUX SOURCE CONTROL PC3 | `7d` / `fd` (normal `fd`) | `3c` (normal `fc`); MV890 `3d` (normal `fd`) | `7d` (normal `fd`) |
 
 All answer IMPLEMENTED for every slow mode, so that says nothing about the speed.
 
@@ -72,5 +77,5 @@ reads differs, so a retry mends a frame's audio whole then (`pin_retry_cfg_t.aud
 
 ## Tests
 
-`test_dv_slow`, `test_pin_slowtry`, `test_replay_slow`; live on the Canon with `--play-mode slow`. Not tested on hardware:
+`test_dv_slow`, `test_pin_slowtry`, `test_replay_slow`; live on both Canons with `--play-mode slow`. Not tested on hardware:
 slow play started by "Automatic rewind & capture" or by a retry, a deck whose slow-fwd-1 does not work, 32 kHz tapes.
