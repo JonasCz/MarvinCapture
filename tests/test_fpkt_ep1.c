@@ -71,7 +71,8 @@ static struct {
     unsigned ndone;
     int gone;                          /* unplugged */
     int fail81;                        /* the next completion on 0x81 is an error */
-    int lose_cancel;                   /* this many cancelled transfers do not complete ... */
+    int lose_cancel;                   /* this many reads on 0x81 get no packet any more, and do not complete
+                                        * when cancelled either ... */
     struct libusb_transfer *lost[8];   /* ... these, until they are put back (revive) */
     unsigned nlost;
     int stream, audio;                 /* sending */
@@ -108,8 +109,10 @@ static void unit_run(void)
         D.fail81 = 0;
         complete(2, 0, LIBUSB_TRANSFER_STALL, 0);
     }
-    /* replies first, as the firmware does */
-    while (D.rn && D.ep[2].n) {
+    /* replies first, as the firmware does. The reads to be lost stay queued, whatever the commands use up
+     * between the stop and the loop's cancel. */
+    unsigned keep = (unsigned)D.lose_cancel;
+    while (D.rn && D.ep[2].n > keep) {
         struct libusb_transfer *t = D.ep[2].q[0];
         memcpy(t->buffer, D.reply[D.rr], (size_t)D.rlen[D.rr]);
         int l = D.rlen[D.rr];
@@ -118,7 +121,7 @@ static void unit_run(void)
         complete(2, 0, LIBUSB_TRANSFER_COMPLETED, l);
     }
     double dt = now_s() - D.t0;
-    while (D.audio && D.ep[2].n && D.asent < (uint64_t)(dt * 3200)) {
+    while (D.audio && D.ep[2].n > keep && D.asent < (uint64_t)(dt * 3200)) {
         uint8_t *b = D.ep[2].q[0]->buffer;
         memset(b, 0, 64);
         b[0] = FX2FW_AUDIO_MARK;
@@ -307,7 +310,6 @@ typedef struct {
     /* commands from another thread */
     volatile int cmd_stop;
     unsigned cmds, cmd_fail;
-    int cmd_gap;                       /* us between commands (0: flat out) */
     double worst;
 } host_t;
 
@@ -363,8 +365,6 @@ static void *cmd_main(void *u)
         t = now_s() - t;
         if (t > h->worst)
             h->worst = t;
-        if (h->cmd_gap)
-            nap_us(h->cmd_gap);
     }
     return NULL;
 }
@@ -417,11 +417,13 @@ static void test_stream(int on_loop, size_t ring)
     CHECK(echo(h, 1) == 0, "a command before the loop: synchronous");
     CHECK(D.sync81 == 1, "... it read for itself");
     CHECK(pinnacle_fx2fw_audio(&h->c, FX2FW_AUDIO_ON, NULL) == PINNACLE_FX2FW_OK, "AUDIO on");
-    loop_start(h);
+    /* the unit's packet count starts over before the loop does: once its reads are queued packets come, and
+     * a restart after the first ones would look like packets out of order */
     pthread_mutex_lock(&U);
     D.t0 = now_s();
     D.asent = 0;
     pthread_mutex_unlock(&U);
+    loop_start(h);
     unit_stream(1);
     nap_us(50000);                     /* the loop is up */
     unsigned s81 = D.sync81;
@@ -444,6 +446,7 @@ static void test_stream(int on_loop, size_t ring)
            on_loop ? "commands on the loop's thread" : "commands beside the loop", ring ? ", worker" : "",
            (unsigned long long)h->audio, (unsigned long long)h->video, on_loop ? h->ticks : h->cmds, h->worst * 1e3);
     CHECK(h->st == PINNACLE_OK, "the loop ended well");
+    CHECK(h->ls.ring_dropped_transfers == 0, "the worker's ring was never full");
     CHECK(h->audio > 1000 && h->video > 500 && h->bad_audio == 0, "every audio packet, in order, none a reply");
     CHECK(h->cmd_fail == 0 && h->tick_fail == 0, "no reply lost");
     CHECK(on_loop ? h->ticks >= 4 : h->cmds > 100, "commands went through");
@@ -467,7 +470,9 @@ static void test_handover(void)
     pthread_t ct;
     pthread_create(&ct, NULL, cmd_main, h);
     unsigned loops = 0;
-    for (double t = now_s(); now_s() - t < 2.5; loops++) {
+    /* 2.5 s make some 150 hand-overs on Windows (its sleeps are 16 ms long), fewer on a busy machine: it goes
+     * on until there are enough */
+    for (double t = now_s(); now_s() - t < 2.5 || (loops <= 100 && now_s() - t < 20); loops++) {
         loop_start(h);
         nap_us((long)(loops * 37 % 23) * 100);
         h->stop = 1;
@@ -491,7 +496,6 @@ static void test_failures(void)
 {
     for (int v = 0; v < 3; v++) {
         host_t *h = host_new(1u << 20);
-        h->cmd_gap = v == 2 ? 300 : 0;   /* flat out they use up the queued reads before the cancel */
         pthread_t ct;
         pinnacle_fx2fw_audio(&h->c, FX2FW_AUDIO_ON, NULL);
         loop_start(h);
@@ -506,6 +510,12 @@ static void test_failures(void)
             D.fail81 = 1;
         else
             D.lose_cancel = 3;
+        /* the reads to be lost must be queued before the stop: afterwards none is queued again */
+        while (v == 2 && D.ep[2].n < 3) {
+            pthread_mutex_unlock(&U);
+            nap_us(1000);
+            pthread_mutex_lock(&U);
+        }
         pthread_mutex_unlock(&U);
         if (v == 2)
             h->stop = 1;
@@ -600,7 +610,9 @@ int main(void)
     pin_log_set_sink(quiet, NULL);
     test_ep1();
     test_stream(0, 0);
-    test_stream(0, 1u << 20);
+    /* 8 MB/s of video: 1 MiB held 0.12 s, less than a busy machine can keep the worker waiting, and packets
+     * were thrown away; 4 MiB hold 0.5 s and still wrap */
+    test_stream(0, 4u << 20);
     test_stream(1, 0);
     test_handover();
     test_failures();
