@@ -58,7 +58,7 @@ struct RetryOptionsView: View {
             if kind.repairRetries {
                 NumberField(title: "Attempts per section", value: $options.attempts, range: options.attemptsRange,
                             help: options.attemptsHelp, width: 52)
-                NumberField(title: "Ignore damage at start/end/scene changes (seconds)", value: $options.ignoreStartSeconds,
+                NumberField(title: "Ignore errors at start/end/scene changes (sec)", value: $options.ignoreStartSeconds,
                             range: options.ignoreStartRange, help: options.ignoreStartHelp, width: 52)
             }
             if kind.repairSlow {

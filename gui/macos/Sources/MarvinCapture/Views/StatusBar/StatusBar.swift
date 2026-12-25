@@ -17,7 +17,7 @@
 import SwiftUI
 
 /// The one-line footer (port of the Windows status bar). One font for every text, secondary colour.
-/// Left to right: file/status | deck | time | signal | frames | storage | meters | mute, 24 pt apart.
+/// Left to right: file/status | deck | recording date | time | signal | frames | storage | meters | mute, 24 pt apart.
 /// Too narrow: items drop in the order of `StatusBarMetrics` and leave no gap.
 struct StatusBar: View {
     let model: WindowModel
@@ -32,6 +32,7 @@ struct StatusBar: View {
                 FileItem(model: model)
                     .frame(minWidth: M.fileMinWidth, maxWidth: .infinity, alignment: .leading)
                 if shown.contains(.deck) { DeckItem(model: model).padding(.leading, M.spacing) }
+                if shown.contains(.date) { DateItem(model: model).padding(.leading, M.spacing) }
                 if shown.contains(.time) { TimeItem(model: model).padding(.leading, M.spacing) }
                 SignalItem(model: model).padding(.leading, M.spacing)
                 if shown.contains(.frames) { FramesItem(model: model).padding(.leading, M.spacing) }
@@ -81,9 +82,9 @@ private struct FileItem: View {
 private struct DeckItem: View {
     let model: WindowModel
     var body: some View {
-        HStack(spacing: StatusBarMetrics.iconGap) {
-            // Orange while a deck command is pending (the tooltip says so too).
-            StatusIcon(name: "recordingtape", color: model.deckBusy ? .orange : nil)
+        HStack(alignment: .firstTextBaseline, spacing: StatusBarMetrics.iconGap) {
+            // Grey while a deck command is pending (the tooltip says so too).
+            StatusIcon(name: "recordingtape", color: model.deckBusy ? Color(nsColor: .tertiaryLabelColor) : nil)
             Text(model.deckStateText)
         }
         .fixedSize()
@@ -93,10 +94,25 @@ private struct DeckItem: View {
     }
 }
 
+/// Recording date and time from the tape (DV / HDV); not there when the tape has none.
+private struct DateItem: View {
+    let model: WindowModel
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: StatusBarMetrics.iconGap) {
+            StatusIcon(name: "calendar")
+            Text(model.recDateText)
+        }
+        .fixedSize()
+        .help("Recording date and time")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Recording date and time: \(model.recDateText)")
+    }
+}
+
 private struct TimeItem: View {
     let model: WindowModel
     var body: some View {
-        HStack(spacing: StatusBarMetrics.iconGap) {
+        HStack(alignment: .firstTextBaseline, spacing: StatusBarMetrics.iconGap) {
             StatusIcon(name: "clock")
             Text(model.statusTimeText)
         }
@@ -110,9 +126,8 @@ private struct TimeItem: View {
 private struct SignalItem: View {
     let model: WindowModel
     var body: some View {
-        HStack(spacing: StatusBarMetrics.iconGap) {
-            if model.signalLocked { StatusIcon(name: "checkmark.circle.fill", color: .green) }
-            else { StatusIcon(name: "exclamationmark.triangle.fill", color: .yellow) }
+        HStack(alignment: .firstTextBaseline, spacing: StatusBarMetrics.iconGap) {
+            StatusIcon(name: model.signalLocked ? "checkmark.circle" : "exclamationmark.triangle")
             Text(StatusBarMetrics.signalText(model))
         }
         .fixedSize()
@@ -144,14 +159,18 @@ private extension View {
 private struct FramesItem: View {
     let model: WindowModel
     var body: some View {
-        HStack(spacing: StatusBarMetrics.iconGap) {
+        HStack(alignment: .firstTextBaseline, spacing: StatusBarMetrics.iconGap) {
             StatusIcon(name: "film")
             Text(model.framesTotalText)
         }
         .fixedSize()
+        // A click resets the counters while no video comes in.
+        .contentShape(Rectangle())
+        .onTapGesture { model.userRequestedCounterReset() }
         .heldHelp(model.framesTip)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(model.framesTip)
+        .accessibilityAction { model.userRequestedCounterReset() }
     }
 }
 
@@ -159,7 +178,7 @@ private struct FramesItem: View {
 private struct StorageItem: View {
     let model: WindowModel
     var body: some View {
-        HStack(spacing: StatusBarMetrics.iconGap) {
+        HStack(alignment: .firstTextBaseline, spacing: StatusBarMetrics.iconGap) {
             StatusIcon(name: "internaldrive", color: model.diskLow ? .red : nil)
             Text(model.sizeText).foregroundStyle(model.diskLow ? Color.red : Color.secondary)
         }

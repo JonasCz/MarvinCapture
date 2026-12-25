@@ -69,7 +69,7 @@ Both run on the same core library:
   macOS ([gui/macos/README.md](../gui/macos/README.md), in `build/macos-arm64/dist`).
   The two behave the same, the text below applies to both. The macOS app differs
   only where the platform does: a menu bar instead of the "..." menu alone, the Dock
-  icon (progress bar, "REC" badge, Start / Stop Capture menu, bounce) instead of the
+  icon (progress bar, "REC" badge, Start / Stop Capture menu) instead of the
   taskbar button, and the settings file, which it shares with the command-line
   program, at `~/Library/Application Support/PinnacleOSS/settings.ini`.
   Once two or more units have been used, right-clicking the taskbar button or the Dock icon
@@ -329,11 +329,12 @@ confirmed, the hold-back FIFO: about a second) land in the previous clip.
 ### The frame counter (status bar and tooltip)
 
 The status bar shows the counts short, numbers first (`pin_format_frames`): DV / HDV
-`61.8k frames · 45 err · 0 drop`, analog `61.8k frames · 18 drp`
+`61.8k · 45 err · 0 drop`, analog `61.8k · 18 drp`
 (drp: frames lost, the one before shown again in their place, or refused by a too slow disk). Its tooltip (`pin_format_frames_detail`) says whose totals they are
 ("Since capture start (41:12)", "Since the input was selected (3:05)", or "Last capture (ended
 14:32, 41:12 long, 3 files)": when a capture ends its totals stay as they were, nothing more is
-counted, until the next capture or input switch) and then, one line per cause:
+counted, until the next capture or input switch). While no video comes in and no capture runs, a click on
+the counter (Windows, macOS) resets it ("Since the counters were reset (0:12)"). Then, one line per cause:
 
 - **DV / HDV**: frames with video errors and frames with audio errors, one line each (`432 w. video errors
   (98.2 %) • 432 last 5 mins (98.2 %)`: percent, and the last 5 minutes of frames, 7,500 PAL, 8,991

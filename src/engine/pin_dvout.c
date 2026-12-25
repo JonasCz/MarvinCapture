@@ -785,7 +785,7 @@ static void fdo_try_start(fdo_t *x)
         x->discard = 1;
         return;
     }
-    char m[120];
+    char m[128];
     snprintf(m, sizeof(m), "IT start failed (%s, ContextControl %08x)", stepm, ctl_read);
     fdo_fatal(x, m);
 }

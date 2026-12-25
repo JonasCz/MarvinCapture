@@ -65,6 +65,8 @@ pub struct McdStatus {
     pub v_locked: c_int,
     pub colour: c_int,
     pub gain_step_db10: c_int,
+    pub peak_now: c_int,
+    pub peak_recent: c_int,
     pub pairs_in: u64,
     pub lines: u64,
     pub lines_coasted: u64,
@@ -289,6 +291,8 @@ pub unsafe extern "C" fn mcd_get_status(d: *mut McdDecoder, out: *mut McdStatus)
         o.v_locked = s.v_locked as c_int;
         o.colour = s.colour as c_int;
         o.gain_step_db10 = s.gain_step_db10;
+        o.peak_now = s.peak_now;
+        o.peak_recent = s.peak_recent;
         o.pairs_in = s.pairs_in;
         o.lines = s.lines;
         o.lines_coasted = s.lines_coasted;

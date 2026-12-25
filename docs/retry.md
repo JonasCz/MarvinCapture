@@ -115,21 +115,29 @@ deck in `tests/engine/test_pin_retry.c`); the session feeds it the units and dri
 ### Slow re-reads (DV)
 
 "Retry errors, with slow play" (`--retry-slow`, `retry_slow`): the tape plays at normal speed, every re-read in slow
-play ([slow-play.md](slow-play.md)). Tested in the simulation (`test_pin_retry`), **not on a deck yet**.
+play ([slow-play.md](slow-play.md)). Used on two whole tapes (Canon MV890, Panasonic NV-GS17, 2026-12-25). What those logs
+led to (the lead-in at normal speed, each speed once, the deck's own concealed frames) is tested in the simulation
+(`test_pin_retry`), **not on a deck yet**.
 
-- PLAY goes out first and slow play once pictures arrive, so the learned preroll is 1.5 s longer.
+- **The lead-in is played at normal speed**: PLAY goes out first, slow play about 2 s of tape before the section
+  (learned, see "How far the tape moves with a command"; a second before the first bad frame is part of it), going by the timecode of what arrives.
+  Without a readable one it begins after 1 s of tape. In slow motion the way there took 75 to 81 % of the retry time.
+  The learned preroll is 1.5 s longer than for normal re-reads.
 - With the speed on "Auto" the first slow re-read also looks for the deck's best speed. It plays on past its section
-  until that is found, and the section grows by that tape. If damage is left then, in the section or in the tape
+  until that is found, and the section grows by that tape (here the lead-in is played slowly, the search needs it). If damage is left then, in the section or in the tape
   after it, the section gets one attempt more than set, at the speed found.
 - **Other speeds** ("Auto" only): a section that the speed found does not mend is read at the deck's other speeds too, one
-  wind each, until it is mended or all were tried, also with fewer attempts set. The first time that can be all
-  seven; later only one of those that are equally fast, and none the deck refuses. A speed that mends at least half of what
+  wind each, until it is mended or all were tried, and then once more at the best one, also with fewer attempts set.
+  Decks have fewer speeds than the seven modes (Canon MV890 one, NV-GS17 two). A mode not known yet is measured on the way to
+  the section (about 4 s, the preroll is longer for it); if it is as fast (within 20 %) as one the section was read in, the next mode follows at
+  once, without another wind. One the deck refuses is left out. A speed that mends at least half of what
   was left, and has no more damage in what it read of the section, is used from then on. With "Slow play whole tape, retry errors"
   the same, and the tape plays on at the better speed.
 - **Back to normal speed** within tape that was read already: at least 2.5 s of good tape after the damage are held before
   the deck winds back (normal retries: 1 s). Once the re-read passed the damage, and 8 frames more where late sound is
   measured, the deck is told to play normally (or, with damage left, winds back at once). What it skips or sends with
-  late sound on the way costs nothing then.
+  late sound on the way costs nothing then. Frames at the end of the held tape that the deck damaged itself as it left PLAY
+  for the wind (see "Camera quirks") are read there, at normal speed.
 - Only if it is not back by the end of the held tape (damage at the end of a recording, the search for the
   best speed, a slow deck) can frames be missing (the timecode jumps) or damaged after it. Then the deck winds back
   once more and reads over the seam at normal speed: one pass, whatever it brings. What is still damaged after it is a new
@@ -159,6 +167,20 @@ stop lead took out the bias): a landing further off than the scatter so far wide
 landing too late costs a whole wind), a closer one narrows it by 30 %. Only landings whose PLAY went
 out on a measured speed count. With search pictures to aim by, a DV deck typically ends up at
 1.5-2.5 s; a deck that rewinds blind keeps a wider one.
+
+### How far the tape moves with a command
+
+A transport command moves the tape before it takes effect, differently on every deck. Measured in seconds of tape, by
+timecode, and kept across the captures of a session (`pin_retry_learned_t`):
+
+| Command | Canon MV890 | Panasonic NV-GS17 | Used for |
+|---|---|---|---|
+| PLAY during a search, until it plays | 5 to 7 back, only 1 if the search had just begun | 3 to 5 back | when PLAY goes out |
+| slow play, until it plays slowly | about 1 | about 0.6 | how long before the section slow play is asked for: this plus 0.8 s, 1.3 to 6 s (2 s until measured) |
+| PLAY in slow play, until normal speed | about 1.2 | about 1.5 | how much good tape is held after the damage: this plus 0.8 s, at least 2.5 s |
+
+(From the logs of 2026-12-25.) PLAY during a search waits until the tape has moved for 0.4 s: from then on the distance is
+steady. If slow play begins only after the damage, the section gets one more attempt, with slow play asked for earlier.
 
 ### Winding back
 
@@ -190,11 +212,10 @@ at once; one it accepts but does not go back with (it plays on forward for 3 s, 
 shows it did not move) is marked too; with none left it is REW. The first that winds back is kept.
 
 What a wind takes is learned **per way of winding** (`pin_retry_learned_t`): the speed (from the
-search pictures, the TIME CODE answers and where the re-read landed), the stop lead (how much
-tape passes after PLAY before the deck plays: PLAY goes out that much earlier) and the landing
-scatter (the preroll). The stop lead is
-learned only from winds whose PLAY went out on a measured speed (the first wind of a new way has
-none, so its landing says nothing about the deck). All of it, and which operands failed, is kept
+search pictures, the TIME CODE answers and where the re-read landed), how far the tape runs on after PLAY, and how far that
+scatters (the preroll). With the position known (search pictures, TIME CODE), PLAY goes out that much tape early; only a
+wind timed blind uses the **stop lead**, in seconds of winding. The scatter is measured against where the landing was
+expected from where PLAY went out. All of it, and which operands failed, is kept
 across the captures of a session for the same camera (vendor and model from the configuration
 ROM), not yet across sessions.
 
@@ -232,8 +253,8 @@ If the temporary file cannot be written (drive full, no permission), the engine 
 with sections only (`retry_stats.spool_failed`).
 
 While it winds back and re-reads, the no-signal timeout and the time limit stand still, the status
-says what it does (`retry_phase`, `pin_format_retry_status()`: "Retry 2/3: re-reading 14 s (5 bad
-left)"), and a `PIN_EVT_RETRY` reports each change. The status keeps the counts (`retry_sections`,
+says what it does (`retry_phase`, `pin_format_retry_status()`: "Retry 2/3: re-reading 14 s at
+slow 2 (0.33x), 5 bad left", or "trying slow 2" while that speed is being measured), and a `PIN_EVT_RETRY` reports each change. The status keeps the counts (`retry_sections`,
 `retry_fixed`, `retry_partly`, `retry_failed`, `retry_mended`, `retry_rewinds`, the learned
 `retry_wind_speed`, `retry_whole_tape`, `retry_spool_bytes`) after the capture, and `pin_format_retry_tooltip()` has them as text. Frame
 counts are those of what reached the file: a mended frame is counted once, as it is now; a frame a
@@ -255,6 +276,7 @@ tune the automatic choices:
 - **Per wind:** the distance, the way (search operand or REW), the speed (measured or guessed), stop lead and preroll;
   what PLAY went on (a search picture, TIME CODE, the wind time, the tape start); the landing against its aim, when the
   tape began to move back and played forward again, and what was learned from it.
+- **Per slow mode measured:** its speed, and "as fast as one before" where it is not tried on its own.
 - **Per attempt:** the speed it read in (`normal speed`, `slow-fwd-2`, ...), frames mended (made better, not always
   whole) and left, damaged blocks before and after, how much of what it read was damaged, and the time by phase. "Finding
   it" is from PLAY to the section's start, the preroll included.
@@ -284,7 +306,15 @@ dvrescue's dvmerge; see `dv_error.h`):
 
 - **Re-encoding cameras** (Samsung VP-D340: every video block STA 14). A block counts as concealed
   only where its payload equals the previous frame's same block (stuck concealment); new picture
-  data is good. Without this every frame of such a camera would ask for a re-read.
+  data is good. Without this every frame of such a camera would ask for a re-read. Which kind the source is, is found out
+  once per capture, from the tape as it plays: 100 such frames in a row, or 25 others. Until then it is taken for one that
+  re-encodes. Frames read while the deck winds or re-reads do not count.
+- **Decks that conceal whole frames as they change speed or direction** (Canon MV890: about 4 frames of STA 14 only as
+  it leaves PLAY for a wind or goes from slow play to PLAY, some with a wrong timecode, and about a second of them after a
+  search). They are damage like any other and are replaced by a clean read.
+- **Decks that re-encode in slow play only** (none seen yet). Every block is STA 14 there, so nothing tells a damaged block
+  from a good one, and re-encoded blocks do not fit between the tape's own. Such a slow mode is not used; if all of the deck's
+  are like that, re-reads are done at normal speed. Known only once normal play was seen not to be re-encoded.
 - **Silent mute** (Sony DSR-1500P writes 0x0000 instead of the error code): a partial zero pattern in
   the first channel pair is concealed audio.
 - **Copied audio** (JVC, DSR-1500P and others patch an unreadable audio block with another block's

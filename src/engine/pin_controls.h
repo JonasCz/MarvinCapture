@@ -43,7 +43,15 @@ const pin_control_desc_t *pin_controls_desc(pin_control_t c);
 pin_control_kind_t pin_controls_kind(pin_control_t c);
 int32_t pin_controls_clamp(pin_control_t c, int32_t value);
 void pin_controls_value_text(pin_control_t c, int32_t value, char *out, size_t cap);
-const char *pin_controls_help(pin_control_t c);
+/* The help and the label depend on the decoder for some controls (software = 0: hardware). */
+const char *pin_controls_help(pin_control_t c, int software);
+const char *pin_controls_label(pin_control_t c, int software);
+/* PIN_CTL_CHROMA_DELAY (tenths of a pixel) as the hardware decoder does it: whole pixels, MIN..MAX. */
+#define PIN_CHROMA_DELAY_HW_MIN (-3)
+#define PIN_CHROMA_DELAY_HW_MAX 4
+int pin_controls_chroma_delay_px(int32_t tenths);
+/* The software decoder's measured levels for the video gain's tooltip; "" while now is 0. */
+void pin_controls_peak_text(int now, int recent, char *out, size_t cap);
 
 /* The control whose command-line option is name (without "--"); 0 if none. */
 int pin_controls_from_option(const char *name, pin_control_t *out);

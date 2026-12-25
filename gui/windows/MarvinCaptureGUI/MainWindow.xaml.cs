@@ -17,6 +17,7 @@ using Microsoft.UI.Xaml.Media;
 using PinnacleCapture.Controls;
 using PinnacleCapture.Interop;
 using PinnacleCapture.Preview;
+using PinnacleCapture.Services;
 using PinnacleCapture.ViewModels;
 using PinnacleCapture.Views;
 using Windows.Graphics;
@@ -62,6 +63,7 @@ public sealed partial class MainWindow : Window
     private string? _launchError;
     private bool _showHelpOnStart;
 
+    private readonly CaptureNotifier _notifier;
     private readonly KindSettingsView _dvView;
     private readonly KindSettingsView _hdvView;
 
@@ -75,6 +77,7 @@ public sealed partial class MainWindow : Window
 
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         _taskbar = new TaskbarButton(_hwnd);
+        _notifier = new CaptureNotifier(() => DispatcherQueue.TryEnqueue(ShowFromNotification));
         _sessionEnd = new SessionEndGuard(_hwnd, () => VM.IsCapturing, VM.StopCapture, SaveWindowGeometry, ReleaseSession);
         _iconicThumb = new IconicThumbnail(_hwnd, DispatcherQueue,
             (w, h) => _preview?.RenderThumbnail(w, h) ?? 0,
@@ -174,7 +177,9 @@ public sealed partial class MainWindow : Window
     public static string Label(string name, string value) => $"{name}: {value}";
     public static string SignalName(string lockText, string type) => type.Length > 0 ? $"Signal: {lockText}, {type}" : $"Signal: {lockText}";
     public static string StorageName(string tip, bool low) => (low ? "Low disk space. " : "Storage: ") + tip;
-    public static string SignalText(string lockText, string type) => type.Length > 0 ? lockText + " · " + type : lockText;
+    /// <summary>"DV · PAL" with a signal (the check mark says locked), "No signal · DV" without.</summary>
+    public static string SignalText(bool locked, string lockText, string type) =>
+        type.Length == 0 ? lockText : locked ? type : lockText + " · " + type;
     public static Visibility Shown(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
 
     public static InfoBarSeverity Severity(int s) => s switch
@@ -698,15 +703,33 @@ public sealed partial class MainWindow : Window
         UpdateThumbnailClip();
         UpdateIconicThumbnail();
 
+        // Off for now: a notification tells it instead (NotifyCaptureEnded).
         // A capture that ended or failed while the window is in the background: flash its taskbar button.
-        if (_wasCapturing && !VM.IsCapturing && !_finalizingForClose && !_closing)
-        {
-            _taskbar.FlashIfInBackground();
-        }
-        _wasCapturing = VM.IsCapturing;
+        // if (_wasCapturing && !VM.IsCapturing && !_finalizingForClose && !_closing)
+        // {
+        //     _taskbar.FlashIfInBackground();
+        // }
+        // _wasCapturing = VM.IsCapturing;
     }
 
-    private bool _wasCapturing;
+    // private bool _wasCapturing;
+
+    /// <summary>
+    /// A capture ended while the window is in the background: a desktop notification (the core's text).
+    /// Also for a command line's captures; not while closing.
+    /// </summary>
+    private void NotifyCaptureEnded()
+    {
+        if (_closing || _finalizingForClose || VM.Session is not { } session ||
+            Win32.GetForegroundWindow() == _hwnd)
+        {
+            return;
+        }
+        if (Native.CaptureEndNotification(session) is { } n)
+        {
+            _notifier.Show(n.Title, n.Body);
+        }
+    }
 
     /// <summary>The end text of a capture that failed while the window was finalising it for quitting.</summary>
     private string? _quitEndError;
@@ -848,7 +871,7 @@ public sealed partial class MainWindow : Window
     /// Keeps the one-line status bar inside the window: shows the items the state calls for
     /// (deck only on DV/HDV, storage only with disk info), then, while they do not fit next to the
     /// file text's minimum width, drops the lowest-priority one: the free-space part of storage,
-    /// frames, storage, time, deck. The file text trims on its own.
+    /// recording date, frames, storage, time, deck. The file text trims on its own.
     /// </summary>
     private void FitStatusBar()
     {
@@ -857,10 +880,11 @@ public sealed partial class MainWindow : Window
         StatusStorageHost.Visibility = storage ? Visibility.Visible : Visibility.Collapsed;
         StatusFramesHost.Visibility = StatusTimeHost.Visibility = Visibility.Visible;
         StatusFreeHost.Visibility = Visibility.Visible;
+        StatusDateHost.Visibility = HasText(VM.RecDateText);
 
         double avail = StatusBar.ActualWidth - StatusBar.Padding.Left - StatusBar.Padding.Right - 80;
         if (avail <= 0) return;
-        FrameworkElement[] hosts = { StatusDeckHost, StatusTimeHost, StatusSignalHost, StatusFramesHost,
+        FrameworkElement[] hosts = { StatusDeckHost, StatusDateHost, StatusTimeHost, StatusSignalHost, StatusFramesHost,
                                      StatusStorageHost, StatusMeters, StatusMute };
         double Need()
         {
@@ -876,6 +900,7 @@ public sealed partial class MainWindow : Window
         Action[] drops =
         {
             () => StatusFreeHost.Visibility = Visibility.Collapsed,
+            () => StatusDateHost.Visibility = Visibility.Collapsed,
             () => StatusFramesHost.Visibility = Visibility.Collapsed,
             () => StatusStorageHost.Visibility = Visibility.Collapsed,
             () => StatusTimeHost.Visibility = Visibility.Collapsed,
@@ -887,6 +912,9 @@ public sealed partial class MainWindow : Window
             drop();
         }
     }
+
+    private void StatusFrames_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e) =>
+        VM.UserRequestedCounterReset();
 
     private void QueueStatusFit()
     {
@@ -903,6 +931,8 @@ public sealed partial class MainWindow : Window
             case nameof(MainViewModel.StorageFreeText):
             case nameof(MainViewModel.FramesTotalText):
             case nameof(MainViewModel.StatusTimeText):
+            case nameof(MainViewModel.RecDateText):
+            case nameof(MainViewModel.SignalLocked):
             case nameof(MainViewModel.SignalLockText):
             case nameof(MainViewModel.SignalTypeText):
             case nameof(MainViewModel.DeckStateText):
@@ -973,6 +1003,7 @@ public sealed partial class MainWindow : Window
         // command-line actions.
         if (e.Kind == PinEventKind.CaptureEnded)
         {
+            NotifyCaptureEnded();
             _normalEndInfoMessage = !Native.StopReasonAbnormal((PinStopReason)e.A) && VM.InfoOpen ? VM.InfoMessage : null;
         }
         if (e.Kind == PinEventKind.CaptureEnded && Native.StopReasonAbnormal((PinStopReason)e.A) &&
@@ -1470,6 +1501,17 @@ public sealed partial class MainWindow : Window
         {
             _dialogGate.Release();
         }
+    }
+
+    /// <summary>The user clicked a notification.</summary>
+    private void ShowFromNotification()
+    {
+        if (_closing)
+        {
+            return;
+        }
+        BringToFront();
+        Win32.SetForegroundWindow(_hwnd);
     }
 
     private void BringToFront()

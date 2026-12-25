@@ -20,9 +20,9 @@ import os
 import CMarvinCore
 
 // Live audio monitor: pumps the core's PCM ring (pin_monitor_read, 48 kHz s16 interleaved stereo)
-// into the system output with AVAudioEngine. Port of WasapiAudioMonitorService.cs: the core already
-// bounds the latency (it trims the ring to ~80 ms above ~200 ms), so this is a dumb pump plus the
-// anti-crackle prebuffer, mute and device-change recovery.
+// into the system output with AVAudioEngine. Port of WasapiAudioMonitorService.cs: all
+// buffering is the core's (reserve, clock drift, fades: a read gives a whole buffer or nothing), so
+// this is a dumb pump plus mute and device-change recovery.
 //
 // Threading and session lifetime
 // ------------------------------
@@ -44,9 +44,8 @@ import CMarvinCore
 private struct RenderCore {
     var lock = os_unfair_lock()
     var session: OpaquePointer?
-    /// Anti-crackle prebuffer: false = output silence until reads are consistently full again.
-    var primed = false
-    var primeFrames = 0
+    /// The last read gave sound (for the statistics).
+    var playing = false
     /// pin_monitor_read target, `scratchFrames` stereo frames (preallocated).
     var scratch: UnsafeMutablePointer<Int16>
     // Statistics for --debug (frames, counted over the whole life of the monitor).
@@ -54,14 +53,12 @@ private struct RenderCore {
     var requested = 0
     var fromCore = 0
     var played = 0
-    var shortCalls = 0       // primed callbacks where the core had fewer frames than asked
-    var underruns = 0        // primed -> unprimed transitions (a read returning nothing)
+    var underruns = 0        // times the sound stopped (a read returning nothing after one with sound)
 }
 
 /// The render block, built outside any actor so the closure is not main-actor isolated (no executor
 /// checks on the real-time thread). It captures only the raw pointer.
-private func makeRenderBlock(_ core: UnsafeMutablePointer<RenderCore>, scratchFrames: Int,
-                             prebufferFrames: Int) -> AVAudioSourceNodeRenderBlock {
+private func makeRenderBlock(_ core: UnsafeMutablePointer<RenderCore>, scratchFrames: Int) -> AVAudioSourceNodeRenderBlock {
     return { isSilence, _, frameCount, abl in
         let list = UnsafeMutableAudioBufferListPointer(abl)
         let n = Int(frameCount)
@@ -80,39 +77,16 @@ private func makeRenderBlock(_ core: UnsafeMutablePointer<RenderCore>, scratchFr
                 core.pointee.requested += want
                 core.pointee.fromCore += got
 
-                // Port of Windows RenderLoop: after an underrun stay silent until enough consecutive
-                // full reads cover the prebuffer window, rather than alternating partial audio and silence.
-                let full = got == want
-                if !core.pointee.primed {
-                    if full {
-                        core.pointee.primeFrames += got
-                        if core.pointee.primeFrames >= prebufferFrames { core.pointee.primed = true }
-                    } else {
-                        core.pointee.primeFrames = 0
-                    }
-                } else if got == 0 {
-                    core.pointee.primed = false
-                    core.pointee.primeFrames = 0
-                    core.pointee.underruns += 1
+                if got == 0 && core.pointee.playing { core.pointee.underruns += 1 }
+                core.pointee.playing = got > 0
+                let src = core.pointee.scratch
+                let k: Float = 1.0 / 32768.0
+                for i in 0..<got {
+                    left[i] = Float(src[2 * i]) * k
+                    right[i] = Float(src[2 * i + 1]) * k
                 }
-                if core.pointee.primed {
-                    if !full { core.pointee.shortCalls += 1 }
-                    let src = core.pointee.scratch
-                    let k: Float = 1.0 / 32768.0
-                    for i in 0..<got {
-                        left[i] = Float(src[2 * i]) * k
-                        right[i] = Float(src[2 * i + 1]) * k
-                    }
-                    // A primed read that came up a few frames short (source and device clocks drift
-                    // apart): hold the last sample for the gap instead of a jump to zero, which clicks
-                    // less. Differs from the Windows port, which zero-fills.
-                    if got > 0 && got < want {
-                        let lastL = left[got - 1], lastR = right[got - 1]
-                        for i in got..<want { left[i] = lastL; right[i] = lastR }
-                    }
-                    played = got < want ? want : got
-                    core.pointee.played += got
-                }
+                played = got
+                core.pointee.played += got
             }
             os_unfair_lock_unlock(&core.pointee.lock)
         }
@@ -131,8 +105,6 @@ final class CoreAudioMonitor: AudioMonitor {
     nonisolated(unsafe) static var debugStats = false
 
     private static let sampleRate = 48_000.0
-    /// Same 30 ms prebuffer as the Windows service.
-    private static let prebufferFrames = 48_000 * 30 / 1000
     /// Largest buffer the render block serves per call (the engine's maximum is 4096 frames; more
     /// would be output as silence rather than reallocating).
     private static let scratchFrames = 8192
@@ -146,7 +118,7 @@ final class CoreAudioMonitor: AudioMonitor {
     private var configObserver: NSObjectProtocol?
     private var retryTask: Task<Void, Never>?
     private var statsTimer: Timer?
-    private var lastStats = (callbacks: 0, requested: 0, fromCore: 0, played: 0, shortCalls: 0, underruns: 0)
+    private var lastStats = (callbacks: 0, requested: 0, fromCore: 0, played: 0, underruns: 0)
     /// The user (the model) wants audio: not muted, session attached and start() called.
     private var wantRunning = false
 
@@ -192,12 +164,12 @@ final class CoreAudioMonitor: AudioMonitor {
 
     private func startEngine() {
         guard wantRunning, engine == nil else { return }
-        withCore { $0.primed = false; $0.primeFrames = 0 }
+        withCore { $0.playing = false }
 
         let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate,
                                    channels: 2, interleaved: false)!
         let node = AVAudioSourceNode(format: format, renderBlock:
-            makeRenderBlock(core, scratchFrames: Self.scratchFrames, prebufferFrames: Self.prebufferFrames))
+            makeRenderBlock(core, scratchFrames: Self.scratchFrames))
         let e = AVAudioEngine()
         e.attach(node)
         e.connect(node, to: e.mainMixerNode, format: format)   // the mixer resamples to the device rate
@@ -262,7 +234,7 @@ final class CoreAudioMonitor: AudioMonitor {
     private func startStatsTimer() {
         guard Self.debugStats else { return }
         lastStats = withCore { (callbacks: $0.callbacks, requested: $0.requested, fromCore: $0.fromCore,
-                                played: $0.played, shortCalls: $0.shortCalls, underruns: $0.underruns) }
+                                played: $0.played, underruns: $0.underruns) }
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.logStats() }
         }
@@ -270,13 +242,13 @@ final class CoreAudioMonitor: AudioMonitor {
 
     private func logStats() {
         let c = withCore { (callbacks: $0.callbacks, requested: $0.requested, fromCore: $0.fromCore,
-                            played: $0.played, shortCalls: $0.shortCalls, underruns: $0.underruns,
-                            primed: $0.primed) }
+                            played: $0.played, underruns: $0.underruns,
+                            playing: $0.playing) }
         let l = lastStats
         log("audio: \(c.callbacks - l.callbacks) callbacks, asked \(c.requested - l.requested) frames, "
             + "core gave \(c.fromCore - l.fromCore), played \(c.played - l.played), "
-            + "short \(c.shortCalls - l.shortCalls), underruns \(c.underruns - l.underruns), primed \(c.primed)")
-        lastStats = (c.callbacks, c.requested, c.fromCore, c.played, c.shortCalls, c.underruns)
+            + "underruns \(c.underruns - l.underruns), playing \(c.playing)")
+        lastStats = (c.callbacks, c.requested, c.fromCore, c.played, c.underruns)
     }
 
     /// Engine start/stop and failures always go to the console (rare); the per-second statistics only

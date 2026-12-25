@@ -298,7 +298,7 @@ static void fail(pin_dvplay_t *p, pin_status_t e, const char *text)
     pthread_mutex_lock(&p->mu);
     p->st.state = PIN_DVPLAY_FAILED;
     p->st.error = e;
-    snprintf(p->st.error_text, sizeof(p->st.error_text), "%s", text);
+    snprintf(p->st.error_text, sizeof(p->st.error_text), "%.*s", (int)sizeof(p->st.error_text) - 1, text);
     pthread_mutex_unlock(&p->mu);
     pin_logf(PIN_LOG_ERROR, "dv playout: %s\n", text);
 }
@@ -336,7 +336,8 @@ static int load_image(void *user)
     p->load_err = st == PINNACLE_ERR_BITSTREAM_READ ? PIN_ERR_FIRMWARE
                 : st == PINNACLE_ERR_NOT_READY ? PIN_ERR_NOT_READY
                 : st == PINNACLE_ERR_CANCELLED ? PIN_OK : PIN_ERR_USB;
-    snprintf(p->load_msg, sizeof(p->load_msg), "%s", p->bu.msg[0] ? p->bu.msg : pinnacle_strerror(st));
+    snprintf(p->load_msg, sizeof(p->load_msg), "%.*s", (int)sizeof(p->load_msg) - 1,
+             p->bu.msg[0] ? p->bu.msg : pinnacle_strerror(st));
     return PIN_DVOUT_EXIT_DEVICE;
 }
 
@@ -353,7 +354,7 @@ static void *thread_main(void *arg)
         pinnacle_status_t st = pinnacle_lock_acquire(p->device_id, &p->lock);
         if (st != PINNACLE_OK) {
             char m[PIN_TEXT_MAX];
-            snprintf(m, sizeof(m), "the unit %s is in use", p->device_id);
+            snprintf(m, sizeof(m), "the unit %.200s is in use", p->device_id);
             fail(p, st == PINNACLE_ERR_BUSY ? PIN_ERR_BUSY : PIN_ERR_USB, m);
             return NULL;
         }

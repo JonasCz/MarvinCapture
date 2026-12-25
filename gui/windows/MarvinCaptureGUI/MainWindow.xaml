@@ -9,9 +9,6 @@
     <Grid x:Name="RootGrid" Loaded="RootGrid_Loaded" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
         <Grid.Resources>
             <controls:DbThumbConverter x:Key="DbConverter" />
-            <!-- deck status icon while a deck command is pending: a fixed orange that reads on light and dark -->
-            <SolidColorBrush x:Key="DeckBusyBrush" Color="#F7922D" />
-
             <!-- A "card": grouped controls on the window surface. -->
             <Style x:Key="CardStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
@@ -32,8 +29,11 @@
                 <Setter Property="VerticalAlignment" Value="Center" />
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
             </Style>
+            <!-- status bar icons: 2 up from the line's centre, which is the middle of the capitals and digits -->
             <Style x:Key="StatusIconStyle" TargetType="FontIcon">
                 <Setter Property="FontSize" Value="12" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="Margin" Value="0,-2,0,2" />
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
             </Style>
             <Style x:Key="DeckButtonStyle" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
@@ -406,7 +406,7 @@
                                         <TextBlock Text="Additional options" VerticalAlignment="Center" />
                                         <Button Grid.Column="1" Width="36" Height="32" Padding="0"
                                                 AutomationProperties.Name="Additional options"
-                                                AutomationProperties.HelpText="Video standard, video and colour gain, colour bandwidth, comb filter, luma delay and sharpening"
+                                                AutomationProperties.HelpText="Video standard, video and colour gain, colour bandwidth, comb filter, chroma delay and sharpening"
                                                 ToolTipService.ToolTip="Video standard and decoder options">
                                             <FontIcon Glyph="&#xE713;" FontSize="14" />
                                             <Button.Flyout>
@@ -482,22 +482,18 @@
 
                             <Border Style="{StaticResource CardStyle}">
                                 <StackPanel Spacing="12">
-                                    <StackPanel Orientation="Horizontal" Spacing="12">
-                                        <TextBlock Text="Tape" Style="{StaticResource CardHeaderStyle}" VerticalAlignment="Center" />
-                                        <!-- the deck state: greyed out while a deck command is pending -->
-                                        <TextBlock Text="{x:Bind VM.DeckStateText, Mode=OneWay}"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
-                                                   ToolTipService.ToolTip="{x:Bind VM.DeckTip, Mode=OneWay}"
-                                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                                                   Visibility="{x:Bind local:MainWindow.Collapsed(VM.DeckBusy), Mode=OneWay}" />
-                                        <TextBlock Text="{x:Bind VM.DeckStateText, Mode=OneWay}"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
-                                                   ToolTipService.ToolTip="{x:Bind VM.DeckTip, Mode=OneWay}"
-                                                   Foreground="{ThemeResource TextFillColorDisabledBrush}"
-                                                   Visibility="{x:Bind local:MainWindow.Shown(VM.DeckBusy), Mode=OneWay}" />
-                                    </StackPanel>
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Tape" Style="{StaticResource CardHeaderStyle}" />
+                                        <!-- camera and deck state: the heading's size, not bold -->
+                                        <TextBlock Grid.Column="1" Text="{x:Bind VM.DeckStateText, Mode=OneWay}"
+                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                                   Style="{StaticResource BodyTextBlockStyle}" VerticalAlignment="Center"
+                                                   ToolTipService.ToolTip="{x:Bind VM.DeckStateText, Mode=OneWay}" />
+                                    </Grid>
                                     <!-- the deck buttons, Eject for a deck that ejects on command, and the playback speeds -->
                                     <Grid ColumnSpacing="0">
                                     <Grid.ColumnDefinitions>
@@ -509,8 +505,9 @@
                                             Visibility="{x:Bind local:MainWindow.Shown(VM.DeckEjectShown), Mode=OneWay}"
                                             IsEnabled="{x:Bind VM.DeckEjectEnabled, Mode=OneWay}"
                                             AutomationProperties.Name="Eject" ToolTipService.ToolTip="Eject the cassette">
-                                        <!-- outlined, as the font has only a filled one: a triangle over a bar, 1 thick as the others' lines -->
-                                        <PathIcon Data="F0 M10,2 L19,12 L1,12 Z M10,3.5 L16.75,11 L3.25,11 Z M1,14 L19,14 L19,18 L1,18 Z M2,15 L18,15 L18,17 L2,17 Z" />
+                                        <!-- outlined, as the font has only a filled one: a triangle over a bar, 14 x 14 with lines 1 thick, as
+                                             the Stop glyph is at size 16 -->
+                                        <PathIcon Width="14" Height="14" Data="F0 M7,0 L14,8 L0,8 Z M7,1.52 L11.8,7 L2.2,7 Z M0,10 L14,10 L14,14 L0,14 Z M1,11 L13,11 L13,13 L1,13 Z" />
                                     </Button>
                                     <!-- its items come from the core (BuildSpeedMenu) -->
                                     <Button Grid.Column="2" Margin="8,0,0,0" Height="36" Padding="10,0"
@@ -699,11 +696,13 @@
 
         <!-- ============================================================ status bar -->
         <!-- One line, one font (StatusTextStyle: Caption, secondary colour, regular weight) for every
-             text. Left to right: file | deck | time | signal | frames | storage | meters | mute.
+             text. Left to right: file | deck | recording date | time | signal | frames | storage | meters | mute.
              Every item sits in a "host" that carries its left margin (the uniform spacing), so a
              collapsed host leaves no gap. When the window is too narrow MainWindow.FitStatusBar
-             collapses, in this order: the free-space part of storage, frames, storage, time, deck
-             (deck and storage are also hidden by state: no DV/HDV input, no disk info);
+             collapses, in this order: the free-space part of storage, recording date, frames,
+             storage, time, deck
+             (deck, date and storage are also hidden by state: no DV/HDV input, no date on the
+             tape, no disk info);
              the file text just trims. Counters are the core's (pin_status_snapshot_t): since capture
              start (since app start while idle); the clip's own numbers are in the tooltip. -->
         <Border Grid.Row="2" x:Name="StatusBar" BorderThickness="0,1,0,0"
@@ -720,23 +719,24 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
                 <!-- deck status (DV / HDV input only) -->
                 <StackPanel Grid.Column="1" x:Name="StatusDeckHost" Margin="24,0,0,0" VerticalAlignment="Center">
                     <StackPanel Style="{StaticResource StatusItemStyle}" ToolTipService.ToolTip="{x:Bind VM.DeckTip, Mode=OneWay}">
                         <!-- tape (cassette) icon drawn as a path, like SF Symbols "recordingtape";
-                             orange while a deck command is pending (two copies, toggled, so each keeps its brush) -->
-                        <Viewbox Width="14" Height="14" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"
+                             grey while a deck command is pending (two copies, toggled, so each keeps its brush) -->
+                        <Viewbox Width="14" Height="14" Margin="0,-2,0,2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"
                                  Visibility="{x:Bind local:MainWindow.Collapsed(VM.DeckBusy), Mode=OneWay}">
                             <Path Width="16" Height="16" StrokeThickness="1.3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                   Stroke="{ThemeResource TextFillColorSecondaryBrush}"
                                   Data="M3,3 H13 A2,2 0 0 1 15,5 V11 A2,2 0 0 1 13,13 H3 A2,2 0 0 1 1,11 V5 A2,2 0 0 1 3,3 Z M3.2,7 a1.6,1.6 0 1 0 3.2,0 a1.6,1.6 0 1 0 -3.2,0 M9.6,7 a1.6,1.6 0 1 0 3.2,0 a1.6,1.6 0 1 0 -3.2,0 M5.5,10.6 H10.5" />
                         </Viewbox>
-                        <Viewbox Width="14" Height="14" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"
+                        <Viewbox Width="14" Height="14" Margin="0,-2,0,2" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"
                                  Visibility="{x:Bind local:MainWindow.Shown(VM.DeckBusy), Mode=OneWay}">
                             <Path Width="16" Height="16" StrokeThickness="1.3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                  Stroke="{StaticResource DeckBusyBrush}"
+                                  Stroke="{ThemeResource TextFillColorDisabledBrush}"
                                   Data="M3,3 H13 A2,2 0 0 1 15,5 V11 A2,2 0 0 1 13,13 H3 A2,2 0 0 1 1,11 V5 A2,2 0 0 1 3,3 Z M3.2,7 a1.6,1.6 0 1 0 3.2,0 a1.6,1.6 0 1 0 -3.2,0 M9.6,7 a1.6,1.6 0 1 0 3.2,0 a1.6,1.6 0 1 0 -3.2,0 M5.5,10.6 H10.5" />
                         </Viewbox>
                         <TextBlock Text="{x:Bind VM.DeckStateText, Mode=OneWay}" Style="{StaticResource StatusTextStyle}"
@@ -754,7 +754,7 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <Ellipse Width="8" Height="8" VerticalAlignment="Center"
+                    <Ellipse Width="8" Height="8" Margin="0,-2,0,2" VerticalAlignment="Center"
                              Fill="{ThemeResource SystemFillColorCriticalBrush}"
                              Visibility="{x:Bind VM.IsCapturing, Mode=OneWay}" />
                     <TextBlock Grid.Column="1" x:Name="StatusBarText" Text="{x:Bind VM.StatusShortText, Mode=OneWay}"
@@ -764,8 +764,17 @@
                                AutomationProperties.Name="{x:Bind VM.StatusLine, Mode=OneWay}" />
                 </Grid>
 
+                <!-- recording date and time from the tape (DV / HDV), hidden when there is none -->
+                <StackPanel Grid.Column="2" x:Name="StatusDateHost" Margin="24,0,0,0" VerticalAlignment="Center">
+                    <StackPanel Style="{StaticResource StatusItemStyle}" ToolTipService.ToolTip="Recording date and time">
+                        <FontIcon Glyph="&#xE787;" Style="{StaticResource StatusIconStyle}" />
+                        <TextBlock Text="{x:Bind VM.RecDateText, Mode=OneWay}" Style="{StaticResource StatusTextStyle}"
+                                   AutomationProperties.Name="{x:Bind local:MainWindow.Label('Recording date and time', VM.RecDateText), Mode=OneWay}" />
+                    </StackPanel>
+                </StackPanel>
+
                 <!-- tape timecode (DV/HDV) or time since capture start (analog) -->
-                <StackPanel Grid.Column="2" x:Name="StatusTimeHost" Margin="24,0,0,0" VerticalAlignment="Center">
+                <StackPanel Grid.Column="3" x:Name="StatusTimeHost" Margin="24,0,0,0" VerticalAlignment="Center">
                     <StackPanel Style="{StaticResource StatusItemStyle}"
                                 ToolTipService.ToolTip="{x:Bind VM.StatusTimeTip, Mode=OneWay}">
                         <FontIcon Glyph="&#xE121;" Style="{StaticResource StatusIconStyle}" />
@@ -775,24 +784,25 @@
                 </StackPanel>
 
                 <!-- signal: lock state, what is arriving (HDV / DV / S-Video / Composite) and its format (PAL, 1080i25, ...) -->
-                <StackPanel Grid.Column="3" x:Name="StatusSignalHost" Margin="24,0,0,0" VerticalAlignment="Center">
+                <StackPanel Grid.Column="4" x:Name="StatusSignalHost" Margin="24,0,0,0" VerticalAlignment="Center">
                     <StackPanel Style="{StaticResource StatusItemStyle}"
                                 ToolTipService.ToolTip="Signal: lock state, source type and video format"
                                 AutomationProperties.Name="{x:Bind local:MainWindow.SignalName(VM.SignalLockText, VM.SignalTypeText), Mode=OneWay}">
-                        <FontIcon Glyph="&#xEC61;" FontSize="12" Foreground="{ThemeResource SystemFillColorSuccessBrush}"
+                        <FontIcon Glyph="&#xE930;" Style="{StaticResource StatusIconStyle}"
                                   Visibility="{x:Bind VM.SignalLocked, Mode=OneWay}" />
-                        <FontIcon Glyph="&#xE814;" FontSize="12" Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                        <FontIcon Glyph="&#xE7BA;" Style="{StaticResource StatusIconStyle}"
                                   Visibility="{x:Bind local:MainWindow.Collapsed(VM.SignalLocked), Mode=OneWay}" />
-                        <TextBlock Text="{x:Bind local:MainWindow.SignalText(VM.SignalLockText, VM.SignalTypeText), Mode=OneWay}"
+                        <TextBlock Text="{x:Bind local:MainWindow.SignalText(VM.SignalLocked, VM.SignalLockText, VM.SignalTypeText), Mode=OneWay}"
                                    Style="{StaticResource StatusTextStyle}" />
                     </StackPanel>
                 </StackPanel>
 
-                <!-- frames: total (since capture start) / with error / dropped; clip numbers in the tooltip -->
-                <StackPanel Grid.Column="4" x:Name="StatusFramesHost" Margin="24,0,0,0" VerticalAlignment="Center">
+                <!-- frames: total (since capture start) / with error / dropped; clip numbers in the tooltip.
+                     A click resets them while no video comes in. -->
+                <StackPanel Grid.Column="5" x:Name="StatusFramesHost" Margin="24,0,0,0" VerticalAlignment="Center">
                     <!-- a ToolTip element, not a bound string: a new string every tick replaces the tooltip
                          (it would never open while capturing); the element stays open and updates live -->
-                    <StackPanel Style="{StaticResource StatusItemStyle}"
+                    <StackPanel Style="{StaticResource StatusItemStyle}" Background="Transparent" Tapped="StatusFrames_Tapped"
                                 AutomationProperties.Name="{x:Bind VM.FramesTip, Mode=OneWay}">
                         <ToolTipService.ToolTip>
                             <ToolTip Content="{x:Bind VM.FramesTip, Mode=OneWay}" />
@@ -804,7 +814,7 @@
 
                 <!-- storage, one icon: size written (total / current file), then free space and time left
                      (critical colour when the core says disk_low) -->
-                <StackPanel Grid.Column="5" x:Name="StatusStorageHost" Margin="24,0,0,0" VerticalAlignment="Center">
+                <StackPanel Grid.Column="6" x:Name="StatusStorageHost" Margin="24,0,0,0" VerticalAlignment="Center">
                     <StackPanel Style="{StaticResource StatusItemStyle}"
                                 AutomationProperties.Name="{x:Bind local:MainWindow.StorageName(VM.StorageTip, VM.DiskLow), Mode=OneWay}">
                         <ToolTipService.ToolTip>
@@ -812,7 +822,7 @@
                         </ToolTipService.ToolTip>
                         <FontIcon Glyph="&#xEDA2;" Style="{StaticResource StatusIconStyle}"
                                   Visibility="{x:Bind local:MainWindow.Collapsed(VM.DiskLow), Mode=OneWay}" />
-                        <FontIcon Glyph="&#xEDA2;" FontSize="12" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                        <FontIcon Glyph="&#xEDA2;" Style="{StaticResource StatusIconStyle}" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
                                   Visibility="{x:Bind local:MainWindow.Shown(VM.DiskLow), Mode=OneWay}" />
                         <TextBlock Text="{x:Bind VM.SizeText, Mode=OneWay}" Style="{StaticResource StatusTextStyle}"
                                    Visibility="{x:Bind local:MainWindow.Collapsed(VM.DiskLow), Mode=OneWay}" />
@@ -830,7 +840,7 @@
                 </StackPanel>
 
                 <!-- level meters: bar = current peak, tick = highest peak of the last 10 s -->
-                <Grid Grid.Column="6" x:Name="StatusMeters" Margin="24,0,0,0" ColumnSpacing="6" RowSpacing="1" VerticalAlignment="Center"
+                <Grid Grid.Column="7" x:Name="StatusMeters" Margin="24,0,0,0" ColumnSpacing="6" RowSpacing="1" VerticalAlignment="Center"
                       AutomationProperties.Name="{x:Bind VM.AudioPeakText, Mode=OneWay}">
                     <ToolTipService.ToolTip>
                         <ToolTip Content="{x:Bind VM.AudioPeakText, Mode=OneWay}" />
@@ -856,7 +866,7 @@
                 <!-- Mute: icon-only; the speaker glyph shows the state. The checked state is deliberately
                      not accent-filled ("filled = muted" vs "filled = sound on" is ambiguous). Screen
                      readers get the toggle state plus the action name. -->
-                <ToggleButton Grid.Column="7" x:Name="StatusMute" IsChecked="{x:Bind VM.IsMuted, Mode=TwoWay}"
+                <ToggleButton Grid.Column="8" x:Name="StatusMute" IsChecked="{x:Bind VM.IsMuted, Mode=TwoWay}"
                               Width="36" Height="30" Padding="0" Margin="4,0,0,0" VerticalAlignment="Center"
                               Style="{StaticResource DefaultToggleButtonStyle}"
                               AutomationProperties.Name="{x:Bind VM.MuteActionName, Mode=OneWay}"

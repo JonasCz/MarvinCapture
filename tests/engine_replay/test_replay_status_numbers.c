@@ -210,6 +210,21 @@ int main(int argc, char **argv)
     pin_format_capture_summary(&end, line, sizeof(line));
     printf("summary: %s\n", line);
     CHECK(strstr(line, " in 2 files") != NULL);
+
+    /* the kept totals go on request, once no video comes in; the ended capture's status stays */
+    for (int i = 0; i < 300 && snap.signal; i++) {
+        pin_test_sleep_ms(20);
+        pin_get_status(s, &snap);
+    }
+    CHECK(!snap.signal && snap.counters_frozen && snap.frames > 0);
+    CHECK(pin_reset_counters(s) == PIN_OK);
+    CHECK(pin_get_status(s, &snap) == PIN_OK);
+    CHECK_EQ_I(snap.frames, 0);
+    CHECK_EQ_I(snap.frames_error, 0);
+    CHECK_EQ_I(snap.frames_dropped, 0);
+    CHECK(snap.counters_reset && !snap.counters_frozen);
+    CHECK(pin_get_capture_end_status(s, &end) == PIN_OK);
+    CHECK_EQ_I(end.frames, (uint64_t)(pal_frames + ntsc_frames));
     printf("OK: captured length, byte totals and the ended capture's status\n");
     pin_close(s);
     return 0;

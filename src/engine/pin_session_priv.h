@@ -55,6 +55,7 @@
 #include "pin_preview.h"
 #include "pin_hdv_audio.h"
 #include "pin_audio_resample.h"
+#include "pin_monbuf.h"
 #include "pin_closer.h"
 #include "dv_blank.h"
 #include "dv_slow.h"
@@ -168,6 +169,7 @@ struct pin_session {
     /* the totals stop counting when a capture ends (pin_status_snapshot_t.counters_frozen) until
      * the next capture or input switch; counters_t0 = when they last started */
     int counters_frozen;
+    int counters_reset;             /* they last started at pin_reset_counters() */
     double counters_t0;
     int64_t capture_end_time;       /* time(NULL) when the last capture ended */
     /* frames and frames with errors per bucket of PIN_ERRWIN_BUCKET frames, the newest at errwin_head */
@@ -275,6 +277,7 @@ struct pin_session {
     int analog_stats_valid;
     int analog_gain_live;            /* the software decoder's automatic video gain, dB * 10 (analog_tick) */
     int analog_gain_valid;           /* analog_gain_live is current (software decoder, auto gain, running) */
+    int analog_peak_now, analog_peak_recent; /* the software decoder's levels; 0 = none (analog_tick) */
     pin_asrc_hostbuf_t analog_hb;    /* the source's host buffer (analog_tick), valid when .valid */
     /* the unit's own buffers over the last 5 minutes of frames (pin_devbuf.h; fed by analog_tick and the
      * dv loop about once a second): kind 0 none, 1 analog, 2 dv; pos a frame position that never goes
@@ -450,7 +453,9 @@ struct pin_session {
     int slow_play_button;         /* pin_session_set_slow_play(): PLAY plays in slow motion */
     unsigned slow_fixed_sent;     /* ... or one of slow_manual's: its operand, 0 not */
     double slow_sent_s;           /* when a slow operand last went out */
-    int slow_wait_log;            /* ... and when it took effect is not logged yet */
+    int slow_wait_log;            /* ... and its effect is not logged yet: 1 not slow yet, 2 since slow_began_s */
+    double slow_began_s;
+    int slow_reenc;               /* tape frames in a row the deck re-encoded, in the slow mode the user chose */
     int slow_route;               /* retry_slow: DV frames go through `slow`, from a slow PLAY until the tape
                                    * plays at normal speed again */
     int slow_to_normal;           /* ... the normal PLAY after it went out */
@@ -484,13 +489,12 @@ struct pin_session {
     /* preview */
     pin_preview_t *preview;
 
-    /* audio monitor ring (48 kHz s16 stereo) */
-    int16_t *mon_buf;
-    size_t mon_cap_frames;     /* capacity, frames (stereo pairs) */
-    size_t mon_head;           /* next write position */
-    size_t mon_fill;           /* frames currently valid */
+    /* audio monitor (48 kHz s16 stereo) */
+    pin_monbuf_t mon;          /* under mon_mtx */
     int mon_enabled;
     pthread_mutex_t mon_mtx;
+    uint64_t mon_gaps_logged, mon_jumps_logged;
+    double mon_log_t;
 
     /* DV/HDV audio feeding the meters + monitor ring above (analog feeds
      * them directly from analog_audio_cb(); see dv_on_unit() for DV/HDV).

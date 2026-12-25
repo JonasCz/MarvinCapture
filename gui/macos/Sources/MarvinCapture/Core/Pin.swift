@@ -177,6 +177,17 @@ enum Pin {
         return pin_get_status(s, &st) == PIN_OK ? st : nil
     }
 
+    /// The notification for the capture that ended last in this session; nil if none has.
+    static func captureEndNotification(_ s: Session) -> (title: String, body: String)? {
+        var st = makeStatusSnapshot()
+        guard pin_get_capture_end_status(s, &st) == PIN_OK else { return nil }
+        var body = ""
+        let title = format { t, tcap in
+            body = format { b, bcap in pin_format_capture_notification(&st, t, tcap, b, bcap) }
+        }
+        return (title, body)
+    }
+
     // MARK: analog controls
 
     static func stdName(_ std: pin_std_t) -> String { String(cString: pin_std_name(std)) }
@@ -230,7 +241,19 @@ enum Pin {
         format(capacity: 64) { pin_format_control_value(c, Int32(clamping: value), $0, $1) }
     }
     /// What the control does, for a tooltip; "" for none.
-    static func controlHelp(_ c: pin_control_t) -> String { String(cString: pin_control_help(c)) }
+    static func controlHelp(_ c: pin_control_t, software: Bool) -> String {
+        String(cString: pin_control_help(c, software ? 1 : 0))
+    }
+    static func controlLabel(_ c: pin_control_t, software: Bool) -> String {
+        String(cString: pin_control_label(c, software ? 1 : 0))
+    }
+
+    /// Current measurements for the control's tooltip; "" for none.
+    static func controlLiveText(_ s: Session, _ c: pin_control_t) -> String {
+        var buf = [CChar](repeating: 0, count: 160)
+        pin_control_live_text(s, c, &buf, buf.count)
+        return String(cString: buf)
+    }
 
     static func setAspect(_ s: Session, _ index: Int) { pin_set_aspect(s, pin_aspect_t(rawValue: UInt32(clamping: index))) }
 
@@ -438,6 +461,13 @@ enum Pin {
     static func setOutputHint(_ s: Session, _ o: pin_capture_opts_t) -> pin_status_t {
         var opts = o
         return pin_set_output_hint(s, &opts)
+    }
+
+    /// Zeroes the frame counters; only while READY with no video coming in.
+    static func resetCounters(_ s: Session) -> pin_status_t { pin_reset_counters(s) }
+    /// "Click to reset the counters" while `resetCounters` is allowed, else "".
+    static func countersResetHint(state: pin_state_t, signal: Bool) -> String {
+        String(cString: pin_counters_reset_hint(state, signal ? 1 : 0))
     }
 
     static func captureStart(_ s: Session, _ o: pin_capture_opts_t, overwrite: Bool) -> pin_status_t {

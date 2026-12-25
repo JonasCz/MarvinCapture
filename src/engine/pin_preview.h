@@ -82,6 +82,9 @@ void pin_previewer_unlock(pin_preview_t *p);
  * holds its output back by. */
 double pin_previewer_clock(void);
 double pin_previewer_delay(pin_preview_t *p);
+/* Shows every picture this much later still (reached over some frames): the audio monitor's reserve
+ * (PIN_MONBUF_LAG) while it plays, 0 otherwise. Not part of pin_previewer_delay(). */
+void pin_previewer_set_sound_lag(pin_preview_t *p, double seconds);
 void pin_previewer_enable(pin_preview_t *p, int enabled);
 
 #ifdef __cplusplus

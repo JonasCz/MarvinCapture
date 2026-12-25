@@ -91,6 +91,11 @@ typedef struct {
     int modes;
     double mode_rate[PIN_RETRY_SLOW_MODES];     /* < 0: refused */
     int mode_known;             /* the speeds are known from the start, else once a mode played */
+    int reenc;                  /* the camera re-encodes: every video block of every frame STA 14 */
+    int conceal;                /* frames of STA 14 only the deck sends as it leaves PLAY for a wind, and as it changes speed */
+    int conceal_play;           /* ... and as it starts to play after a wind (Canon MV890: about a second) */
+    double run_on, run_on_young;    /* s of tape it winds on after PLAY; the same from a wind begun less than 0.3 s ago */
+    double slow_delay_s;        /* from the command until the speed changes */
     int slow_tape;              /* the tape as a whole plays in the mode found (cfg.slow 0) */
     unsigned char *needs;       /* damaged unless read in this mode or a later one */
 } tape_t;
@@ -168,6 +173,13 @@ static void make_dv(uint8_t *f, int k, int damaged)
     }
 }
 
+static void all_sta14(uint8_t *f)
+{
+    for (unsigned i = 0; i < NSEQ * 150; i++)
+        if (i % 150 >= 6 && (i % 150 - 6) % 16)
+            f[i * 80 + 3] = f[i * 80 + 3] ? f[i * 80 + 3] : 0xE0;
+}
+
 #define SPF 1920
 
 static int16_t tape_sound(long i, int ch)
@@ -229,11 +241,14 @@ static int dv_index(const uint8_t *f)
     return (p[4] << 24) | (p[5] << 16) | (p[6] << 8) | p[7];
 }
 
+static int g_sta14;         /* frames of STA 14 only that came out ... */
+static int g_reenc;         /* ... of a tape of nothing else (tape_t.reenc) */
 static int dv_damaged(const uint8_t *f, size_t len)
 {
     dv_frame_errors_t e;
     dv_error_analyze(f, len, &e);
-    return e.frame_error;
+    g_sta14 += e.reencoded;
+    return g_reenc ? e.video_err > 0 : e.frame_error;
 }
 
 static void on_release(void *user, uint8_t *data, size_t len, const void *meta, unsigned read, int mended)
@@ -262,7 +277,7 @@ static void on_release(void *user, uint8_t *data, size_t len, const void *meta, 
 /* A frame on its way from the deck to the engine (the bus, USB and the reassembler take time). */
 typedef struct {
     double at;
-    int k, dam, cc, lost, slow;
+    int k, dam, cc, lost, slow, sta14;
 } inflight_t;
 
 #define DELIVERY_S 0.3      /* frames reach the engine this long after the deck sent them */
@@ -284,6 +299,12 @@ typedef struct {
     int at_start;
     int slow;           /* plays slowly */
     double slow_at;     /* slow play begins then, 0 not */
+    int slow_wait;      /* ... or once the engine wants it (pin_retry_lead_in()) */
+    double moving_t;    /* it began to wind back then */
+    double slow_t;      /* it plays slowly since then */
+    double played_t;    /* since then it plays */
+    double mode_t;      /* played in this mode for so long: its speed is measured after 3 s */
+    int conceal;        /* so many frames more of STA 14 only */
     double normal_at;   /* back to normal speed then, 0 not */
     double fast_since;  /* when it last went back to normal speed */
     double trial_left;  /* of trial_s */
@@ -347,6 +368,8 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         memcpy(speeds, t->mode_rate, sizeof(speeds));
     g_sound = t->sound;
     g_sound_wrong = 0;
+    g_sta14 = 0;
+    g_reenc = t->reenc;
     uint8_t *frame = malloc(FRAME_LEN);
     double dt = 1.0 / FPS / 4;
     int failed = 0;
@@ -366,14 +389,26 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         }
         if (d.want != d.state && now >= d.switch_at) {
             d.state = d.want;
-            if (d.state == 1)
+            if (d.state == 2 || d.state == 3)
+                d.moving_t = now;
+            if (d.state == 1) {
                 d.next = (int)ceil(d.p);
+                d.played_t = now;
+                d.conceal = t->conceal_play;
+            }
+        }
+        if (d.slow_wait && d.state == 1 && d.want == 1 && now - d.played_t >= 1.0 && (!pin_retry_lead_in(r) || t->trial_s > 0)) {
+            d.slow_wait = 0;
+            d.slow_at = now + 0.1 + t->slow_delay_s;
         }
         if (d.state == 1 && ((d.slow_at > 0 && now >= d.slow_at) || (d.normal_at > 0 && now >= d.normal_at))) {
             if (d.slow && d.normal_at > 0)
                 d.fast_since = now;
             d.slow = d.slow_at > 0;
+            d.slow_t = now;
             d.mode = d.next_mode;
+            d.mode_t = 0;
+            d.conceal = t->conceal;
             d.slow_at = d.normal_at = 0;
             d.next += t->slow_skip;
             d.p += t->slow_skip;
@@ -382,6 +417,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         if (d.state == 1) {
             if (d.slow && d.trial_left > 0)
                 d.trial_left -= dt;
+            d.mode_t += dt;
             d.p += FPS * dt * (!d.slow ? 1.0 : t->modes ? t->mode_rate[d.mode] : t->slow_rate);
             while (d.next <= (int)floor(d.p)) {
                 int k = d.next++;
@@ -398,6 +434,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                          trial_bad || (t->slow_only[k] && !d.slow) ||
                          (t->needs[k] && (!d.slow || d.mode < t->needs[k]));
                 f->lost = t->lost1[k] && t->reads[k] == 1;
+                f->sta14 = d.conceal > 0 ? d.conceal-- : t->reenc != 0;
                 f->cc = d.cc;
                 f->slow = d.slow;
                 d.cc += 1;
@@ -415,6 +452,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                     f->at = now + DELIVERY_S;
                     f->k = k;
                     f->dam = 0;
+                    f->sta14 = 0;
                     f->lost = 0;
                     f->cc = d.cc;
                 f->slow = d.slow;
@@ -450,6 +488,8 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                         put_sound(frame, k, t->sound, f->slow ? t->late : none, dam);
                         u.sound = f->slow ? PIN_RETRY_SOUND_LATE : PIN_RETRY_SOUND_TAPE;
                     }
+                    if (f->sta14)
+                        all_sta14(frame);
                     u.data = frame;
                     u.len = FRAME_LEN;
                     u.key_valid = !(dam && t->notc[k]) && !(t->notc2[k] && t->reads[k] > 1);
@@ -491,12 +531,13 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
             dk.tc_frames = tape_key(t, (int)floor(d.p));
         }
         dk.slow = d.slow || now - d.fast_since < 1.5;
+        dk.slow_now = d.slow && now - d.slow_t > DELIVERY_S + 0.2;
         if (cfg->slow)
-            pin_retry_set_slow(r, 1, d.trial_left > 0 && (d.slow || d.slow_at > 0), t->slow_rate);
+            pin_retry_set_slow(r, 1, d.trial_left > 0 && (d.slow || d.slow_at > 0 || d.slow_wait), t->slow_rate);
         if (t->slow_tape)
             dk.slow = now - d.fast_since < 2.0;
         if (t->modes) {
-            if (d.slow && speeds[d.mode] == 0)
+            if (d.slow && speeds[d.mode] == 0 && d.mode_t > 3.0)
                 speeds[d.mode] = t->mode_rate[d.mode];
             pin_retry_set_slow_modes(r, g_found, speeds);
         }
@@ -508,25 +549,36 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                 g_found = m;
         }
         if (a == PIN_RETRY_ACT_REW || a == PIN_RETRY_ACT_SEARCH) {
-            d.slow = 0;
+            d.slow = d.slow_wait = 0;
             d.slow_at = d.normal_at = 0;
+            d.conceal = t->conceal;
         }
         if (a == PIN_RETRY_ACT_PLAY && (pin_retry_plays_slow(r) || t->slow_tape)) {
-            d.slow_at = now + PLAY_DELAY_S + 1.0;   /* PLAY first, slow play once pictures come */
+            /* PLAY first, slow play once pictures come; from slow play another one at once */
             int m = pin_retry_slow_mode(r);
             while (m >= 0 && t->mode_rate[m] < 0) {
                 speeds[m] = -1;
                 m = pin_retry_slow_refused(r);
             }
             d.next_mode = m >= 0 ? m : g_found >= 0 ? g_found : 0;
+            if (d.state == 1 && !pin_retry_lead_in(r)) {
+                d.slow_at = now + 0.1;
+            } else {
+                if (d.state == 1 && d.slow)
+                    d.normal_at = now + 0.1;
+                d.slow_wait = 1;
+                d.played_t = now;
+            }
         }
         if (a == PIN_RETRY_ACT_PLAY_ON) {
-            CHECK(d.slow || d.slow_at > 0, "back to normal speed only from slow play");
+            CHECK(d.slow || d.slow_at > 0 || d.slow_wait, "back to normal speed only from slow play");
             if (t->slow_tape) {
                 d.slow_at = now + 0.3;
                 d.next_mode = g_found;
                 d.fast_since = now;
             } else {
+                d.slow_wait = 0;
+                d.slow_at = 0;
                 d.normal_at = now + 0.3;
             }
         } else if (a == PIN_RETRY_ACT_REW && t->ignore_rew) {
@@ -564,6 +616,11 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
             if ((d.state == 2 || d.state == 3) && t->coast_s > 0) {
                 coast = t->coast_s;
                 d.brake_at = now + coast;
+            } else if ((d.state == 2 || d.state == 3) && t->run_on > 0) {
+                /* the pictures the engine sees are DELIVERY_S old */
+                d.p -= FPS * (now - d.moving_t < 0.3 ? t->run_on_young : t->run_on);
+                d.p = d.p < 0 ? 0 : d.p;
+                d.state = 0;
             } else if (d.state == 2 || d.state == 3) {
                 d.state = 0;
             }
@@ -574,6 +631,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                 f->at = d.switch_at;
                 f->k = d.last_k;
                 f->dam = 0;
+                f->sta14 = 0;
                 f->lost = 0;
                 f->cc = d.cc;
                 f->slow = d.slow;
@@ -897,8 +955,9 @@ static void test_search_coast(void)
            (unsigned long long)st.rewinds, g_learned.search_lead_s[0], extra);
     CHECK(check_complete(t, &g_out, "search coast") == 0 && st.rewinds == 6, "search coast: one wind per spot");
     /* landing right costs about 7 s per section (preroll, anchor, the spot, running past it);
+     * 2 s more for a search is not left before it moved for 0.4 s;
      * 5 s more each when the coast were not learned */
-    CHECK(extra < 55, "search coast: lands a preroll before the section");
+    CHECK(extra < 65, "search coast: lands a preroll before the section");
     tape_free(t);
 }
 
@@ -1219,7 +1278,7 @@ static void test_slow_modes(void)
     for (int k = 0; k < 5; k++) t->perm[500 + k] = t->perm[1500 + k] = 1;
     run(t, &c, &g_out, &st);
     CHECK(check_complete(t, &g_out, "slow modes, crease") == 10, "slow modes, crease: stays");
-    CHECK(st.sections_failed == 2 && st.rewinds == 7 + 2, "slow modes, crease: all modes, then those that differ");
+    CHECK(st.sections_failed == 2 && st.rewinds == 3 + 3, "slow modes, crease: each speed once, then one again");
     CHECK(g_found == 0, "slow modes, crease: the mode found stays");
     CHECK(logged("nothing mended") && logged("still bad: 01:00:20:00-01:00:20:04 (5)"), "slow modes, crease, log: where");
     tape_free(t);
@@ -1245,6 +1304,125 @@ static void test_slow_modes(void)
         run(t, &c, &g_out, &st);
         CHECK(check_complete(t, &g_out, "slow modes, whole tape") == (perm ? 5 : 0), "slow modes, whole tape: complete");
         CHECK(g_found == 3, "slow modes, whole tape: the better one is kept");
+        tape_free(t);
+    }
+}
+
+/* The deck sends a few frames of STA 14 only as it leaves PLAY for a wind and as it changes its speed (Canon MV890): none
+ * of them may stay in the file. A camera that re-encodes everything sends nothing else: no damage. */
+static void test_deck_concealed(void)
+{
+    pin_retry_cfg_t c;
+    pin_retry_stats_t st;
+    for (int kind = 0; kind < 6; kind++) {
+        cfg_def(&c);
+        c.slow = kind > 0;
+        c.attempts = kind == 0 ? 2 : 1;
+        tape_t *t = kind < 2 ? tape_new(2500, 0) : mode_tape(2500);
+        t->slow_rate = 1.0 / 3;
+        t->conceal = 4;
+        t->conceal_play = 30;
+        t->slow_skip = kind == 3 ? 2 : 0;
+        t->search_rate = 12;
+        t->search_pics = 1;
+        for (int k = 0; k < 5; k++) {
+            if (kind == 0)
+                t->trans[500 + k] = t->trans[1500 + k] = 1;
+            else if (kind == 5)
+                t->perm[500 + k] = 1;
+            else
+                (kind == 4 ? t->needs : t->slow_only)[500 + k] = kind == 4 ? 3 : 1;
+        }
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "deck concealed") == (kind == 5 ? 5 : 0), "deck concealed: the damage");
+        CHECK(g_sta14 == 0, "deck concealed: none of its frames is in the file");
+        printf("deck concealed %d: %d such frames, %llu winds\n", kind, g_sta14, (unsigned long long)st.rewinds);
+        CHECK(st.sections <= 2, "deck concealed: they make no sections");
+        tape_free(t);
+    }
+
+    for (int ignore = 0; ignore < 2; ignore++) {
+        cfg_def(&c);
+        c.ignore_s = ignore ? 5 : 0;
+        tape_t *t = tape_new(1000, 0);
+        t->reenc = 1;
+        t->conceal_play = 30;
+        for (int k = 0; k < 5; k++) t->trans[500 + k] = 1;
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "re-encoding camera") == 0 && st.sections == 1 && st.rewinds == 1,
+              "re-encoding camera: only the damage is re-read");
+        tape_free(t);
+    }
+}
+
+/* The way to the section is played at normal speed, slow play begins 2 s before it; a deck whose modes all have one speed
+ * needs no more than one wind to find that out. */
+static void test_slow_lead(void)
+{
+    pin_retry_cfg_t c;
+    pin_retry_stats_t st;
+    cfg_def(&c);
+    c.slow = 1;
+    c.attempts = 1;
+    c.preroll_s = 12;
+    tape_t *t = mode_tape(2500);
+    for (int k = 0; k < PIN_RETRY_SLOW_MODES; k++) t->mode_rate[k] = 0.34;
+    for (int k = 0; k < 5; k++) t->perm[1000 + k] = 1;
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "one speed") == 5 && st.rewinds == 2, "one speed: twice, not seven times");
+    CHECK(logged("no other speed left"), "one speed: said so");
+    tape_free(t);
+
+    t = tape_new(2500, 0);
+    t->slow_rate = 0.1;
+    for (int k = 0; k < 5; k++) t->slow_only[1000 + k] = 1;
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "lead-in") == 0 && st.rewinds == 1, "lead-in: mended");
+    const char *p = strstr(g_log, "finding it ");
+    double s = p ? atof(p + 11) : 0;
+    printf("lead-in: %.1f s to the section, 12 s of tape at 1/10\n", s);
+    CHECK(s > 15 && s < 40, "lead-in: most of it at normal speed");
+    tape_free(t);
+}
+
+/* How far the tape moves with a command is learned: a search that runs on for 6 s of tape after PLAY, but for 1 s if it had
+ * only just begun (Canon MV890); a deck that takes long to change its speed. */
+static void test_moves(void)
+{
+    pin_retry_cfg_t c;
+    pin_retry_stats_t st;
+    cfg_def(&c);
+    c.slow = 1;
+    c.attempts = 1;
+    for (int kind = 0; kind < 3; kind++) {
+        tape_t *t = tape_new(6000, 0);
+        t->slow_rate = 1.0 / 3;
+        t->search_rate = 13;
+        t->search_pics = 1;
+        t->search_delay_s = kind == 1 ? 0.7 : 2.5;
+        t->run_on = kind == 1 ? 4 : 6;
+        t->run_on_young = 1;
+        t->conceal = 4;
+        t->conceal_play = 30;
+        t->slow_delay_s = kind == 2 ? 3 : 0.8;
+        t->slow_skip = 3;
+        for (int s = 0; s < 8; s++)
+            for (int k = 0; k < 3; k++) t->slow_only[600 + s * 650 + k] = 1;
+        run(t, &c, &g_out, &st);
+        printf("moves %d: %llu winds, runs on %.1f s, preroll %.1f s, slow play after %.1f s, back after %.1f s of tape\n", kind,
+               (unsigned long long)st.rewinds, g_learned.search_coast_s[0], st.preroll_s, g_learned.slow_move_s,
+               g_learned.back_move_s);
+        CHECK(check_complete(t, &g_out, "moves") == 0, "moves: all mended");
+        CHECK(st.rewinds == 8 + (kind == 2), "moves: one wind per spot, one more to learn that slow play begins late");
+        CHECK(g_sta14 == 0, "moves: none of the deck's frames in the file");
+        CHECK(fabs(g_learned.search_coast_s[0] - t->run_on - DELIVERY_S * t->search_rate) < 1, "moves: how far the search runs on");
+        CHECK(fabs(g_learned.slow_move_s - t->slow_delay_s) < 0.8, "moves: how far the tape goes until slow play");
+        CHECK(st.preroll_s < 6 + t->slow_delay_s, "moves: the preroll stays small");
+        const pin_retry_learned_t keep = g_learned;
+        g_learned_in = &keep;
+        run(t, &c, &g_out, &st);
+        g_learned_in = NULL;
+        CHECK(st.rewinds == 8 && check_complete(t, &g_out, "moves, known") == 0, "moves: known the next time");
         tape_free(t);
     }
 }
@@ -1452,27 +1630,26 @@ static void test_block_map(void)
     uint8_t *f = malloc(FRAME_LEN), *g = malloc(FRAME_LEN);
     uint8_t map[NSEQ * 150];
     make_dv(f, 5, 0);
-    CHECK(dv_error_block_map(f, FRAME_LEN, NULL, map) == DV_BLOCK_GOOD, "clean frame grades good");
+    CHECK(dv_error_block_map(f, FRAME_LEN, NULL, 1, map) == DV_BLOCK_GOOD, "clean frame grades good");
     make_dv(g, 5, 1);
-    CHECK(dv_error_block_map(g, FRAME_LEN, NULL, map) == DV_BLOCK_ERROR, "STA 7 grades error");
+    CHECK(dv_error_block_map(g, FRAME_LEN, NULL, 1, map) == DV_BLOCK_ERROR, "STA 7 grades error");
     /* copied audio: a block equal to another of the frame */
     make_dv(f, 5, 0);
     memcpy(f + 22 * 80 + 8, f + 6 * 80 + 8, 72);
-    CHECK(dv_error_block_map(f, FRAME_LEN, NULL, map) == DV_BLOCK_SUSPECT, "copied audio is suspect");
+    CHECK(dv_error_block_map(f, FRAME_LEN, NULL, 1, map) == DV_BLOCK_SUSPECT, "copied audio is suspect");
     CHECK(map[6] == DV_BLOCK_SUSPECT && map[22] == DV_BLOCK_SUSPECT, "both copies suspect");
     /* re-encoding camera: every video block STA 14; only those equal to the previous frame count */
     make_dv(f, 5, 0);
     make_dv(g, 6, 0);
-    for (unsigned i = 0; i < NSEQ * 150; i++) {
-        unsigned b = i % 150;
-        if (b >= 6 && (b - 6) % 16 != 0) {
-            f[i * 80 + 3] = 0xE0;
-            g[i * 80 + 3] = 0xE0;
-        }
-    }
+    CHECK(dv_error_sta14_pct(f, FRAME_LEN) == 0, "not re-encoded");
+    all_sta14(f);
+    all_sta14(g);
+    CHECK(dv_error_sta14_pct(f, FRAME_LEN) == 100, "re-encoded");
     memcpy(g + 7 * 80 + 4, f + 7 * 80 + 4, 76);   /* one block stuck from the previous frame */
-    CHECK(dv_error_block_map(g, FRAME_LEN, f, map) == DV_BLOCK_CONCEALED, "re-encoded: stuck block concealed");
+    CHECK(dv_error_block_map(g, FRAME_LEN, f, 1, map) == DV_BLOCK_CONCEALED, "re-encoded: stuck block concealed");
     CHECK(map[7] == DV_BLOCK_CONCEALED && map[8] == DV_BLOCK_GOOD, "re-encoded: new picture data good");
+    CHECK(dv_error_block_map(g, FRAME_LEN, f, 0, map) == DV_BLOCK_CONCEALED && map[8] == DV_BLOCK_CONCEALED,
+          "a deck that does not re-encode: concealed");
     free(f);
     free(g);
 }
@@ -1581,6 +1758,9 @@ int main(void)
     test_slow_sound();
     test_slow_trial();
     test_slow_modes();
+    test_deck_concealed();
+    test_slow_lead();
+    test_moves();
     test_apart();
     test_permanent();
     test_attempt_limit();

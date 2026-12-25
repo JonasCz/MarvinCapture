@@ -21,10 +21,11 @@ import AppKit
 /// does not exist" is what the Windows bar does, so the fit is decided here from the text widths and
 /// the bar then simply contains the items that fit.
 ///
-/// Drop order when the window is narrow: the free-space part of storage, frames, storage, time, deck.
+/// Drop order when the window is narrow: the free-space part of storage, recording date, frames,
+/// storage, time, deck.
 /// The file text (always first) just truncates, down to `fileMinWidth`; signal, meters and mute stay.
 enum StatusItem: Int, CaseIterable {
-    case free = 1, frames, storage, time, deck   // raw value = drop order (1 goes first)
+    case free = 1, date, frames, storage, time, deck   // raw value = drop order (1 goes first)
     case signal, meters, mute                    // never dropped
 }
 
@@ -72,6 +73,7 @@ struct StatusBarMetrics {
         if model.isDvInput {
             widths[.deck] = spacing + iconGap + iconWidth + textWidth(model.deckStateText)
         }
+        if !model.recDateText.isEmpty { widths[.date] = spacing + iconTextWidth(model.recDateText) }
         if model.hasDiskInfo {
             widths[.storage] = spacing + iconTextWidth(model.sizeText)
             if !model.storageFreeText.isEmpty { widths[.free] = innerSpacing + textWidth(model.storageFreeText) }
@@ -87,8 +89,10 @@ struct StatusBarMetrics {
         return visible
     }
 
+    /// "DV · PAL" with a signal (the check mark says locked), "No signal · DV" without.
     @MainActor
     static func signalText(_ m: WindowModel) -> String {
-        m.signalTypeText.isEmpty ? m.signalLockText : m.signalLockText + " · " + m.signalTypeText
+        if m.signalTypeText.isEmpty { return m.signalLockText }
+        return m.signalLocked ? m.signalTypeText : m.signalLockText + " · " + m.signalTypeText
     }
 }

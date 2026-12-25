@@ -423,6 +423,14 @@ public unsafe struct PinStatusSnapshot
     public ulong ClipFramesErrorAudio;
     public ulong WindowFramesErrorVideo;
     public ulong WindowFramesErrorAudio;
+    // Appended later: the running or last capture's title, else its file name (FormatCaptureNotification).
+    public fixed byte CaptureTitleBuf[PinLimits.TextMax];
+    // Appended later: the totals count since ResetCounters.
+    public int CountersReset;
+    // Appended later: the slow play a capture plays in (pin_slow_state_t, number, measured speed); in the status texts.
+    public int DeckSlowState;
+    public int DeckSlowMode;
+    public double DeckSlowSpeed;
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 

@@ -115,8 +115,8 @@ Why these limits (any 20 tape frames in a row of the recordings, from 1.8 s afte
 
 The picture had no damage left after merging in any of them.
 
-A mode is measured for 3 s and at least 20 tape frames, but for 10 s at most (16 frames at 1/15), after 1.5 s for the speed to
-change: 5 s at 1/3, 10 s at 1/10, 12.5 s at 1/15. One that is already worse than an earlier one, even if the rest of its sample
+A mode is measured for 3 s and at least 20 tape frames, but for 10 s at most (16 frames at 1/15), after 2 s for the speed to
+change: 5.5 s at 1/3, 10.5 s at 1/10, 13 s at 1/15. One that is already worse than an earlier one, even if the rest of its sample
 were clean, is left at once. **The longest trial is about 90 s**: seven modes at 1/15, all equally damaged.
 
 What the program's code chooses from the recordings (2026-12-24; the modes that were not recorded, slow 3 and 5, taken as their

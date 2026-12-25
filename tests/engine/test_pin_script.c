@@ -757,19 +757,19 @@ static void test_decoder_options(void)
     pin_script_t *sc = NULL;
     char err[256];
     CHECK(PARSE(sc, err, "--video-gain", "15", "--colour-gain", "auto", "--colour-bandwidth", "wide",
-                "--force-color", "on", "--peaking-center", "2.6", "--luma-delay=-2", "--colour-lock", "Fast",
+                "--force-color", "on", "--peaking-center", "2.6", "--chroma-delay=-20", "--colour-lock", "Fast",
                 "--brightness", "300") == PIN_OK, err);
     if (sc) {
         const pin_script_settings_t *st = &sc->initial;
         uint32_t want = (1u << PIN_CTL_VIDEO_AGC) | (1u << PIN_CTL_VIDEO_GAIN) | (1u << PIN_CTL_COLOUR_AGC) |
                         (1u << PIN_CTL_COLOUR_BANDWIDTH) | (1u << PIN_CTL_FORCE_COLOUR) |
-                        (1u << PIN_CTL_PEAKING_CENTRE) | (1u << PIN_CTL_LUMA_DELAY) |
+                        (1u << PIN_CTL_PEAKING_CENTRE) | (1u << PIN_CTL_CHROMA_DELAY) |
                         (1u << PIN_CTL_COLOUR_LOCK) | (1u << PIN_CTL_BRIGHTNESS);
         CHECK(st->controls_set == want, "decoder options given");
         CHECK(st->controls[PIN_CTL_VIDEO_AGC] == 0 && st->controls[PIN_CTL_VIDEO_GAIN] == 15, "fixed video gain");
         CHECK(st->controls[PIN_CTL_COLOUR_AGC] == 1, "colour gain auto");
         CHECK(st->controls[PIN_CTL_COLOUR_BANDWIDTH] == 3 && st->controls[PIN_CTL_FORCE_COLOUR] == 1 &&
-              st->controls[PIN_CTL_PEAKING_CENTRE] == 3 && st->controls[PIN_CTL_LUMA_DELAY] == -2 &&
+              st->controls[PIN_CTL_PEAKING_CENTRE] == 3 && st->controls[PIN_CTL_CHROMA_DELAY] == -20 &&
               st->controls[PIN_CTL_COLOUR_LOCK] == 2, "keywords");
         CHECK(st->controls[PIN_CTL_BRIGHTNESS] == 300 && st->control_brightness == 300,
               "a picture control: any whole number, both places");
@@ -787,7 +787,7 @@ static void test_decoder_options(void)
     EXPECT_ERROR("--video-gain: expected auto or a whole number from -30 to 60", "--video-gain", "70");
     EXPECT_ERROR("--white-peak: expected on or off", "--white-peak", "yes");
     EXPECT_ERROR("--colour-bandwidth: expected narrow|nominal|medium|wide", "--colour-bandwidth", "huge");
-    EXPECT_ERROR("--luma-delay: expected a whole number from -4 to 3", "--luma-delay", "5");
+    EXPECT_ERROR("--chroma-delay: expected a whole number from -40 to 40", "--chroma-delay", "50");
     EXPECT_ERROR("--comb-filter needs a value", "--comb-filter");
 }
 

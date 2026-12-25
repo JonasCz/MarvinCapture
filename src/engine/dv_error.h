@@ -87,15 +87,20 @@ int dv_error_analyze(const uint8_t *frame, size_t len, dv_frame_errors_t *out);
  *                      DSR-1500P). Also what a periodic test tone looks like, so it only decides
  *                      which copy to keep, it never asks for a re-read by itself.
  *   DV_BLOCK_CONCEALED the source concealed it: video STA 2/4/6/10/12/14, the Sony partial mute of
- *                      the first channel pair. A re-encoding camera (Samsung VP-D340: every video
- *                      block STA 14) grades its blocks by content instead: STA 14 counts only where
- *                      the payload equals the previous frame's same block (stuck concealment),
- *                      as in dvmerge's sta14_visual quirk. prev = NULL: no such comparison.
+ *                      the first channel pair. With reencoded (the source re-encodes all it sends, Samsung
+ *                      VP-D340: every video block of every frame STA 14) such a frame is graded by content
+ *                      instead: STA 14 counts only where the payload equals the previous frame's same block
+ *                      (stuck concealment), as in dvmerge's sta14_visual quirk. prev = NULL: no such comparison.
+ *                      Without it a frame of STA 14 only is one the deck made up while it changed its speed or
+ *                      direction (Canon MV890: a few each time): concealed.
  *   DV_BLOCK_ERROR     missing / garbled block (wrong ID: a lost sequence the reassembler padded),
  *                      video STA 7 / 15, audio carrying the error code in every sample.
  * Returns the frame's worst grade, or -1 on a bad length. map holds len / 80 bytes. */
 enum { DV_BLOCK_GOOD = 0, DV_BLOCK_SUSPECT = 1, DV_BLOCK_CONCEALED = 2, DV_BLOCK_ERROR = 3 };
-int dv_error_block_map(const uint8_t *frame, size_t len, const uint8_t *prev, uint8_t *map);
+int dv_error_block_map(const uint8_t *frame, size_t len, const uint8_t *prev, int reencoded, uint8_t *map);
+/* How many of the frame's video blocks are STA 14, in %; from DV_REENCODED_PCT on it is dv_frame_errors_t.reencoded. */
+#define DV_REENCODED_PCT 99
+int dv_error_sta14_pct(const uint8_t *frame, size_t len);
 
 #ifdef __cplusplus
 }

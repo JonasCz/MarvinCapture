@@ -99,7 +99,7 @@ public enum PinControl : int
     ColourBandwidth,
     ColourLock,
     CombFilter,
-    LumaDelay,
+    Reserved2, // unused: was the luma delay (now ChromaDelay); kept so the numbers after it stay
     Prefilter,
     PeakingCentre,
     // which decoder, and the software decoder's options (appended; display order from
@@ -108,7 +108,7 @@ public enum PinControl : int
     SwAutoGain,
     Reserved1, // unused: was the line TBC toggle (removed); kept so the numbers after it stay
     SwDelayLine,
-    SwChromaDelay,
+    ChromaDelay,
     SwHPosition,
     // both decoders (appended): what an unlocked decoder's frames show (pass / black / repeat)
     Unlocked,

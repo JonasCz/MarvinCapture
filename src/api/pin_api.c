@@ -738,7 +738,10 @@ const char *pin_std_name(pin_std_t std)
 
 int pin_std_list(pin_std_t *out, int cap)
 {
-    static const pin_std_t list[] = { PIN_STD_AUTO, PIN_STD_PAL, PIN_STD_NTSC, PIN_STD_NTSC_443, PIN_STD_PAL_60 };
+    static const pin_std_t list[] = {
+        PIN_STD_AUTO, PIN_STD_PAL, PIN_STD_NTSC, PIN_STD_NTSC_443, PIN_STD_PAL_60,
+        PIN_STD_SECAM, PIN_STD_PAL_M, PIN_STD_PAL_N, PIN_STD_NTSC_J,   /* the hardware decoder only */
+    };
     int n = (int)(sizeof(list) / sizeof(list[0]));
     for (int i = 0; i < n && out && i < cap; i++)
         out[i] = list[i];
@@ -779,6 +782,11 @@ pin_status_t pin_get_control(pin_session_t *s, pin_control_t c, pin_control_info
     WATCHED(pin_status_t, pin_session_get_control(s, c, out));
 }
 
+void pin_control_live_text(pin_session_t *s, pin_control_t c, char *out, size_t cap)
+{
+    pin_session_control_live_text(s, c, out, cap);
+}
+
 pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value)
 {
     WATCHED(pin_status_t, pin_session_set_control(s, c, value));
@@ -791,7 +799,9 @@ void pin_format_control_value(pin_control_t c, int32_t value, char *out, size_t 
     pin_controls_value_text(c, value, out, cap);
 }
 
-const char *pin_control_help(pin_control_t c) { return pin_controls_help(c); }
+const char *pin_control_help(pin_control_t c, int software) { return pin_controls_help(c, software); }
+
+const char *pin_control_label(pin_control_t c, int software) { return pin_controls_label(c, software); }
 
 int pin_decoder_option_list(int software, pin_control_t *out, int cap)
 {
@@ -1128,14 +1138,14 @@ static const struct {
     int retries, slow, slow_tape;
 } REPAIR[PIN_REPAIR_COUNT] = {
     { "Retry errors",
-      "When the camera reads damaged tape, wind back, read the section again and keep the best of every read. "
-      "Works with \"Automatic rewind & capture\".",
+      "When the camera reads a section of the tape with errors, wind back, read the section again and keep the best of "
+      "every read. Works with \"Automatic rewind & capture\" only.",
       1, 0, 0 },
     { "Retry errors, with slow play",
-      "The tape plays at normal speed. When the camera reads damaged tape, wind back, read the section again in slow "
-      "play and keep the best of every read: some decks read certain tapes better slowly. Takes longer per bad "
-      "section than normal retries, but much less time than playing the whole tape slowly. Works with \"Automatic "
-      "rewind & capture\".",
+      "The tape plays at normal speed. When the camera reads a section of the tape with errors, wind back, read the "
+      "section again in slow play and keep the best of every read: some decks read certain tapes better slowly. Takes "
+      "longer per section with errors than normal retries, but much less time than playing the whole tape slowly. "
+      "Works with \"Automatic rewind & capture\" only.",
       1, 1, 0 },
     { "Slow play whole tape",
       "Some decks read certain tapes better in slow play. The file still comes out at normal speed, picture and sound. "
@@ -1143,10 +1153,10 @@ static const struct {
       "plays the tape slowly by itself; for \"Manual capture\", choose a speed in the ... menu.",
       0, 1, 1 },
     { "Slow play whole tape, retry errors",
-      "Plays the whole tape in slow play, and where the camera still reads damage, winds back, reads the section again "
-      "(slowly too) and keeps the best of every read. The file still comes out at normal speed, picture and sound. "
-      "Capturing takes 2 to 15 times as long, plus the retries. Decks may not report every error in slow play; "
-      "those are not retried. Works with \"Automatic rewind & capture\".",
+      "Plays the whole tape in slow play, and where the camera still reads a section with errors, winds back, reads the "
+      "section again (slowly too) and keeps the best of every read. The file still comes out at normal speed, picture "
+      "and sound. Capturing takes 2 to 15 times as long, plus the retries. Decks may not report every error in slow "
+      "play; those are not retried. Works with \"Automatic rewind & capture\" only.",
       1, 1, 1 },
 };
 
@@ -1220,15 +1230,21 @@ int pin_slow_speed_allowed(int item, uint32_t missing)
     return item == 0 || (item > 0 && item < pin_slow_speed_count() && !(missing >> pin_slow_speed_value(item) & 1));
 }
 
+#define SLOW_SPEED_NOTES \
+    "Note: the different speeds mean different things to different decks/cameras, and not all speeds will " \
+    "actually work or be different.\n" \
+    "Note: slow speed causes more tape and head wear, especially slow speeds such as 0.1x."
+
 const char *pin_slow_speed_text(int item)
 {
     return item == 0
         ? "Auto tries the deck's slow play speeds, fastest first, while it captures, and takes the one that reads "
-          "the tape with the least damage, or the fastest of those that read it about equally well. This takes "
-          "5 to 35 seconds on most decks (90 at most), once per camera. If a retry at that speed does not mend a bad "
-          "section, the other speeds are tried on it too, one re-read each, and a better one is used from then on."
-        : "How fast each speed is depends on the deck, and several can be the same. If the deck refuses the "
-          "one chosen, the best one is found as with Auto.";
+          "the tape with the least errors, or the fastest of those that read it about equally well. This takes "
+          "up to 90 seconds, once per session. If a retry at that speed does not mend a section with errors, the "
+          "other speeds are tried on it too, one re-read each, and a better one is used from then on.\n\n"
+          SLOW_SPEED_NOTES
+        : "If the deck refuses the speed chosen, the best one is found as with Auto.\n\n"
+          SLOW_SPEED_NOTES;
 }
 
 const char *pin_stop_minutes_label(int which, int slow_play)
@@ -1242,8 +1258,8 @@ const char *pin_retry_setting_help(int which)
 {
     switch (which) {
     case 0:
-        return "How often one bad section is read again at most. A section that comes out clean "
-               "takes no more; one with damage left gets every attempt (dirt on the heads can take "
+        return "How often a section with errors is read again at most. A section that comes out clean "
+               "takes no more; one with errors left gets every attempt (dirt on the heads can take "
                "a few passes to come off).";
     case 1:
         return "The longest stretch of tape held for one retry (0 = automatic: up to the whole tape, "
@@ -1251,23 +1267,23 @@ const char *pin_retry_setting_help(int which)
                "lone bad spot is re-read at once; the more damage follows, the more of it is re-read "
                "in one go.";
     case 2:
-        return "How far before a bad section the deck starts playing again, so it has locked onto "
+        return "How far before a section with errors the deck starts playing again, so it has locked onto "
                "the tape by then (0 = learned: just enough for how precisely this deck lands).";
     case 3:
         return "Any damage: also what the camera concealed (blocks it filled in from a neighbouring "
                "frame, muted audio). Uncorrected only: errors nobody concealed and lost frames; "
                "fewer rewinds, less tape wear.";
     case 4:
-        return "When the camera reads a frame with damage (dirt, dropout), wind back a few seconds, "
+        return "When the camera reads a frame with errors (dirt, dropout), wind back a few seconds, "
                "read the section again and keep the best of every read: DV block by block, HDV "
-               "GOP by GOP. What the error correction fixed completely is not damage. Winding back "
+               "GOP by GOP. What the error correction fixed completely does not count. Winding back "
                "uses the camera's reverse search where it has one (the tape stays threaded), and how "
                "far to wind is learned as it goes. Works with \"Automatic rewind & capture\" (deck "
                "control).";
     case 5:
-        return "Each bad section: rewinds as soon as a bad stretch is over, quickest for a tape with a "
+        return "Each section with errors: rewinds as soon as it is over, quickest for a tape with a "
                "few bad spots. Whole tape: reads to the end of the recording, then rewinds once and "
-               "re-reads it from the first damage, pass after pass. Automatic: each section, and the "
+               "re-reads it from the first error, pass after pass. Automatic: each section, and the "
                "whole tape once the tape turns out very poor.";
     case 6:
         return "Automatic: memory for the first minute of tape held, a temporary file next to the "
@@ -1277,9 +1293,9 @@ const char *pin_retry_setting_help(int which)
         return "Far fewer rewinds and stops: less wear on the deck and the tape. The file is written "
                "when the passes are done, and the output drive needs room for the tape twice.";
     case 8:
-        return "Damage this close to the start or end of a recording, or to a scene change, is not "
+        return "Errors this close to the start or end of a recording, or to a scene change, are not "
                "re-read (default 5 s, 0 = off): partial frames are normal there, and a deck needs a "
-               "moment to lock on after Play. It is still counted and kept as read.";
+               "moment to lock on after Play. They are still counted and kept as read.";
     case 9:
         return "Reverse search: the camera searches back with the tape still threaded, instead of "
                "stopping and rewinding (on most camcorders that unloads and reloads the tape, "
@@ -1303,6 +1319,11 @@ pin_status_t pin_set_output_hint(pin_session_t *s, const pin_capture_opts_t *o)
 {
     pin_capture_opts_t buf;
     WATCHED(pin_status_t, pin_session_set_output_hint(s, pin_capture_opts_import(o, &buf)));
+}
+
+pin_status_t pin_reset_counters(pin_session_t *s)
+{
+    WATCHED(pin_status_t, pin_session_reset_counters(s));
 }
 
 pin_status_t pin_capture_start(pin_session_t *s, const pin_capture_opts_t *o, int overwrite)
@@ -1670,6 +1691,11 @@ const char *pin_manual_capture_block_text(int deck_available, pin_deck_state_t d
     return pin_ui_manual_capture_block(deck_available, deck, signal);
 }
 
+const char *pin_counters_reset_hint(pin_state_t state, int signal)
+{
+    return pin_ui_counters_reset_allowed(state, signal) ? "Click to reset the counters" : "";
+}
+
 int pin_state_is_capturing(pin_state_t state)
 {
     return state == PIN_STATE_CAPTURING || state == PIN_STATE_STOPPING || state == PIN_STATE_REWINDING;
@@ -1692,6 +1718,24 @@ void pin_format_state(const pin_status_snapshot_t *st, char *out, size_t cap)
 }
 
 #define PIN_HUB_READY_TEXT "Ready (connection via USB hub detected, see readme)"
+
+/* "slow 2 (0.33x)" with at in front, "trying slow 2" with sep in front, ", then slow 2"; "" at normal
+ * speed, and for a caller's struct without the fields. */
+static void slow_text(const pin_status_snapshot_t *st, const char *at, const char *sep, char *out, size_t cap)
+{
+    out[0] = 0;
+    if (!ST_HAS(st, deck_slow_speed) || st->deck_slow_state == PIN_SLOW_STATE_NONE || st->deck_slow_mode <= 0)
+        return;
+    char speed[24] = "";
+    if (st->deck_slow_speed > 0)
+        snprintf(speed, sizeof(speed), " (%.2fx)", st->deck_slow_speed);
+    if (st->deck_slow_state == PIN_SLOW_STATE_NEXT)
+        snprintf(out, cap, "%sthen slow %d%s", sep, st->deck_slow_mode, speed);
+    else if (st->deck_slow_state == PIN_SLOW_STATE_TRYING)
+        snprintf(out, cap, "%strying slow %d%s", sep, st->deck_slow_mode, speed);
+    else
+        snprintf(out, cap, "%sslow %d%s", at, st->deck_slow_mode, speed);
+}
 
 int pin_format_status_short(const pin_status_snapshot_t *st, int behind_hub, char *out, size_t cap)
 {
@@ -1725,11 +1769,23 @@ int pin_format_status_short(const pin_status_snapshot_t *st, int behind_hub, cha
     } else if (st->retry_on && st->retry_phase != PIN_RETRY_PHASE_IDLE) {
         char r[PIN_TEXT_MAX];
         pin_format_retry_status(st, r, sizeof(r));
-        snprintf(out, cap, "%s  " MIDDOT "  %s", file, r);
+        /* first: a narrow bar cuts the end */
+        snprintf(out, cap, "%s  " MIDDOT "  %s", r, file);
     } else {
-        snprintf(out, cap, "%s", file);
+        char slow[48];
+        slow_text(st, "", "", slow, sizeof(slow));
+        snprintf(out, cap, slow[0] ? "%s  " MIDDOT "  %s" : "%s%s", file, slow);
     }
     return 0;
+}
+
+/* A stretch of tape: "14 s", "12m30s". */
+static void retry_length(double s, char *out, size_t cap)
+{
+    if (s < 59.5)
+        snprintf(out, cap, "%.0f s", s);
+    else
+        pin_format_remaining(s, out, cap);
 }
 
 void pin_format_retry_status(const pin_status_snapshot_t *st, char *out, size_t cap)
@@ -1742,25 +1798,31 @@ void pin_format_retry_status(const pin_status_snapshot_t *st, char *out, size_t 
     char att[24] = "Retry";
     if (st->retry_attempt > 0)
         snprintf(att, sizeof(att), "Retry %d/%d", st->retry_attempt, st->retry_attempts);
+    const unsigned bad = st->retry_bad;
+    char held[32], section[32], slow[48], nbad[24] = "";
+    retry_length(st->retry_held_s, held, sizeof(held));
+    retry_length(st->retry_section_s, section, sizeof(section));
+    slow_text(st, " at ", ", ", slow, sizeof(slow));
+    if (bad)
+        snprintf(nbad, sizeof(nbad), ", %u bad", bad);
     switch (st->retry_phase) {
     case PIN_RETRY_PHASE_HOLDING:
-        if (st->retry_whole_tape) {
-            char t[32];
-            pin_format_remaining(st->retry_held_s, t, sizeof(t));
-            snprintf(out, cap, "Retry: holding %s of tape, re-read at the end of the recording", t);
-        } else {
-            snprintf(out, cap, "Retry: damage, holding %.0f s of tape", st->retry_held_s);
-        }
+        if (st->retry_whole_tape)
+            snprintf(out, cap, "Retry: holding %s%s, re-read at the end", held, nbad);
+        else
+            snprintf(out, cap, "Retry: damage, holding %s%s", held, nbad);
         return;
     case PIN_RETRY_PHASE_REWINDING:
-        snprintf(out, cap, "%s: rewinding to a %.0f s section", att, st->retry_section_s);
+        if (bad)
+            snprintf(out, cap, "%s: rewinding%s in %s", att, nbad, section);
+        else
+            snprintf(out, cap, "%s: rewinding %s", att, section);
         return;
     case PIN_RETRY_PHASE_SEEKING:
-        snprintf(out, cap, "%s: finding the section", att);
+        snprintf(out, cap, "%s: finding the section%s", att, slow);
         return;
     case PIN_RETRY_PHASE_REREADING:
-        snprintf(out, cap, "%s: re-reading %.0f s (%u bad left)", att, st->retry_section_s,
-                 (unsigned)st->retry_bad);
+        snprintf(out, cap, "%s: re-reading %s%s, %u bad left", att, section, slow, bad);
         return;
     default:
         break;
@@ -1907,11 +1969,11 @@ void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap)
     if (st_is_analog(st) && st_has_causes(st)) {
         /* every frame received is in the file once: only lost ones are left to tell */
         pin_ui_format_count_short(st->frames_dropped + st->write_dropped, d, sizeof(d));
-        snprintf(out, cap, "%s frames " MIDDOT " %s drp", f, d);
+        snprintf(out, cap, "%s " MIDDOT " %s drp", f, d);
         return;
     }
     pin_ui_format_count_short(st->frames_dropped + st->write_dropped, d, sizeof(d));
-    snprintf(out, cap, "%s frames " MIDDOT " %s err " MIDDOT " %s drop", f, e, d);
+    snprintf(out, cap, "%s " MIDDOT " %s err " MIDDOT " %s drop", f, e, d);
 }
 
 void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size_t cap)
@@ -1940,6 +2002,8 @@ void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size
     snprintf(out, cap, "Frames %s, with errors %s, dropped %s%s; %s", f, e, d, u, w);
 }
 
+static size_t add_text(char *out, size_t cap, size_t n, const char *fmt, ...);
+
 /* "41:12" / "1:02:03" */
 static void fmt_clock(double sec, char *out, size_t cap)
 {
@@ -1948,6 +2012,62 @@ static void fmt_clock(double sec, char *out, size_t cap)
         snprintf(out, cap, "%lld:%02lld:%02lld", t / 3600, t / 60 % 60, t % 60);
     else
         snprintf(out, cap, "%lld:%02lld", t / 60, t % 60);
+}
+
+/* why a capture ended normally, as a line of its own; NULL = nothing to say */
+static const char *normal_end_text(pin_stop_reason_t why)
+{
+    switch (why) {
+    case PIN_STOP_USER: return "Stopped by you";
+    case PIN_STOP_NO_SIGNAL: return "No more video signal";
+    case PIN_STOP_TIME_LIMIT: return "Time limit reached";
+    case PIN_STOP_END_OF_TAPE: return "End of the tape";
+    default: return NULL;
+    }
+}
+
+void pin_format_capture_notification(const pin_status_snapshot_t *st, char *title, size_t title_cap,
+                                     char *body, size_t body_cap)
+{
+    if (!st || !title || !title_cap || !body || !body_cap)
+        return;
+    const char *name = ST_HAS(st, capture_title) ? st->capture_title : "";
+    const char *of = name[0] ? " for " : "";
+    int abnormal = pin_stop_reason_abnormal(st->stop_reason);
+    if (abnormal || st->stop_no_video) {
+        snprintf(title, title_cap, "Capture%s%s%s", of, name, abnormal ? " stopped" : ": no video received");
+        snprintf(body, body_cap, "%s", st->stop_text);
+        return;
+    }
+    snprintf(title, title_cap, "Capture%s%s done", of, name);
+
+    char len[24], size[80] = "", bad[128] = "", n[32];
+    fmt_clock(st->stop_captured_s, len, sizeof(len));
+    if (st->capture_files > 0) {
+        char b[32];
+        pin_ui_format_bytes(st->total_bytes_written, b, sizeof(b));
+        pin_ui_format_count(st->capture_files, n, sizeof(n));
+        snprintf(size, sizeof(size), " " MIDDOT " %s in %s file%s", b, n, st->capture_files == 1 ? "" : "s");
+    }
+    size_t k = 0;
+    uint64_t dropped = st->frames_dropped + st->write_dropped;
+    if (st->frames_error) {
+        pin_ui_format_count(st->frames_error, n, sizeof(n));
+        k = add_text(bad, sizeof(bad), k, "%s frame%s with errors", n, st->frames_error == 1 ? "" : "s");
+    }
+    if (dropped) {
+        pin_ui_format_count(dropped, n, sizeof(n));
+        k = add_text(bad, sizeof(bad), k, "%s%s%s dropped", k ? ", " : "", n,
+                     k ? "" : dropped == 1 ? " frame" : " frames");
+    }
+    if (st_unlocked(st)) {
+        pin_ui_format_count(st_unlocked(st), n, sizeof(n));
+        k = add_text(bad, sizeof(bad), k, "%s%s%s without sync", k ? ", " : "", n,
+                     k ? "" : st_unlocked(st) == 1 ? " frame" : " frames");
+    }
+    const char *why = normal_end_text(st->stop_reason);
+    snprintf(body, body_cap, "%s%s " MIDDOT " %s%s%s", len, size, k ? bad : "no errors", why ? "\n" : "",
+             why ? why : "");
 }
 
 /* n of total in percent, about three digits: "0.812 %", "9.81 %", "98.1 %" (none: "0.000 %"). The
@@ -2051,7 +2171,10 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
         n = add_text(out, cap, n, ")");
     } else {
         fmt_clock(causes ? st->counters_age_s : st->elapsed_s, t, sizeof(t));
-        n = add_text(out, cap, n, capturing ? "Since capture start (%s)" : "Since the input was selected (%s)", t);
+        n = add_text(out, cap, n, capturing ? "Since capture start (%s)"
+                                  : ST_HAS(st, counters_reset) && st->counters_reset
+                                      ? "Since the counters were reset (%s)"
+                                      : "Since the input was selected (%s)", t);
     }
     n = add_line(out, cap, n, st->frames, " frames");
 

@@ -27,7 +27,10 @@ final class ControlSliderModel: Identifiable {
     nonisolated var id: UInt32 { control.rawValue }
     let kind: pin_control_kind_t
     /// The core's help text, for the tooltip ("" for none).
-    let help: String
+    private(set) var help: String
+    /// What is measured right now (pin_control_live_text), "" for none.
+    var liveText = ""
+    var toolTip: String { liveText.isEmpty ? help : help + "\n\n" + liveText }
     /// A decoder option starts a new group in the Additional options popover: its header, else "".
     let groupHeader: String
     /// A choice's items, min...max (pin_format_control_value).
@@ -58,7 +61,7 @@ final class ControlSliderModel: Identifiable {
         self.groupHeader = groupHeader
         self.onChanged = onChanged
         kind = Pin.controlKind(control)
-        help = Pin.controlHelp(control)
+        help = Pin.controlHelp(control, software: false)
         // label, range and default before a device reports its own (no device yet)
         if let info = Pin.controlDefaults(control) { load(from: info) }
     }
@@ -96,6 +99,12 @@ final class ControlSliderModel: Identifiable {
         value = Int(info.value)
         isEnabled = info.enabled != 0
         suppressChange = false
+    }
+
+    /// The label and help for the decoder chosen (some controls are in both lists).
+    func setDecoder(software: Bool) {
+        label = Pin.controlLabel(control, software: software)
+        help = Pin.controlHelp(control, software: software)
     }
 
     func resetToDefault() { value = def }

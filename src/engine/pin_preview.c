@@ -59,8 +59,10 @@ typedef struct {
 
 /* Decoded frames waiting to be shown. A few more than the largest jitter
  * delay needs (PIN_PACE_DELAY_MAX at 30 fps is 6 frames), so a burst of HDV
- * pictures still fits. Slot memory is only allocated once a slot is used. */
-#define PV_NBUF 10
+ * pictures still fits, and the sound lag (2 frames). Slot memory is only
+ * allocated once a slot is used. */
+#define PV_NBUF 12
+#define PV_LAG_STEP 0.002 /* most the sound lag changes by per frame, so no frame is held visibly */
 
 struct pin_preview {
     pthread_t thread;
@@ -86,6 +88,7 @@ struct pin_preview {
     uint64_t seq;
 
     pin_pace_t pace;      /* the jitter buffer, see pin_pace.h */
+    double lag, lag_want; /* pin_previewer_set_sound_lag(): now, and where it is going */
     int out_skipped;      /* source frames dropped before the next decoded one */
 
     pin_aspect_t aspect_override;
@@ -307,6 +310,10 @@ static void publish_slot(pin_preview_t *p, int idx, double period)
     b->queued = 1;
     b->seq = p->seq = pin_previewer_next_seq();
     b->present_time = pin_pace_frame(&p->pace, pin_previewer_clock(), period, 1 + p->out_skipped);
+    double dl = p->lag_want - p->lag;
+    p->lag += dl > PV_LAG_STEP ? PV_LAG_STEP : dl < -PV_LAG_STEP ? -PV_LAG_STEP : dl;
+    if (period > 0)
+        b->present_time += p->lag;
     p->out_skipped = 0;
     p->ready_idx = idx;
     pthread_cond_broadcast(&p->out_cond);
@@ -699,6 +706,15 @@ double pin_previewer_delay(pin_preview_t *p)
     double d = p->pace.delay;
     pthread_mutex_unlock(&p->out_mtx);
     return d;
+}
+
+void pin_previewer_set_sound_lag(pin_preview_t *p, double seconds)
+{
+    if (!p)
+        return;
+    pthread_mutex_lock(&p->out_mtx);
+    p->lag_want = seconds;
+    pthread_mutex_unlock(&p->out_mtx);
 }
 
 void pin_previewer_unlock(pin_preview_t *p)

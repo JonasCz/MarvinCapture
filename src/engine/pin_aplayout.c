@@ -764,18 +764,18 @@ static int file_open(source_t *s, const char *path, int *ntsc, char *why, size_t
         s->fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
     }
     if (avformat_open_input(&s->fmt, is_stdin ? "" : path, NULL, NULL) < 0) {
-        snprintf(why, cap, "%s cannot be read as a media file%s", name,
+        snprintf(why, cap, "%.150s cannot be read as a media file%s", name,
                  is_stdin ? " (send NUT, Matroska, AVI, MOV, MPEG-TS or raw DV: ffmpeg ... -f nut -)" : "");
         return -1;
     }
     if (avformat_find_stream_info(s->fmt, NULL) < 0) {
-        snprintf(why, cap, "%s cannot be read as a media file", name);
+        snprintf(why, cap, "%.200s cannot be read as a media file", name);
         return -1;
     }
     s->vi = av_find_best_stream(s->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     s->ai = av_find_best_stream(s->fmt, AVMEDIA_TYPE_AUDIO, -1, s->vi, NULL, 0);
     if (s->vi < 0) {
-        snprintf(why, cap, "%s has no picture", name);
+        snprintf(why, cap, "%.200s has no picture", name);
         return -1;
     }
     AVStream *vs = s->fmt->streams[s->vi];
@@ -1549,7 +1549,7 @@ static void *thread_main(void *arg)
     } else {
         pinnacle_status_t st = pinnacle_lock_acquire(p->device_id, &p->lock);
         if (st != PINNACLE_OK) {
-            fail(p, st == PINNACLE_ERR_BUSY ? PIN_ERR_BUSY : PIN_ERR_USB, "the unit %s is in use", p->device_id);
+            fail(p, st == PINNACLE_ERR_BUSY ? PIN_ERR_BUSY : PIN_ERR_USB, "the unit %.200s is in use", p->device_id);
             return NULL;
         }
         if ((st = pinnacle_open_by_id(&p->dev, p->device_id)) != PINNACLE_OK) {
@@ -1563,7 +1563,7 @@ static void *thread_main(void *arg)
         if (st == PINNACLE_OK)
             st = pin_session_load_image(&p->bu, PINNACLE_MODE_APLAY);
         if (st != PINNACLE_OK) {
-            fail(p, st == PINNACLE_ERR_BITSTREAM_READ ? PIN_ERR_FIRMWARE : PIN_ERR_USB, "%s",
+            fail(p, st == PINNACLE_ERR_BITSTREAM_READ ? PIN_ERR_FIRMWARE : PIN_ERR_USB, "%.255s",
                  p->bu.msg[0] ? p->bu.msg : pinnacle_strerror(st));
             return NULL;
         }

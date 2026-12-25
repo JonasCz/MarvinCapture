@@ -263,7 +263,7 @@ final class WindowModel {
             let why = Pin.manualCaptureBlockText(deckAvailable: deckAvailable, deck: deckState, signal: signalLocked)
             if !why.isEmpty { return why }
         }
-        return "Captures whatever the camera or deck is sending, without issuing deck control commands. No retry of bad sections: that needs deck control."
+        return "Captures whatever the camera or deck is sending, without issuing deck control commands. No retry of sections with errors: that needs deck control."
     }
     /// The countdown line goes under the button the capture was started with only.
     var manualCaptureCaption: String? { isCapturing && !captureWithDeck && !captureSubtitle.isEmpty ? captureSubtitle : nil }
@@ -563,17 +563,21 @@ final class WindowModel {
     /// The tape timecode for DV/HDV, the time since capture start for analog.
     private(set) var statusTimeText = "--:--:--:--"
     private(set) var statusTimeTip = "Tape timecode"
+    /// Recording date and time from the tape (DV / HDV), "" when there is none.
+    private(set) var recDateText = ""
     private(set) var deckStateText = "Deck: —"
     /// Tooltip / accessibility label of the deck status, from the core ("Deck: Playing — waiting for the deck to respond" while busy).
     private(set) var deckTip = "Deck: —"
     private(set) var signalLocked = false
     private(set) var signalLockText = "No signal"
     private(set) var signalTypeText = ""
-    private(set) var framesTotalText = "Frames 0 · 0 err · 0 drop"
+    private(set) var framesTotalText = "0 · 0 err · 0 drop"
     private(set) var statusTip = ""
     private(set) var storageTip = ""
     private(set) var storageFreeText = ""
     private(set) var framesTip = ""
+    /// A click on the frame counter resets it now (no video coming in; the core's rule).
+    private(set) var framesResettable = false
     private(set) var sizeText = "0 B / 0 B"
     // The meters are pushed into AppKit views (LevelMeterView), not observed: a 30 Hz change must not
     // run the SwiftUI graph. Only the accessibility text is observed (refreshed at most every 0.5 s).
@@ -687,8 +691,6 @@ final class WindowModel {
     @ObservationIgnored private var meterAccL = -Double.infinity
     @ObservationIgnored private var meterAccR = -Double.infinity
     @ObservationIgnored private var meterLastTick = 0.0
-    /// A normal capture end whose notification waits one tick in case a no-video event follows.
-    @ObservationIgnored private var pendingFinished: (text: String, age: Int)?
 
     // MARK: init
 
@@ -772,6 +774,8 @@ final class WindowModel {
             Pin.setControl(s, c, value)
             // an AGC switch enables its fixed gain, and so on: the core says which
             if c.rawValue >= PIN_CTL_VIDEO_AGC.rawValue { refreshControls() }
+        } else if c == PIN_CTL_DECODER {
+            updateDecoderTexts()
         }
         saveSetting("gui.control_\(c.rawValue)", String(value))
     }
@@ -794,6 +798,20 @@ final class WindowModel {
         }
     }
 
+    private func updateDecoderTexts() {
+        let sw = softwareDecoder
+        for option in allDecoderOptions { option.setDecoder(software: sw) }
+    }
+
+    private func refreshLiveTexts() {
+        guard let s = session else { return }
+        for option in allDecoderOptions
+        where option.control == PIN_CTL_VIDEO_GAIN || option.control == PIN_CTL_SW_AUTO_GAIN {
+            let text = Pin.controlLiveText(s, option.control)
+            if text != option.liveText { option.liveText = text }
+        }
+    }
+
     /// With the software decoder's automatic gain the video gain slider is disabled and shows the gain the
     /// decoder has set now (the core returns it as the value): re-read it every tick, only while disabled.
     /// `load(from:)` does not write it back (the user's fixed gain stays).
@@ -807,6 +825,7 @@ final class WindowModel {
     }
 
     func refreshControls() {
+        defer { updateDecoderTexts() }
         guard let s = session else { return }
         for slider in allSliders {
             if let info = Pin.control(s, slider.control) { slider.load(from: info) }
@@ -1103,6 +1122,12 @@ final class WindowModel {
         report(Pin.deck(s, cmd.native), "Deck command")
     }
 
+    /// A click on the status bar's frame counter.
+    func userRequestedCounterReset() {
+        guard framesResettable, let s = session else { return }
+        report(Pin.resetCounters(s), "Reset counters")
+    }
+
     /// An item of the playback speed menu.
     func userRequestedDeckSpeed(_ speed: Pin.DeckSpeed) {
         guard let s = session, !isCapturing else { return }
@@ -1335,9 +1360,9 @@ final class WindowModel {
                 if let st = Pin.status(s) { applyStatus(st) }
             }
             refreshLiveGain()
+            refreshLiveTexts()
             while let s = session, let e = Pin.pollEvent(s) { handleEvent(e) }
         }
-        flushPendingFinished()
         runPendingScriptIfReady()
         let hasVideo = preview.hasRecentFrame
         if hasVideo != previewHasVideo { previewHasVideo = hasVideo }
@@ -1387,12 +1412,16 @@ final class WindowModel {
             set(\.statusTimeTip, "Time since capture start")
         }
 
+        set(\.recDateText, st.input == PIN_INPUT_DV ? cString(st.rec_datetime) : "")
+
         set(\.signalLocked, st.signal != 0)
         set(\.signalLockText, signalLocked ? "Locked" : "No signal")
         set(\.signalTypeText, Pin.formatSignal(st))
 
         set(\.framesTotalText, Pin.formatFrames(st))
-        set(\.framesTip, Pin.formatFramesDetail(st))
+        let resetHint = Pin.countersResetHint(state: st.state, signal: signalLocked)
+        set(\.framesResettable, !resetHint.isEmpty)
+        set(\.framesTip, Pin.formatFramesDetail(st) + (resetHint.isEmpty ? "" : "\n" + resetHint))
         set(\.sizeText, Pin.formatSizes(st))
 
         feedMeter(st)
@@ -1536,39 +1565,21 @@ final class WindowModel {
                 // A dialog with how much was captured. A normal end only goes to the status bar. Not
                 // while closing or running unattended command-line steps.
                 if !quiet && !scriptRunning { onAlert?(ModelAlert(title: "Capture stopped", message: e.text)) }
-                if !quiet {
-                    Notifier.shared.postIfInactive(title: "Capture stopped", body: e.text)
-                    onAttention?(true)
-                }
                 if isFinalizingForClose && !isClosing { quitEndError = e.text }
-                pendingFinished = nil
-            } else if !quiet {
-                pendingFinished = (e.text, 0)   // a no-video event may follow right away
+            }
+            if !quiet {
+                // The core's text covers every kind of end (done, stopped, no video received).
+                if let session, let n = Pin.captureEndNotification(session) {
+                    Notifier.shared.postIfInactive(title: n.title, body: n.body)
+                }
+                onAttention?(abnormal)
             }
         case PIN_EVT_NO_VIDEO:
             // A capture that received no video at all (an empty tape): no file was written. A warning
             // banner; a command-line script reports it itself through its exit code (Done).
             if !quiet && !scriptRunning { showInfo("No video received", e.text, .warning) }
-            if !quiet {
-                Notifier.shared.postIfInactive(title: "No video received", body: e.text)
-                onAttention?(false)   // a normal end (no-signal timeout on an empty tape): not the critical bounce
-            }
-            pendingFinished = nil
         default:
             break
-        }
-    }
-
-    /// A normal end is announced one tick later, unless a no-video event replaced it.
-    private func flushPendingFinished() {
-        guard var p = pendingFinished else { return }
-        if p.age >= 1 {
-            pendingFinished = nil
-            Notifier.shared.postIfInactive(title: "Capture finished", body: p.text)
-            onAttention?(false)
-        } else {
-            p.age += 1
-            pendingFinished = p
         }
     }
 

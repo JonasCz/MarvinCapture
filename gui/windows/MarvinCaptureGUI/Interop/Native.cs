@@ -320,9 +320,26 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
-    private static partial nint pin_control_help(PinControl c);
+    private static partial nint pin_control_help(PinControl c, int software);
     /// <summary>What the control does, for a tooltip; "" for none.</summary>
-    public static string ControlHelp(PinControl c) => PtrToUtf8(pin_control_help(c));
+    public static string ControlHelp(PinControl c, bool software) => PtrToUtf8(pin_control_help(c, software ? 1 : 0));
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_control_label(PinControl c, int software);
+    /// <summary>The control's label with the hardware or the software decoder.</summary>
+    public static string ControlLabel(PinControl c, bool software) => PtrToUtf8(pin_control_label(c, software ? 1 : 0));
+
+    [LibraryImport(Lib)]
+    private static partial void pin_control_live_text(SafeHandle s, PinControl c, byte* out_, nuint cap);
+    /// <summary>Current measurements for the control's tooltip; "" for none.</summary>
+    public static string ControlLiveText(SafeHandle s, PinControl c)
+    {
+        const int cap = 160;
+        byte* buf = stackalloc byte[cap];
+        buf[0] = 0;
+        pin_control_live_text(s, c, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
 
     [LibraryImport(Lib)]
     private static partial int pin_decoder_option_list(int software, PinControl* out_, int cap);
@@ -629,7 +646,7 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial void pin_format_retry_tooltip(in PinStatusSnapshot st, byte* out_, nuint cap);
 
-    /// <summary>The retry in one line ("Retry 2/3: re-reading 14 s (5 bad left)"), "" when the capture does not retry.</summary>
+    /// <summary>The retry in one line ("Retry 2/3: re-reading 14 s at slow 2 (0.33x), 5 bad left"), "" when the capture does not retry.</summary>
     public static string FormatRetryStatus(in PinStatusSnapshot st)
     {
         const int cap = PinLimits.TextMax;
@@ -705,6 +722,19 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
+    private static partial PinStatus pin_reset_counters(SafeHandle s);
+
+    /// <summary>Zeroes the frame counters; only while READY with no video coming in, else ErrState.</summary>
+    public static PinStatus ResetCounters(SafeHandle s) => pin_reset_counters(s);
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_counters_reset_hint(PinState state, int signal);
+
+    /// <summary>"Click to reset the counters" while <see cref="ResetCounters"/> is allowed, else "".</summary>
+    public static string CountersResetHint(PinState state, bool signal) =>
+        PtrToUtf8(pin_counters_reset_hint(state, signal ? 1 : 0));
+
+    [LibraryImport(Lib)]
     private static partial PinStatus pin_capture_stop(SafeHandle s);
     public static PinStatus CaptureStop(SafeHandle s) => pin_capture_stop(s);
 
@@ -724,6 +754,28 @@ public static unsafe partial class Native
     {
         status = PinStatusSnapshot.Create();
         return pin_get_status(s, ref status);
+    }
+
+    [LibraryImport(Lib)]
+    private static partial PinStatus pin_get_capture_end_status(SafeHandle s, ref PinStatusSnapshot out_);
+
+    [LibraryImport(Lib)]
+    private static partial void pin_format_capture_notification(in PinStatusSnapshot st, byte* title, nuint titleCap,
+                                                                byte* body, nuint bodyCap);
+
+    /// <summary>The notification for the capture that ended last in this session; null if none has.</summary>
+    public static (string Title, string Body)? CaptureEndNotification(SafeHandle s)
+    {
+        var st = PinStatusSnapshot.Create();
+        if (pin_get_capture_end_status(s, ref st) != PinStatus.Ok)
+        {
+            return null;
+        }
+        const int titleCap = 320, bodyCap = 512;
+        byte* title = stackalloc byte[titleCap];
+        byte* body = stackalloc byte[bodyCap];
+        pin_format_capture_notification(in st, title, (nuint)titleCap, body, (nuint)bodyCap);
+        return (Utf8Fixed.Get(title, titleCap), Utf8Fixed.Get(body, bodyCap));
     }
 
     [LibraryImport(Lib)]

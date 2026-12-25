@@ -10,10 +10,9 @@ namespace PinnacleCapture.Services;
 /// supplied reader delegate (see <see cref="IAudioMonitorService.SetSource"/>)
 /// on a dedicated thread and renders them to the default output endpoint.
 ///
-/// All native buffering/latency policy lives in the core (it self-trims to
-/// ~80 ms and drops old data above ~200 ms); this class only owns the
-/// WASAPI plumbing, mute-to-silence, a small anti-crackle prebuffer after
-/// underrun, and device-invalidation / default-device-change recovery.
+/// All buffering lives in the core (reserve, clock drift, fades: a read gives
+/// a whole buffer or nothing); this class only owns the WASAPI plumbing,
+/// mute-to-silence and device-invalidation / default-device-change recovery.
 ///
 /// Deliberately raw COM interop ([ComImport]) rather than
 /// [GeneratedComInterface]: the release is trimmed (PublishTrimmed,
@@ -96,7 +95,6 @@ public sealed class WasapiAudioMonitorService : IAudioMonitorService
     // ---- audio thread ------------------------------------------------------
 
     private const int TargetLatencyMs = 40;
-    private const int PrebufferMs = 30;
     private const int SampleRate = 48000;
     private const int Channels = 2;
 
@@ -151,8 +149,6 @@ public sealed class WasapiAudioMonitorService : IAudioMonitorService
 
     private void RunOnCurrentDevice()
     {
-        _framesSincePrimeCandidate = 0;
-
         using var enumerator = ComPtr<IMMDeviceEnumerator>.Create(
             (IMMDeviceEnumerator)new MMDeviceEnumeratorClass());
 
@@ -241,13 +237,6 @@ public sealed class WasapiAudioMonitorService : IAudioMonitorService
     {
         var scratch = new short[bufferFrameCount * Channels];
 
-        // Anti-crackle prebuffer: after any underrun (reader gave us fewer
-        // frames than requested), stay silent until reads consistently
-        // return "enough" frames again, rather than alternating between
-        // partial audio and silence every callback.
-        int prebufferFramesNeeded = SampleRate * PrebufferMs / 1000;
-        bool primed = false;
-
         var waitHandles = new[] { eventHandle, _stopSignal!.WaitHandle };
 
         while (_running)
@@ -290,7 +279,6 @@ public sealed class WasapiAudioMonitorService : IAudioMonitorService
             if (reader == null || muted)
             {
                 flags = AudclntBufferflagsSilent;
-                primed = reader != null && !muted; // stay unprimed while muted/no source
             }
             else
             {
@@ -320,34 +308,7 @@ public sealed class WasapiAudioMonitorService : IAudioMonitorService
                     framesRead = (int)framesAvailable;
                 }
 
-                bool fullRead = framesRead == framesAvailable;
-                if (!primed)
-                {
-                    // Only start playing once we've seen enough consecutive
-                    // full reads to cover the prebuffer window; otherwise
-                    // emit silence so we don't stutter in and out.
-                    if (fullRead)
-                    {
-                        _framesSincePrimeCandidate += framesRead;
-                        if (_framesSincePrimeCandidate >= prebufferFramesNeeded)
-                        {
-                            primed = true;
-                        }
-                    }
-                    else
-                    {
-                        _framesSincePrimeCandidate = 0;
-                    }
-                }
-                else if (framesRead == 0)
-                {
-                    // True underrun after being primed: drop back to silence
-                    // and re-prime rather than crackle.
-                    primed = false;
-                    _framesSincePrimeCandidate = 0;
-                }
-
-                if (!primed)
+                if (framesRead == 0)
                 {
                     flags = AudclntBufferflagsSilent;
                 }
@@ -373,8 +334,6 @@ public sealed class WasapiAudioMonitorService : IAudioMonitorService
             renderClient.ReleaseBuffer(framesAvailable, flags);
         }
     }
-
-    private int _framesSincePrimeCandidate;
 
     private static WAVEFORMATEXTENSIBLE BuildWaveFormat()
     {

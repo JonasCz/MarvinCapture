@@ -204,8 +204,12 @@ dot at its lower right corner (`ITaskbarList3::SetOverlayIcon`, accessible name 
 drawn at run time at the small-icon size of the window's DPI (`Controls/TaskbarIcons`), so there are no
 asset files. It is cleared when the capture ends.
 
-When a capture finishes or fails while the window is not in the foreground, the taskbar button flashes
-(`FlashWindowEx`, `FLASHW_TRAY | FLASHW_TIMERNOFG`) until the window is brought to the front.
+When a capture finishes or fails while the window is not in the foreground, a desktop notification says so
+(`Services/CaptureNotifier`, text from the core's `pin_format_capture_notification`): "Capture for <title>
+done", with the length, size, errors and why it ended; a click brings the window to the front. The app is
+unpackaged, so it registers its notification name and icon under
+`HKCU\Software\Classes\AppUserModelId\MarvinCapture.GUI`. Flashing the taskbar button
+(`TaskbarButton.FlashIfInBackground`) is commented out for now in `MainWindow.UpdateTaskbar`.
 
 ### Thumbnail toolbar and thumbnail clip
 
@@ -252,7 +256,8 @@ MarvinCaptureGUI/
   Controls/     SameHeightSwitchPanel, DeviceComboBox, TaskbarButton + TaskbarIcons (ITaskbarList3), DbThumbConverter,
                 MarvinIdle (the animated logo on the no-signal screen, XAML shapes)
   Preview/      D3DPreview (swap chain + render thread), Shaders (HLSL)
-  Services/     IAudioMonitorService (stub; WASAPI playback is a later phase)
+  Services/     IAudioMonitorService (stub; WASAPI playback is a later phase),
+                CaptureNotifier (the "Capture for ... done" notification)
   MainWindow.xaml(.cs), App.xaml(.cs)
 ```
 
@@ -363,14 +368,15 @@ MarvinCaptureGUI/
 - The status bar is one line with one font (no bold, no monospace), items
   separated by uniform spacing. Left to right: the file being written (or
   "Ready" / the error; the capture state is in its tooltip), deck status
-  (DV/HDV),
+  (DV/HDV; its icon goes grey while a deck command is pending), the tape's recording date and time
+  (DV/HDV, when it has one),
   time (tape timecode; for analog the time since capture start), signal
-  (check mark Locked / No signal, source type HDV / DV / S-Video / Composite and
+  (check mark / warning sign and "No signal", source type HDV / DV / S-Video / Composite and
   the format label from the core's `video_label`: PAL, NTSC, 1080i25, 720p59.94),
-  frames ("61.8k frames · 45 err · 0 drop", analog "... · 18 dropped · 36 duplicated";
+  frames ("61.8k · 45 err · 0 drop", analog "61.8k · 18 drp"; a click resets them while no video comes in;
   the tooltip gives them by cause, docs/usage.md "The frame counter"), storage (one icon: bytes total / current file, free space,
   time left), then the small audio meters and mute. When the window is too narrow
-  the bar drops items in this order: free space / time left, frames, storage,
+  the bar drops items in this order: free space / time left, recording date, frames, storage,
   time, deck (the file text just trims); minimum window width is 1000 DIP. All
   numbers come from the core status: totals count since capture start (since
   app start while idle), the clip ones restart with every file. Tooltips and

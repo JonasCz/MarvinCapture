@@ -21,7 +21,8 @@
  * fastest) to 6 and "slowest", all optional, and says nothing about the speeds: slow 1 is 1/2 on a
  * Sony, 1/3 on a Canon ZR85 (as all its others), 1/5 on a Panasonic NV-GS17, whose slower ones (1/15) read badly.
  * So they are tried from the fastest on, while the tape plays (what arrives is good for the
- * capture at any speed): one that is refused, does not move the tape or plays it at normal speed is out.
+ * capture at any speed): one that is refused, does not move the tape or plays it at normal speed is out. So is one in which
+ * the deck re-encodes the picture: it is another one than the tape's, and nothing tells its damaged blocks from good ones.
  * One without any damage ends the trial: the slower ones cannot beat it. One that is already worse than another,
  * even if the rest of its sample were clean, is left at once (it spoils what the capture gets meanwhile). Then the best
  * is taken, or the fastest of those similar to it.
@@ -49,6 +50,7 @@ extern "C" {
 
 #define PIN_SLOWTRY_MODES 7
 #define PIN_SLOWTRY_NEAR 0.0075
+#define PIN_SLOWTRY_REENCODES 2
 enum { PIN_SLOWTRY_VIDEO = 0, PIN_SLOWTRY_AUDIO, PIN_SLOWTRY_KINDS };
 
 typedef enum {
@@ -62,6 +64,7 @@ typedef enum {
 /* A tape frame as it goes into the file: its damaged DIF blocks and all of them. What is not sound is VIDEO. */
 typedef struct {
     unsigned bad[PIN_SLOWTRY_KINDS], blocks[PIN_SLOWTRY_KINDS];
+    int reencoded;          /* by the deck, which does not at normal speed */
 } pin_slowtry_tape_t;
 
 typedef struct {
@@ -73,10 +76,11 @@ typedef struct {
     int raw, tape, moved;   /* frames measured: as they came, of the tape; tape frames before that */
     int raw_fresh;          /* raw when the last tape frame began */
     int judged;             /* tape frames with all their copies in it */
+    int reenc;              /* ... of these re-encoded */
     double bad[PIN_SLOWTRY_KINDS], blocks[PIN_SLOWTRY_KINDS];
     double worst[PIN_SLOWTRY_KINDS], worst_blocks[PIN_SLOWTRY_KINDS];  /* the frame with the most damage */
     double speed[PIN_SLOWTRY_MODES];                    /* 0: not usable, or not tried */
-    int out[PIN_SLOWTRY_MODES];                         /* tried and not usable */
+    int out[PIN_SLOWTRY_MODES];                         /* tried and not usable: 1, or PIN_SLOWTRY_REENCODES */
     double share[PIN_SLOWTRY_MODES][PIN_SLOWTRY_KINDS]; /* damaged, without the worst frame */
 } pin_slowtry_t;
 

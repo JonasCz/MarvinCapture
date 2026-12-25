@@ -142,7 +142,7 @@ One-line grid in `MainWindow.xaml` (bottom). Every text uses `StatusTextStyle`
 (do not set FontFamily/FontWeight/FontSize). Each item sits in a "host" panel
 that carries its 24 DIP left margin (a collapsed host leaves no gap).
 `MainWindow.FitStatusBar` shows deck/storage by state and, if the items do not
-fit next to the file text's 80 DIP, collapses free-space, frames, storage, time, deck
+fit next to the file text's 80 DIP, collapses free-space, recording date, frames, storage, time, deck
 in that order (the file text is the first item, deck the second) (re-run on size and on the text properties changing).
 Properties are set in `MainViewModel.ApplyStatus` straight from the core
 snapshot (the strings come from the `pin_format_*` calls via `Native.Format*`); counters (`frames_error`, `clip_*`, `total_bytes_written`,
@@ -306,7 +306,7 @@ AppKit owns the app, the window and the menus; SwiftUI is hosted inside the wind
 - `Views/`: SwiftUI (`Sidebar/`, `StatusBar/`, `PreviewArea`, ...). `Sidebar/FormatOptionsView.swift`:
   the gear right of each format picker (`FormatOptionsButton`) and its popover.
   `StatusBarLayout.swift` decides which status items fit (drop order free space,
-  frames, storage, time, deck: same as `FitStatusBar` on Windows).
+  recording date, frames, storage, time, deck: same as `FitStatusBar` on Windows).
 
 Rules like on Windows: every text and enable rule comes from the core
 (`pin_format_*`, `pin_deck_cmd_allowed`, `pin_capture_action_allowed`); settings

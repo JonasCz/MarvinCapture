@@ -436,6 +436,13 @@ encoder's own. Not yet seen on hardware.
 
 ### araw front-end gain
 
+With the software decoder's automatic gain (default) -3 dB is the start value. The decoder then asks for
+steps (`ycdecode` `level_stats`, once a second): -0.5 dB when sync tips or whites clip; up (at most 3 dB at
+once) only when the expected peak is below 165 of 255, aiming at 215. The expected peak is the sync tip plus
+the measured sync amplitude times the larger of 3.33 (100 % white; composite 4.1, saturated colour) and the highest peak of the last 5
+minutes, so dark scenes do not raise it. In between the gain is left alone: every change flickers.
+The rest of this section is about the fixed gain and the start value.
+
 araw captures at a **fixed -3 dB** (the SAA7113's minimum; `--gain DB` -3..6, `--gain agc` = the vendor
 AGC): 0x03 GAFIX with 0x04 / 0x05 = 0 (`PIN_ACAPOUT_BYPASS_GAIN_DB10`). Why: with the AGC the S-Video sync
 tips clipped at 0 in bypass (ycdec `tipclip` 0.999, it asked for -5 dB) and the gain ramped for ~1.9 s

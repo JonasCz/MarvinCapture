@@ -122,22 +122,40 @@ static void test_state_and_short(void)
     st.retry_section_s = 14.2;
     st.retry_bad = 5;
     pin_format_status_short(&st, 0, b, sizeof(b));
-    CHECK_STR(b, "tape-0001.dv  \xc2\xb7  Retry 2/3: re-reading 14 s (5 bad left)", "file name and retry");
+    CHECK_STR(b, "Retry 2/3: re-reading 14 s, 5 bad left  \xc2\xb7  tape-0001.dv", "retry and file name");
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry 2/3: re-reading 14 s (5 bad left)", "retry: re-reading");
+    CHECK_STR(b, "Retry 2/3: re-reading 14 s, 5 bad left", "retry: re-reading");
+    st.deck_slow_state = PIN_SLOW_STATE_TRYING;
+    st.deck_slow_mode = 2;
+    pin_format_retry_status(&st, b, sizeof(b));
+    CHECK_STR(b, "Retry 2/3: re-reading 14 s, trying slow 2, 5 bad left", "retry: trying a slow speed");
+    st.deck_slow_state = PIN_SLOW_STATE_PLAYING;
+    st.deck_slow_speed = 1.0 / 3;
+    pin_format_retry_status(&st, b, sizeof(b));
+    CHECK_STR(b, "Retry 2/3: re-reading 14 s at slow 2 (0.33x), 5 bad left", "retry: in slow play");
+    st.retry_phase = PIN_RETRY_PHASE_SEEKING;
+    st.deck_slow_state = PIN_SLOW_STATE_NEXT;
+    pin_format_retry_status(&st, b, sizeof(b));
+    CHECK_STR(b, "Retry 2/3: finding the section, then slow 2 (0.33x)", "retry: slow play follows");
+    st.retry_phase = PIN_RETRY_PHASE_IDLE;
+    st.deck_slow_state = PIN_SLOW_STATE_PLAYING;
+    pin_format_status_short(&st, 0, b, sizeof(b));
+    CHECK_STR(b, "tape-0001.dv  \xc2\xb7  slow 2 (0.33x)", "a tape played slowly");
+    st.deck_slow_state = st.deck_slow_mode = 0;
+    st.deck_slow_speed = 0;
     st.retry_phase = PIN_RETRY_PHASE_HOLDING;
     st.retry_held_s = 8.4;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry: damage, holding 8 s of tape", "retry: holding");
+    CHECK_STR(b, "Retry: damage, holding 8 s, 5 bad", "retry: holding");
     st.retry_whole_tape = 1;
     st.retry_held_s = 750;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry: holding 12m30s of tape, re-read at the end of the recording", "retry: whole tape");
+    CHECK_STR(b, "Retry: holding 12m30s, 5 bad, re-read at the end", "retry: whole tape");
     st.retry_whole_tape = 0;
     st.retry_phase = PIN_RETRY_PHASE_REWINDING;
     st.retry_attempt = 1;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry 1/3: rewinding to a 14 s section", "retry: rewinding");
+    CHECK_STR(b, "Retry 1/3: rewinding, 5 bad in 14 s", "retry: rewinding");
     st.retry_phase = PIN_RETRY_PHASE_IDLE;
     st.retry_attempt = 0;
     pin_format_retry_status(&st, b, sizeof(b));
@@ -304,14 +322,22 @@ static void test_counters(void)
 {
     char b[512];
     pin_status_snapshot_t st = snap(PIN_STATE_READY);
+    st.counters_reset = 1;
+    st.counters_age_s = 12;
+    pin_format_frames_detail(&st, b, sizeof(b));
+    CHECK(strncmp(b, "Since the counters were reset (0:12)\n", 37) == 0, "tooltip after a reset");
+    st.counters_reset = 0;
+    CHECK_STR(pin_counters_reset_hint(PIN_STATE_READY, 0), "Click to reset the counters", "reset: no video");
+    CHECK_STR(pin_counters_reset_hint(PIN_STATE_READY, 1), "", "no reset with video coming in");
+    CHECK_STR(pin_counters_reset_hint(PIN_STATE_CAPTURING, 0), "", "no reset during a capture");
     pin_format_frames(&st, b, sizeof(b));
-    CHECK_STR(b, "0 frames \xc2\xb7 0 err \xc2\xb7 0 drop", "zero frames");
+    CHECK_STR(b, "0 \xc2\xb7 0 err \xc2\xb7 0 drop", "zero frames");
     st.frames = 1234;
     st.frames_error = 2;
     st.frames_dropped = 1;
     st.write_dropped = 1500;
     pin_format_frames(&st, b, sizeof(b));
-    CHECK_STR(b, "1.2k frames \xc2\xb7 2 err \xc2\xb7 1.5k drop", "frames, short counts");
+    CHECK_STR(b, "1.2k \xc2\xb7 2 err \xc2\xb7 1.5k drop", "frames, short counts");
 
     pin_format_capture_summary(&st, b, sizeof(b));
     CHECK_STR(b, "Frames 1,234, with errors 2, dropped 1,501; nothing written", "capture summary, no file");
@@ -435,7 +461,7 @@ static void test_counters(void)
                  "120 w. audio errors (1.00 %)\n3 lost in transfer",
               "DV tooltip, capturing");
     pin_format_frames(&st, b, sizeof(b));
-    CHECK_STR(b, "61.8k frames \xc2\xb7 45 err \xc2\xb7 3 drop", "DV bar, capturing");
+    CHECK_STR(b, "61.8k \xc2\xb7 45 err \xc2\xb7 3 drop", "DV bar, capturing");
     /* the device buffer (FPGA stream FIFO + FW3226 IR FIFO), last 5 minutes */
     st.device_buffer_peak = 62;
     st.device_buffer_avg = 18;
@@ -506,7 +532,7 @@ static void test_counters(void)
         a.source_speed = 1.0004;
         a.audio_fill_samples = 1344;
         pin_format_frames(&a, b, sizeof(b));
-        CHECK_STR(b, "61.8k frames \xc2\xb7 36 drp", "analog bar");
+        CHECK_STR(b, "61.8k \xc2\xb7 36 drp", "analog bar");
         pin_format_frames_detail(&a, b, sizeof(b));
         CHECK_STR(b, "Since capture start (41:12)\n61.8k frames\n"
                      "1.2k without vsync lock, passed through\n"
@@ -809,9 +835,9 @@ static void test_analog_api(void)
 
     /* the standards a GUI offers, and what the software decoder does not do */
     pin_std_t stds[PIN_STD_COUNT];
-    CHECK(pin_std_list(NULL, 0) == 5 && pin_std_list(stds, PIN_STD_COUNT) == 5 && stds[0] == PIN_STD_AUTO &&
+    CHECK(pin_std_list(NULL, 0) == PIN_STD_COUNT && pin_std_list(stds, PIN_STD_COUNT) == PIN_STD_COUNT && stds[0] == PIN_STD_AUTO &&
           stds[1] == PIN_STD_PAL && stds[2] == PIN_STD_NTSC && stds[3] == PIN_STD_NTSC_443 &&
-          stds[4] == PIN_STD_PAL_60, "Auto, PAL, NTSC, NTSC 4.43, PAL-60");
+          stds[4] == PIN_STD_PAL_60, "Auto, PAL, NTSC, NTSC 4.43, PAL-60 first");
     char item[96];
     for (int i = 0; i < 5; i++)
         for (int sw = 0; sw < 2; sw++) {
@@ -820,6 +846,9 @@ static void test_analog_api(void)
             CHECK(pin_format_decoder_item(sw, stds[i], item, sizeof(item)) == 1, "either decoder");
             CHECK_STR(item, sw ? "Software" : "Hardware", "no note");
         }
+    for (int i = 5; i < PIN_STD_COUNT; i++)
+        CHECK(pin_format_std_item(stds[i], 0, item, sizeof(item)) == 1 &&
+              pin_format_std_item(stds[i], 1, item, sizeof(item)) == 0, "then those of the hardware decoder only");
     CHECK(pin_format_std_item(PIN_STD_SECAM, 1, item, sizeof(item)) == 0, "SECAM: greyed out");
     CHECK_STR(item, "SECAM (not supported by s/w decoder)", "and says why");
     CHECK(pin_format_std_item(PIN_STD_SECAM, 0, item, sizeof(item)) == 1, "the hardware decoder does it");
@@ -1209,8 +1238,55 @@ static void test_repair(void)
           "slow speeds: out of range");
 }
 
+static void test_capture_notification(void)
+{
+    char t[320], b[512];
+    pin_status_snapshot_t st = snap(PIN_STATE_READY);
+    snprintf(st.capture_title, sizeof(st.capture_title), "Holiday 1998");
+    st.stop_reason = PIN_STOP_END_OF_TAPE;
+    st.stop_captured_s = 2472;
+    st.total_bytes_written = 1610612736ull;
+    st.capture_files = 1;
+    pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
+    CHECK_STR(t, "Capture for Holiday 1998 done", "notification: title");
+    CHECK_STR(b, "41:12 \xc2\xb7 1.5 GB in 1 file \xc2\xb7 no errors\nEnd of the tape", "notification: clean");
+
+    st.stop_reason = PIN_STOP_USER;
+    st.capture_files = 2;
+    st.frames_error = 1234;
+    st.frames_dropped = 2;
+    st.write_dropped = 1;
+    pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
+    CHECK_STR(b, "41:12 \xc2\xb7 1.5 GB in 2 files \xc2\xb7 1,234 frames with errors, 3 dropped\nStopped by you",
+              "notification: errors and drops");
+    st.frames_error = st.frames_dropped = 0;
+    pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
+    CHECK(strstr(b, " 1 frame dropped\n") != NULL, "notification: one drop only");
+    st.write_dropped = 0;
+    st.frames_unlocked = 480;
+    pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
+    CHECK(strstr(b, " 480 frames without sync\n") != NULL, "notification: analog without sync");
+
+    st.stop_no_video = 1;
+    snprintf(st.stop_text, sizeof(st.stop_text), "the core's sentence");
+    pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
+    CHECK_STR(t, "Capture for Holiday 1998: no video received", "notification: no video");
+    CHECK_STR(b, "the core's sentence", "notification: no video, body");
+    st.stop_reason = PIN_STOP_DISK_FULL;
+    pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
+    CHECK_STR(t, "Capture for Holiday 1998 stopped", "notification: abnormal end");
+    CHECK_STR(b, "the core's sentence", "notification: abnormal end, body");
+
+    st.capture_title[0] = 0;
+    st.stop_no_video = 0;
+    st.stop_reason = PIN_STOP_TIME_LIMIT;
+    pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
+    CHECK_STR(t, "Capture done", "notification: no name");
+}
+
 int main(void)
 {
+    test_capture_notification();
     test_repair();
     test_formats();
     test_next_file_number();

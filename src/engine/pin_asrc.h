@@ -170,6 +170,9 @@ typedef struct pin_asrc_ops {
     /* The video gain (dB * 10) the software decoder's automatic gain has set now, any thread; 0, or
      * -1 when the source has no such gain (acap, or the gain is fixed) (may be NULL). */
     int (*live_gain)(void *ctx, int *db10);
+    /* The levels the software decoder measures (mcd_status_t peak_now / peak_recent), any thread;
+     * 0, or -1 when there are none (yet) (may be NULL). */
+    int (*live_peaks)(void *ctx, int *now, int *recent);
     /* The unit's own FIFOs (docs/reference/device-buffers.md), any thread: *cdc_max = image register 34
      * at the last poll (the LLC-to-IFCLK FIFO's highest fill this stream, words; 248 = full), -1 not
      * read yet in this stream or a replay; *fifo_bytes = the record FIFO's size (register 33); *fillq_ok = 1 when the image puts the record FIFO's fill

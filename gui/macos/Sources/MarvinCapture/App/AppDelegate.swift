@@ -51,7 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             m.window.tickObservers.append { [weak dock, weak m] in
                 if let dock, let m { dock.update(m.window) }
             }
-            m.window.onAttention = { [weak dock] critical in dock?.requestAttention(critical: critical) }
+            // Off for now (like the taskbar flash on Windows): the notification tells it instead.
+            // m.window.onAttention = { [weak dock] critical in dock?.requestAttention(critical: critical) }
             model = m
         }
         appModel = model

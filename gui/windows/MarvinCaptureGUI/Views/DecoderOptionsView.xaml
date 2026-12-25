@@ -24,7 +24,7 @@
                     </DataTemplate>
                 </ComboBox.ItemTemplate>
             </ComboBox>
-            <TextBlock Text="{x:Bind VM.DecoderChoice.Note}" TextWrapping="Wrap"
+            <TextBlock x:Name="DecoderNote" TextWrapping="Wrap"
                        Style="{StaticResource CaptionTextBlockStyle}"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             <!-- greyed out while a capture runs: say so -->
@@ -58,7 +58,7 @@
             <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:ControlSliderViewModel">
                     <!-- the tooltip sits on the panel: a disabled control shows none -->
-                    <StackPanel Spacing="2" Background="Transparent" ToolTipService.ToolTip="{x:Bind Help}">
+                    <StackPanel Spacing="2" Background="Transparent" ToolTipService.ToolTip="{x:Bind ToolTip, Mode=OneWay}">
                         <TextBlock Text="{x:Bind GroupHeader, Mode=OneWay}" Visibility="{x:Bind HasGroupHeader, Mode=OneWay}"
                                    Margin="0,6,0,2" Style="{StaticResource BodyStrongTextBlockStyle}" />
 
@@ -73,7 +73,7 @@
                                           IsOn="{x:Bind IsOn, Mode=TwoWay}"
                                           IsEnabled="{x:Bind IsEnabled, Mode=OneWay}"
                                           AutomationProperties.Name="{x:Bind Label, Mode=OneWay}"
-                                          AutomationProperties.HelpText="{x:Bind Help}" />
+                                          AutomationProperties.HelpText="{x:Bind Help, Mode=OneWay}" />
                         </Grid>
 
                         <!-- choice: label left, drop-down right -->
@@ -88,7 +88,7 @@
                                       SelectedIndex="{x:Bind ChoiceIndex, Mode=TwoWay}"
                                       IsEnabled="{x:Bind IsEnabled, Mode=OneWay}"
                                       AutomationProperties.Name="{x:Bind Label, Mode=OneWay}"
-                                      AutomationProperties.HelpText="{x:Bind Help}" />
+                                      AutomationProperties.HelpText="{x:Bind Help, Mode=OneWay}" />
                         </Grid>
 
                         <!-- slider: label and value, then the slider and its reset -->
@@ -112,7 +112,7 @@
                                     IsThumbToolTipEnabled="False"
                                     IsEnabled="{x:Bind IsEnabled, Mode=OneWay}"
                                     AutomationProperties.Name="{x:Bind Label, Mode=OneWay}"
-                                    AutomationProperties.HelpText="{x:Bind Help}" />
+                                    AutomationProperties.HelpText="{x:Bind Help, Mode=OneWay}" />
                             <Button Grid.Row="1" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}"
                                     Width="32" Height="32" Padding="0"
                                     Command="{x:Bind ResetToDefaultCommand}"

@@ -663,7 +663,7 @@ static void set_init_error(pin_session_t *s, pinnacle_status_t pst)
         snprintf(msg, sizeof(msg), "%s: %s", s->dev.model ? s->dev.model->name : "This model",
                  pinnacle_strerror(pst));
     else if (s->bu.msg[0])
-        snprintf(msg, sizeof(msg), "Device initialisation failed: %s", s->bu.msg);
+        snprintf(msg, sizeof(msg), "Device initialisation failed: %.200s", s->bu.msg);
     else
         snprintf(msg, sizeof(msg), "Device initialisation failed: %s", pinnacle_strerror(pst));
     /* FD_REENUMERATE: not a USB fault; the model cannot be driven from "fd:N" (yet) */
@@ -1757,7 +1757,7 @@ static unsigned first_scene_number(const pin_session_t *s)
     return s->capture_opts.first_number ? s->capture_opts.first_number : 1;
 }
 
-/* Zeroes the capture-total counters (a capture or input switch begins). */
+/* Zeroes the capture-total counters (a capture or input switch begins, or the user asks). */
 static void reset_frame_counters(pin_session_t *s)
 {
     s->frames = s->frames_dropped = s->frames_damaged = s->lost_blocks = s->ts_errors = 0;
@@ -1769,7 +1769,7 @@ static void reset_frame_counters(pin_session_t *s)
     s->frames_unlocked = s->clip_frames_unlocked = 0;
     s->frames_unlocked_rep = s->frames_lost_transfer = s->frames_source_gap = 0;
     s->audio_fill_total = s->audio_jumps_total = 0;
-    s->counters_frozen = 0;
+    s->counters_frozen = s->counters_reset = 0;
     s->counters_t0 = pin_session_now();
     memset(s->errwin_f, 0, sizeof(s->errwin_f));
     memset(s->errwin_e, 0, sizeof(s->errwin_e));
@@ -2197,6 +2197,31 @@ static void pace_frame(double *next, double period)
         sleep_ms((int)(wait * 1000.0 + 0.5));
 }
 
+/* Sound for the audio monitor only (pcm NULL: silence in place of sound that was lost, so what
+ * follows keeps its time). Caller holds s->mtx. The reader is a real-time audio thread, so its gaps
+ * and jumps are logged from here, once a second at most. */
+static void monitor_push_locked(pin_session_t *s, const int16_t *pcm, unsigned frames)
+{
+    if (!s->mon_enabled || !frames)
+        return;
+    pthread_mutex_lock(&s->mon_mtx);
+    pin_monbuf_write(&s->mon, pcm, frames);
+    uint64_t gaps = s->mon.gaps, jumps = s->mon.jumps;
+    pthread_mutex_unlock(&s->mon_mtx);
+    if (gaps == s->mon_gaps_logged && jumps == s->mon_jumps_logged)
+        return;
+    double now = meter_clock();
+    if (now - s->mon_log_t < 1.0)
+        return;
+    pin_logf(PIN_LOG_DEBUG, "session: audio monitor: %llu gap(s), %llu jump(s) more (%llu, %llu in all); "
+             "only the live sound, not the file\n",
+             (unsigned long long)(gaps - s->mon_gaps_logged), (unsigned long long)(jumps - s->mon_jumps_logged),
+             (unsigned long long)gaps, (unsigned long long)jumps);
+    s->mon_gaps_logged = gaps;
+    s->mon_jumps_logged = jumps;
+    s->mon_log_t = now;
+}
+
 static void feed_audio_locked(pin_session_t *s, const int16_t *pcm, unsigned frames)
 {
     if (!frames)
@@ -2221,17 +2246,7 @@ static void feed_audio_locked(pin_session_t *s, const int16_t *pcm, unsigned fra
         s->audio_rms_db[ch] = rms > 0 ? (float)(20.0 * log10(rms)) : -144.0f;
     }
     s->audio_peak_acc_n++;
-    if (s->mon_enabled) {
-        pthread_mutex_lock(&s->mon_mtx);
-        for (unsigned i = 0; i < frames && s->mon_buf; i++) {
-            size_t pos = s->mon_head % s->mon_cap_frames;
-            s->mon_buf[pos * 2] = pcm[i * 2];
-            s->mon_buf[pos * 2 + 1] = pcm[i * 2 + 1];
-            s->mon_head++;
-            if (s->mon_fill < s->mon_cap_frames) s->mon_fill++;
-        }
-        pthread_mutex_unlock(&s->mon_mtx);
-    }
+    monitor_push_locked(s, pcm, frames);
 }
 
 /* For callers that don't already hold s->mtx -- today only pin_hdv_audio_t's
@@ -2842,8 +2857,10 @@ static void dv_show(pin_session_t *s, const uint8_t *data, size_t len, int is_pa
 {
     pin_previewer_push_dv(s->preview, data, len, is_pal);
     dv_audio_pcm_t apcm;
-    if (dv_audio_extract(data, len, &apcm) != 0 || !apcm.valid || apcm.pair1_samples <= 0)
+    if (dv_audio_extract(data, len, &apcm) != 0 || !apcm.valid || apcm.pair1_samples <= 0) {
+        monitor_push_locked(s, NULL, is_pal ? 1920 : 1602); /* the frame's time, silent */
         return;
+    }
     if (apcm.sample_rate == 48000 || apcm.sample_rate <= 0) {
         feed_audio_locked(s, apcm.pair1, (unsigned)apcm.pair1_samples);
         return;
@@ -3225,13 +3242,21 @@ static void slow_try_act(pin_session_t *s, pin_slowtry_action_t a);
 static void slow_unit(void *user, const uint8_t *data, size_t len)
 {
     dv_ctx_t *ctx = user;
+    pin_session_t *s = ctx->s;
     dv_frame_errors_t e;
+    pin_session_lock(s);
+    /* a deck that re-encodes in slow play only: which blocks are damaged is lost */
+    const int normal_not = pin_retry_reencodes(s->retry) == 0;
+    if (normal_not && s->slow_manual && s->slow_route && !s->slow_wait_log && !s->slow_to_normal)
+        s->slow_reenc = dv_error_sta14_pct(data, len) >= DV_REENCODED_PCT ? s->slow_reenc + 1 : 0;
+    pin_session_unlock(s);
     if (ctx->slow_done_ok && dv_error_analyze(data, len, &e) == 0) {
         unsigned audio = e.audio_blocks + e.missing_audio;
         ctx->slow_done.bad[PIN_SLOWTRY_AUDIO] = e.missing_audio + e.audio_err + e.audio_mute;
         ctx->slow_done.bad[PIN_SLOWTRY_VIDEO] = e.missing_blocks - e.missing_audio + e.video_err + e.video_concealed;
         ctx->slow_done.blocks[PIN_SLOWTRY_AUDIO] = audio;
         ctx->slow_done.blocks[PIN_SLOWTRY_VIDEO] = e.blocks - audio;
+        ctx->slow_done.reencoded = e.reencoded && normal_not;
         ctx->slow_done_ok = 1;
     }
     ctx->slow_out = 1;
@@ -3277,16 +3302,28 @@ static void dv_on_unit(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, v
                  "the sound %s\n", v, 1.0 / v, s->slow.audio == DV_SLOW_AUDIO_REPEATED
                      ? "is repeated with it (kept as it is)" : "is slowed down (its original samples are kept)");
     }
-    if (s->slow_wait_log && v > 0 && v < 0.75) {
+    if (s->slow_wait_log == 1 && v > 0 && v < 0.75) {
+        s->slow_wait_log = 2;
+        s->slow_began_s = pin_session_now();
+    }
+    /* (the speed only once the deck has settled in it) */
+    const double steady = s->slow_wait_log == 2 ? dv_slow_speed_steady(&s->slow) : 0;
+    if (steady > 0) {
         s->slow_wait_log = 0;
         if (s->retry)
-            pin_logf(PIN_LOG_INFO, "session: slow motion: %.2fx, measured %.1f s after the command, the sound %s\n", v,
-                     pin_session_now() - s->slow_sent_s, s->slow.audio == DV_SLOW_AUDIO_REPEATED ? "repeated"
+            pin_logf(PIN_LOG_INFO, "session: slow motion: %.2fx, slow %.1f s after the command, the sound %s\n", steady,
+                     s->slow_began_s - s->slow_sent_s, s->slow.audio == DV_SLOW_AUDIO_REPEATED ? "repeated"
                          : s->slow.audio == DV_SLOW_AUDIO_SLOWED ? "slowed down" : "not known yet");
     }
-    if (trying)
-        slow_try_act(s, pin_slowtry_frame(&s->slow_try, pin_session_now(), s->slow.copies == 1,
-                                          judged ? &ctx->slow_done : NULL));
+    if (trying) {
+        const int probe = s->slow_try.probe;
+        const pin_slowtry_action_t act = pin_slowtry_frame(&s->slow_try, pin_session_now(), s->slow.copies == 1,
+                                                           judged ? &ctx->slow_done : NULL);
+        if (probe && !s->slow_try.measuring && pin_slowtry_speed(&s->slow_try, probe - 1) > 0)
+            pin_logf(PIN_LOG_INFO, "session: slow motion:   %s: %.2fx\n",
+                     pin_slowtry_name(0x38 - (unsigned)probe), pin_slowtry_speed(&s->slow_try, probe - 1));
+        slow_try_act(s, act);
+    }
     /* a slow re-read is over and the tape plays at normal speed again: straight on from the next frame */
     int back = s->slow_route && s->slow_to_normal && v > 0.9 && !s->capture_opts.slow_play;
     pin_session_unlock(s);
@@ -3395,9 +3432,10 @@ static void slow_send(pin_session_t *s, uint16_t node, unsigned op, int trial)
     deck_send_bytes(s, node, b, sizeof(b), 0);
     s->slow_start = st;
     s->slow_start_trial = trial;
+    dv_slow_restart_speed(&s->slow);
+    s->slow_reenc = 0;
     if (op == PIN_SLOWSTART_PLAY)
         return;
-    dv_slow_restart_speed(&s->slow);
     s->slow_to_normal = 0;
     s->slow_sent_s = pin_session_now();
     s->slow_wait_log = 1;
@@ -3416,11 +3454,18 @@ static void slow_send(pin_session_t *s, uint16_t node, unsigned op, int trial)
         pin_logf(PIN_LOG_INFO, "session: slow motion: trying %s\n", pin_slowtry_name(op));
 }
 
+/* A slow re-read is still on its way to the section: at normal speed, but where the deck's best slow mode is yet to be
+ * found. Caller holds the lock. */
+static int slow_lead_in(const pin_session_t *s)
+{
+    return s->retry && pin_retry_lead_in(s->retry) && (s->slow_manual || s->slow_try.chosen);
+}
+
 /* The operand to send for slow play op, by whether the deck plays now (pin_slowstart_play()). */
 static unsigned slow_first(pin_session_t *s, unsigned op)
 {
     pin_slowstart_from_t from = PIN_SLOWSTART_FROM_STOP;
-    if (s->deck_search || (!s->deck_wound && (s->deck == PIN_DECK_REWINDING || s->deck == PIN_DECK_FAST_FORWARD)))
+    if (slow_lead_in(s) || s->deck_search || (!s->deck_wound && (s->deck == PIN_DECK_REWINDING || s->deck == PIN_DECK_FAST_FORWARD)))
         from = PIN_SLOWSTART_FROM_SEARCH;
     else if (s->signal && !s->deck_wound && s->deck != PIN_DECK_STOPPED)
         from = PIN_SLOWSTART_FROM_PLAY;
@@ -3436,6 +3481,8 @@ static void slow_start_tick(pin_session_t *s, uint16_t node)
         pin_slowstart_stop(&s->slow_start);
         return;
     }
+    if (s->slow_start.phase == 2 && !busy && slow_lead_in(s))
+        return;     /* PLAY it is, for now */
     unsigned op = pin_slowstart_tick(&s->slow_start, pin_session_now(), busy, s->slow_frame_s);
     if (!op)
         return;
@@ -3486,6 +3533,8 @@ static int slow_rereads(const pin_session_t *s)
            (s->slow_manual || pin_slowtry_operand(&s->slow_try));
 }
 
+#define SLOW_REENC_TEXT "the deck re-encodes the picture, of no use"
+
 /* What the trial of the slow modes asks for. Caller holds the lock. */
 static void slow_try_act(pin_session_t *s, pin_slowtry_action_t a)
 {
@@ -3494,13 +3543,14 @@ static void slow_try_act(pin_session_t *s, pin_slowtry_action_t a)
     const pin_slowtry_t *t = &s->slow_try;
     if (a == PIN_SLOWTRY_OUT) {
         /* a retry's re-read in another mode than the one chosen */
-        pin_logf(PIN_LOG_INFO, "session: slow motion:   %s: refused, or no slow motion\n",
-                 pin_slowtry_name(pin_slowtry_operand(t)));
+        pin_logf(PIN_LOG_INFO, "session: slow motion:   %s: %s\n", pin_slowtry_name(pin_slowtry_operand(t)),
+                 t->probe && t->out[t->probe - 1] == PIN_SLOWTRY_REENCODES ? SLOW_REENC_TEXT : "refused, or no slow motion");
         deck_play_mode(s, s->dev.camera_node, 1, s->retry ? pin_retry_slow_refused(s->retry) : -1);
         return;
     }
     for (int i = 0; i < t->tried; i++) {
-        char what[96] = "refused, or no slow motion";
+        char what[96];
+        snprintf(what, sizeof(what), "%s", t->out[i] == PIN_SLOWTRY_REENCODES ? SLOW_REENC_TEXT : "refused, or no slow motion");
         if (t->speed[i] > 0)
             snprintf(what, sizeof(what), "%.2fx, damaged: %.2f %% of the picture, %.2f %% of the sound",
                      t->speed[i], 100 * t->share[i][PIN_SLOWTRY_VIDEO], 100 * t->share[i][PIN_SLOWTRY_AUDIO]);
@@ -3675,10 +3725,13 @@ static void retry_log_learned(pin_session_t *s, const char *when)
              l->rew_rate, l->rew_lead_s, l->rew_spread_s, l->cycle_s);
     for (int i = 0; i < PIN_RETRY_SEARCH_OPS; i++)
         if (l->search_ok[i] || l->search_rate[i] > 0)
-            pin_logf(PIN_LOG_INFO, "session: retry:   search %02x %s, %.1fx, stop lead %.2f s, "
-                     "scatter %.2f s\n", pin_retry_search_op(i),
+            pin_logf(PIN_LOG_INFO, "session: retry:   search %02x %s, %.1fx, runs on %.1f s of tape "
+                     "after PLAY, scatter %.2f s\n", pin_retry_search_op(i),
                      l->search_ok[i] > 0 ? "works" : l->search_ok[i] < 0 ? "does not work" : "untried",
-                     l->search_rate[i], l->search_lead_s[i], l->search_spread_s[i]);
+                     l->search_rate[i], l->search_coast_s[i], l->search_spread_s[i]);
+    if (l->slow_move_s != 0 || l->back_move_s != 0)
+        pin_logf(PIN_LOG_INFO, "session: retry:   the tape moves %.1f s until slow play begins, %.1f s until it is back at normal "
+                 "speed\n", l->slow_move_s, l->back_move_s);
 }
 
 /* A capture with retry begins (start_capture_now()): the engine, with what this deck taught the
@@ -4429,6 +4482,29 @@ static int deck_timecode_wanted(const pin_session_t *s)
     return !s->signal || (s->stream_kind == PIN_KIND_HDV && !s->hdv_tc_live);
 }
 
+/* The slow play a capture plays in, tries or is about to play in (deck_slow_* of the snapshot).
+ * Caller holds the lock. */
+static void slow_status(const pin_session_t *s, pin_status_snapshot_t *out)
+{
+    if (!capture_active(s) || s->input != PIN_INPUT_DV)
+        return;
+    unsigned op = s->slow_play_sent ? s->slow_play_sent : s->slow_fixed_sent;
+    int trial = s->slow_play_sent != 0, next = 0;
+    if (!op && s->slow_start.phase == 2) {
+        /* PLAY went out first, the slow one follows */
+        op = s->slow_start.op;
+        trial = s->slow_start_trial;
+        next = 1;
+    }
+    if (op < 0x38 - PIN_SLOWTRY_MODES || op > 0x37)
+        return;
+    out->deck_slow_mode = (int)(0x38 - op);
+    double v = trial ? pin_slowtry_speed(&s->slow_try, (int)(0x37 - op)) : next ? 0 : s->slow_speed;
+    out->deck_slow_speed = v > 0 ? v : 0;
+    out->deck_slow_state = next ? PIN_SLOW_STATE_NEXT
+                         : trial && s->slow_try.measuring ? PIN_SLOW_STATE_TRYING : PIN_SLOW_STATE_PLAYING;
+}
+
 /* The retry engine's clock and deck (pin_retry_tick()): sends what it asks for through
  * deck_send(), reports a change of what it does (PIN_EVT_RETRY), and while it winds back and
  * re-reads, stops the no-signal timer and the time limit. Caller holds the lock. */
@@ -4446,6 +4522,7 @@ static void retry_tick(pin_session_t *s, uint16_t node, double now)
     s->retry_cmd_failed = 0;
     dk.can_send = !s->deck_q_valid && !s->retry_cmd_inflight;
     const int slow_tape = s->capture_opts.slow_play && slow_on(s);
+    dk.slow_now = s->slow_route && !s->slow_to_normal && s->slow_wait_log != 1 && !s->slow_start.phase && dv_slow_now(&s->slow);
     dk.slow = s->slow_route || (slow_tape && now - s->slow_sent_s < 2.0);
     retry_budget(s);
     pin_retry_set_slow(s->retry, slow_rereads(s), slow_searching(s),
@@ -4511,6 +4588,8 @@ static void retry_tick(pin_session_t *s, uint16_t node, double now)
         s->retry_phase = (int)rs.phase;
         pin_status_snapshot_t st;
         memset(&st, 0, sizeof(st));
+        st.size = sizeof(st);
+        slow_status(s, &st);
         st.retry_on = 1;
         st.retry_phase = (int)rs.phase;
         st.retry_attempt = rs.attempt;
@@ -4834,6 +4913,12 @@ static void dv_tick(void *user)
     if (s->retry && s->state == PIN_STATE_CAPTURING)
         retry_tick(s, node, tnow);
     slow_start_tick(s, node);
+    if (s->slow_reenc >= 6 && s->slow_manual && node && s->state == PIN_STATE_CAPTURING) {
+        pin_logf(PIN_LOG_WARN, "session: slow motion: %s: " SLOW_REENC_TEXT "; looking for another speed\n",
+                 pin_slowtry_name(s->slow_manual));
+        s->slow_manual = s->slow_reenc = 0;
+        deck_play(s, node, 1);
+    }
     slow_clock(s, tnow);
 
     /* the capture time: it stands still while the deck winds back and re-reads for a retry
@@ -5581,7 +5666,12 @@ static int analog_tick(void *user)
     int have_hb = s->asrc->hostbuf && s->asrc->hostbuf(s->asrc_ctx, &hb) == 0;
     int live_gain = 0;
     int have_gain = s->asrc->live_gain && s->asrc->live_gain(s->asrc_ctx, &live_gain) == 0;
+    int peak_now = 0, peak_recent = 0;
+    if (!s->asrc->live_peaks || s->asrc->live_peaks(s->asrc_ctx, &peak_now, &peak_recent) != 0)
+        peak_now = peak_recent = 0;
     pin_session_lock(s);
+    s->analog_peak_now = peak_now;
+    s->analog_peak_recent = peak_recent;
     s->analog_gain_valid = have_gain;
     if (have_gain)
         s->analog_gain_live = live_gain;
@@ -5702,6 +5792,8 @@ static int analog_audio_cb(const pin_asrc_audio_t *b, void *user)
      * version of this code used to do before being factored out. */
     if (b->samples && !b->silence)
         feed_audio_locked(s, (const int16_t *)b->pcm, b->samples);
+    else if (b->samples)
+        monitor_push_locked(s, NULL, b->samples);
     if (b->silence || b->padded) {
         /* A lost audio packet is not a frame (the video side counts the frames it had to stand
          * in for as dropped). It is counted as the audio block it is; so is one that arrived
@@ -5805,7 +5897,7 @@ static int swdec_opts_locked(const pin_session_t *s, mcd_config_t *mc)
 {
     memset(mc, 0, sizeof(*mc));
     mc->size = sizeof(*mc);
-    mc->chroma_delay = SW_OPT(s, PIN_CTL_SW_CHROMA_DELAY) / 10.0f;      /* (guess) pixels = samples here */
+    mc->chroma_delay = -SW_OPT(s, PIN_CTL_CHROMA_DELAY) / 10.0f;   /* samples; the decoder reads the chroma that much later = moves it left */
     mc->h_offset = (float)SW_OPT(s, PIN_CTL_SW_H_POSITION);
     mc->flags = (SW_OPT(s, PIN_CTL_SW_DELAY_LINE) ? 0u : MCD_NO_DELAY_LINE) |
                 (SW_OPT(s, PIN_CTL_FIELD_ORDER) ? MCD_BFF : 0u) |
@@ -5938,6 +6030,7 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
     s->analog_stats_valid = 0;
     memset(&s->analog_hb, 0, sizeof(s->analog_hb));
     s->analog_gain_valid = 0;
+    s->analog_peak_now = s->analog_peak_recent = 0;
     pin_session_unlock(s);
     if (s->is_replay)
         pin_logf(PIN_LOG_INFO, "session: analog: replaying an %s dump (decoder chosen: %s)\n", raw ? "araw" : "acap",
@@ -6895,7 +6988,7 @@ static void session_free_parts(pin_session_t *s)
     pin_previewer_destroy(s->preview);
     pin_hdv_audio_destroy(s->hdv_audio);
     dv_slow_free(&s->slow);
-    free(s->mon_buf);
+    pin_monbuf_free(&s->mon);
     pin_freeprobe_release(s->free_status);
     pin_freeprobe_release(s->free_guard);
     pthread_mutex_destroy(&s->mtx);
@@ -6953,8 +7046,7 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     s->preview = pin_previewer_create();
     s->hdv_audio = pin_hdv_audio_create(pin_session_feed_monitor_audio, s);
     s->closer = pin_closer_create(file_closed, s);
-    s->mon_cap_frames = 48000 * 2; /* 2 s at 48 kHz */
-    s->mon_buf = calloc(s->mon_cap_frames * 2, sizeof(int16_t));
+    pin_monbuf_init(&s->mon);
     pinnacle_analog_config_defaults(&s->analog_cfg);
     pinnacle_picture_defaults(&s->want_picture);
     for (int c = PIN_CTL_DECODER; c < PIN_CTL_COUNT; c++)
@@ -6963,7 +7055,7 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     s->sw_opts[PIN_CTL_UNLOCKED - PIN_CTL_DECODER] = unlocked_ctl(s->conceal.unlocked);
     s->asrc = g_asrc;   /* the analog source registered for the process (NULL: no analog input) */
 
-    if (!s->closer || !s->mon_buf) {
+    if (!s->closer || !s->mon.buf) {
         session_free_parts(s);
         return PIN_ERR_NOMEM;
     }
@@ -7062,7 +7154,7 @@ void pin_session_close(pin_session_t *s)
     pin_previewer_destroy(s->preview);
     pin_hdv_audio_destroy(s->hdv_audio);
     dv_slow_free(&s->slow);
-    free(s->mon_buf);
+    pin_monbuf_free(&s->mon);
     free(s->hdv_unit_buf);
     pthread_mutex_destroy(&s->mtx);
     pthread_cond_destroy(&s->cmd_posted);
@@ -7193,7 +7285,6 @@ static int *picture_field(pinnacle_picture_t *p, pin_control_t c)
     case PIN_CTL_COLOUR_BANDWIDTH: return &p->chroma_bw;
     case PIN_CTL_COLOUR_LOCK:      return &p->colour_lock;
     case PIN_CTL_COMB_FILTER:      return &p->comb_filter;
-    case PIN_CTL_LUMA_DELAY:       return &p->luma_delay;
     case PIN_CTL_PREFILTER:        return &p->prefilter;
     case PIN_CTL_PEAKING_CENTRE:   return &p->peaking_centre;
     default:                       return NULL;
@@ -7236,6 +7327,7 @@ static int control_enabled(const pin_session_t *s, pin_control_t c)
         switch (c) {
         case PIN_CTL_HUE:
         case PIN_CTL_SHARPNESS:   return 0;
+        case PIN_CTL_CHROMA_DELAY: return s->input == PIN_INPUT_SVIDEO;   /* composite has no separate C */
         case PIN_CTL_VIDEO_GAIN:  return !SW_OPT(s, PIN_CTL_SW_AUTO_GAIN);
         case PIN_CTL_DECODER:     return s->state != PIN_STATE_STOPPING && !capture_active(s);
         default:                  return 1;
@@ -7263,9 +7355,9 @@ pin_status_t pin_session_get_control(pin_session_t *s, pin_control_t c, pin_cont
     if (!d) return PIN_ERR_ARG;
     memset(out, 0, sizeof(*out));
     out->size = sizeof(*out);
-    strncpy(out->label, d->label, sizeof(out->label) - 1);
     out->min = d->min; out->max = d->max; out->step = d->step; out->def = d->def;
     pin_session_lock(s);
+    strncpy(out->label, pin_controls_label(c, SW_OPT(s, PIN_CTL_DECODER) != 0), sizeof(out->label) - 1);
     int *f = ctl_field(s, c);
     out->value = f ? *f : c == PIN_CTL_AUDIO_GAIN ? s->want_gain_db10 : d->def;
     out->enabled = control_enabled(s, c);
@@ -7274,13 +7366,32 @@ pin_status_t pin_session_get_control(pin_session_t *s, pin_control_t c, pin_cont
     if (c == PIN_CTL_VIDEO_GAIN && SW_OPT(s, PIN_CTL_DECODER) && SW_OPT(s, PIN_CTL_SW_AUTO_GAIN) &&
         s->analog_gain_valid)
         out->value = s->analog_gain_live;
+    if (c == PIN_CTL_CHROMA_DELAY && !SW_OPT(s, PIN_CTL_DECODER)) {
+        /* the decoder chip does whole pixels; the exact value stays for the software decoder */
+        out->min = PIN_CHROMA_DELAY_HW_MIN * 10;
+        out->max = PIN_CHROMA_DELAY_HW_MAX * 10;
+        out->step = 10;
+        out->value = pin_controls_chroma_delay_px(out->value) * 10;
+    }
     pin_session_unlock(s);
     return PIN_OK;
+}
+
+void pin_session_control_live_text(pin_session_t *s, pin_control_t c, char *out, size_t cap)
+{
+    if (!out || !cap) return;
+    out[0] = 0;
+    if (!s || (c != PIN_CTL_VIDEO_GAIN && c != PIN_CTL_SW_AUTO_GAIN)) return;
+    pin_session_lock(s);
+    if (SW_OPT(s, PIN_CTL_DECODER))
+        pin_controls_peak_text(s->analog_peak_now, s->analog_peak_recent, out, cap);
+    pin_session_unlock(s);
 }
 
 pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t value)
 {
     if (!s || !pin_controls_desc(c)) return PIN_ERR_ARG;
+    if (c == PIN_CTL_RESERVED_2) return PIN_OK;   /* keeps no value */
     value = pin_controls_clamp(c, value);
     pin_session_lock(s);
     if (ctl_restarts(c) && value != *ctl_field(s, c) &&
@@ -7297,6 +7408,8 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
         s->ctl_dirty_policy = 1;
     } else {
         *ctl_field(s, c) = value;
+        if (c == PIN_CTL_CHROMA_DELAY)   /* the chip delays the luma instead: chroma right = luma early */
+            s->want_picture.luma_delay = -pin_controls_chroma_delay_px(value);
         s->ctl_dirty_picture = 1; /* the worker applies it (analog_tick) */
     }
     if (ctl_restarts(c) && s->state == PIN_STATE_READY &&
@@ -7773,6 +7886,19 @@ static int capture_can_start(const pin_session_t *s)
     return visible_state(s) == PIN_STATE_READY && !capture_active(s);
 }
 
+pin_status_t pin_session_reset_counters(pin_session_t *s)
+{
+    if (!s) return PIN_ERR_ARG;
+    pin_session_lock(s);
+    int ok = !capture_active(s) && pin_ui_counters_reset_allowed(visible_state(s), s->signal);
+    if (ok) {
+        reset_frame_counters(s);
+        s->counters_reset = 1;
+    }
+    pin_session_unlock(s);
+    return ok ? PIN_OK : PIN_ERR_STATE;
+}
+
 pin_status_t pin_session_capture_start(pin_session_t *s, const pin_capture_opts_t *o, int overwrite)
 {
     if (!s || !o) return PIN_ERR_ARG;
@@ -7866,6 +7992,8 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->audio_long_gaps = s->audio_jumps_total;
     out->source_speed = s->input != PIN_INPUT_DV && s->analog_stats_valid ? s->analog_stats.speed : 0;
     out->counters_frozen = s->counters_frozen;
+    out->counters_reset = s->counters_reset;
+    slow_status(s, out);
     out->counters_age_s = s->counters_t0 > 0 ? pin_session_now() - s->counters_t0 : 0;
     out->capture_end_time = s->capture_end_time;
     out->device_buffer_peak = out->device_buffer_avg = -1;
@@ -8017,6 +8145,10 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->stop_reason = s->stop_reason;
     out->stop_no_video = s->stop_no_video;
     out->stop_captured_s = s->stop_captured_s;
+    if (s->capture_opts.title[0])
+        pin_utf8_copy(out->capture_title, sizeof(out->capture_title), s->capture_opts.title);
+    else if (!pin_path_is_stdout(s->capture_opts.path))
+        pin_utf8_copy(out->capture_title, sizeof(out->capture_title), file_name_of(s->naming_base));
     pin_utf8_copy(out->stop_text, sizeof(out->stop_text), s->stop_text_short);
     if (s->stream_kind == PIN_KIND_HDV) {
         out->video_fps_num = s->hdv_fps_num;
@@ -8241,41 +8373,30 @@ void pin_session_monitor_enable(pin_session_t *s, int enabled)
 {
     if (!s) return;
     pin_session_lock(s);
+    if (enabled && !s->mon_enabled) {
+        pthread_mutex_lock(&s->mon_mtx);
+        pin_monbuf_reset(&s->mon);
+        pthread_mutex_unlock(&s->mon_mtx);
+    }
     s->mon_enabled = enabled != 0;
     pin_session_unlock(s);
+    /* the picture waits for the sound's reserve while there is sound */
+    pin_previewer_set_sound_lag(s->preview, enabled ? PIN_MONBUF_LAG : 0);
 }
 
-/* Latency bound (pin_api.h's pin_monitor_read()): a GUI audio output can be
- * a dumb pump because the core itself never lets the ring's backlog grow
- * past ~200 ms -- once it has, the oldest frames are dropped down to
- * ~80 ms before the copy below, rather than handing back 200 ms of stale
- * audio. Applies to every source (analog/DV/HDV all push through the same
- * ring, see pin_session_push_monitor_audio()). */
-#define PIN_MON_MAX_MS 200
-#define PIN_MON_TARGET_MS 80
+/* The preview shows each picture pin_previewer_delay() later than it arrived (its jitter buffer): the
+ * sound is held back by the same, on top of the reserve pin_monbuf keeps. */
+static unsigned monitor_hold(pin_session_t *s)
+{
+    return (unsigned)(PIN_MONBUF_RATE * pin_previewer_delay(s->preview));
+}
 
-/* The newest `hold` frames stay in the ring: the preview's jitter buffer
- * shows each picture that much later than it arrived (pin_previewer_delay()),
- * so the sound is held back by the same amount to stay in sync. Both limits
- * above count on top of it. */
 int pin_session_monitor_read(pin_session_t *s, int16_t *out, int max_frames)
 {
     if (!s || !out || max_frames <= 0) return 0;
-    size_t hold = (size_t)(48000 * pin_previewer_delay(s->preview));
+    unsigned hold = monitor_hold(s);
     pthread_mutex_lock(&s->mon_mtx);
-    size_t max_buffered = (size_t)48000 * PIN_MON_MAX_MS / 1000 + hold;
-    size_t target_buffered = (size_t)48000 * PIN_MON_TARGET_MS / 1000 + hold;
-    if (s->mon_fill > max_buffered)
-        s->mon_fill = target_buffered;
-    size_t ready = s->mon_fill > hold ? s->mon_fill - hold : 0;
-    int n = (int)(ready < (size_t)max_frames ? ready : (size_t)max_frames);
-    size_t start = (s->mon_head + s->mon_cap_frames - s->mon_fill) % s->mon_cap_frames;
-    for (int i = 0; i < n; i++) {
-        size_t pos = (start + i) % s->mon_cap_frames;
-        out[i * 2] = s->mon_buf[pos * 2];
-        out[i * 2 + 1] = s->mon_buf[pos * 2 + 1];
-    }
-    s->mon_fill -= (size_t)n;
+    int n = pin_monbuf_read(&s->mon, out, max_frames, hold);
     pthread_mutex_unlock(&s->mon_mtx);
     return n;
 }
@@ -8283,9 +8404,9 @@ int pin_session_monitor_read(pin_session_t *s, int16_t *out, int max_frames)
 int pin_session_monitor_available(pin_session_t *s)
 {
     if (!s) return 0;
-    size_t hold = (size_t)(48000 * pin_previewer_delay(s->preview));
+    unsigned hold = monitor_hold(s);
     pthread_mutex_lock(&s->mon_mtx);
-    int n = s->mon_fill > hold ? (int)(s->mon_fill - hold) : 0;
+    int n = pin_monbuf_available(&s->mon, hold);
     pthread_mutex_unlock(&s->mon_mtx);
     return n;
 }

@@ -263,9 +263,9 @@ fn main() {
             sec = fed / bytes_per_sec as u64;
             let s = dec.status();
             eprintln!(
-                "{:4}s yph {} H{} V{} C{} tip {:5.1} blank {:5.1} burst {:5.1} jit {:.2} per {:.3} coast {} rep {} drop {} tipclip {:.4} whclip {:.5} gain {:+}",
+                "{:4}s yph {} H{} V{} C{} tip {:5.1} blank {:5.1} burst {:5.1} jit {:.2} per {:.3} coast {} rep {} drop {} tipclip {:.4} whclip {:.5} peak {} / {} gain {:+}",
                 sec, s.y_phase, s.h_locked as u8, s.v_locked as u8, s.colour as u8, s.sync_tip, s.blanking, s.burst, s.jitter_rms,
-                s.line_period, s.lines_coasted, s.frames_repeated, s.frames_dropped, s.tip_clip, s.white_clip, s.gain_step_db10
+                s.line_period, s.lines_coasted, s.frames_repeated, s.frames_dropped, s.tip_clip, s.white_clip, s.peak_now, s.peak_recent, s.gain_step_db10
             );
         }
     }

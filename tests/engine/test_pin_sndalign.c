@@ -198,7 +198,7 @@ static void test_mute(void)
     for (int bits = 12; bits <= 16; bits += 4) {
         make(f, bits, 0, 0);
         pin_snd_mute(f, FLEN);
-        CHECK(dv_error_block_map(f, FLEN, NULL, map) == DV_BLOCK_ERROR, "the error code");
+        CHECK(dv_error_block_map(f, FLEN, NULL, 0, map) == DV_BLOCK_ERROR, "the error code");
         int n = 0;
         for (int i = 0; i < DV_SEQ_COUNT_PAL * DV_SEQ_BLOCKS; i++) n += map[i] == DV_BLOCK_ERROR;
         CHECK(n == PIN_SND_AUDIO_BLOCKS, "in every audio block, and nowhere else");

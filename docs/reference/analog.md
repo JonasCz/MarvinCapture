@@ -55,7 +55,7 @@ have no control for the sync mode; one started with a command line that has step
 
 The decoder's further options ("Decoder options" below; `--video-gain`, `--white-peak`,
 `--colour-gain`, `--force-colour`, `--colour-bandwidth`, `--colour-lock`, `--comb-filter`,
-`--luma-delay`, `--prefilter`, `--peaking-centre`) are in the Windows and macOS GUIs under
+`--chroma-delay`, `--prefilter`, `--peaking-centre`) are in the Windows and macOS GUIs under
 "Additional options", the gear below the sliders, together with the video standard.
 
 The status line counts dropped (repeated) frames; a clean capture shows zero. Analog
@@ -199,7 +199,7 @@ help texts and command-line names.
 | Colour bandwidth | 0x0e bits 1:0 CHBW | 620 / 800 (vendor) / 920 / 1000 kHz; not SECAM |
 | Colour lock | 0x0e bit 2 FCTC | Auto = the standard's (vendor: fast for PAL-M, PAL-N, PAL-60, NTSC-4.43, NTSC-J); not SECAM |
 | NTSC comb filter | 0x0e bit 3 DCCF (inverted) | NTSC, NTSC-4.43, NTSC-J only; vendor: off |
-| Luma delay | 0x10 bits 2:0 YDEL | -4 to +3 pixels |
+| Chroma delay | 0x10 bits 2:0 YDEL | the chip delays the luma, so YDEL = minus the chroma delay; whole pixels, chroma -3 to +4 (positive = right). The software decoder has the same option in tenths, S-Video only |
 | Luma prefilter | 0x09 bit 6 PREF | vendor: off |
 | Sharpening centre | 0x09 bits 5:4 BPSS | 4.1 (vendor) / 3.8 / 2.9 / 2.6 MHz; composite only (the datasheet allows only 4.1 MHz with the chroma trap bypassed, i.e. S-video) |
 

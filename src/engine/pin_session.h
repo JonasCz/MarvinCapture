@@ -53,6 +53,8 @@ int pin_session_close_wait(int timeout_ms);
 pin_status_t pin_session_set_input(pin_session_t *s, pin_input_t input);
 pin_status_t pin_session_set_standard(pin_session_t *s, pin_std_t std);
 pin_status_t pin_session_get_control(pin_session_t *s, pin_control_t c, pin_control_info_t *out);
+/* pin_control_live_text() (pin_api.h). */
+void pin_session_control_live_text(pin_session_t *s, pin_control_t c, char *out, size_t cap);
 pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t value);
 pin_status_t pin_session_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode);
 pin_status_t pin_session_get_analog_conceal(pin_session_t *s, pin_analog_conceal_t *out);
@@ -86,6 +88,7 @@ int pin_session_deck_bytes_result(pin_session_t *s, unsigned ticket, uint8_t *re
 pin_status_t pin_session_check_output(pin_session_t *s, const pin_capture_opts_t *o,
                                        pin_output_check_t *out);
 pin_status_t pin_session_set_output_hint(pin_session_t *s, const pin_capture_opts_t *o);
+pin_status_t pin_session_reset_counters(pin_session_t *s);
 pin_status_t pin_session_capture_start(pin_session_t *s, const pin_capture_opts_t *o,
                                         int overwrite);
 pin_status_t pin_session_capture_stop(pin_session_t *s, pin_stop_deck_t stop_deck);

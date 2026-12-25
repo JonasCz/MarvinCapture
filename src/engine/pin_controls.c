@@ -23,6 +23,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define HELP_GAIN_HW "Set the video input gain automatically, or manually if auto-gain produces undesired " \
+                     "results, such as brightness changes."
+#define HELP_GAIN_SW "Set the input gain of the ADC automatically. Note: to change the brightness or other " \
+                     "properties of the picture, use the relevant sliders, not this one. Use this only if " \
+                     "\"Auto\" produces undesired results, such as brightness changes."
+
 /* Registers and defaults: pinnacle_analog.c (pinnacle_saa7113_reg). The defaults are what the
  * vendor's tables write, so a capture without any option set is unchanged. */
 static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
@@ -33,12 +39,8 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
                              "Colour tint. NTSC only: PAL and SECAM have no hue error to correct." },
     [PIN_CTL_SHARPNESS]  = { "Sharpness", 0, 3, 1, 2, PIN_CTL_KIND_SLIDER, "sharpness", "" },
     [PIN_CTL_AUDIO_GAIN] = { "Audio gain", -345, 120, 15, 0, PIN_CTL_KIND_SLIDER, "audio-gain", "" },
-    [PIN_CTL_VIDEO_AGC]  = { "Automatic video gain", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, NULL,
-                             "Keeps the video level steady by itself. Turn it off for the fixed gain "
-                             "below when the picture's brightness pumps, for example on a tape with "
-                             "copy protection or a damaged sync." },
-    [PIN_CTL_VIDEO_GAIN] = { "Video gain", -30, 60, 5, 0, PIN_CTL_KIND_SLIDER, "video-gain",
-                             "The fixed video gain, -3 to +6 dB, while automatic video gain is off." },
+    [PIN_CTL_VIDEO_AGC]  = { "Automatic video gain", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, NULL, HELP_GAIN_HW },
+    [PIN_CTL_VIDEO_GAIN] = { "Video gain", -30, 60, 1, 0, PIN_CTL_KIND_SLIDER, "video-gain", HELP_GAIN_HW },
     [PIN_CTL_WHITE_PEAK] = { "White peak limiter", 0, 1, 1, 0, PIN_CTL_KIND_TOGGLE, "white-peak",
                              "Lets the automatic video gain turn down when bright parts would clip. "
                              "Works with automatic video gain only." },
@@ -62,9 +64,8 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
     [PIN_CTL_COMB_FILTER] = { "NTSC comb filter", 0, 1, 1, 0, PIN_CTL_KIND_TOGGLE, "comb-filter",
                               "NTSC only: the chroma comb filter, which removes rainbow patterns on fine "
                               "detail. Best on stable sources; on a tape it can blur colour edges." },
-    [PIN_CTL_LUMA_DELAY] = { "Luma delay", -4, 3, 1, 0, PIN_CTL_KIND_SLIDER, "luma-delay",
-                             "Moves the picture's brightness against its colour, in pixels, so colour "
-                             "that sits beside the outlines (common with VHS) lines up again." },
+    [PIN_CTL_RESERVED_2] = { "Unused", 0, 1, 1, 0, PIN_CTL_KIND_TOGGLE, NULL,
+                             "Unused (was the luma delay, now the chroma delay of both decoders)." },
     [PIN_CTL_PREFILTER] = { "Luma prefilter", 0, 1, 1, 0, PIN_CTL_KIND_TOGGLE, "prefilter",
                             "Lifts the fine detail of the brightness signal before the decoder's "
                             "sharpening, to make up for losses in a long cable or the source." },
@@ -76,38 +77,29 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
                           "Hardware: the video decoder chip makes the picture. Software: the raw samples "
                           "come over USB and this program decodes them, with line and frame time base "
                           "correction, also through a tape's damaged or missing vertical sync. Software does PAL, "
-                          "NTSC, NTSC 4.43 and PAL-60 (S-Video and composite); the picture restarts when it changes." },
-    [PIN_CTL_SW_AUTO_GAIN] = { "Automatic video gain", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, "auto-gain",
-                               "The decoder sets the input gain from what it measures, slowly: sync tips "
-                               "clear of the bottom of the converter, white peaks clear of the top. Turn it "
-                               "off for the fixed gain below." },
+                          "NTSC, NTSC 4.43 and PAL-60 (S-Video and composite)." },
+    [PIN_CTL_SW_AUTO_GAIN] = { "Automatic gain", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, "auto-gain", HELP_GAIN_SW },
     [PIN_CTL_RESERVED_1] = { "Unused", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, NULL,
                              "Unused (was the line time base correction, which is now always on)." },
     [PIN_CTL_SW_DELAY_LINE] = { "PAL delay line", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, "delay-line",
-                                "Averages the colour of neighbouring lines, which cancels hue errors "
-                                "(PAL's own correction). Off keeps more vertical colour detail." },
-    [PIN_CTL_SW_CHROMA_DELAY] = { "Colour delay", -40, 40, 5, 0, PIN_CTL_KIND_SLIDER, "chroma-delay",
-                                  "Moves the colour against the brightness, in tenths of a pixel, so "
-                                  "colour that sits beside the outlines lines up again." },
+                                "Averages the chroma of neighbouring lines, which cancels hue errors. "
+                                "On: less chroma noise. Off: more chroma detail." },
+    [PIN_CTL_CHROMA_DELAY] = { "Chroma delay", -40, 40, 5, 0, PIN_CTL_KIND_SLIDER, "chroma-delay",
+                               "Shift chroma left by up to 3px or right by up to 4px, can be used to fix "
+                               "colour bleeding on edges." },
     [PIN_CTL_SW_H_POSITION] = { "Horizontal position", -40, 40, 1, 0, PIN_CTL_KIND_SLIDER, "h-position",
                                 "Moves the picture left or right, in pixels." },
     [PIN_CTL_UNLOCKED] = { "While the sync is lost", 0, 1, 1, 0, PIN_CTL_KIND_CHOICE, "unlocked",
-                           "What the file shows while the video decoder has lost the picture's vertical "
-                           "sync: tape snow, the gap between two recordings, or the rolling picture of a "
-                           "new recording until the decoder locks. Pass through keeps what the decoder "
-                           "made; Repeat last frame hides it. Real pictures on a damaged stretch "
-                           "of tape are kept either way." },
+                           "Pass through: shows whatever is passed to the input (snow, noise, garbled frames).\n"
+                           "Repeat last: holds the last frame when there is no input sync.\n"
+                           "This option is only relevant for unstable inputs such as tape." },
     [PIN_CTL_FIELD_ORDER] = { "Field order", 0, 1, 1, 0, PIN_CTL_KIND_CHOICE, "field-order",
                               "Which of the two fields of an interlaced frame comes first. The picture's "
                               "frames are built this way and the file is marked to match. Use Bottom field "
-                              "first for DV material (a DV camera or deck on the analog input). The "
-                              "picture restarts when it changes." },
+                              "first for DV material (a DV camera or deck on the analog input)." },
     [PIN_CTL_SW_FULL_FRAME] = { "Full frame with blanking", 0, 1, 1, 0, PIN_CTL_KIND_TOGGLE, "full-frame",
-                                "Records everything the source sends, not only the picture: the horizontal "
-                                "blanking (left of the picture) and the vertical blanking interval (above it), "
-                                "where teletext, captions and timecode are. The blanking is shown as the raw "
-                                "signal, without colour. The file is 864 x 628 (PAL) or 864 x 528 (NTSC), with "
-                                "the usual picture unchanged inside it. The picture restarts when it changes." },
+                                "Capture full frame video with horizontal and vertical blanking included. "
+                                "The output file is 864 x 628 (PAL) or 864 x 528 (NTSC)." },
 };
 
 static const char *const g_decoder[] = { "Hardware", "Software" };
@@ -143,10 +135,30 @@ int32_t pin_controls_clamp(pin_control_t c, int32_t value)
     return value < d->min ? d->min : value > d->max ? d->max : value;
 }
 
-const char *pin_controls_help(pin_control_t c)
+const char *pin_controls_help(pin_control_t c, int software)
 {
     const pin_control_desc_t *d = pin_controls_desc(c);
+    if (software && c == PIN_CTL_VIDEO_GAIN)
+        return HELP_GAIN_SW;
+    if (software && c == PIN_CTL_CHROMA_DELAY)
+        return "Shift chroma left / right by up to 4px, can be used to fix colour bleeding on edges. "
+               "S-Video only.";
     return d ? d->help : "";
+}
+
+const char *pin_controls_label(pin_control_t c, int software)
+{
+    const pin_control_desc_t *d = pin_controls_desc(c);
+    if (software && c == PIN_CTL_VIDEO_GAIN)
+        return "Manual gain";
+    return d ? d->label : "";
+}
+
+int pin_controls_chroma_delay_px(int32_t tenths)
+{
+    int px = (int)(tenths < 0 ? tenths - 5 : tenths + 5) / 10;
+    return px < PIN_CHROMA_DELAY_HW_MIN ? PIN_CHROMA_DELAY_HW_MIN
+           : px > PIN_CHROMA_DELAY_HW_MAX ? PIN_CHROMA_DELAY_HW_MAX : px;
 }
 
 static const char *const *choice_names(pin_control_t c, int words)
@@ -162,6 +174,15 @@ static const char *const *choice_names(pin_control_t c, int words)
     }
 }
 
+void pin_controls_peak_text(int now, int recent, char *out, size_t cap)
+{
+    if (!cap) return;
+    out[0] = 0;
+    if (now > 0)
+        snprintf(out, cap, "Peak level now %d, highest in the last 5 minutes %d (of 255, at this gain).",
+                 now, recent > 0 ? recent : now);
+}
+
 void pin_controls_value_text(pin_control_t c, int32_t value, char *out, size_t cap)
 {
     if (!out || cap == 0) return;
@@ -173,9 +194,9 @@ void pin_controls_value_text(pin_control_t c, int32_t value, char *out, size_t c
         snprintf(out, cap, "%s", names[value - d->min]);
     else if (c == PIN_CTL_AUDIO_GAIN || c == PIN_CTL_VIDEO_GAIN)
         snprintf(out, cap, value == 0 ? "0.0 dB" : "%+.1f dB", value / 10.0);
-    else if (c == PIN_CTL_SW_CHROMA_DELAY)
+    else if (c == PIN_CTL_CHROMA_DELAY)
         snprintf(out, cap, value == 0 ? "0.0 px" : "%+.1f px", value / 10.0);
-    else if (c == PIN_CTL_LUMA_DELAY || c == PIN_CTL_SW_H_POSITION)
+    else if (c == PIN_CTL_SW_H_POSITION)
         snprintf(out, cap, value == 0 ? "0 px" : "%+d px", (int)value);
     else
         snprintf(out, cap, "%d", (int)value);
@@ -242,12 +263,12 @@ const char *pin_controls_choice_words(pin_control_t c)
 static const pin_control_t g_hw_list[] = {
     PIN_CTL_DECODER, PIN_CTL_VIDEO_AGC, PIN_CTL_VIDEO_GAIN, PIN_CTL_WHITE_PEAK, PIN_CTL_COLOUR_AGC,
     PIN_CTL_COLOUR_GAIN, PIN_CTL_FORCE_COLOUR, PIN_CTL_COLOUR_BANDWIDTH, PIN_CTL_COLOUR_LOCK,
-    PIN_CTL_COMB_FILTER, PIN_CTL_LUMA_DELAY, PIN_CTL_PREFILTER, PIN_CTL_PEAKING_CENTRE, PIN_CTL_FIELD_ORDER,
+    PIN_CTL_COMB_FILTER, PIN_CTL_CHROMA_DELAY, PIN_CTL_PREFILTER, PIN_CTL_PEAKING_CENTRE, PIN_CTL_FIELD_ORDER,
     PIN_CTL_UNLOCKED,
 };
 static const pin_control_t g_sw_list[] = {
     PIN_CTL_DECODER, PIN_CTL_SW_AUTO_GAIN, PIN_CTL_VIDEO_GAIN, PIN_CTL_FORCE_COLOUR,
-    PIN_CTL_SW_DELAY_LINE, PIN_CTL_SW_CHROMA_DELAY, PIN_CTL_SW_H_POSITION, PIN_CTL_FIELD_ORDER,
+    PIN_CTL_SW_DELAY_LINE, PIN_CTL_CHROMA_DELAY, PIN_CTL_SW_H_POSITION, PIN_CTL_FIELD_ORDER,
     PIN_CTL_SW_FULL_FRAME, PIN_CTL_UNLOCKED,
 };
 
@@ -264,7 +285,7 @@ const char *pin_controls_group(pin_control_t c, int software)
 {
     if (software) {
         switch (c) {
-        case PIN_CTL_SW_AUTO_GAIN: return "Video level";
+        case PIN_CTL_SW_AUTO_GAIN: return "Input gain";
         case PIN_CTL_FORCE_COLOUR: return "Colour";
         case PIN_CTL_SW_H_POSITION: return "Picture";
         case PIN_CTL_FIELD_ORDER:  return "Frames";
@@ -275,7 +296,7 @@ const char *pin_controls_group(pin_control_t c, int software)
     switch (c) {
     case PIN_CTL_VIDEO_AGC:  return "Video level";
     case PIN_CTL_COLOUR_AGC: return "Colour";
-    case PIN_CTL_LUMA_DELAY: return "Luma";
+    case PIN_CTL_PREFILTER:  return "Luma";
     case PIN_CTL_FIELD_ORDER: return "Frames";
     case PIN_CTL_UNLOCKED:   return "Lost sync";
     default:                 return "";
@@ -284,22 +305,16 @@ const char *pin_controls_group(pin_control_t c, int software)
 
 const char *pin_controls_disabled_text(pin_control_t c)
 {
-    if (c == PIN_CTL_DECODER)
-        return "Can be changed when the capture has ended: the picture restarts with the other decoder.";
-    if (c == PIN_CTL_FIELD_ORDER)
-        return "Can be changed when the capture has ended: the picture restarts with the other order.";
-    if (c == PIN_CTL_SW_FULL_FRAME)
-        return "Can be changed when the capture has ended: the picture restarts at the other size.";
+    if (c == PIN_CTL_DECODER || c == PIN_CTL_FIELD_ORDER || c == PIN_CTL_SW_FULL_FRAME)
+        return "Can be changed when the capture has ended.";
     return "";
 }
 
 const char *pin_controls_note(pin_control_t c)
 {
     if (c == PIN_CTL_DECODER)
-        return "Software provides line & frame TBC functions, hardware uses the video decoder IC for "
-               "processing.";
-    if (c == PIN_CTL_SW_FULL_FRAME)
-        return "The sync pulses are darker than black and are cut off. To see them, set Contrast to 48 and "
-               "Brightness to 198.";
+        return "_Hardware_ uses the video decoder IC for processing, _software_ retrieves the raw samples "
+               "from the SAA7113 video decoder's ADC, and assembles the output image in software, "
+               "providing line & frame TBC functions.";
     return "";
 }

@@ -37,6 +37,7 @@ static int g_failures = 0;
 typedef struct {
     int copies[PIN_SLOWTRY_MODES], video[PIN_SLOWTRY_MODES], audio[PIN_SLOWTRY_MODES];
     int dropout[PIN_SLOWTRY_MODES];     /* so many whole tape frames of the sample are lost besides */
+    int reenc[PIN_SLOWTRY_MODES];       /* the deck re-encodes every frame in it */
     int wobble;                         /* % by which the damage goes up and down from frame to frame */
 } deck_t;
 #define ALL(n) { n, n, n, n, n, n, n }
@@ -58,7 +59,7 @@ static unsigned play(pin_slowtry_t *t, const deck_t *d, int *sends, double *secs
         for (int f = 0; a == PIN_SLOWTRY_NONE && f < 5000; f++) {
             now += 0.04;
             int fresh = d->copies[i] == 999 ? f == 0 : f % d->copies[i] == 0;
-            pin_slowtry_tape_t done = { { 0, 0 }, { 1692, 108 } };
+            pin_slowtry_tape_t done = { { 0, 0 }, { 1692, 108 }, d->reenc[i] };
             if (fresh) {
                 /* the frame before is complete; the first second is the deck changing speed: all lost */
                 int lost = now < t->sent_t + 1 || (t->judged >= 5 && t->judged < 5 + d->dropout[i]);
@@ -126,6 +127,10 @@ static void check_choice(void)
           .audio = { 9 } }, 0x36, 8);
     check("good sound, bad picture", (deck_t){ .copies = { 3, 5, 5, 5, 5, 5, 5 }, .video = { 140 },
           .audio = { 0, 2, 2, 2, 2, 2, 2 } }, 0x36, 8);
+
+    /* re-encoded: the frames are clean or not, nobody can tell */
+    check("slow 1 to 3 re-encode", (deck_t){ .copies = { 3, 3, 3, 10, 10, 10, 10 }, .reenc = { 1, 1, 1 } }, 0x34, 4);
+    check("all re-encode", (deck_t){ .copies = ALL(3), .reenc = ALL(1) }, 0x75, 7);
 
     /* not usable */
     check("slow 1 and 2 refused", (deck_t){ .copies = { 0, 0, 4, 4, 4, 4, 4 } }, 0x35, 3);
@@ -207,7 +212,7 @@ static void check_probe(void)
         for (int f = 0; f < 600 && a == PIN_SLOWTRY_NONE && t.measuring; f++) {
             now += 0.04;
             int fresh = copies[k] == 999 ? f == 0 : f % copies[k] == 0;
-            pin_slowtry_tape_t done = { { 50, 50 }, { 1692, 108 } };
+            pin_slowtry_tape_t done = { { 50, 50 }, { 1692, 108 }, 0 };
             a = pin_slowtry_frame(&t, now, fresh, fresh ? &done : NULL);
         }
         double v = pin_slowtry_speed(&t, 3 + k);

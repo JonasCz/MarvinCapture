@@ -57,12 +57,12 @@ struct DvPanel: View {
         Card {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 CardHeader("Tape")
-                // Greyed out while a deck command is pending.
+                // Camera and deck state: the heading's size, not bold.
                 Text(model.deckStateText)
-                    .font(.caption)
-                    .foregroundStyle(model.deckBusy ? Color(nsColor: .tertiaryLabelColor) : Color(nsColor: .labelColor))
+                    .font(.subheadline)
+                    .foregroundStyle(Color(nsColor: .labelColor))
                     .lineLimit(1).truncationMode(.tail)
-                    .help(model.deckTip)
+                    .help(model.deckStateText)
             }
             DeckRow(model: model)
             // Secondary: record whatever arrives, without deck control.
@@ -96,7 +96,7 @@ struct DeckRow: View {
             button("forward.fill", "Fast forward", checked: model.isFfChecked, enabled: model.deckFfEnabled, .ff)
             if model.deckEjectShown {
                 Button { model.userRequestedDeck(.eject) } label: {
-                    Image(systemName: "eject").imageScale(.large).fontWeight(.light)
+                    Image(systemName: "eject.fill")
                 }
                 .controlSize(.large)
                 .disabled(!model.deckEjectEnabled)

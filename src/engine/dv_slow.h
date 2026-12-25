@@ -95,6 +95,9 @@ void dv_slow_flush(dv_slow_t *h, int at_end, dv_slow_out_fn out, void *user);
 /* The speed the deck plays at, from the copies per frame: 0.5, 0.33, 0.2, 1.0 ...; 0 not known yet.
  * dv_slow_restart_speed(): the deck was told another speed, measure anew. */
 double dv_slow_speed(const dv_slow_t *h);
+/* The same over the last DV_SLOW_STEADY tape frames only, without the first ones after a change of speed; 0 until then. */
+#define DV_SLOW_STEADY 6
+double dv_slow_speed_steady(const dv_slow_t *h);
 void dv_slow_restart_speed(dv_slow_t *h);
 /* 1 while frames come more than once. */
 int dv_slow_now(const dv_slow_t *h);

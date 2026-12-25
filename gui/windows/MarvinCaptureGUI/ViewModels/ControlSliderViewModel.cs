@@ -15,7 +15,10 @@ public sealed partial class ControlSliderViewModel : ObservableObject
     public bool IsToggle => Kind == PinControlKind.Toggle;
     public bool IsChoice => Kind == PinControlKind.Choice;
     /// <summary>The core's help text, for the tooltip ("" for none).</summary>
-    public string Help { get; }
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ToolTip))] private string _help = "";
+    /// <summary><see cref="Help"/> plus what is measured right now (pin_control_live_text).</summary>
+    public string ToolTip => LiveText.Length == 0 ? Help : $"{Help}\n\n{LiveText}";
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ToolTip))] private string _liveText = "";
     /// <summary>A decoder option starts a new group in the Additional options flyout: its header, else ""
     /// (the core's, pin_control_group; it depends on the decoder chosen).</summary>
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasGroupHeader))] private string _groupHeader = "";
@@ -72,7 +75,7 @@ public sealed partial class ControlSliderViewModel : ObservableObject
         Control = control;
         _onChanged = onChanged;
         Kind = Native.ControlKind(control);
-        Help = Native.ControlHelp(control);
+        Help = Native.ControlHelp(control, software: false);
         Note = Native.ControlNote(control);
         DisabledText = Native.ControlDisabledText(control);
         // label, range and default before a device reports its own (no device yet)
@@ -80,6 +83,13 @@ public sealed partial class ControlSliderViewModel : ObservableObject
         {
             LoadFrom(info);
         }
+    }
+
+    /// <summary>The label and help for the decoder chosen (some controls are in both lists).</summary>
+    public void SetDecoder(bool software)
+    {
+        Label = Native.ControlLabel(Control, software);
+        Help = Native.ControlHelp(Control, software);
     }
 
     public void LoadFrom(in PinControlInfo info)

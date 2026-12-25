@@ -50,17 +50,28 @@ int main(void)
         CHECK(d && d->min <= d->def && d->def <= d->max && d->step > 0, "default in range");
         CHECK(d && (d->kind != PIN_CTL_KIND_TOGGLE || (d->min == 0 && d->max == 1)), "toggle is 0..1");
         if (c >= PIN_CTL_FIRST_DECODER_OPTION)
-            CHECK(pin_controls_help((pin_control_t)c) && *pin_controls_help((pin_control_t)c), "a decoder option has help");
+            CHECK(*pin_controls_help((pin_control_t)c, 0) && *pin_controls_help((pin_control_t)c, 1), "a decoder option has help");
     }
     CHECK(pin_controls_desc(PIN_CTL_COUNT) == NULL, "out of range");
-    CHECK(pin_controls_clamp(PIN_CTL_LUMA_DELAY, 9) == 3 && pin_controls_clamp(PIN_CTL_LUMA_DELAY, -9) == -4,
+    CHECK(pin_controls_clamp(PIN_CTL_CHROMA_DELAY, 99) == 40 && pin_controls_clamp(PIN_CTL_CHROMA_DELAY, -99) == -40,
           "clamp");
+    CHECK(pin_controls_chroma_delay_px(14) == 1 && pin_controls_chroma_delay_px(-15) == -2 &&
+          pin_controls_chroma_delay_px(40) == 4 && pin_controls_chroma_delay_px(-40) == -3, "chroma delay, whole pixels");
+    CHECK(strcmp(pin_controls_label(PIN_CTL_VIDEO_GAIN, 1), "Manual gain") == 0 &&
+          strcmp(pin_controls_label(PIN_CTL_VIDEO_GAIN, 0), "Video gain") == 0, "the gain's label per decoder");
 
     /* value texts: a slider in dB, a pixel offset, a choice word, a plain number */
     expect_text(PIN_CTL_VIDEO_GAIN, -30, "-3.0 dB");
-    expect_text(PIN_CTL_LUMA_DELAY, -2, "-2 px");
+    expect_text(PIN_CTL_CHROMA_DELAY, -20, "-2.0 px");
     expect_text(PIN_CTL_COLOUR_BANDWIDTH, 3, "Wide (1000 kHz)");
     expect_text(PIN_CTL_BRIGHTNESS, 128, "128");
+
+    /* the measured levels for the video gain's tooltip */
+    char text[128];
+    pin_controls_peak_text(0, 0, text, sizeof(text));
+    CHECK(!*text, "no levels, no text");
+    pin_controls_peak_text(208, 231, text, sizeof(text));
+    CHECK(strstr(text, "208") && strstr(text, "231"), "both levels");
 
     /* command-line names and values */
     pin_control_t c;
@@ -91,7 +102,7 @@ int main(void)
 
     CHECK(pin_controls_from_option("full-frame", &c) && c == PIN_CTL_SW_FULL_FRAME, "full-frame option");
     CHECK(pin_controls_desc(PIN_CTL_SW_FULL_FRAME)->def == 0, "full frame: off by default");
-    CHECK(strstr(pin_controls_note(PIN_CTL_SW_FULL_FRAME), "Contrast"), "full frame: how to see the sync");
+    CHECK(!*pin_controls_note(PIN_CTL_SW_FULL_FRAME), "full frame: no note");
 
     /* the option lists of the two decoders */
     for (int sw = 0; sw < 2; sw++) {
@@ -101,8 +112,9 @@ int main(void)
         int seen_sw = 0, seen_hw_only = 0, has_unlocked = 0, has_full = 0;
         for (int i = 0; i < n; i++) {
             CHECK(list[i] >= PIN_CTL_FIRST_DECODER_OPTION, "only Additional options");
-            CHECK(list[i] != PIN_CTL_RESERVED_1, "the unused slot is not listed");
-            seen_sw |= list[i] > PIN_CTL_DECODER && list[i] < PIN_CTL_UNLOCKED;   /* both decoders' */
+            CHECK(list[i] != PIN_CTL_RESERVED_1 && list[i] != PIN_CTL_RESERVED_2, "the unused slots are not listed");
+            seen_sw |= list[i] > PIN_CTL_DECODER && list[i] < PIN_CTL_UNLOCKED &&
+                       list[i] != PIN_CTL_CHROMA_DELAY;   /* both decoders' */
             seen_hw_only |= list[i] == PIN_CTL_WHITE_PEAK || list[i] == PIN_CTL_COMB_FILTER;
             has_unlocked |= list[i] == PIN_CTL_UNLOCKED;
             has_full |= list[i] == PIN_CTL_SW_FULL_FRAME;

@@ -21,8 +21,8 @@
  *
  * 1. The live monitor (audible): the stream's data callback pumps the core's PCM ring
  *    (pin_monitor_read, 48 kHz s16 interleaved stereo) straight into the stream's buffer. Port
- *    of the macOS CoreAudioMonitor: the core bounds the latency, so this is a dumb pump plus the
- *    anti-crackle prebuffer (30 ms) and a restart when the output device changes (headphones).
+ *    of the macOS CoreAudioMonitor: all buffering is the core's (a read gives a whole
+ *    buffer or nothing), so this is a dumb pump plus a restart when the output device changes (headphones).
  *    The callback runs on AAudio's real-time thread: it only TRY-locks the session lock
  *    (silence for that buffer if the main thread holds it) and keeps it for the whole buffer;
  *    audioDetach() takes the lock, so when it returns the callback is out of the core.
@@ -39,7 +39,7 @@
  *
  * A monitor can also play a file player's sound (audioAttachPlayer, the library's player, with
  * a monitor of its own): the callback then pulls pin_player_audio_read, which keeps the sound in
- * step with the picture given the stream's latency (its buffer), and needs no priming.
+ * step with the picture given the stream's latency (its buffer).
  */
 
 #include <aaudio/AAudio.h>
@@ -51,13 +51,11 @@
 #include "pin_api.h"
 
 #define RATE 48000
-#define PREBUFFER_FRAMES (RATE * 30 / 1000)
 
 typedef struct {
-    pthread_mutex_t lock;     /* session + priming; try-locked by the callback */
+    pthread_mutex_t lock;     /* session, player; try-locked by the callback */
     pin_session_t *session;
     pin_player_t *player;     /* instead of a session */
-    int primed, prime_frames;
     int latency_frames;       /* the open stream's buffer: how late what is written is heard */
 
     pthread_mutex_t ctl;      /* stream start / stop / restart */
@@ -80,32 +78,7 @@ static aaudio_data_callback_result_t monitor_cb(AAudioStream *st, void *user, vo
             played = n;
         } else if (m->session) {
             int got = pin_monitor_read(m->session, out, n);
-            if (got < 0) got = 0;
-            if (got > n) got = n;
-            /* After an underrun stay silent until enough consecutive full reads cover the
-             * prebuffer, rather than alternating partial audio and silence. */
-            int full = got == n;
-            if (!m->primed) {
-                if (full) {
-                    m->prime_frames += got;
-                    if (m->prime_frames >= PREBUFFER_FRAMES)
-                        m->primed = 1;
-                } else {
-                    m->prime_frames = 0;
-                }
-            } else if (got == 0) {
-                m->primed = 0;
-                m->prime_frames = 0;
-            }
-            if (m->primed) {
-                /* a read a few frames short (clock drift): hold the last sample, which clicks
-                 * less than a jump to zero */
-                if (got > 0 && got < n) {
-                    int16_t l = out[2 * (got - 1)], r = out[2 * (got - 1) + 1];
-                    for (int i = got; i < n; i++) { out[2 * i] = l; out[2 * i + 1] = r; }
-                }
-                played = got > 0 ? n : 0;
-            }
+            played = got < 0 ? 0 : got > n ? n : got;
         }
         pthread_mutex_unlock(&m->lock);
     }
@@ -166,10 +139,6 @@ static void monitor_open_stream(monitor_t *m)
 {
     if (m->stream || !(m->want_audible || m->want_keepalive))
         return;
-    pthread_mutex_lock(&m->lock);
-    m->primed = 0;
-    m->prime_frames = 0;
-    pthread_mutex_unlock(&m->lock);
     m->stream_low_latency = m->want_keepalive;
     m->stream = open_output(m->stream_low_latency, monitor_cb, monitor_error_cb, m);
     if (m->stream)
@@ -235,8 +204,6 @@ MJ_FN(void, audioAttach)(JNIEnv *env, jclass c, jlong h, jlong session)
     pthread_mutex_lock(&m->lock);
     m->session = (pin_session_t *)(intptr_t)session;
     m->player = NULL;
-    m->primed = 0;
-    m->prime_frames = 0;
     pthread_mutex_unlock(&m->lock);
 }
 

@@ -75,7 +75,7 @@ struct DecoderOptionsView: View {
                 }
                 .disabled(!decoder.isEnabled)
                 .help(decoder.help)
-                Text(String(cString: pin_control_note(PIN_CTL_DECODER)))
+                Text(LocalizedStringKey(String(cString: pin_control_note(PIN_CTL_DECODER))))   // _italic_
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -145,6 +145,6 @@ private struct DecoderOptionRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .help(option.help)
+        .help(option.toolTip)
     }
 }

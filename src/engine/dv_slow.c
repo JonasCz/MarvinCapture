@@ -174,7 +174,7 @@ static void copy_add(dv_slow_t *h, const uint8_t *f, int first)
     int bits = audio_bits(f, h->len, &in);
     if (first) {
         memcpy(h->best, f, h->len);
-        dv_error_block_map(h->best, h->len, NULL, h->map);
+        dv_error_block_map(h->best, h->len, NULL, 0, h->map);
         memset(h->aerr, 0, sizeof(h->aerr));
         h->copies = h->pcm_n = h->pcm_copies = h->same_sound = h->other_sound = h->done = 0;
     } else {
@@ -185,7 +185,7 @@ static void copy_add(dv_slow_t *h, const uint8_t *f, int first)
         /* TODO: this loop and the one in merge_into() (pin_retry.c) could become one function next to the
          * grading (dv_error.h), something like dv_error_merge(best, map, other, other_map, len, audio);
          * audio: by block, all of it or none (the retry's audio_whole). */
-        if (bad && dv_error_block_map(f, h->len, NULL, m) >= 0)
+        if (bad && dv_error_block_map(f, h->len, NULL, 0, m) >= 0)
             for (size_t i = 0; i < h->len / DV_BLOCK_SIZE; i++)
                 if (m[i] < h->map[i]) {
                     memcpy(h->best + i * DV_BLOCK_SIZE, f + i * DV_BLOCK_SIZE, DV_BLOCK_SIZE);
@@ -417,6 +417,16 @@ double dv_slow_speed(const dv_slow_t *h)
     for (int i = 0; i < n; i++)
         sum += h->runs[i];
     return (double)n / sum;
+}
+
+double dv_slow_speed_steady(const dv_slow_t *h)
+{
+    int sum = 0;
+    if (h->nruns < DV_SLOW_STEADY + 2)
+        return 0;
+    for (int i = 1; i <= DV_SLOW_STEADY; i++)
+        sum += h->runs[(h->nruns - i) % DV_SLOW_RUNS];
+    return (double)DV_SLOW_STEADY / sum;
 }
 
 int dv_slow_now(const dv_slow_t *h)

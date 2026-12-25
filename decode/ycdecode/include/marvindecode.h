@@ -74,6 +74,8 @@ typedef struct {
     int y_phase;            /* -1 not known yet */
     int h_locked, v_locked, colour;
     int gain_step_db10;     /* front-end gain change the decoder asks for (0 none); cleared once read */
+    int peak_now;           /* peak luma of the last second, ADC codes; 0 = not measured yet */
+    int peak_recent;        /* the highest of the last 5 minutes, at the gain set now; 0 = none */
     uint64_t pairs_in, lines, lines_coasted, frames_out, frames_repeated, frames_dropped;
     uint64_t fields_coasted, fields_unlocked, frames_unlocked, frames_partial;
     uint64_t vsync_rejected;   /* vertical syncs off the field counter not believed (one field's) */

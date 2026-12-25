@@ -1244,7 +1244,9 @@ static int find_eeprom_image(const char *name, char *out, size_t cap)
             continue;
         char up[64] = "";
         for (int k = 0; k <= 5; k++) {
-            snprintf(out, cap, "%s/%sdocs/datasheets/fx2-eeprom/%s", bases[b], up, name);
+            int len = snprintf(out, cap, "%s/%sdocs/datasheets/fx2-eeprom/%s", bases[b], up, name);
+            if (len < 0 || (size_t)len >= cap)
+                break; /* too long, and more parents only make it longer */
             FILE *f = fopen(out, "rb");
             if (f) {
                 fclose(f);
@@ -3846,7 +3848,7 @@ static int f1394_cmd(const opts_t *o, const char **pos, int npos)
     uint8_t cmd[128], resp[512];
     unsigned n = 0;
     for (int i = 2; i < npos; i++) {
-        unsigned b;
+        unsigned b = 0; /* the argument check already parsed it */
         parse_hex(pos[i], 0xff, &b);
         cmd[n++] = (uint8_t)b;
     }

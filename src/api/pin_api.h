@@ -505,7 +505,8 @@ typedef enum {
     PIN_CTL_COLOUR_BANDWIDTH, /* choice 0..3: narrow, nominal (default), medium, wide */
     PIN_CTL_COLOUR_LOCK,    /* choice 0..2: the standard's (default), nominal, fast */
     PIN_CTL_COMB_FILTER,    /* toggle: NTSC chroma comb filter (default off); enabled for NTSC */
-    PIN_CTL_LUMA_DELAY,     /* luma against colour, pixels, -4..3 (default 0) */
+    PIN_CTL_RESERVED_2,     /* unused: was the luma delay (now PIN_CTL_CHROMA_DELAY); kept so the numbers
+                               after it stay. Not listed, no option, does nothing */
     PIN_CTL_PREFILTER,      /* toggle: luma prefilter (default off) */
     PIN_CTL_PEAKING_CENTRE, /* choice 0..3: sharpening centre 4.1 (default), 3.8, 2.9, 2.6 MHz; composite only */
     /* Which decoder makes the picture, and the software decoder's options. Appended here so the
@@ -520,7 +521,9 @@ typedef enum {
                                decoder always corrects every line); kept so the numbers after it, and
                                settings saved by them, stay. Not listed, no option, does nothing */
     PIN_CTL_SW_DELAY_LINE,  /* toggle: PAL delay line (default on) */
-    PIN_CTL_SW_CHROMA_DELAY, /* colour against brightness, tenths of a pixel, -40..40 (default 0) */
+    PIN_CTL_CHROMA_DELAY,   /* both decoders: chroma against luma, tenths of a pixel, positive = to the
+                               right, -40..40 (default 0). Hardware: whole pixels, -30..40. Software:
+                               S-Video only (disabled for composite) */
     PIN_CTL_SW_H_POSITION,  /* picture position, pixels, -40..40 (default 0) */
     /* Both decoders (appended): */
     PIN_CTL_UNLOCKED,       /* choice: what a frame shows while the decoder is vertically unlocked (tape
@@ -557,8 +560,9 @@ typedef struct {
 } pin_control_info_t;
 
 PIN_API const char *pin_std_name(pin_std_t std);
-/* The standards a GUI offers, in display order: Auto, PAL, NTSC, NTSC 4.43, PAL-60 (the others are
- * for the command line). Returns the count (at most PIN_STD_COUNT; fills up to cap). */
+/* The standards a GUI offers, in display order: Auto, then those both decoders do, then those only
+ * the hardware decoder does (pin_format_std_item() greys them out with the software one). Returns
+ * the count (PIN_STD_COUNT; fills up to cap). */
 PIN_API int pin_std_list(pin_std_t *out, int cap);
 /* A GUI's list entry for std with the hardware (software = 0) or the software decoder chosen:
  * "PAL-60", or "SECAM (not supported by s/w decoder)". Returns 1 if it can be chosen, 0 to grey it
@@ -570,21 +574,27 @@ PIN_API int pin_format_decoder_item(int decoder, pin_std_t std, char *out, size_
 PIN_API pin_status_t pin_set_standard(pin_session_t *s, pin_std_t std);
 PIN_API pin_status_t pin_get_control(pin_session_t *s, pin_control_t c, pin_control_info_t *out);
 PIN_API pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value);
+/* What is measured right now that belongs in control c's tooltip, under pin_control_help(); ""
+ * for none. The video gain and PIN_CTL_SW_AUTO_GAIN with the software decoder: its peak levels. */
+PIN_API void pin_control_live_text(pin_session_t *s, pin_control_t c, char *out, size_t cap);
 
 /* How a GUI shows control c (no session needed). */
 PIN_API pin_control_kind_t pin_control_kind(pin_control_t c);
 /* A value of control c as text: "+1.5 dB" (video and audio gain), "-2 px", "Wide (1000 kHz)",
  * "On" / "Off", else the number. */
 PIN_API void pin_format_control_value(pin_control_t c, int32_t value, char *out, size_t cap);
-/* What control c does, for a tooltip (static, English); "" for none. */
-PIN_API const char *pin_control_help(pin_control_t c);
+/* What control c does with the hardware (software = 0) or the software decoder, for a tooltip
+ * (static, English); "" for none. */
+PIN_API const char *pin_control_help(pin_control_t c, int software);
+/* Control c's label with that decoder (pin_get_control() gives the one for the decoder chosen). */
+PIN_API const char *pin_control_label(pin_control_t c, int software);
 /* The controls of the Additional options, in display order, for the hardware (software = 0) or
  * the software decoder: PIN_CTL_DECODER first, then that decoder's options. Returns the count
  * (at most PIN_CTL_COUNT; fills up to cap). No session needed. */
 PIN_API int pin_decoder_option_list(int software, pin_control_t *out, int cap);
-/* The header of the group control c starts in that list ("Video level", "Colour", ...), else "". */
+/* The header of the group control c starts in that list ("Input gain", "Colour", ...), else "". */
 PIN_API const char *pin_control_group(pin_control_t c, int software);
-/* A note a GUI shows under control c itself (not a tooltip), else "". */
+/* A note a GUI shows under control c itself (not a tooltip), else "". Text between two _ is italic. */
 PIN_API const char *pin_control_note(pin_control_t c);
 /* Why control c may be greyed out (pin_control_info_t.enabled 0), for a GUI to show under it while
  * it is; "" for controls whose reason is plain from the label. */
@@ -1019,6 +1029,14 @@ typedef enum {
     PIN_RETRY_PHASE_REREADING,      /* reading the section again, mending it */
 } pin_retry_state_t;
 
+/* The slow play now (pin_status_snapshot_t.deck_slow_state). */
+typedef enum {
+    PIN_SLOW_STATE_NONE = 0,    /* normal speed */
+    PIN_SLOW_STATE_NEXT,        /* normal speed on the way to the section, this slow play then */
+    PIN_SLOW_STATE_TRYING,      /* measuring how well the deck reads in it */
+    PIN_SLOW_STATE_PLAYING,
+} pin_slow_state_t;
+
 /* Fills *o with the defaults. A caller compiled against an older pin_api.h sets o->size to its
  * sizeof() first; only that many bytes are written then. Any other size (0 included) means
  * the full struct of this header. */
@@ -1113,6 +1131,14 @@ PIN_API pin_status_t pin_check_output(pin_session_t *s, const pin_capture_opts_t
  * the output path or format); has no effect once CAPTURING (the real
  * capture's own opts take over then). */
 PIN_API pin_status_t pin_set_output_hint(pin_session_t *s, const pin_capture_opts_t *o);
+
+/* Non-blocking. Zeroes the frame counters, also the kept totals of an ended capture
+ * (counters_frozen); what arrives next counts from 0. Only in state READY with no video coming
+ * in, else PIN_ERR_STATE. pin_get_capture_end_status() keeps the ended capture's.
+ * pin_counters_reset_hint(): the line for the frame counter's tooltip ("Click to reset the
+ * counters") while it is allowed, else "" (state, signal: the status snapshot's). Static. */
+PIN_API pin_status_t pin_reset_counters(pin_session_t *s);
+PIN_API const char *pin_counters_reset_hint(pin_state_t state, int signal);
 
 /* Non-blocking. Refuses with PIN_ERR_EXISTS if a target file exists unless
  * overwrite is set (the GUI asks the user first), and with PIN_ERR_CODEC when the
@@ -1506,6 +1532,18 @@ typedef struct {
     uint64_t clip_frames_error_audio;
     uint64_t window_frames_error_video;
     uint64_t window_frames_error_audio;
+    /* Appended. What the running capture (or the last one, until the next starts) is called: its
+     * title (pin_capture_opts_t.title), else its file name without the extension; "" before the first
+     * capture and for an untitled one to stdout. For pin_format_capture_notification(). */
+    char capture_title[PIN_TEXT_MAX];
+    /* Appended. 1 while the totals count since pin_reset_counters() (counters_age_s: how long). */
+    int counters_reset;
+    /* Appended. The slow play a capture plays the tape in (a slow re-read, or the whole tape):
+     * deck_slow_state a pin_slow_state_t; deck_slow_mode its number as in the speed menu ("Slow
+     * play 2" = 2), 0 none; deck_slow_speed its measured speed (0.33 ...), 0 not known yet. */
+    int deck_slow_state;
+    int deck_slow_mode;
+    double deck_slow_speed;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -1732,20 +1770,20 @@ PIN_API void pin_yuv_to_rgb_matrix(pin_matrix_t m, int full_range, float out[12]
  * what is being captured / previewed -- analog line-in, DV (extracted from
  * the DIF audio blocks) and HDV (the TS's MPEG-1 Layer II audio PID
  * decoded), all resampled to 48 kHz if the source wasn't already. The
- * GUI's audio output pulls from it, and can be a dumb pump: the core
- * itself bounds the ring's latency so a GUI that reads a little slowly
- * doesn't build up an ever-growing delay -- once the buffered amount
- * exceeds ~200 ms, the oldest frames are dropped down to ~80 ms before
- * the next pin_monitor_read() copies out of it. The newest few ms (the
- * preview's jitter delay, see pin_preview_lock_due()) are held back on
- * top of that, so sound and picture stay in step. */
+ * GUI's audio output pulls from it, and is a dumb pump: the core keeps a
+ * reserve of ~80 ms against jitter (plus the preview's jitter delay, see
+ * pin_preview_lock_due()), follows the sound card's clock by playing up to
+ * 0.5 % faster or slower, and fades where the sound has to stop, start or
+ * be cut (more than ~200 ms buffered). While enabled the preview's pictures
+ * are shown 60 ms later, so sound and picture stay in step. */
 PIN_API void pin_monitor_enable(pin_session_t *s, int enabled);
 
-/* Reads up to max_frames interleaved stereo frames; returns frames read. */
+/* Interleaved stereo frames: fills all of out and returns max_frames, or
+ * returns 0 (play silence) while there is no sound or the reserve is being
+ * built up. The GUI needs no prebuffer of its own. */
 PIN_API int pin_monitor_read(pin_session_t *s, int16_t *out, int max_frames);
 
-/* Non-blocking. Frames currently buffered (before the latency bound above
- * would trim them on the next read) -- lets a GUI decide how much to pull. */
+/* Frames currently buffered beyond the preview's jitter delay. */
 PIN_API int pin_monitor_available(pin_session_t *s);
 
 /* ---- analog playout (to tape / a monitor) ---------------------------------- */
@@ -2302,7 +2340,8 @@ PIN_API int pin_state_is_capturing(pin_state_t state);
 PIN_API void pin_format_state(const pin_status_snapshot_t *st, char *out, size_t cap);
 
 /* The status bar's first line: while capturing the file name (no directory) and, while the
- * retry works on a section, "  ·  " + pin_format_retry_status(); while READY
+ * retry works on a section, pin_format_retry_status() + "  ·  " in front of it (what does not fit is cut
+ * at the end); a tape played slowly has "  ·  slow 2 (0.33x)" / "  ·  trying slow 2" after it; while READY
  * after a capture that ended on its own or without video, the core's stop_text and, without a
  * signal, what to do to see the picture ("... Rewind and press Play to see the picture.", by
  * the deck state now; the preview's detail says the same sentence); "Error: "
@@ -2314,10 +2353,13 @@ PIN_API int pin_format_status_short(const pin_status_snapshot_t *st, int behind_
                                     char *out, size_t cap);
 
 /* The retry of bad sections in one line, "" when the capture does not retry and none did:
- *   holding:    "Retry: damage, holding 8 s of tape"
- *               (whole tape: "Retry: holding 12m30s of tape, re-read at the end of the recording")
- *   rewinding:  "Retry 1/3: rewinding to a 14 s section"   (seeking: "Retry 1/3: finding the section")
- *   re-reading: "Retry 2/3: re-reading 14 s (5 bad left)"
+ *   holding:    "Retry: damage, holding 8 s, 5 bad"
+ *               (whole tape: "Retry: holding 12m30s, 5 bad, re-read at the end")
+ *   rewinding:  "Retry 1/3: rewinding, 5 bad in 14 s"
+ *   seeking:    "Retry 1/3: finding the section", and with slow play ", then slow 2 (0.33x)" (at normal
+ *               speed until there) / " at slow 2 (0.33x)" / ", trying slow 2"
+ *   re-reading: "Retry 2/3: re-reading 14 s at slow 2 (0.33x), 5 bad left" / "... 14 s, trying slow 2, ..."
+ *               / "... 14 s, 5 bad left" at normal speed
  *   otherwise:  "Retry: 4 sections, 3 mended, 1 partly" / "Retry: no damage so far"
  * and the multi-line tooltip pin_format_retry_tooltip(): the counts, the learned wind speed,
  * the camera's name. */
@@ -2342,12 +2384,13 @@ PIN_API void pin_format_signal(const pin_status_snapshot_t *st, char *out, size_
 PIN_API int pin_preview_message(const pin_status_snapshot_t *st, int has_picture, int shown,
                                 char *out, size_t cap);
 
-/* The status bar's frame counts, numbers first and short ("999", "1.2k", "61.8k", "123k", "1.2M"):
- *   DV / HDV  "61.8k frames · 45 err · 0 drop" (drop = frames_dropped + write_dropped)
- *   analog    "61.8k frames · 18 drp" (frames_dropped + write_dropped: every frame lost, the one before
+/* The status bar's frame counts (next to a frames icon or label), short ("999", "1.2k", "61.8k", "123k", "1.2M"):
+ *   DV / HDV  "61.8k · 45 err · 0 drop" (drop = frames_dropped + write_dropped)
+ *   analog    "61.8k · 18 drp" (frames_dropped + write_dropped: every frame lost, the one before
  *             shown again in its place; the damaged ones are in the tooltip)
  * pin_format_frames_detail(): its multi-line tooltip, the same short counts. A heading "Since capture
- * start (41:12)" / "Since the input was selected (3:05)" / "Last capture (ended 14:32, 41:12 long,
+ * start (41:12)" / "Since the input was selected (3:05)" / "Since the counters were reset (0:12)" /
+ * "Last capture (ended 14:32, 41:12 long,
  * 3 files)" (counters_frozen), then the frames by cause (pin_status_snapshot_t "Frame counters by
  * cause"): DV / HDV with video errors and, on a line of their own, with audio errors ("432 w. video errors
  * (98.2 %) • 432 last 5 mins (98.2 %)", the last 5 minutes while counting only), lost in transfer,
@@ -2361,6 +2404,15 @@ PIN_API void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_
  * (total_bytes_written, capture_files; "nothing written" when no file got video); analog frames
  * written without sync (frames_unlocked) as ", without sync 120" after the drops, when any. */
 PIN_API void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size_t cap);
+/* The desktop notification for a capture that ended; st from pin_get_capture_end_status().
+ *   normal end    "Capture for Holiday 1998 done"
+ *                 "41:12 · 8.9 GB in 2 files · 12 frames with errors, 3 dropped" (or "no errors"),
+ *                 and on a second line why it ended ("End of the tape", "Time limit reached", ...)
+ *   abnormal end  "Capture for Holiday 1998 stopped" and stop_text
+ *   no video      "Capture for Holiday 1998: no video received" and stop_text
+ * Without a capture_title "Capture done" etc. Pass 320 bytes for the title, 512 for the body. */
+PIN_API void pin_format_capture_notification(const pin_status_snapshot_t *st, char *title, size_t title_cap,
+                                             char *body, size_t body_cap);
 PIN_API void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t cap);
 
 /* "1.5 GB / 300.0 MB": everything this capture wrote / the current file. */

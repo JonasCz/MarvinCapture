@@ -138,7 +138,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     return t;
                 }
             }
-            return "Captures whatever the camera or deck is sending, without issuing deck control commands. No retry of bad sections: that needs deck control.";
+            return "Captures whatever the camera or deck is sending, without issuing deck control commands. No retry of sections with errors: that needs deck control.";
         }
     }
 
@@ -381,6 +381,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             if (c != PinControl.Decoder && _decoderOptionsAll.TryGetValue(c, out var o))
             {
+                o.SetDecoder(sw);
                 o.GroupHeader = Native.ControlGroup(c, sw);
                 DecoderOptions.Add(o);
             }
@@ -663,6 +664,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Status bar time: the tape timecode for DV/HDV, the time since capture start for analog.</summary>
     [ObservableProperty] private string _statusTimeText = "--:--:--:--";
     [ObservableProperty] private string _statusTimeTip = "Tape timecode";
+    /// <summary>Recording date and time from the tape (DV / HDV), "" when there is none.</summary>
+    [ObservableProperty] private string _recDateText = "";
     [ObservableProperty] private string _deckStateText = "Deck: —";
     /// <summary>Tooltip / automation name of the deck status, from the core ("Deck: Playing — waiting for the deck to respond" while busy).</summary>
     [ObservableProperty] private string _deckTip = "Deck: —";
@@ -672,11 +675,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _signalLockText = "No signal";
     [ObservableProperty] private string _signalTypeText = "";
     // Frame counters, all from the core: total = since capture start (since app start while idle), clip = current file.
-    [ObservableProperty] private string _framesTotalText = "Frames 0 · 0 err · 0 drop";
+    [ObservableProperty] private string _framesTotalText = "0 · 0 err · 0 drop";
     [ObservableProperty] private string _statusTip = "";
     [ObservableProperty] private string _storageTip = "";
     [ObservableProperty] private string _storageFreeText = "";
     [ObservableProperty] private string _framesTip = "";
+    /// <summary>A click on the frame counter resets it now (no video coming in; the core's rule).</summary>
+    [ObservableProperty] private bool _framesResettable;
     [ObservableProperty] private string _sizeText = "0 B / 0 B";
     [ObservableProperty] private double _audioPeakLeft = MeterFloorDb;
     [ObservableProperty] private double _audioPeakRight = MeterFloorDb;
@@ -1092,6 +1097,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void RefreshLiveTexts()
+    {
+        foreach (var control in new[] { PinControl.VideoGain, PinControl.SwAutoGain })
+        {
+            if (Session is { IsInvalid: false } && _decoderOptionsAll.TryGetValue(control, out var option))
+            {
+                option.LiveText = Native.ControlLiveText(Session, control);
+            }
+        }
+    }
+
     public void CloseSession()
     {
         if (Session is null)
@@ -1128,6 +1144,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Called by the view when the user picks item i of the playback speed menu.</summary>
+    public void UserRequestedCounterReset()
+    {
+        if (FramesResettable && Session is { IsInvalid: false })
+        {
+            Report(Native.ResetCounters(Session), "Reset counters");
+        }
+    }
+
     public void UserRequestedDeckSpeed(int i)
     {
         if (Session is not { IsInvalid: false } || IsCapturing)
@@ -1328,6 +1352,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         RefreshLiveGain();
+        RefreshLiveTexts();
 
         // A handler can end the session (the window closes, a device is dropped): stop draining
         // then, the next tick has a session again or none.
@@ -1381,12 +1406,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             StatusTimeTip = "Time since capture start";
         }
 
+        RecDateText = st.Input == PinInput.Dv ? st.RecDatetime : "";
+
         SignalLocked = st.Signal != 0;
         SignalLockText = SignalLocked ? "Locked" : "No signal";
         SignalTypeText = Native.FormatSignal(in st);
 
         FramesTotalText = Native.FormatFrames(in st);
-        FramesTip = Native.FormatFramesDetail(in st);
+        string resetHint = Native.CountersResetHint(st.State, SignalLocked);
+        FramesResettable = resetHint.Length > 0;
+        FramesTip = Native.FormatFramesDetail(in st) + (FramesResettable ? "\n" + resetHint : "");
         SizeText = Native.FormatSizes(in st);
 
         FeedMeter(in st);

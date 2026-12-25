@@ -21,8 +21,9 @@
 //!   comes from each line's burst (frequency tracked from burst to burst), the PAL V switch from
 //!   the burst swing, U/V low-passed, PAL delay-line averaged, scaled by the burst amplitude (ACC).
 //! - **Levels**: blanking and sync-tip levels tracked per line; luma is scaled from the sync
-//!   amplitude (a software AGC). The decoder also asks for front-end gain steps when the sync tips
-//!   or the white peaks clip (`Status::gain_step_db10`).
+//!   amplitude (a software AGC). The decoder also asks for front-end gain steps
+//!   (`Status::gain_step_db10`): down when the sync tips or the white peaks clip, up when even the
+//!   brightest level to expect would stay far below the ADC's ceiling.
 
 pub use crate::composite::Sep;
 use crate::composite::{PAD, TAIL};
@@ -200,9 +201,28 @@ pub struct Status {
     pub white_clip: f32,
     /// Front-end gain change the decoder asks for (dB x 10, 0 = none). Cleared once read.
     pub gain_step_db10: i32,
+    /// Peak luma (composite: with its chroma) of the last second, ADC codes; 0 = not measured yet.
+    pub peak_now: i32,
+    /// The highest peak of the last 5 minutes, scaled to the gain set now; 0 = not measured yet.
+    pub peak_recent: i32,
     /// The colour system decoded now (with `auto_colour`: the one found).
     pub standard: Option<Standard>,
 }
+
+/// The front-end gain rule, in ADC codes: the expected peak is left alone from `GAIN_LOW` up to
+/// clipping (a change flickers), and a raise aims at `GAIN_AIM`.
+const GAIN_LOW: f32 = 165.0;
+const GAIN_AIM: f32 = 215.0;
+/// The highest regular level above the sync tip, in sync amplitudes (0.3 V): 100 % white in luma
+/// (1 V), a saturated colour's carrier on composite (1.23 V). Assumed even where the picture shows
+/// less: a dark scene must not raise the gain.
+const PEAK_PER_SYNC: f32 = 3.33;
+const PEAK_PER_SYNC_COMPOSITE: f32 = 4.1;
+/// Seconds of peaks kept, and needed before a raise.
+const PEAK_SECS: usize = 300;
+const PEAK_SECS_MIN: usize = 5;
+/// The largest raise at once, dB x 10.
+const GAIN_UP_MAX: i32 = 30;
 
 struct Geometry {
     line: f64,           // samples per line (nominal)
@@ -482,8 +502,10 @@ pub struct Decoder {
     st_tip_n: u64,
     st_tip_clip: u64,
     st_act_n: u64,
-    st_white_clip: u64,
-    st_hi: u64,
+    st_hist: [u32; 256],
+    /// Each locked second's peak above the sync tip, in sync amplitudes (independent of the gain).
+    peaks: VecDeque<f32>,
+    peak_now: i32,
     gain_hold: u32,
     gain_step: i32,
     tip_clip: f32,
@@ -617,8 +639,9 @@ impl Decoder {
             st_tip_n: 0,
             st_tip_clip: 0,
             st_act_n: 0,
-            st_white_clip: 0,
-            st_hi: 0,
+            st_hist: [0; 256],
+            peaks: VecDeque::new(),
+            peak_now: 0,
             gain_hold: 0,
             gain_step: 0,
             tip_clip: 0.0,
@@ -714,6 +737,11 @@ impl Decoder {
         s.tip_clip = self.tip_clip;
         s.white_clip = self.white_clip;
         s.gain_step_db10 = self.gain_step;
+        s.peak_now = self.peak_now;
+        s.peak_recent = match self.peaks.iter().copied().reduce(f32::max) {
+            Some(r) => (self.tip + r * self.sync_avg).round().clamp(0.0, 255.0) as i32,
+            None => 0,
+        };
         self.gain_step = 0;
         self.jit_acc = 0.0;
         self.jit_n = 0;
@@ -1861,8 +1889,9 @@ impl Decoder {
         self.st_tip_clip += tips.iter().map(|&v| (v <= 1) as u32).sum::<u32>() as u64;
         let act = &self.y[a0..a1];
         self.st_act_n += act.len() as u64;
-        self.st_white_clip += act.iter().map(|&v| (v >= 254) as u32).sum::<u32>() as u64;
-        self.st_hi += act.iter().map(|&v| (v >= 230) as u32).sum::<u32>() as u64;
+        for &v in act {
+            self.st_hist[v as usize] += 1;
+        }
         self.st_lines += 1;
         if self.gain_hold > 0 {
             self.gain_hold -= 1;
@@ -1874,13 +1903,47 @@ impl Decoder {
         let per_sec = (self.g.line * 0.0 + 15625.0) as u64;
         if self.st_lines >= per_sec {
             self.tip_clip = self.st_tip_clip as f32 / self.st_tip_n.max(1) as f32;
-            self.white_clip = self.st_white_clip as f32 / self.st_act_n.max(1) as f32;
-            let hi = self.st_hi as f32 / self.st_act_n.max(1) as f32;
-            // aim: sync tips clear of the ADC floor (but low, for resolution), peaks clear of the top
-            let step = if self.tip_clip > 0.005 || self.white_clip > 1e-4 {
+            let n = self.st_act_n.max(1) as f32;
+            let clipped: u64 = self.st_hist[254..].iter().map(|&c| c as u64).sum();
+            self.white_clip = clipped as f32 / n;
+            // the peak: the level only 1 in 10000 samples exceed (not single spikes)
+            let mut above = 0u64;
+            let peak = (1..256)
+                .rev()
+                .find(|&v| {
+                    above += self.st_hist[v] as u64;
+                    above > self.st_act_n / 10_000
+                })
+                .unwrap_or(0);
+            self.peak_now = peak as i32;
+            let clips = self.tip_clip > 0.005 || self.white_clip > 1e-4;
+            let span = self.sync_avg;
+            let measured = self.hlock && self.vlock && span > 4.0;
+            if measured {
+                // a clipped second counts as reaching the ceiling: no raise back into clipping
+                let top = if clips { 255.0 } else { peak as f32 };
+                if self.peaks.len() == PEAK_SECS {
+                    self.peaks.pop_front();
+                }
+                self.peaks.push_back((top - self.tip).max(0.0) / span);
+            }
+            let step = if clips {
                 -5
-            } else if self.tip > 30.0 && hi < 1e-5 {
-                5
+            } else if measured && self.peaks.len() >= PEAK_SECS_MIN {
+                let regular = if self.cfg.input == Input::Composite {
+                    PEAK_PER_SYNC_COMPOSITE
+                } else {
+                    PEAK_PER_SYNC
+                };
+                let most = self.peaks.iter().copied().fold(regular, f32::max);
+                let expected = self.tip + most * span;
+                if expected < GAIN_LOW {
+                    // the gain is linear in amplitude, around the clamped sync tip
+                    let db10 = 200.0 * ((GAIN_AIM - self.tip) / (expected - self.tip)).log10();
+                    (db10.round() as i32).clamp(1, GAIN_UP_MAX)
+                } else {
+                    0
+                }
             } else {
                 0
             };
@@ -1897,8 +1960,7 @@ impl Decoder {
         self.st_tip_n = 0;
         self.st_tip_clip = 0;
         self.st_act_n = 0;
-        self.st_white_clip = 0;
-        self.st_hi = 0;
+        self.st_hist = [0; 256];
     }
 
     /// This line's chroma in segments, against the oscillator and turned back by the burst's

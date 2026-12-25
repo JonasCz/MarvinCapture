@@ -569,6 +569,8 @@ typedef struct {
     int ku_logged;                 /* the state last logged */
     pin_asrc_hostbuf_t hb;         /* for any thread (cmu) */
     int live_gain, live_gain_valid; /* the automatic video gain now, dB * 10 (cmu; counters_update) */
+    int sd_peak_now, sd_peak_recent;       /* the decoder's last levels (run thread; swdec_poll) */
+    int live_peak_now, live_peak_recent;   /* the same for other threads (cmu; counters_update) */
     int cdc_max;                   /* register 34 at the last poll, -1 not read this stream (cmu) */
     unsigned hdl_rev;              /* the running image's HDL revision (register 03; 0 replay) */
     /* counters for any thread */
@@ -639,8 +641,10 @@ static int ac97(src_t *c, uint8_t reg, uint16_t val)
 static pinnacle_analog_config_t eff_cfg(const src_t *c)
 {
     pinnacle_analog_config_t a = c->cfg;
-    if (c->raw)
+    if (c->raw) {
         a.picture.video_agc = 0;   /* the gain: video_gain (src_open: -3 dB to start with) */
+        a.picture.luma_delay = 0;  /* the software decoder shifts the chroma itself */
+    }
     return a;
 }
 
@@ -1184,12 +1188,24 @@ static int src_live_gain(void *ctx, int *db10)
     return ok ? 0 : -1;
 }
 
+static int src_live_peaks(void *ctx, int *now, int *recent)
+{
+    src_t *c = ctx;
+    pthread_mutex_lock(&c->cmu);
+    *now = c->live_peak_now;
+    *recent = c->live_peak_recent;
+    pthread_mutex_unlock(&c->cmu);
+    return *now > 0 ? 0 : -1;
+}
+
 static void counters_update(src_t *c)
 {
     const pin_anacap_stats_t *st = pin_anacap_stats(c->ac);
     pthread_mutex_lock(&c->cmu);
     c->live_gain_valid = c->raw && c->sw_auto_gain;
     c->live_gain = c->cfg.picture.video_gain;
+    c->live_peak_now = c->sd_peak_now;
+    c->live_peak_recent = c->sd_peak_recent;
     c->counters = *st;
     c->have_counters = 1;
     pthread_mutex_unlock(&c->cmu);
@@ -1359,6 +1375,8 @@ static void swdec_poll(src_t *c)
     if (c->swdec->get_status(c->sd.d, &ms) != 0)
         return;
     c->sd_std = ms.v_locked && ms.colour ? ms.standard : c->sd_std;
+    c->sd_peak_now = ms.peak_now;
+    c->sd_peak_recent = ms.peak_recent;
     if (!c->sw_auto_gain || !ms.gain_step_db10)
         return;
     int g = c->cfg.picture.video_gain + ms.gain_step_db10;
@@ -1556,6 +1574,7 @@ static const pin_asrc_ops_t g_ops = {
     .set_swdec = src_set_swdec,
     .hostbuf = src_hostbuf,
     .live_gain = src_live_gain,
+    .live_peaks = src_live_peaks,
     .dev_fifo = src_dev_fifo,
     .set_colour_standard = src_set_colour_standard,
 };

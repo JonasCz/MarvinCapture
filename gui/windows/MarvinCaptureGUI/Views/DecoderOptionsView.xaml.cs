@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using PinnacleCapture.ViewModels;
 
 namespace PinnacleCapture.Views;
@@ -11,6 +12,16 @@ public sealed partial class DecoderOptionsView : UserControl
     {
         VM = vm;
         InitializeComponent();
+        // the core's note: text between two _ is italic
+        string[] parts = vm.DecoderChoice.Note.Split('_');
+        for (int i = 0; i < parts.Length; i++)
+        {
+            DecoderNote.Inlines.Add(new Run
+            {
+                Text = parts[i],
+                FontStyle = i % 2 == 1 ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal,
+            });
+        }
     }
 
     public MainViewModel VM { get; }

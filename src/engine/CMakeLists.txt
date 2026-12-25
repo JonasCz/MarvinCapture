@@ -49,6 +49,7 @@ add_library(pinnacle_engine_pure STATIC
     pin_audio_resample.c
     pin_usb_topology.c
     pin_pace.c
+    pin_monbuf.c
     pin_retry.c
     pin_ui_text.c
     pin_controls.c
@@ -124,6 +125,7 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_vidfmt)
     pinnacle_engine_test(test_pin_usb_topology)
     pinnacle_engine_test(test_pin_pace)
+    pinnacle_engine_test(test_pin_monbuf)
     pinnacle_engine_test(test_pin_u32_unwrap)
     pinnacle_engine_test(test_pin_controls)
     pinnacle_engine_test(test_pin_drop_log)

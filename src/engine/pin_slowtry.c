@@ -21,11 +21,15 @@
 #include <stddef.h>
 #include <string.h>
 
-#define SETTLE_S 1.5    /* the deck changes speed; frames of the one before are still coming */
+#define SETTLE_S 2.0    /* the deck changes speed; frames of the one before are still coming */
 #define GIVE_UP_S 9.0   /* it still stands then: not a mode to use */
 #define MIN_RAW 75      /* frames measured (3 s) ... */
 #define MIN_TAPE 20     /* ... with at least so many tape frames judged (8 s at 1/10), */
 #define MAX_RAW 250     /* but no longer than this (16 at 1/15) */
+#define PROBE_RAW 50    /* a probe: only its speed counts, the retry judges how it reads */
+#define PROBE_TAPE 4
+#define REENC_MIN 2     /* a mode is re-encoded if all its tape frames are, so many at least; */
+#define REENC_SURE 6    /* after so many it is not measured any longer */
 #define MOST_TAPE 40    /* more tape frames than any sample has (37 at 1/2) */
 
 static const unsigned OPS[PIN_SLOWTRY_MODES] = { 0x37, 0x36, 0x35, 0x34, 0x33, 0x32, 0x31 };
@@ -43,7 +47,7 @@ void pin_slowtry_sent(pin_slowtry_t *t, double now)
 {
     t->measuring = t->probe ? pin_slowtry_speed(t, t->probe - 1) == 0 : !t->chosen && t->tried < PIN_SLOWTRY_MODES;
     t->sent_t = now;
-    t->raw = t->tape = t->moved = t->judged = t->raw_fresh = 0;
+    t->raw = t->tape = t->moved = t->judged = t->raw_fresh = t->reenc = 0;
     memset(t->bad, 0, sizeof(t->bad));
     memset(t->blocks, 0, sizeof(t->blocks));
     memset(t->worst, 0, sizeof(t->worst));
@@ -116,10 +120,13 @@ static int beaten(const pin_slowtry_t *t)
 /* The mode being tried is done with; speed 0: not usable. */
 static pin_slowtry_action_t next(pin_slowtry_t *t, double speed)
 {
+    const int reenc = t->judged >= REENC_MIN && t->reenc == t->judged;
+    if (reenc)
+        speed = 0;
     int clean = speed > 0, at = t->probe ? t->probe - 1 : t->tried;
     t->measuring = 0;
     t->speed[at] = speed;
-    t->out[at] = !(speed > 0);
+    t->out[at] = reenc ? PIN_SLOWTRY_REENCODES : !(speed > 0);
     for (int k = 0; k < PIN_SLOWTRY_KINDS; k++) {
         double n = t->blocks[k] - t->worst_blocks[k];
         t->share[at][k] = speed > 0 && n > 0 ? (t->bad[k] - t->worst[k]) / n : 0;
@@ -162,6 +169,7 @@ pin_slowtry_action_t pin_slowtry_frame(pin_slowtry_t *t, double now, int fresh, 
     if (fresh && t->tape > 0 && done) {
         /* all its copies came since the measuring began */
         t->judged++;
+        t->reenc += done->reencoded != 0;
         for (int k = 0; k < PIN_SLOWTRY_KINDS; k++) {
             t->bad[k] += done->bad[k];
             t->blocks[k] += done->blocks[k];
@@ -175,12 +183,19 @@ pin_slowtry_action_t pin_slowtry_frame(pin_slowtry_t *t, double now, int fresh, 
     t->tape += fresh;
     if (fresh)
         t->raw_fresh = t->raw;
+    if (t->reenc >= REENC_SURE && t->reenc == t->judged)
+        return next(t, 0);
     double speed = t->tape > 1 ? (t->tape - 1.0) / (t->raw_fresh - 1) : 0;
     if (t->raw >= 25 && speed > 0.75) {
         pin_slowtry_action_t a = next(t, 0);
         return t->probe ? PIN_SLOWTRY_NONE : a;     /* (a probe: the read goes on, at normal speed) */
     }
-    if ((t->raw < MIN_RAW || t->judged < MIN_TAPE) && t->raw < MAX_RAW && !(t->judged >= 3 && !t->probe && beaten(t)))
+    if (t->probe) {
+        if ((t->raw < PROBE_RAW || t->tape < PROBE_TAPE) && t->raw < MAX_RAW)
+            return PIN_SLOWTRY_NONE;
+        return next(t, t->tape < PROBE_TAPE ? 0 : speed);
+    }
+    if ((t->raw < MIN_RAW || t->judged < MIN_TAPE) && t->raw < MAX_RAW && !(t->judged >= 3 && beaten(t)))
         return PIN_SLOWTRY_NONE;
     return next(t, t->judged < 3 ? 0 : speed);
 }

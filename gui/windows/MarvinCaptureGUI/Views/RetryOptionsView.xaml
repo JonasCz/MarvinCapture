@@ -27,7 +27,7 @@
                        IsEnabled="{x:Bind Options.IsEditable, Mode=OneWay}"
                        AutomationProperties.HelpText="{x:Bind Options.AttemptsHelp}"
                        ToolTipService.ToolTip="{x:Bind Options.AttemptsHelp}" />
-            <NumberBox Header="Ignore damage at start/end/scene changes (seconds)"
+            <NumberBox Header="Ignore errors at start/end/scene changes (sec)"
                        Minimum="{x:Bind Options.IgnoreMin}" Maximum="{x:Bind Options.IgnoreMax}"
                        SmallChange="1" LargeChange="10" SpinButtonPlacementMode="Compact"
                        Value="{x:Bind Options.IgnoreStartSeconds, Mode=TwoWay}"

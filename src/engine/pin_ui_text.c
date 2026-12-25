@@ -251,6 +251,11 @@ int pin_ui_deck_speed_allowed(pin_state_t state, int deck_available, pin_deck_st
     return deck_usable(state, deck_available, deck) && deck != PIN_DECK_RECORDING;
 }
 
+int pin_ui_counters_reset_allowed(pin_state_t state, int signal)
+{
+    return state == PIN_STATE_READY && !signal;
+}
+
 const char *pin_ui_manual_capture_block(int deck_available, pin_deck_state_t deck, int signal)
 {
     /* Manual capture takes what arrives and never commands the deck, so only the signal counts. */

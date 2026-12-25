@@ -732,7 +732,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
                 time = hms(st.d[Core.SD_ELAPSED]);
             }
             set(signalLine, st.text(Core.SS_SIGNAL) + "  ·  " + time);
-            set(framesLine, st.text(Core.SS_FRAMES));
+            set(framesLine, "Frames " + st.text(Core.SS_FRAMES));
             String free = st.text(Core.SS_STORAGE_FREE);
             set(storageLine, st.text(Core.SS_SIZES) + (free.isEmpty() ? "" : " " + free));
             storageLine.setTextColor(st.i[Core.ST_DISK_LOW] != 0 ? Ui.WARN : Ui.TEXT2);

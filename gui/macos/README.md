@@ -170,10 +170,9 @@ changed. It is reset on quit.
 While a capture runs (including stopping and a retry winding back) the icon
 carries a red "REC" badge.
 
-When a capture finishes or fails while the app is in the background, the Dock icon
-bounces once (normal end) or until the app is activated (abnormal end, or no video
-received), and a user notification is posted in the same situations
-(see Notifications). The abnormal-end alert is a sheet that does not take the focus
+When a capture finishes or fails while the app is in the background, a user
+notification is posted (see Notifications). The Dock bounce
+(`DockTile.requestAttention`) is commented out for now in `AppDelegate`. The abnormal-end alert is a sheet that does not take the focus
 from the other app.
 
 ### Dock menu
@@ -191,7 +190,9 @@ window with `--device`. The Dock menu exists only while the app runs.
 ## Notifications
 
 A capture that ended while the app is not the active application posts a user
-notification (capture finished, stopped abnormally, no video received). The
+notification: "Capture for <title> done" with the length, size, errors and why it
+ended, or that it stopped abnormally or received no video (the core's
+`pin_format_capture_notification`, the same text as on Windows). The
 authorisation is requested at the first capture start from the window, not at
 launch. Notifications need the `.app` bundle; a bare binary has none.
 
@@ -317,7 +318,8 @@ Sources/
 - Log file: every log line also goes to `$TMPDIR/MarvinCapture-<date>-<time>-<pid>.log`
   (docs/usage.md, "The GUI's log file"), and the 200 ms tick calls `pin_ui_heartbeat`
   so the core logs when the main thread stops coming back.
-- The audio monitor pumps `pin_monitor_read` into an `AVAudioSourceNode`. The
+- The audio monitor pumps `pin_monitor_read` into an `AVAudioSourceNode`; the reserve against
+  jitter, clock drift and the fades are the core's (`src/engine/pin_monbuf.h`). The
   render block try-locks the session pointer, `detach()` takes the lock, so the
   model may `pin_close` right after. It is muted by default and then holds no audio
   device.
@@ -326,7 +328,7 @@ Sources/
   by a background thread blocked in `pin_devices_wait` (plug / unplug, or another
   window taking or releasing a device), not by polling.
 - The status bar drops items in the same order as on Windows when the window is
-  narrow: free space / time left, frames, storage, time, deck; the file text just
+  narrow: free space / time left, recording date, frames, storage, time, deck; the file text just
   trims (minimum window width 1000 pt).
 - Bundle layout and signing: the firmware sits in `Contents/Resources/firmware`
   (non-code files in `Contents/Frameworks` break `codesign`). The core is found

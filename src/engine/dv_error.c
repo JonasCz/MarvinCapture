@@ -97,7 +97,7 @@ int dv_error_analyze(const uint8_t *frame, size_t len, dv_frame_errors_t *out)
     }
     if (zero_first && nonzero_first)
         out->audio_mute = zero_first;
-    if (out->video_blocks && sta14 * 100 >= out->video_blocks * 99u)
+    if (out->video_blocks && sta14 * 100 >= out->video_blocks * (unsigned)DV_REENCODED_PCT)
         out->reencoded = 1;
     out->frame_dropped = out->missing_blocks * 10u >= out->blocks * 9u;
     out->video_error = out->missing_blocks > out->missing_audio || out->video_err || out->video_concealed ||
@@ -116,7 +116,20 @@ static int payload_constant(const uint8_t *d)
     return 1;
 }
 
-int dv_error_block_map(const uint8_t *frame, size_t len, const uint8_t *prev, uint8_t *map)
+int dv_error_sta14_pct(const uint8_t *frame, size_t len)
+{
+    unsigned video = 0, n = 0;
+    for (size_t i = 0; i < len / DV_BLOCK_SIZE; i++) {
+        const uint8_t *blk = frame + i * DV_BLOCK_SIZE;
+        if (blk[0] >> 5 != 4)
+            continue;
+        video++;
+        n += blk[3] >> 4 == 14;
+    }
+    return video ? (int)(n * 100 / video) : 0;
+}
+
+int dv_error_block_map(const uint8_t *frame, size_t len, const uint8_t *prev, int reencoded, uint8_t *map)
 {
     if (!frame || !map || len % DV_SEQ_SIZE != 0)
         return -1;
@@ -145,7 +158,7 @@ int dv_error_block_map(const uint8_t *frame, size_t len, const uint8_t *prev, ui
             unsigned sta = blk[3] >> 4;
             if (sta == 7 || sta == 15) {
                 g = DV_BLOCK_ERROR;
-            } else if (sta == 14 && fe.reencoded) {
+            } else if (sta == 14 && reencoded && fe.reencoded) {
                 /* re-encoding camera: only a payload stuck from the previous frame is concealed */
                 const uint8_t *pb = prev ? prev + (size_t)i * DV_BLOCK_SIZE : NULL;
                 if (pb && memcmp(blk + 4, pb + 4, DV_BLOCK_SIZE - 4) == 0)

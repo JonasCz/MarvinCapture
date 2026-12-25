@@ -477,7 +477,9 @@ HVR-M15 / M25, JVC BR-HD50). The deck code is in `pin_deck.c` and the deck parts
   comes from one Canon. On a deck that really does not implement a command (FF or PLAY in
   camera mode), the app waits about 3.5 s and then believes it was sent: a rewind-first
   capture waits for a rewind that never started, a STOP is reported done.
-- **Slow re-reads** (`--retry-slow`, "Retry errors, with slow play"; [retry.md](retry.md#slow-re-reads-dv)), on no deck yet:
+- **Slow re-reads** (`--retry-slow`, "Retry errors, with slow play"; [retry.md](retry.md#slow-re-reads-dv)), used on two tapes on 2026-12-25;
+  changed since, on no deck yet: the lead-in at normal speed (does slow play begin before the damage), several slow modes measured in
+  one wind, how far the tape moves with each command ("ran on", "the tape moved": do landings stay within about 1.5 s), no concealed frames left after a re-read (Canon MV890: "frame(s) with errors written" just after a section). Also:
   the search for the best speed in the first re-read and its extra attempt, the other speeds on a section it does not mend
   (is a better one kept, does each change of speed work), the way back to normal speed (is it done within the 2.5 s held
   after the damage, so without another wind), a chosen speed the deck refuses (`--slow-speed`). On a deck that slows the
@@ -837,6 +839,10 @@ but it sends DV only to a camera it has found, not to another Marvin.
 **Limits:** both ends are the same FPGA and PHY, so a fault common to both could cancel
 out, and nothing about other makers' 1394 chips is learned. S100 only. Real cameras and
 tapes stay necessary for compatibility and tape errors.
+
+**Live sound buffer** (`src/engine/pin_monbuf.c`, 2026-12-25; not yet built or run): listen on Windows,
+macOS and Android with a stable and an unstable tape, analog and DV: no crackle, `audio monitor: N gap(s)`
+in the debug log only when the source stops, lip sync right with the preview 60 ms later while unmuted.
 
 ## 16. Suggested order
 

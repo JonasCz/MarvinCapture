@@ -70,6 +70,17 @@
                                  from a search, docs/slow-play.md) */
 #define SLOW_AFTER_S 2.5      /* slow re-reads: good tape held after the damage, for the frames late sound is measured on
                                  (SND_RUN_ON) and the way back to normal speed */
+#define SAME_SPEED 1.2        /* slow modes closer than this are one speed (measured; 1/3, 1/5, 1/10, 1/15) */
+#define SURVEY_MIN_S 1.0      /* another mode is not begun closer before the section than this */
+#define SURVEY_MODE_S 4.5     /* measuring a mode takes this long ... */
+#define SURVEY_MAX_S 10.0     /* ... and all of them get so much tape at most */
+#define LEAD_BLIND_S 1.0      /* without a timecode to go by, slow play begins after so much tape */
+#define REENC_YES 100         /* so many frames of STA 14 only in a row: a source that re-encodes ... */
+#define REENC_NO 25           /* ... so many others: one that does not */
+#define MOVE_MIN_S 0.4        /* PLAY goes out only when a search has moved the tape for this long: how far the deck runs on
+                                 is steady from then on (Canon MV890: 5 to 7 s of tape, but 1 s from a search just begun) */
+#define SPARE_S 0.8           /* tape kept beside what a change of speed takes, as learned */
+#define LEAD_MAX_S 6.0
 #define SLOWEST 15.0          /* a slow mode not known yet may run at 1/15 */
 #define PLAY_ON_MIN_S 0.5     /* back to normal speed: not before this after the command ... */
 #define PLAY_ON_MAX_S 10.0    /* ... and not waited for longer than this */
@@ -115,6 +126,7 @@ typedef struct {
     int64_t ldts;
     int retried;            /* part of a section that was retried: never opens one again */
     int edge;               /* near an edge of a recording (cfg.ignore_s): damage here is kept */
+    int tail;               /* DV: came after a wind was asked for: its damage may be the deck's, leaving PLAY */
     unsigned mend_read;     /* read + 1 of the attempt that last counted this slot as mended */
     unsigned read;
     int mended;
@@ -281,6 +293,22 @@ struct pin_retry {
     double rd_bad, rd_blocks;   /* read in it */
     int mode_judged;
     int slow_asked;         /* cfg.slow as given */
+    int lead_in;            /* pin_retry_lead_in() */
+    int replay;             /* the PLAY to come is another one after the same wind, in another mode (survey()) */
+    double seek_t;          /* the last PLAY went out */
+    int probing;            /* the attempt's mode is not known yet: measured on the way to the section */
+    int repeated;           /* the section was read in all the deck's speeds, and this attempt or one before is again in one */
+    int reenc;              /* pin_retry_reencodes() */
+    int run14, run_other;   /* until that is known: frames in a row that are STA 14 only, that are not */
+    /* how far the tape moves with a transport command (s of tape; 0 not known yet) */
+    double rew_coast, srch_coast[PIN_RETRY_SEARCH_OPS];     /* winding back, from PLAY until it plays */
+    double slow_move, back_move;    /* playing on, from the command until it plays slowly / at normal speed */
+    int go_pos;             /* PLAY of this wind went out on a position ... */
+    double go_at;           /* ... this far after the section start */
+    int slow_missed;        /* that came too late for the damage once in this section */
+    int64_t slow_key;       /* slow play was asked for at this timecode ... */
+    int slow_key_valid;
+    double back_pos, back_from_t;   /* PIN_RETRY_ACT_PLAY_ON went out there, then (0: not, or measured) */
     int join_pass;          /* the attempt running reads the seam, at normal speed */
     slot_t *pend;           /* HDV: the re-read GOP being assembled */
 
@@ -537,6 +565,36 @@ static double *wind_lead_p(pin_retry_t *r)
     return r->wind_op >= 0 ? &r->srch_lead[r->wind_op] : &r->st.stop_lead_s;
 }
 
+static double *coast_p(pin_retry_t *r)
+{
+    return r->wind_op >= 0 ? &r->srch_coast[r->wind_op] : &r->rew_coast;
+}
+
+/* A tape movement measured: x s of tape, may be backward. */
+static void learn_move(double *v, double x)
+{
+    if (!isfinite(x) || fabs(x) > 60)
+        return;
+    x = *v != 0 ? 0.6 * *v + 0.4 * x : x;
+    *v = x != 0 ? x : 0.001;    /* 0: not known */
+}
+
+/* How long before the section slow play is asked for. */
+static double lead_len(const pin_retry_t *r)
+{
+    if (r->slow_move == 0)
+        return PIN_RETRY_SLOW_LEAD_S;
+    double d = (r->slow_move > 0 ? r->slow_move : 0) + SPARE_S;
+    return d < SPARE_S + 0.5 ? SPARE_S + 0.5 : d > LEAD_MAX_S ? LEAD_MAX_S : d;
+}
+
+/* How much good tape after the damage a slow re-read needs. */
+static double after_len(const pin_retry_t *r)
+{
+    double d = r->back_move + SPARE_S;
+    return d < SLOW_AFTER_S ? SLOW_AFTER_S : d > PLAY_ON_MAX_S ? PLAY_ON_MAX_S : d;
+}
+
 static double *spread_p(pin_retry_t *r, int op)
 {
     return op >= 0 ? &r->srch_spread[op] : &r->rew_spread;
@@ -590,7 +648,7 @@ static int next_mode(const pin_retry_t *r, unsigned mask)
         int i = (r->slow_found + k) % PIN_RETRY_SLOW_MODES, same = mask >> i & 1;
         double v = r->mode_speed[i];
         for (int j = 0; j < PIN_RETRY_SLOW_MODES && v > 0; j++)
-            same |= (mask >> j & 1) && r->mode_speed[j] > v / 1.1 && r->mode_speed[j] < v * 1.1;
+            same |= (mask >> j & 1) && r->mode_speed[j] > v / SAME_SPEED && r->mode_speed[j] < v * SAME_SPEED;
         if (!same && v >= 0)
             return i;
     }
@@ -606,6 +664,7 @@ static int attempts_max(const pin_retry_t *r)
         mask |= 1u << (r->mode >= 0 ? r->mode : r->slow_found);
     for (int i; (i = next_mode(r, mask)) >= 0; n++)
         mask |= 1u << i;
+    n += r->cfg.slow && r->slow_found >= 0 && !r->repeated;
     return n > set ? n : set;
 }
 
@@ -617,6 +676,9 @@ int pin_retry_slow_refused(pin_retry_t *r)
     r->mode_mask |= 1u << r->mode;
     int m = next_mode(r, r->mode_mask);
     r->mode = m == r->slow_found ? -1 : m;
+    r->repeated |= m < 0;
+    r->probing = m >= 0 && r->mode_speed[m] == 0;
+    r->lead_in = r->phase == PIN_RETRY_SEEKING && !r->matched && r->cfg.slow && !r->probing;
     if (m >= 0)
         r->mode_mask |= 1u << m;
     else if (!r->cfg.slow)
@@ -624,7 +686,24 @@ int pin_retry_slow_refused(pin_retry_t *r)
     return r->mode;
 }
 
+int pin_retry_reencodes(const pin_retry_t *r)
+{
+    return r ? r->reenc : -1;
+}
+
+int pin_retry_lead_in(const pin_retry_t *r)
+{
+    return r && r->lead_in;
+}
+
 static int video_bad(const slot_t *s);
+
+/* Damaged by the deck as it left PLAY: no slow read for that, it is read at normal speed after the damage (or with the
+ * seam, settle_check()). */
+static int tail_bad(const pin_retry_t *r, const slot_t *s)
+{
+    return s->tail && r->cfg.slow && !r->hdv && !r->join_pass && slot_bad(r, s);
+}
 
 /* Slots still bad, but for those that only wait for their sound at normal speed (slot_t.late). */
 static unsigned tape_bad(const pin_retry_t *r)
@@ -632,7 +711,7 @@ static unsigned tape_bad(const pin_retry_t *r)
     unsigned n = 0;
     for (int i = r->sec_start; i <= r->sec_end && i < r->n; i++) {
         const slot_t *s = r->s[i];
-        n += slot_bad(r, s) && (!s->late || s->hole || video_bad(s));
+        n += slot_bad(r, s) && !tail_bad(r, s) && (!s->late || s->hole || video_bad(s));
     }
     return n;
 }
@@ -712,7 +791,7 @@ static damage_t damage_now(const pin_retry_t *r)
     memset(&d, 0, sizeof(d));
     for (int i = r->sec_start < 0 ? 0 : r->sec_start; i <= r->sec_end && i < r->n; i++) {
         const slot_t *s = r->s[i];
-        if (!slot_bad(r, s))
+        if (!slot_bad(r, s) || tail_bad(r, s))
             continue;
         d.slots++;
         d.holes += s->hole != 0;
@@ -901,12 +980,25 @@ static void count_failed(pin_retry_t *r, const char *why)
     }
 }
 
+/* The speed of the slow mode found, 0 not known. */
+static double reread_found(const pin_retry_t *r)
+{
+    return r->slow_found >= 0 && r->mode_speed[r->slow_found] > 0 ? r->mode_speed[r->slow_found] : 0;
+}
+
 /* The preroll for winding by op (-1 REW): as set, or learned from how far landings scatter. */
 static double preroll_for(pin_retry_t *r, int op)
 {
     if (r->cfg.preroll_s > 0)
         return r->cfg.preroll_s;
-    double sp = *spread_p(r, op), slow = pin_retry_plays_slow(r) ? PREROLL_SLOW_S : 0;
+    double sp = *spread_p(r, op), slow = pin_retry_plays_slow(r) ? PREROLL_SLOW_S + lead_len(r) - PIN_RETRY_SLOW_LEAD_S : 0;
+    /* room to measure the modes not known yet on the way (survey()), as long as they are as fast as the one found */
+    if (slow > 0 && r->mode >= 0 && r->mode_speed[r->mode] == 0) {
+        double room = 0;
+        for (int i = 0; i < PIN_RETRY_SLOW_MODES; i++)
+            room += r->mode_speed[i] == 0 ? SURVEY_MODE_S * reread_found(r) : 0;
+        slow += room > SURVEY_MAX_S ? SURVEY_MAX_S : room;
+    }
     if (!(sp > 0))
         return (op >= 0 ? PREROLL_SEARCH_S : PREROLL_REW_S) + slow;
     double p = SETTLE_S + 2 * sp + slow;
@@ -1237,6 +1329,7 @@ pin_retry_t *pin_retry_new(const pin_retry_cfg_t *cfg, pin_retry_release_fn rele
     r->join = JOIN_MIN_S;
     r->edge_until = r->cfg.ignore_s;    /* the capture's start */
     r->slow_found = r->mode = r->mode_best = r->mode_take = -1;
+    r->reenc = -1;
     if (r->cfg.mode == PIN_RETRY_MODE_WHOLE && spool_open(r) == 0)
         r->whole = 1;
     return r;
@@ -1283,6 +1376,10 @@ void pin_retry_get_learned(const pin_retry_t *r, pin_retry_learned_t *out)
         out->search_spread_s[i] = r->srch_spread[i];
     }
     out->rew_spread_s = r->rew_spread;
+    out->rew_coast_s = r->rew_coast;
+    memcpy(out->search_coast_s, r->srch_coast, sizeof(out->search_coast_s));
+    out->slow_move_s = r->slow_move;
+    out->back_move_s = r->back_move;
 }
 
 void pin_retry_put_learned(pin_retry_t *r, const pin_retry_learned_t *in)
@@ -1300,6 +1397,10 @@ void pin_retry_put_learned(pin_retry_t *r, const pin_retry_learned_t *in)
         r->srch_spread[i] = in->search_spread_s[i] > 0 && in->search_spread_s[i] < 60
                                 ? in->search_spread_s[i] : 0;
     }
+    r->rew_coast = in->rew_coast_s;
+    memcpy(r->srch_coast, in->search_coast_s, sizeof(r->srch_coast));
+    r->slow_move = in->slow_move_s;
+    r->back_move = in->back_move_s;
     r->rew_spread = in->rew_spread_s > 0 && in->rew_spread_s < 60 ? in->rew_spread_s : 0;
 }
 
@@ -1340,6 +1441,7 @@ static void section_reset(pin_retry_t *r)
     r->matched = 0;
     r->cursor = -1;
     r->ext = r->bonus = r->join_pass = r->settling = r->coast = r->from_cursor = 0;
+    r->lead_in = r->probing = 0;
     r->mode = -1;
     slot_free(r->pend);
     r->pend = NULL;
@@ -1353,7 +1455,7 @@ static void section_close(pin_retry_t *r)
     if (seam < 0)
         seam = 0;
     for (int i = r->sec_start > 0 ? r->sec_start : 0; i < seam; i++)
-        if (r->s[i]->late)
+        if (r->s[i]->late || tail_bad(r, r->s[i]))
             seam = i;
     for (int i = r->sec_start; i <= r->sec_end && i < r->n; i++)
         if (i >= 0) r->s[i]->retried = 1;
@@ -1383,7 +1485,7 @@ static unsigned section_bad(const pin_retry_t *r, int *first)
     unsigned n = 0;
     *first = -1;
     for (int i = r->sec_start; i <= r->sec_end && i < r->n; i++)
-        if (slot_bad(r, r->s[i])) {
+        if (slot_bad(r, r->s[i]) && !tail_bad(r, r->s[i])) {
             if (*first < 0) *first = i;
             n++;
         }
@@ -1432,7 +1534,7 @@ static void wind_back(pin_retry_t *r, double now, double at, int tail)
 {
     if (r->snd)
         sound_forget(r->snd, r->snd->n);
-    r->run_on = 0;
+    r->run_on = r->lead_in = r->probing = r->replay = 0;
     r->tl.fwd_t = r->tl.back_t = 0;
     r->phase = PIN_RETRY_REWINDING;
     r->pos_at_rew = at;
@@ -1456,7 +1558,8 @@ static void wind_back(pin_retry_t *r, double now, double at, int tail)
                  *wind_lead_p(r), r->reseeks ? " (again)" : "");
     }
     r->ftc_valid = r->ftc0_valid = r->pk_valid = 0;
-    r->go_measured = 0;
+    r->go_measured = r->go_pos = r->slow_key_valid = 0;
+    r->back_from_t = 0;
     r->go_why = "";
     r->go_ahead = 0;
     r->moving_t = 0;
@@ -1540,7 +1643,7 @@ static void join_done(pin_retry_t *r, double now)
     for (int i = 0; i < r->n; i++)
         if (r->s[i]->pos >= from - 1e-9) {
             r->s[i]->hole = 0;      /* not on the tape either, or it cannot be had: kept as read */
-            r->s[i]->retried = 0;
+            r->s[i]->retried = r->s[i]->tail = 0;
             r->s[i]->late = 0;      /* had its chance at normal speed: plain damage now */
         }
     for (int i = 0; i < r->n; i++)
@@ -1596,7 +1699,7 @@ static void section_trigger(pin_retry_t *r, double now, const char *why)
     r->st.sections++;
     r->trigger_t = now;
     r->attempt = 0;
-    r->bonus = r->ext = 0;
+    r->bonus = r->ext = r->repeated = r->slow_missed = 0;
     r->mode = r->mode_best = -1;
     r->mode_mask = 0;
     r->found_share = -1;
@@ -1981,7 +2084,7 @@ static void sound_keep(pin_retry_t *r, const pin_retry_unit_t *u, double now)
     f->breaks = 1;
     uint8_t map[DV_SEQ_COUNT_PAL * DV_SEQ_BLOCKS];
     if (u->sound == PIN_RETRY_SOUND_LATE && now >= r->snd_from && pin_snd_layout(u->data, u->len, &f->snd) &&
-        dv_error_block_map(u->data, u->len, NULL, map) >= 0 &&
+        dv_error_block_map(u->data, u->len, NULL, 0, map) >= 0 &&
         dv_audio_extract(u->data, u->len, &q->held) == 0 && q->held.valid) {
         int nseq = (int)(u->len / DV_SEQ_SIZE), good = 0;
         q->held_of = NULL;
@@ -2038,7 +2141,7 @@ static int only_unmatched_sound(const pin_retry_t *r)
 {
     for (int i = r->sec_start; i <= r->sec_end && i < r->n; i++) {
         const slot_t *s = r->s[i];
-        if (slot_bad(r, s) && (s->hole || video_bad(s) || !s->no_match))
+        if (slot_bad(r, s) && !tail_bad(r, s) && (s->hole || video_bad(s) || !s->no_match))
             return 0;
     }
     return 1;
@@ -2059,7 +2162,31 @@ static int attempt_again(const pin_retry_t *r, int *mode)
 {
     int left = r->attempt < r->cfg.attempts + r->bonus, m = next_mode(r, r->mode_mask), same = only_unmatched_sound(r);
     *mode = m >= 0 ? (m == r->slow_found ? -1 : m) : r->mode_best;
+    /* read at every speed the deck has: once more in the best one, a second pass often mends what the first left */
+    if (m < 0 && r->cfg.slow && r->slow_found >= 0 && !r->repeated && !same)
+        return 1;
     return (m >= 0 && (!same || (left && r->bonus))) || (left && (r->bonus || !same));
+}
+
+/* The re-read is past the damage and the deck does not even play slowly yet: slow play is asked for earlier from now on, and
+ * the section gets one more attempt for it. */
+static void slow_late(pin_retry_t *r)
+{
+    if (!r->slow_key_valid || !r->slow_play || r->join_pass || r->cursor < 0 || r->cursor >= r->n || !r->s[r->cursor]->key_valid)
+        return;
+    int first;
+    double x = key_seconds(r, r->s[r->cursor]->key, r->slow_key) + SPARE_S;
+    r->slow_key_valid = 0;
+    if (!section_bad(r, &first) || x <= 0 || x > 60)
+        return;
+    if (x > r->slow_move)
+        r->slow_move = x;
+    rlog(r, "retry: slow play had not begun when the damage was over: %.1f s before the section next\n", lead_len(r));
+    if (r->slow_missed)
+        return;
+    r->slow_missed = 1;
+    r->bonus++;
+    r->mode_mask &= ~(1u << (r->mode >= 0 ? r->mode : r->slow_found >= 0 ? r->slow_found : 0));
 }
 
 /* After a re-read passed the section: again, or let it go. */
@@ -2081,6 +2208,7 @@ static void attempt_end(pin_retry_t *r, double now)
         while (r->sec_end > r->sec_start && r->sec_end < r->n && r->s[r->sec_end]->late &&
                !r->s[r->sec_end]->hole && !video_bad(r->s[r->sec_end]))
             r->sec_end--;
+    slow_late(r);
     unsigned bad = section_bad(r, &first);
     r->st.bad_slots = bad;
     attempt_log(r);
@@ -2096,6 +2224,7 @@ static void attempt_end(pin_retry_t *r, double now)
      * every attempt is used while damage is left, and every slow mode. */
     if (attempt_again(r, &mode)) {
         r->mode = mode;
+        r->repeated |= next_mode(r, r->mode_mask) < 0;
         /* again, from the first slot still bad; what is before it is done */
         r->sec_start = anchor_start(r, first);
         r->first_bad = first;
@@ -2121,12 +2250,13 @@ static void reread_covered(pin_retry_t *r, double now)
         r->coast || r->cursor < 0 || r->cursor >= r->sec_end)
         return;
     for (int i = r->cursor + 1; i <= r->sec_end && i < r->n; i++)
-        if (slot_bad(r, r->s[i]))
+        if (slot_bad(r, r->s[i]) && !tail_bad(r, r->s[i]))
             return;
     for (int i = r->cursor; r->heard && i >= r->sec_start && i > r->cursor - SND_RUN_ON; i--)
         if (audio_bad(r->s[i], 0) || audio_bad(r->s[i], 1))
             return;
     sound_finish(r);
+    slow_late(r);
     unsigned bad = section_bad(r, &first);
     if (bad && attempt_again(r, &mode)) {
         r->from_cursor = 1;
@@ -2200,8 +2330,8 @@ static void holding_check(pin_retry_t *r, double now, double nosig)
     double clean = r->pos - (lb->pos + lb->dur);
     double span = r->pos - r->s[r->sec_start]->pos;
     double gap = join_gap(r);
-    if (r->cfg.slow && !r->hdv && gap < SLOW_AFTER_S)
-        gap = SLOW_AFTER_S;
+    if (r->cfg.slow && !r->hdv && gap < after_len(r))
+        gap = after_len(r);
     if (clean >= gap || span >= window_eff(r)) {
         section_trigger(r, now, clean >= gap ? "clean tape followed" : "the window is full");
     } else if (nosig >= NOSIG_TRIGGER_S) {
@@ -2356,12 +2486,35 @@ static void signal_back(pin_retry_t *r)
     }
 }
 
+/* Whether the source re-encodes all it sends (pct: STA 14, of this frame's video blocks): found out once, from the tape as it
+ * plays. A deck sends such frames for up to a second after a search too, and a few as it changes its speed: those are its
+ * concealment, so nothing read while it winds or re-reads counts. */
+static void reenc_watch(pin_retry_t *r, int pct)
+{
+    if (r->reenc >= 0 || (r->phase != PIN_RETRY_IDLE && r->phase != PIN_RETRY_HOLDING) || r->settling)
+        return;
+    const int all = pct >= DV_REENCODED_PCT;
+    if (!all && pct > 50)
+        return;     /* with damage besides: says nothing */
+    r->run14 = all ? r->run14 + 1 : 0;
+    r->run_other = all ? 0 : r->run_other + 1;
+    if (r->run_other >= REENC_NO)
+        r->reenc = 0;
+    if (r->run14 >= REENC_YES) {
+        r->reenc = 1;
+        rlog(r, "retry: every video block of %d frames in a row is STA 14: the source re-encodes, that is no damage\n",
+             REENC_YES);
+    }
+}
+
 /* ---- arriving units --------------------------------------------------- */
 
 /* Grades a DV frame (data, len: the bytes as they arrived); the map is kept only for a frame with
  * something wrong (a whole tape of good frames keeps none). */
 static void dv_grade(pin_retry_t *r, slot_t *s, const uint8_t *data, size_t len)
 {
+    if (r->reenc < 0)
+        reenc_watch(r, dv_error_sta14_pct(data, len));
     size_t nb = len / 80;
     if (r->mapcap < nb) {
         uint8_t *m = realloc(r->mapbuf, nb ? nb : 1);
@@ -2370,7 +2523,7 @@ static void dv_grade(pin_retry_t *r, slot_t *s, const uint8_t *data, size_t len)
         r->mapcap = nb;
     }
     const uint8_t *prev = r->prev && r->prev_len == len ? r->prev : NULL;
-    int g = dv_error_block_map(data, len, prev, r->mapbuf);
+    int g = dv_error_block_map(data, len, prev, r->reenc != 0, r->mapbuf);
     if (g < 0) {
         memset(r->mapbuf, DV_BLOCK_ERROR, nb);
         g = DV_BLOCK_ERROR;
@@ -2484,6 +2637,7 @@ static void append_live(pin_retry_t *r, const pin_retry_unit_t *u, double now)
  * re-read with the section next time, so the section grows by it. */
 static void tail_fix(pin_retry_t *r)
 {
+    r->s[r->n - 1]->tail = !r->hdv;
     r->sec_end = r->n - 1;
     r->pos_at_rew = r->pos;
     r->dist_s = r->pos - r->s[r->sec_start]->pos + r->preroll;
@@ -2528,7 +2682,7 @@ static void search_picture(pin_retry_t *r, double now, int64_t key)
         r->ftc0 = key;
         r->ftc0_t = now;
         r->ftc0_valid = 1;
-    } else if (now - r->ftc0_t >= 1.0) {
+    } else if (now - r->ftc0_t >= 0.4) {
         if (r->ftc0 > key) {
             double v = (double)(r->ftc0 - key) / key_rate_tc(r) / (now - r->ftc0_t);
             if (v > 1.5 && v < 400)
@@ -2742,6 +2896,69 @@ static void hole_check(pin_retry_t *r, int i)
     }
 }
 
+/* The re-read began at tape position `landing`: how far the deck ran on after PLAY. */
+static double run_on_learn(pin_retry_t *r, double landing)
+{
+    if (!r->go_pos)
+        return 0;
+    double x = r->s[r->sec_start]->pos + r->go_at - landing;
+    if (!r->gated) {
+        /* what counts for the preroll is how far it differs from what was expected, wherever PLAY went out */
+        if (r->go_measured)
+            learn_spread(r, x - *coast_p(r));
+        learn_move(coast_p(r), x);
+    }
+    double t = r->play_t - r->wind_start_t, d = r->pos_at_rew - (r->s[r->sec_start]->pos + r->go_at);
+    if (t > 1.0 && r->wind_start_t > 0 && d / t > 1.5 && d / t < 400)
+        learn(wind_rate_p(r), d / t);
+    return x;
+}
+
+/* How far (s of tape) a frame with this key is before the section; 0: it does not tell. */
+static int to_section(const pin_retry_t *r, int64_t key, double *far)
+{
+    for (int i = r->sec_start; i <= r->sec_end && i < r->n; i++)
+        if (r->s[i]->key_valid) {
+            *far = key_seconds(r, r->s[i]->key, key) - (r->s[i]->pos - r->s[r->sec_start]->pos);
+            return key_near(r, key, r->s[i]->key);
+        }
+    return 0;
+}
+
+/* On the way to the section, each tick: the speed of the attempt's mode is measured now. As fast as one the section was
+ * read in: the next mode, without another wind. Else on at normal speed until the section is near. */
+static void survey(pin_retry_t *r)
+{
+    double far = 0;
+    if (!r->probing || r->mode < 0 || !(r->mode_speed[r->mode] > 0) || r->act != PIN_RETRY_ACT_NONE || r->play_t <= 0)
+        return;
+    r->probing = 0;
+    int known = r->cand_valid && to_section(r, r->cand_key, &far), same = 0;
+    double v = r->mode_speed[r->mode];
+    for (int j = 0; j < PIN_RETRY_SLOW_MODES; j++)
+        same |= j != r->mode && (r->mode_mask >> j & 1) && r->mode_speed[j] > v / SAME_SPEED &&
+                r->mode_speed[j] < v * SAME_SPEED;
+    if (same) {
+        int m = next_mode(r, r->mode_mask);
+        if (m >= 0 && (!known || far < SURVEY_MIN_S))
+            return;             /* too near: this read is one more at that speed, the others have the next wind */
+        rlog(r, "retry: this slow mode is as fast as one before (%.2fx): %s\n", v,
+             m >= 0 ? "on to the next" : "no other speed left, the best one again");
+        if (m >= 0) {
+            r->mode = m;
+            r->act = PIN_RETRY_ACT_PLAY;
+            r->replay = 1;
+            return;
+        }
+        r->repeated = 1;
+        if (known && far > lead_len(r) + SURVEY_MIN_S)
+            r->mode = r->mode_best;
+    }
+    if (r->cfg.slow && known && far > lead_len(r) + SURVEY_MIN_S)
+        r->act = PIN_RETRY_ACT_PLAY;
+    r->replay = r->act == PIN_RETRY_ACT_PLAY;
+}
+
 /* A re-read slot (DV frame or complete HDV GOP) while seeking or re-reading. Returns 1 when it
  * is past the section (new tape): the caller appends it live. Takes ownership of n otherwise. */
 static int reread_slot(pin_retry_t *r, slot_t *n, double now)
@@ -2750,6 +2967,8 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
         r->seek_s += n->dur;
         if (!n->key_valid) {
             r->sk_nokey++;
+            if (r->seek_s > LEAD_BLIND_S)
+                r->lead_in = 0;
             slot_free(n);
             return 0;
         }
@@ -2773,6 +2992,12 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
             }
             if (!(r->tl.fwd_t > 0))
                 r->tl.fwd_t = now;
+            double far;
+            if (r->lead_in && (to_section(r, n->key, &far) ? far <= lead_len(r) : r->seek_s > LEAD_BLIND_S)) {
+                r->lead_in = 0;
+                r->slow_key = n->key;
+                r->slow_key_valid = 1;
+            }
         }
         int i = find_key(r, n->key, r->sec_start);
         if (i < 0) {
@@ -2790,12 +3015,13 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
                 double at = r->s[r->sec_end]->pos + r->s[r->sec_end]->dur + over;
                 double wound = r->pos_at_rew - (at - r->seek_s);
                 double err = r->s[r->sec_start]->pos - r->preroll - (at - r->seek_s);
-                if (!r->gated && r->go_measured)
+                if (!r->gated && r->go_measured && !r->go_pos)
                     learn_spread(r, err);
+                run_on_learn(r, at - r->seek_s);
                 landing_note(r, err, 1);
                 rlog(r, "retry: landed past the section (%.1f s after its end, aim "
                          "missed by %.1f s), winding again\n", over, -err);
-                if (r->play_t - r->wind_start_t > 0.5 && r->wind_start_t > 0 && wound > 0) {
+                if (!r->go_pos && r->play_t - r->wind_start_t > 0.5 && r->wind_start_t > 0 && wound > 0) {
                     double v = wound / (r->play_t - r->wind_start_t);
                     if (v > 1.5 && v < 400)
                         learn(wind_rate_p(r), v);
@@ -2813,7 +3039,8 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
          * before the section (positive: it wound too far, negative: not far enough) */
         double landing = r->s[i]->pos - (r->seek_s - n->dur);
         double wound = r->pos_at_rew - landing;
-        if (r->play_t - r->wind_start_t > 0.5 && r->wind_start_t > 0 && wound > 0) {
+        const double ran_on = run_on_learn(r, landing);
+        if (!r->go_pos && r->play_t - r->wind_start_t > 0.5 && r->wind_start_t > 0 && wound > 0) {
             double v = wound / (r->play_t - r->wind_start_t);
             if (v > 1.5 && v < 400)
                 learn(wind_rate_p(r), v);
@@ -2822,25 +3049,29 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
         double want = r->s[r->sec_start]->pos - r->preroll;
         double err = want - landing;
         if (!r->gated && r->go_measured) {
-            double *lp = wind_lead_p(r);
-            double l = *lp + 0.7 * err / wind_rate(r);
-            *lp = l < -1.0 ? -1.0 : l > 3.0 ? 3.0 : l;
-            learn_spread(r, err);
+            if (!r->go_pos) {
+                double *lp = wind_lead_p(r);
+                double l = *lp + 0.7 * err / wind_rate(r);
+                *lp = l < -1.0 ? -1.0 : l > 3.0 ? 3.0 : l;
+                learn_spread(r, err);
+            }
         }
         {
             char w[16];
-            char mv[40] = "";
+            char mv[40] = "", ro[48] = "";
+            if (r->go_pos)
+                snprintf(ro, sizeof(ro), ", ran on %.1f s of tape", ran_on);
             if (r->moving_t > r->rew_t)
                 snprintf(mv, sizeof(mv), ", moving back after %.1f s", r->moving_t - r->rew_t);
             landing_note(r, err, i > r->first_bad && i > r->sec_start);
             rlog(r,
                      "retry: landed %.1f s before the section (aim %.1f s, error %+.2f s; PLAY went "
                      "on %s, %.1f s from the section start%s) after %.1f s of winding by %s%s, forward again %.1f s "
-                     "after PLAY: speed %.1fx, stop lead %.2f s, scatter %.2f s -> preroll %.1f s next\n",
+                     "after PLAY%s: speed %.1fx, stop lead %.2f s, scatter %.2f s -> preroll %.1f s next\n",
                      r->s[r->sec_start]->pos - landing, r->preroll, err, r->go_why, r->go_ahead,
                      r->gated ? ", held back until the deck wound" : r->go_measured ? "" : ", unmeasured",
                      r->play_t - r->rew_t, way_name(r->wind_op, w, sizeof(w)), mv,
-                     r->tl.fwd_t > 0 ? r->tl.fwd_t - r->play_t : 0.0, wind_rate(r),
+                     r->tl.fwd_t > 0 ? r->tl.fwd_t - r->play_t : 0.0, ro, wind_rate(r),
                      *wind_lead_p(r), *spread_p(r, r->wind_op), preroll_for(r, r->wind_op));
         }
         if (i > r->first_bad && i > r->sec_start && landing < r->s[r->first_bad]->pos - 0.5) {
@@ -2873,6 +3104,7 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
         double reading = r->s[i]->pos - landing;
         learn(&r->st.cycle_s, (now - r->trigger_t) - (reading > 0 ? reading : 0));
         r->matched = 1;
+        r->lead_in = r->probing = 0;
         r->phase = PIN_RETRY_REREADING;
         r->cursor = i;
         merge_into(r, i, n);
@@ -2974,6 +3206,7 @@ static void reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
         n->read = r->read;
         if (reread_slot(r, n, now)) {
             slot_free(n);
+            r->prev_len = 0;    /* graded again below: not against itself */
             if (r->phase == PIN_RETRY_REREADING && r->slow_trying && pin_retry_plays_slow(r)) {
                 /* past the section, but the slow mode is still being looked for: on, and this is part
                  * of the section (pin_retry_tick() ends it) */
@@ -3149,6 +3382,22 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
              c ? "before" : "after");
         r->tl.back_t = 0;
     }
+    if (r->slow_key_valid && d->slow_now) {
+        const slot_t *c = r->matched && r->cursor >= 0 && r->cursor < r->n ? r->s[r->cursor] : NULL;
+        r->slow_key_valid = 0;
+        if (c ? c->key_valid && key_near(r, c->key, r->slow_key) : r->cand_valid && key_near(r, r->cand_key, r->slow_key)) {
+            double x = key_seconds(r, c ? c->key : r->cand_key, r->slow_key);
+            learn_move(&r->slow_move, x);
+            rlog(r, "retry: the tape moved %.1f s until it played slowly: slow play %.1f s before the section next\n", x,
+                 lead_len(r));
+        }
+    }
+    if (r->back_from_t > 0 && !d->slow && now - r->back_from_t >= PLAY_ON_MIN_S) {
+        const slot_t *c = r->phase == PIN_RETRY_REREADING && r->cursor >= 0 && r->cursor < r->n ? r->s[r->cursor] : NULL;
+        r->back_from_t = 0;
+        if (c || r->settling)
+            learn_move(&r->back_move, (c ? c->pos + c->dur : r->pos) - r->back_pos);
+    }
     if (d->tc_valid) {
         /* the deck answers TIME CODE while it winds: it has started moving back */
         if (r->phase == PIN_RETRY_REWINDING && r->rew_t > 0 && r->rew_tc_valid &&
@@ -3256,17 +3505,20 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
             else if (t->dtc_valid) { target = t->dtc; tv = 1; }
             /* PLAY goes out early by the stop lead (the deck winds on until it takes it) */
             double lead = *wind_lead_p(r) * wind_rate(r);
+            const int young = r->wind_op >= 0 && r->tc_seen && now - r->moving_t < MOVE_MIN_S;
             /* where the deck is: a DV picture it sends while it searches back (fresh), else its
              * TIME CODE answer */
             int have = 0;
             int64_t at_tc = 0;
             double age = 0;
             const char *why = "";
+            int pic = 0;
             if (r->ftc_valid && now - r->ftc_t < 0.5 + FRAME_LAG_S) {
                 have = 1;
                 at_tc = r->ftc;
                 age = now - r->ftc_t;
                 why = "a search picture";
+                pic = 1;
             } else if (r->tc_seen && d->tc_valid && now - r->deck_tc_t < 1.0) {
                 have = 1;
                 at_tc = d->tc_frames;
@@ -3278,12 +3530,14 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
                 /* where it will be at the next answer: only with a measured speed (a guess that
                  * is too high stops it short, which costs another wind) */
                 double v = *wind_rate_p(r) > 0 ? *wind_rate_p(r) : 0;
-                double step = (age + 0.2) * v;
-                if (v <= 0)
-                    lead = 0;
-                if (ahead - lead - step <= -r->preroll) {
+                /* how far it runs on from there is learned as tape; a TIME CODE answer is of a moment ago besides */
+                double coast = *coast_p(r), old = pic ? 0 : age * v;
+                double on = coast != 0 ? coast + old : (age + 0.2) * v;
+                if (ahead - on <= -r->preroll && !young) {
                     go = 1;
-                    r->go_measured = v > 0;
+                    r->go_measured = coast != 0;
+                    r->go_pos = 1;
+                    r->go_at = ahead - old;
                     r->go_why = why;
                     r->go_ahead = ahead;
                 }
@@ -3309,7 +3563,7 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
             }
             if (d->at_start || now - r->rew_t > max_rew) {
                 go = 1;
-                r->go_measured = 0;     /* where it stopped is not where PLAY put it */
+                r->go_measured = r->go_pos = 0;     /* where it stopped is not where PLAY put it */
                 r->go_why = d->at_start ? "the tape start" : "a wind too long";
             }
             if (go) {
@@ -3324,6 +3578,7 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
         }
         break;
     case PIN_RETRY_SEEKING:
+        survey(r);
         if (r->act == PIN_RETRY_ACT_NONE && d->cmd_failed && r->play_t > 0 && !r->play_failed) {
             r->play_failed = 1;
             r->act = PIN_RETRY_ACT_STOP;
@@ -3344,7 +3599,7 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
             wind_back(r, now, e->pos + e->dur + (now - r->play_t) + r->dist_s, 0);
             break;
         }
-        if (r->play_t > 0 && now - r->play_t > 30.0 + 2 * r->dist_s *
+        if (r->play_t > 0 && now - r->seek_t > 30.0 + 2 * r->dist_s *
                                  (!pin_retry_plays_slow(r) && (r->slow_found < 0 || r->join_pass) ? 1.0
                                       : reread_speed(r) > 0 ? 1.0 / reread_speed(r) : SLOWEST)) {
             /* never found the section: let it go as it is */
@@ -3386,14 +3641,21 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
             r->st.rewinds++;
             r->read++;
         } else if (a == PIN_RETRY_ACT_PLAY) {
-            r->play_t = now;
-            r->last_push = now;
+            if (!r->replay)     /* (not where the wind ended) */
+                r->play_t = now;
+            r->replay = 0;
+            r->seek_t = r->last_push = now;
             r->slow_play = pin_retry_plays_slow(r) || pin_retry_slow_mode(r) >= 0;
             r->tl.way = !r->slow_play ? PIN_RETRY_SLOW_MODES + 1 : r->mode >= 0 ? r->mode
                       : r->slow_found >= 0 ? r->slow_found : PIN_RETRY_SLOW_MODES;
             if (r->slow_found >= 0 && !r->join_pass)
                 r->mode_mask |= 1u << (r->mode >= 0 ? r->mode : r->slow_found);
+            r->probing = r->mode >= 0 && !r->join_pass && r->mode_speed[r->mode] == 0;
+            r->lead_in = pin_retry_plays_slow(r) && !r->probing;
         } else if (a == PIN_RETRY_ACT_PLAY_ON) {
+            r->lead_in = 0;
+            r->back_from_t = r->cfg.slow ? now : 0;
+            r->back_pos = r->coast && r->cursor >= 0 && r->cursor < r->n ? r->s[r->cursor]->pos + r->s[r->cursor]->dur : r->pos;
             r->slow_play = 0;
             r->settle_t = r->coast_t = r->tl.back_t = now;
         } else if (a == PIN_RETRY_ACT_STOP) {
