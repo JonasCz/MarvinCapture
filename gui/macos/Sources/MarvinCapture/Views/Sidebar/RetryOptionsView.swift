@@ -29,7 +29,7 @@ struct RetryOptionsButton: View {
         .help("Error repair settings")
         .accessibilityLabel(accessibilityName)
         .accessibilityHint("How errors are repaired: retries, slow play")
-        .popover(isPresented: $shown, arrowEdge: .bottom) {
+        .popover(isPresented: $shown, arrowEdge: .trailing) {
             RetryOptionsView(kind: kind, options: kind.retryOptions)
         }
     }

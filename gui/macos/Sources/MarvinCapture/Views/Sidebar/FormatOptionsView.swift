@@ -43,7 +43,7 @@ struct FormatOptionsButton: View {
         .help("Format settings")
         .accessibilityLabel(accessibilityName)
         .accessibilityHint("Display aspect ratio, deinterlacing or quality of the selected format, where it has any")
-        .popover(isPresented: $shown, arrowEdge: .bottom) {
+        .popover(isPresented: $shown, arrowEdge: .trailing) {
             FormatOptionsView(options: options, aspect: aspect)
         }
     }

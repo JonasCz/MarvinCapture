@@ -33,7 +33,7 @@ struct DecoderOptionsRow: View {
             .help("Decoder, video standard and decoder options")
             .accessibilityLabel("Additional options")
             .accessibilityHint("Hardware or software decoder, video standard, and the decoder's options")
-            .popover(isPresented: $shown, arrowEdge: .bottom) {
+            .popover(isPresented: $shown, arrowEdge: .trailing) {
                 DecoderOptionsView(model: model)
             }
         }
