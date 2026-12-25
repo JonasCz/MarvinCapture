@@ -286,7 +286,7 @@
                                                 ToolTipService.ToolTip="Format settings">
                                             <FontIcon Glyph="&#xE713;" FontSize="14" />
                                             <Button.Flyout>
-                                                <Flyout x:Name="AnalogFormatFlyout" Placement="BottomEdgeAlignedRight" />
+                                                <Flyout x:Name="AnalogFormatFlyout" Placement="RightEdgeAlignedTop" />
                                             </Button.Flyout>
                                         </Button>
                                     </Grid>
@@ -410,7 +410,7 @@
                                                 ToolTipService.ToolTip="Video standard and decoder options">
                                             <FontIcon Glyph="&#xE713;" FontSize="14" />
                                             <Button.Flyout>
-                                                <Flyout x:Name="DecoderOptionsFlyout" Placement="BottomEdgeAlignedRight" />
+                                                <Flyout x:Name="DecoderOptionsFlyout" Placement="RightEdgeAlignedTop" />
                                             </Button.Flyout>
                                         </Button>
                                     </Grid>

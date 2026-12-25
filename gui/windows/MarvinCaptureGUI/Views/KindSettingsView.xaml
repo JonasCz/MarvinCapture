@@ -45,7 +45,7 @@
                     ToolTipService.ToolTip="Format settings">
                 <FontIcon Glyph="&#xE713;" FontSize="14" />
                 <Button.Flyout>
-                    <Flyout x:Name="FormatFlyout" Placement="BottomEdgeAlignedRight" />
+                    <Flyout x:Name="FormatFlyout" Placement="RightEdgeAlignedTop" />
                 </Button.Flyout>
             </Button>
         </Grid>
@@ -111,7 +111,7 @@
                     ToolTipService.ToolTip="Error repair settings">
                 <FontIcon Glyph="&#xE713;" FontSize="14" />
                 <Button.Flyout>
-                    <Flyout x:Name="RetryFlyout" Placement="BottomEdgeAlignedRight" />
+                    <Flyout x:Name="RetryFlyout" Placement="RightEdgeAlignedTop" />
                 </Button.Flyout>
             </Button>
         </Grid>
