@@ -97,6 +97,13 @@ typedef struct {
     int pending;
 } pin_cmd_t;
 
+/* Frames with errors that went into the file close to each other (one log line). */
+typedef struct {
+    uint64_t frames, video, audio, missing, worst;  /* damaged DIF blocks; the most in one frame */
+    unsigned empty, good;       /* nearly empty frames; good frames since the last with errors */
+    char from[40], to[40];      /* "at <timecode>" */
+} err_run_t;
+
 struct pin_session {
     /* PIN_PATH_MAX, not PIN_NAME_MAX: a "replay:<file>" id embeds a whole
      * file path, which can exceed PIN_NAME_MAX (64) easily. This is purely
@@ -189,6 +196,7 @@ struct pin_session {
     unsigned drop_lines;        /* log lines written about drops since then (capped) */
     int dv_prev_tape_err;       /* DV: the last frame to arrive had tape errors (STA / audio) */
     unsigned err_lines;         /* log lines about error frames written since then (capped) */
+    err_run_t err_run;          /* the frames with errors that went into the file last, not logged yet */
     uint64_t cnt_log_frames, cnt_log_err, cnt_log_drop; /* counters at the last "counters" line */
     double cnt_log_t;           /* when that line was written */
     uint64_t bytes_closed;     /* bytes of this capture's finished files (bytes_written is the open one) */
@@ -441,6 +449,8 @@ struct pin_session {
     int deck_search;              /* ... or a PLAY search or reverse */
     int slow_play_button;         /* pin_session_set_slow_play(): PLAY plays in slow motion */
     unsigned slow_fixed_sent;     /* ... or one of slow_manual's: its operand, 0 not */
+    double slow_sent_s;           /* when a slow operand last went out */
+    int slow_wait_log;            /* ... and when it took effect is not logged yet */
     int slow_route;               /* retry_slow: DV frames go through `slow`, from a slow PLAY until the tape
                                    * plays at normal speed again */
     int slow_to_normal;           /* ... the normal PLAY after it went out */

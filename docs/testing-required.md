@@ -478,8 +478,9 @@ HVR-M15 / M25, JVC BR-HD50). The deck code is in `pin_deck.c` and the deck parts
   camera mode), the app waits about 3.5 s and then believes it was sent: a rewind-first
   capture waits for a rewind that never started, a STOP is reported done.
 - **Slow re-reads** (`--retry-slow`, "Retry errors, with slow play"; [retry.md](retry.md#slow-re-reads-dv)), on no deck yet:
-  the search for the best speed in the first re-read and its extra attempt, the way back to normal speed (does the deck
-  skip frames, is the seam read again), a chosen speed the deck refuses (`--slow-speed`). On a deck that slows the
+  the search for the best speed in the first re-read and its extra attempt, the other speeds on a section it does not mend
+  (is a better one kept, does each change of speed work), the way back to normal speed (is it done within the 2.5 s held
+  after the damage, so without another wind), a chosen speed the deck refuses (`--slow-speed`). On a deck that slows the
   sound down (Sony, 700-USB): is the delay found and constant through a re-read (log line "the slow read's sound is late"),
   are the cuts inaudible, does it work with 32 kHz 12 bit and quiet recordings.
 - **Transport-state mapping** (`pin_deck_state_from_avc()`). Five codes have been seen;

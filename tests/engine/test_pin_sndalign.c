@@ -130,7 +130,8 @@ static void make(uint8_t *f, int bits, int four, long at)
                 q[3] = DV_PACK_AAUX_SOURCE;
                 q[4] = 0xc0;
                 q[5] = (uint8_t)(bits == 12 ? 0x10 : s >= 6);
-                q[6] = (uint8_t)(0xe0 | (four ? 2 : 0));
+                /* (STYPE 0 with 12 bit 32 kHz means four channels too: two are another STYPE) */
+                q[6] = (uint8_t)(0xe0 | (four ? 2 : bits == 12 ? 1 : 0));
                 q[7] = (uint8_t)(0xc0 | (bits == 12 ? 2 << 3 | 1 : 0));
             }
         }

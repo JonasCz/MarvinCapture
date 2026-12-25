@@ -174,8 +174,9 @@ frame-error stats) and `pin_deck` (async AV/C served every 10 ms loop turn) are 
   `p1394_node_guid`), also used by MarvinFpgaTool `fw-dv-capture`.
 - **FCP write responses first:** `dv_loop` serves the bus (`pin_dvlink_service(0)`: queued event records,
   owed write responses) before IR records and before the watchdog's I2C reads; a camera's split timeout is
-  ~100 ms (the IEEE 1394 SPLIT_TIMEOUT default). Per answered FCP write the log says how late
-  (`p1394: FCP write response tl=.. N ms after the write arrived (slowest so far M ms, limit ~100 ms)`).
+  ~100 ms (the IEEE 1394 SPLIT_TIMEOUT default). The log says how late
+  (`p1394: AV/C in the last 60 s ...: responses 0c 20 c3 75 x59 31/47/94 ms, ...; our write responses (limit ~100 ms)
+  x118 0/15/63 ms`, a line a minute; one that failed or was too late gets its own).
 - **Two boxes:** record buffers are per link (tested on two threads, clean under TSan).
 - **Abandoned reader:** a reader thread that does not stop within 5 s marks the link abandoned: never
   brought up again, leaked (logged, `pin_dvlink_abandoned()`), not freed under the thread.

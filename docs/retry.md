@@ -115,15 +115,25 @@ deck in `tests/engine/test_pin_retry.c`); the session feeds it the units and dri
 ### Slow re-reads (DV)
 
 "Retry errors, with slow play" (`--retry-slow`, `retry_slow`): the tape plays at normal speed, every re-read in slow
-play ([slow-play.md](slow-play.md)). Written 2026-12-24; **tested neither in the simulation nor on a deck yet**.
+play ([slow-play.md](slow-play.md)). Tested in the simulation (`test_pin_retry`), **not on a deck yet**.
 
 - PLAY goes out first and slow play once pictures arrive, so the learned preroll is 1.5 s longer.
 - With the speed on "Auto" the first slow re-read also looks for the deck's best speed. It plays on past its section
   until that is found, and the section grows by that tape. If damage is left then, in the section or in the tape
   after it, the section gets one attempt more than set, at the speed found.
-- After the section the deck goes back to normal speed. What arrives until then is held. If frames are missing there
-  (the timecode jumps) or damaged, the deck winds back once more and reads over the seam at normal speed: one
-  pass, whatever it brings. What is still damaged after it is a new section.
+- **Other speeds** ("Auto" only): a section that the speed found does not mend is read at the deck's other speeds too, one
+  wind each, until it is mended or all were tried, also with fewer attempts set. The first time that can be all
+  seven; later only one of those that are equally fast, and none the deck refuses. A speed that mends at least half of what
+  was left, and has no more damage in what it read of the section, is used from then on. With "Slow play whole tape, retry errors"
+  the same, and the tape plays on at the better speed.
+- **Back to normal speed** within tape that was read already: at least 2.5 s of good tape after the damage are held before
+  the deck winds back (normal retries: 1 s). Once the re-read passed the damage, and 8 frames more where late sound is
+  measured, the deck is told to play normally (or, with damage left, winds back at once). What it skips or sends with
+  late sound on the way costs nothing then.
+- Only if it is not back by the end of the held tape (damage at the end of a recording, the search for the
+  best speed, a slow deck) can frames be missing (the timecode jumps) or damaged after it. Then the deck winds back
+  once more and reads over the seam at normal speed: one pass, whatever it brings. What is still damaged after it is a new
+  section.
 - **A deck that slows the sound down** (Sony, 700-USB) sends it late, each channel by its own time
   ([slow-play.md](slow-play.md#what-decks-send)). The picture is mended at once, the sound at the end of the re-read (or
   every 30 s of it) with the delay taken out (`src/engine/pin_sndalign.[ch]`, `sound_mend()` in `pin_retry.c`):
@@ -136,7 +146,7 @@ play ([slow-play.md](slow-play.md)). Written 2026-12-24; **tested neither in the
   - Not measured: the first read's sound stays, only the picture is mended. If nothing else is damaged, no
     further attempt is spent on it.
   - Late sound never goes into the file as it is. Frames only the slow read has carry the error code until their sound is
-    lined up, or until the seam is read at normal speed. So on such a deck every section costs that extra pass.
+    lined up, or until the seam is read at normal speed.
   - 32 and 44.1 kHz and 12 bit work the same; with 12 bit a pair of channels is mended together or not at all.
 
 ### Preroll
@@ -234,29 +244,38 @@ held to a quarter of the queue's capacity in backlog (`retry_budget()`), while n
 behind it; at the end of a capture the FIFO drains the same way (`pin_retry_flush_some()`), however
 much a whole-tape retry holds.
 
-## Debug log: how well it works
+## The log: how well it works
 
-`MarvinCaptureCLI --debug` (and the GUIs' debug log) has a line for every step, so a capture's log
-shows how well the automatic choices did:
+The log (the GUIs' [log file](usage.md#the-guis-log-file), `MarvinCaptureCLI --debug`) has what is needed to judge and
+tune the automatic choices:
+
+- **Start:** the settings, and what is known of the deck's winding from earlier captures.
+- **Per section:** where it is (tape seconds, timecodes), why it is re-read now, bad frames, damaged video and sound
+  blocks, and those of video on even and odd tracks: one head's damage is on every other track.
+- **Per wind:** the distance, the way (search operand or REW), the speed (measured or guessed), stop lead and preroll;
+  what PLAY went on (a search picture, TIME CODE, the wind time, the tape start); the landing against its aim, when the
+  tape began to move back and played forward again, and what was learned from it.
+- **Per attempt:** the speed it read in (`normal speed`, `slow-fwd-2`, ...), frames mended (made better, not always
+  whole) and left, damaged blocks before and after, how much of what it read was damaged, and the time by phase. "Finding
+  it" is from PLAY to the section's start, the preroll included.
+- **Slow re-reads:** when slow play took effect, the delay of late sound, and when the deck was back at the tape's speed,
+  with how much held tape was left then (an extra wind follows if it was none and frames are missing).
+- **At a section's end:** what is still bad, by timecode; why it was given up, if it was.
+- **At the capture's end** (`in all`): mended by which attempt, the time by phase, how far landings were off, and per
+  speed: re-reads, time, damage read, frames mended.
 
 ```
-session: retry of bad sections on (3 attempts, window automatic, preroll learned, any damage, automatic, memory, then temporary file, wind back automatic)
-session: retry: known before this capture (Canon HV20): REW 0.0x, stop lead 0.00 s, scatter 0.00 s; retry cycle 0.0 s
-session: retry: section 1: 61.4-63.2 s of tape (1.8 s), 4 bad frame(s), join gap 1.0 s
-session: retry: section 1 attempt 1/3: wind back 7.2 s (deck at 65.1 s, section at 61.4 s, preroll 3.0 s) by search 4f, speed 10.0x (guess), stop lead 0.00 s
-session: retry: PLAY after 1.9 s of winding, on a search picture (deck -3.3 s from the section start, aim -3.0 s)
-session: retry: landed 3.6 s before the section (aim 3.0 s, error +0.60 s; PLAY went on a search picture, -3.3 s from the section start) after 2.1 s of winding by search 4f: speed 8.2x, stop lead 0.05 s, scatter 0.60 s -> preroll 2.2 s next
-session: retry: section 1 attempt 1/3: 4 mended, 0 bad left, 9.8 s since the section was triggered
-session: retry: section 1: all mended after 1 attempt(s)
-session: retry: learned after this capture (Canon HV20): ...
+session: retry: section 2: 59.0-62.7 s of tape (3.7 s), 5 bad frame(s), join gap 1.0 s, re-read because clean tape followed; damaged blocks: video 900 (even/odd tracks 450/450), sound 0; at 01:01:00:00-01:01:00:04 (5)
+session: retry: section 2 attempt 1/2: wind back 11.2 s (deck at 62.7 s, section at 59.0 s, preroll 7.5 s) by REW, speed 10.5x, stop lead 0.00 s
+session: retry: PLAY after 1.5 s of winding, on TIME CODE (deck -5.4 s from the section start, aim -7.5 s)
+session: retry: landed 5.4 s before the section (aim 7.5 s, error -2.10 s; PLAY went on TIME CODE, -5.4 s from the section start) after 1.5 s of winding by REW, moving back after 0.6 s, forward again 1.4 s after PLAY: speed 10.6x, stop lead -0.14 s, scatter 2.10 s -> preroll 6.7 s next
+session: retry: section 2 attempt 1/2 (slow-fwd-1): 0 mended, 5 bad left; damaged blocks: video 900 -> 900; read 30 frame(s), 5 damaged, 1.67 % of the blocks; 20.7 s (winding 1.5, finding it 15.7, reading 3.5)
+...
+session: retry: section 2: all mended after 2 attempt(s), 0 of 5 bad left; damaged blocks: video 900 -> 0; 2 wind(s) back, 90.2 s (winding 2.8, finding it 68.5, reading 15.1, back to the tape's speed 3.9)
+session: retry: in all: slow-fwd-1: 2 re-read(s), 52.0 s; read 144 frame(s), 5 damaged, 0.35 % of the blocks; 5 mended
 ```
 
-Per section: where it is and how long, how many bad units, the join gap. Per wind: the distance,
-the way (search operand or REW), the speed (measured or guessed), stop lead and preroll. Per PLAY:
-what it went on (a search picture, TIME CODE, the wind time, the tape start) and where the deck
-was. Per landing: how far before the section, the error against the aim, and what was learned
-from it. Per attempt: mended, left, time spent. Refused or useless search operands, a landing too
-late or past the section, and the switch to the whole-tape mode have their own lines.
+(From the simulated deck of `test_pin_retry`; `PIN_TEST_LOG=1` prints its whole log.)
 
 ## Camera quirks
 

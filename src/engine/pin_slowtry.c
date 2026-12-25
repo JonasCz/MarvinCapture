@@ -32,6 +32,8 @@ static const unsigned OPS[PIN_SLOWTRY_MODES] = { 0x37, 0x36, 0x35, 0x34, 0x33, 0
 
 unsigned pin_slowtry_operand(const pin_slowtry_t *t)
 {
+    if (t->probe)
+        return OPS[t->probe - 1];
     if (t->chosen)
         return OPS[t->chosen - 1];
     return t->tried < PIN_SLOWTRY_MODES ? OPS[t->tried] : 0;
@@ -39,7 +41,7 @@ unsigned pin_slowtry_operand(const pin_slowtry_t *t)
 
 void pin_slowtry_sent(pin_slowtry_t *t, double now)
 {
-    t->measuring = !t->chosen && t->tried < PIN_SLOWTRY_MODES;
+    t->measuring = t->probe ? pin_slowtry_speed(t, t->probe - 1) == 0 : !t->chosen && t->tried < PIN_SLOWTRY_MODES;
     t->sent_t = now;
     t->raw = t->tape = t->moved = t->judged = t->raw_fresh = 0;
     memset(t->bad, 0, sizeof(t->bad));
@@ -51,6 +53,26 @@ void pin_slowtry_sent(pin_slowtry_t *t, double now)
 void pin_slowtry_stop(pin_slowtry_t *t)
 {
     t->measuring = 0;
+}
+
+void pin_slowtry_probe(pin_slowtry_t *t, int i)
+{
+    t->measuring = 0;
+    t->probe = i >= 0 && i < PIN_SLOWTRY_MODES && i != t->chosen - 1 ? i + 1 : 0;
+}
+
+void pin_slowtry_take(pin_slowtry_t *t, int i)
+{
+    if (i < 0 || i >= PIN_SLOWTRY_MODES)
+        return;
+    if (t->probe == i + 1)
+        t->probe = 0;
+    t->chosen = i + 1;
+}
+
+double pin_slowtry_speed(const pin_slowtry_t *t, int i)
+{
+    return i < 0 || i >= PIN_SLOWTRY_MODES || t->out[i] ? -1 : t->speed[i];
 }
 
 /* The fastest of the modes tried that are similar to the best (see the header); -1 if none is usable. */
@@ -94,14 +116,17 @@ static int beaten(const pin_slowtry_t *t)
 /* The mode being tried is done with; speed 0: not usable. */
 static pin_slowtry_action_t next(pin_slowtry_t *t, double speed)
 {
-    int clean = speed > 0;
+    int clean = speed > 0, at = t->probe ? t->probe - 1 : t->tried;
     t->measuring = 0;
-    t->speed[t->tried] = speed;
+    t->speed[at] = speed;
+    t->out[at] = !(speed > 0);
     for (int k = 0; k < PIN_SLOWTRY_KINDS; k++) {
         double n = t->blocks[k] - t->worst_blocks[k];
-        t->share[t->tried][k] = speed > 0 && n > 0 ? (t->bad[k] - t->worst[k]) / n : 0;
+        t->share[at][k] = speed > 0 && n > 0 ? (t->bad[k] - t->worst[k]) / n : 0;
         clean &= t->bad[k] == 0;
     }
+    if (t->probe)
+        return speed > 0 ? PIN_SLOWTRY_NONE : PIN_SLOWTRY_OUT;
     t->tried++;
     if (!clean && t->tried < PIN_SLOWTRY_MODES)
         return PIN_SLOWTRY_SEND;
@@ -111,6 +136,8 @@ static pin_slowtry_action_t next(pin_slowtry_t *t, double speed)
 
 pin_slowtry_action_t pin_slowtry_refused(pin_slowtry_t *t)
 {
+    if (t->probe)
+        return next(t, 0);
     if (t->chosen) {
         /* it took it before: for this time normally, it is not forgotten */
         t->measuring = 0;
@@ -149,9 +176,11 @@ pin_slowtry_action_t pin_slowtry_frame(pin_slowtry_t *t, double now, int fresh, 
     if (fresh)
         t->raw_fresh = t->raw;
     double speed = t->tape > 1 ? (t->tape - 1.0) / (t->raw_fresh - 1) : 0;
-    if (t->raw >= 25 && speed > 0.75)
-        return next(t, 0);
-    if ((t->raw < MIN_RAW || t->judged < MIN_TAPE) && t->raw < MAX_RAW && !(t->judged >= 3 && beaten(t)))
+    if (t->raw >= 25 && speed > 0.75) {
+        pin_slowtry_action_t a = next(t, 0);
+        return t->probe ? PIN_SLOWTRY_NONE : a;     /* (a probe: the read goes on, at normal speed) */
+    }
+    if ((t->raw < MIN_RAW || t->judged < MIN_TAPE) && t->raw < MAX_RAW && !(t->judged >= 3 && !t->probe && beaten(t)))
         return PIN_SLOWTRY_NONE;
     return next(t, t->judged < 3 ? 0 : speed);
 }

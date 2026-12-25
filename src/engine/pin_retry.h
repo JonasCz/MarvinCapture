@@ -79,15 +79,24 @@
  *   While the session still looks for the deck's best slow mode (pin_retry_set_slow() trying), a
  *   re-read that reaches the section's end plays on, and the section grows by that tape, until the
  *   mode is found. Damage left then gets one more attempt than set, in the mode found.
+ *   A section that mode does not mend is read in the deck's other modes too, one wind each, until it is mended or
+ *   all were tried (pin_retry_set_slow_modes()), however few attempts are set; of modes with the same speed only one. A
+ *   mode that mends at least half of what was left, and has no more damage in what it read than the one found, is
+ *   the one to begin with from then on (pin_retry_slow_best()). The same goes for re-reads of a tape that plays slowly
+ *   as a whole; they end in the mode the tape plays in.
  *   A deck that slows the sound down sends it late (pin_retry_unit_t.sound). Such a re-read mends the picture at
  *   once; its sound is kept until the re-read is over (30 s at most at a time) and then mended with the delay
  *   taken out, measured per channel on frames whose sound is good in the first read (pin_sndalign.h). Late sound
  *   never goes into the file as it is: where no delay can be measured the sound stays as first read, and in frames only
  *   the slow read has, it carries the error code until the join pass below reads it at normal speed.
- *   After the section the deck goes back to normal speed (PIN_RETRY_ACT_PLAY_ON). It may skip or
- *   damage frames as it changes. What comes meanwhile is held; if a frame is missing or bad there, the
- *   deck winds back once more and reads that stretch at normal speed, over the seam (the "join"
- *   pass; one only, whatever it brings). What is still bad after it is damage like any other.
+ *   The deck goes back to normal speed (PIN_RETRY_ACT_PLAY_ON) once the damage is passed, and the few frames after it
+ *   that late sound is measured on. For that at least 2.5 s of good tape after the damage are held before the
+ *   first wind: the deck changes its speed over tape that was read already, so what it skips or sends with
+ *   late sound there costs nothing. With damage left it winds back from there at once.
+ *   Only if it is not back by the end of the held tape (the damage was at its end, a deck that takes long, after the
+ *   search for the mode) can frames be missing or bad after it: then the deck winds back once more and reads
+ *   that stretch over the seam (the "join" pass; one only, whatever it brings). What is still bad after it is
+ *   damage like any other.
  */
 
 #ifndef PIN_RETRY_H
@@ -178,7 +187,7 @@ typedef enum {
     PIN_RETRY_ACT_PLAY,
     PIN_RETRY_ACT_STOP,
     PIN_RETRY_ACT_SEARCH,   /* PLAY with the reverse search operand pin_retry_search_operand() */
-    PIN_RETRY_ACT_PLAY_ON,  /* the deck plays slowly after a slow re-read: normal speed from here */
+    PIN_RETRY_ACT_PLAY_ON,  /* the damage is read: on at the speed the tape plays at (normal, or the slow mode found) */
 } pin_retry_action_t;
 
 /* The reverse search operands tried (AV/C tape PLAY, opcode C3): fastest first. */
@@ -252,7 +261,8 @@ typedef struct {
     int at_start;           /* stopped at the tape start (BOT) after a REW */
     int cmd_failed;         /* the last REW / PLAY was refused or not answered */
     int can_send;           /* nothing in flight: a command can go out */
-    int slow;               /* the tape plays slowly, or it is not known yet that it does not any more */
+    int slow;               /* the tape plays slowly, or it is not known yet that it does not any more (a tape that
+                               plays slowly as a whole: the mode was changed just now) */
 } pin_retry_deck_t;
 
 typedef struct {
@@ -293,6 +303,17 @@ void pin_retry_set_audio_whole(pin_retry_t *r, int on);
  * slow motion; trying: the deck's best slow mode is being looked for right now; speed: the slow
  * speed (0.33 ...), 0 not known. */
 void pin_retry_set_slow(pin_retry_t *r, int on, int trying, double speed);
+/* The deck's slow modes, before each pin_retry_tick(): found, the one it does best (-1: not known yet, or the user chose
+ * one: the others are not tried); speed, of each: 0 not known, < 0 not usable. */
+#define PIN_RETRY_SLOW_MODES 7
+void pin_retry_set_slow_modes(pin_retry_t *r, int found, const double speed[PIN_RETRY_SLOW_MODES]);
+/* The mode of the PIN_RETRY_ACT_PLAY that pin_retry_tick() just returned; -1: the one found. */
+int pin_retry_slow_mode(const pin_retry_t *r);
+/* The deck does not play in that mode: the one to send instead, -1 the one found. */
+int pin_retry_slow_refused(pin_retry_t *r);
+/* After pin_retry_tick(), before its action is carried out: a mode that did better than the one found, to be that from
+ * now on; else -1. Told once. */
+int pin_retry_slow_best(pin_retry_t *r);
 /* The deck was told another slow speed: its sound has another delay from here on, and none to rely on for
  * a moment. */
 void pin_retry_sound_break(pin_retry_t *r, double now);
@@ -310,6 +331,9 @@ void pin_retry_put_learned(pin_retry_t *r, const pin_retry_learned_t *in);
  * ending in a newline. NULL: nowhere (the default). */
 typedef void (*pin_retry_log_fn)(void *user, const char *line);
 void pin_retry_set_log(pin_retry_t *r, pin_retry_log_fn fn, void *user);
+/* The capture's retries in all, there too (nothing without any): what was mended by which attempt, where the time
+ * went, how winds landed, how well each speed read. After pin_retry_flush() / pin_retry_flush_some(). */
+void pin_retry_log_totals(const pin_retry_t *r);
 
 /* The PLAY operand of the PIN_RETRY_ACT_SEARCH that pin_retry_tick() just returned. */
 unsigned pin_retry_search_operand(const pin_retry_t *r);

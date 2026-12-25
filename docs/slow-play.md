@@ -130,7 +130,8 @@ neighbours). **Checked on recordings, not on a deck**:
 | MV890, Samsung, ZR85 | 1/3, clean | 1/3, clean | slow 1 | 5 s |
 | Sony (700-USB) | 1/2, clean | not recorded | slow 1 | 5 s |
 
-The result holds until another camera is attached. The log has the lines (`slow motion: ...`), with both shares.
+The result holds until another camera is attached, or until a retry finds a speed that mends a section this one does not
+([retry.md](retry.md#slow-re-reads-dv)). The log has the lines (`slow motion: ...`), with both shares.
 
 ## Starting from a stopped deck
 

@@ -425,8 +425,24 @@ static void write_resp_header(uint32_t hdr[4], uint8_t tl, uint16_t src)
 
 #define AVC_INTERIM_WAIT_MS    10000u  /* from an INTERIM to the final response */
 
-/* The AV/C round-trip log (hardware round 13, USB read-size A/B): one INFO line per final response. */
-static void avc_rtt_done(pinnacle_1394_t *l, const uint8_t *resp)
+static const char *avc_ctype_name(uint8_t b);
+
+#define AVC_SLOW_MS 500u       /* an answer that took this long gets a line of its own */
+
+void p1394_log_times(pinnacle_1394_t *l)
+{
+    char avc[PIN_FOLD_LINE], fcp[PIN_FOLD_LINE];
+    double s = (double)(now_ms() - (l->avc_times.n ? l->avc_times.t0_ms : l->owed_times.t0_ms)) / 1000.0;
+    int a = pin_fold_take(&l->avc_times, avc, sizeof(avc)), o = pin_fold_take(&l->owed_times, fcp, sizeof(fcp));
+    if (a || o)
+        pin_logf(PIN_LOG_INFO, "p1394: AV/C in the last %.0f s (count, shortest/mean/longest): responses %s; our write "
+                 "responses (limit ~%u ms) %s; slowest so far %u and %u ms\n", s, a ? avc : "none",
+                 P1394_SPLIT_TIMEOUT_MS, o ? fcp : "none", l->avc_rtt_max_ms, l->owed_max_ms);
+}
+
+/* The AV/C round-trip log (hardware round 13, USB read-size A/B): answers to polls and all the write responses go into
+ * one line a minute (p1394_log_times()), what a command was answered and what took long gets its own. */
+static void avc_rtt_done(pinnacle_1394_t *l, const uint8_t *resp, unsigned len)
 {
     unsigned long long now = now_ms();
     unsigned ms = now > l->avc_t0_ms ? (unsigned)(now - l->avc_t0_ms) : 0;
@@ -434,11 +450,21 @@ static void avc_rtt_done(pinnacle_1394_t *l, const uint8_t *resp)
     l->avc_rtt_last_ms = ms;
     if (ms > l->avc_rtt_max_ms)
         l->avc_rtt_max_ms = ms;
-    pin_logf(PIN_LOG_INFO, "p1394: AV/C response %02x %02x %02x in %u ms (slowest so far %u ms, timeout %u ms, "
-             "%lu responses)\n", resp[0], resp[1], resp[2], ms, l->avc_rtt_max_ms, l->avc_timeout_ms, l->avc_rtt_n);
+    if ((resp[0] != 0x0b && resp[0] != 0x0c) || ms >= AVC_SLOW_MS) {
+        char op[8] = "";
+        if (len > 3)
+            snprintf(op, sizeof(op), " %02x", resp[3]);
+        pin_logf(PIN_LOG_INFO, "p1394: AV/C response %s %02x %02x %02x%s in %u ms\n", avc_ctype_name(resp[0]), resp[0],
+                 resp[1], resp[2], op, ms);
+    } else {
+        /* the transport state says itself in its operand; those of the others are times and the like */
+        pin_fold_time(&l->avc_times, now, resp, len > 3 && resp[2] >= 0xc1 && resp[2] <= 0xc4 ? 4 : 3, ms);
+    }
+    if (pin_fold_due(&l->avc_times, now) || pin_fold_due(&l->owed_times, now))
+        p1394_log_times(l);
 }
 
-/* The write-response latency log (hardware round 13): one INFO line per answered FCP write. */
+/* The write-response latency log (hardware round 13). */
 static void owed_done(pinnacle_1394_t *l, uint8_t tl, uint16_t src, unsigned long long t_ms, int evt)
 {
     unsigned long long now = now_ms();
@@ -447,9 +473,11 @@ static void owed_done(pinnacle_1394_t *l, uint8_t tl, uint16_t src, unsigned lon
     l->owed_last_ms = ms;
     if (ms > l->owed_max_ms)
         l->owed_max_ms = ms;
-    pin_logf(PIN_LOG_INFO, "p1394: FCP write response tl=%u to %04x: event 0x%02x, %u ms after the write "
-             "arrived (slowest so far %u ms, limit ~%u ms)\n", tl, src, evt & 0xff, ms, l->owed_max_ms,
-             P1394_SPLIT_TIMEOUT_MS);
+    if (evt == P1394_EVT_ACK_COMPLETE && ms < P1394_SPLIT_TIMEOUT_MS)
+        pin_fold_time(&l->owed_times, now, NULL, 0, ms);
+    else
+        pin_logf(PIN_LOG_INFO, "p1394: FCP write response tl=%u to %04x: event 0x%02x, %u ms after the write "
+                 "arrived (limit ~%u ms)\n", tl, src, evt & 0xff, ms, P1394_SPLIT_TIMEOUT_MS);
 }
 
 void p1394_answer_owed(pinnacle_1394_t *l)
@@ -623,7 +651,7 @@ int p1394_avc(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsigned le
             unsigned n = (unsigned)flen < resp_max ? (unsigned)flen : resp_max;
             memcpy(resp, f, n);
             avc_log("<-", avc_ctype_name(f[0]), f, n);
-            avc_rtt_done(l, f);
+            avc_rtt_done(l, f, n);
             p1394_answer_owed(l);
             l->avc_fail = 0;
             return (int)n;
@@ -839,7 +867,7 @@ int p1394_avc_poll(pinnacle_1394_t *l, uint8_t *resp, unsigned resp_max)
             unsigned n = (unsigned)flen < resp_max ? (unsigned)flen : resp_max;
             memcpy(resp, f, n);
             avc_log("<-", avc_ctype_name(f[0]), f, n);
-            avc_rtt_done(l, f);
+            avc_rtt_done(l, f, n);
             l->avc_pending = 0;
             return (int)n;
         }

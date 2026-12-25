@@ -691,8 +691,10 @@ void pin_dvlink_down(pin_dvlink_t *lk)
     }
     if (lk->cfg.bu && lk->cfg.bu->open)
         pinnacle_bringup_quiesce(lk->cfg.bu);
-    if (lk->l)
+    if (lk->l) {
+        p1394_log_times(lk->l);
         p1394_set_transport(lk->l, NULL, NULL);
+    }
 }
 
 unsigned pin_dvlink_abandoned(void)

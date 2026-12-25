@@ -87,6 +87,12 @@ typedef struct {
     int sound;                  /* 48 kHz sound, each frame's own; 1 noise, 2 silence. In slow play it comes late
                                    (late[]), slow_only damages it too */
     int late[2];
+    /* the deck's slow modes (pin_retry_set_slow_modes()): 0 in modes: none told */
+    int modes;
+    double mode_rate[PIN_RETRY_SLOW_MODES];     /* < 0: refused */
+    int mode_known;             /* the speeds are known from the start, else once a mode played */
+    int slow_tape;              /* the tape as a whole plays in the mode found (cfg.slow 0) */
+    unsigned char *needs;       /* damaged unless read in this mode or a later one */
 } tape_t;
 
 #define TAPE_SLACK 512          /* frames after the tape's end (grow) */
@@ -116,6 +122,7 @@ static tape_t *tape_new(int n, int hdv)
     t->notc = calloc(n + TAPE_SLACK, 1);
     t->notc2 = calloc(n + TAPE_SLACK, 1);
     t->slow_only = calloc(n + TAPE_SLACK, 1);
+    t->needs = calloc(n + TAPE_SLACK, 1);
     t->reads = calloc(n + TAPE_SLACK, sizeof(int));
     t->rate = 10;
     t->tc_wind = 1;
@@ -126,6 +133,7 @@ static void tape_free(tape_t *t)
 {
     free(t->perm); free(t->trans); free(t->lost1); free(t->notc); free(t->notc2); free(t->reads);
     free(t->slow_only);
+    free(t->needs);
     free(t);
 }
 
@@ -279,13 +287,32 @@ typedef struct {
     double normal_at;   /* back to normal speed then, 0 not */
     double fast_since;  /* when it last went back to normal speed */
     double trial_left;  /* of trial_s */
+    int mode, next_mode;    /* the slow mode it plays in, and will once slow_at is there */
 } deck_t;
 
 /* What the engine learned (after run()), and what it starts with (NULL: nothing). */
 static pin_retry_learned_t g_learned;
 static int g_stops;                 /* STOPs the engine sent in the last run() */
+static int g_found;                 /* the slow mode found, at the end of the last run() */
 static double g_stop_play_gap;      /* the shortest time from such a STOP to the PLAY after it */
 static const pin_retry_learned_t *g_learned_in;
+
+/* The log of the last run() (and all of it on stdout with PIN_TEST_LOG set). */
+static char g_log[400000];
+static size_t g_log_n;
+static void on_log(void *user, const char *line)
+{
+    (void)user;
+    size_t n = strlen(line);
+    CHECK(n && line[n - 1] == '\n' && !strstr(line, "nan") && !strstr(line, "inf"), "log: a whole line");
+    if (getenv("PIN_TEST_LOG"))
+        fputs(line, stdout);
+    if (g_log_n + n < sizeof(g_log)) {
+        memcpy(g_log + g_log_n, line, n + 1);
+        g_log_n += n;
+    }
+}
+static int logged(const char *what) { return strstr(g_log, what) != NULL; }
 
 static int search_index(unsigned op)
 {
@@ -302,6 +329,9 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     o->last_cc = -1;
     pin_retry_cc_fix_init(&o->cc);
     pin_retry_t *r = pin_retry_new(cfg, on_release, o);
+    g_log_n = 0;
+    g_log[0] = 0;
+    pin_retry_set_log(r, on_log, NULL);
     if (g_learned_in)
         pin_retry_put_learned(r, g_learned_in);
     deck_t d;
@@ -310,6 +340,11 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     d.cc = 3;
     d.fast_since = -10;
     d.trial_left = t->trial_s;
+    d.slow = t->slow_tape;
+    g_found = t->modes ? 0 : -1;
+    double speeds[PIN_RETRY_SLOW_MODES] = { t->mode_rate[0] };
+    if (t->mode_known)
+        memcpy(speeds, t->mode_rate, sizeof(speeds));
     g_sound = t->sound;
     g_sound_wrong = 0;
     uint8_t *frame = malloc(FRAME_LEN);
@@ -338,6 +373,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
             if (d.slow && d.normal_at > 0)
                 d.fast_since = now;
             d.slow = d.slow_at > 0;
+            d.mode = d.next_mode;
             d.slow_at = d.normal_at = 0;
             d.next += t->slow_skip;
             d.p += t->slow_skip;
@@ -346,7 +382,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         if (d.state == 1) {
             if (d.slow && d.trial_left > 0)
                 d.trial_left -= dt;
-            d.p += FPS * dt * (d.slow ? t->slow_rate : 1.0);
+            d.p += FPS * dt * (!d.slow ? 1.0 : t->modes ? t->mode_rate[d.mode] : t->slow_rate);
             while (d.next <= (int)floor(d.p)) {
                 int k = d.next++;
                 if (k < 0 || k >= t->n + t->extra)
@@ -359,7 +395,8 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                 d.last_k = k;
                 f->k = k;
                 f->dam = t->perm[k] || t->reads[k] <= t->trans[k] || k >= t->n ||
-                         trial_bad || (t->slow_only[k] && !d.slow);
+                         trial_bad || (t->slow_only[k] && !d.slow) ||
+                         (t->needs[k] && (!d.slow || d.mode < t->needs[k]));
                 f->lost = t->lost1[k] && t->reads[k] == 1;
                 f->cc = d.cc;
                 f->slow = d.slow;
@@ -456,16 +493,42 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         dk.slow = d.slow || now - d.fast_since < 1.5;
         if (cfg->slow)
             pin_retry_set_slow(r, 1, d.trial_left > 0 && (d.slow || d.slow_at > 0), t->slow_rate);
+        if (t->slow_tape)
+            dk.slow = now - d.fast_since < 2.0;
+        if (t->modes) {
+            if (d.slow && speeds[d.mode] == 0)
+                speeds[d.mode] = t->mode_rate[d.mode];
+            pin_retry_set_slow_modes(r, g_found, speeds);
+        }
         pin_retry_action_t a = pin_retry_tick(r, now, &dk);
+        {
+            int m = pin_retry_slow_best(r);
+            CHECK(m < 0 || (t->modes && m != g_found), "another mode than the one found");
+            if (m >= 0)
+                g_found = m;
+        }
         if (a == PIN_RETRY_ACT_REW || a == PIN_RETRY_ACT_SEARCH) {
             d.slow = 0;
             d.slow_at = d.normal_at = 0;
         }
-        if (a == PIN_RETRY_ACT_PLAY && pin_retry_plays_slow(r))
+        if (a == PIN_RETRY_ACT_PLAY && (pin_retry_plays_slow(r) || t->slow_tape)) {
             d.slow_at = now + PLAY_DELAY_S + 1.0;   /* PLAY first, slow play once pictures come */
+            int m = pin_retry_slow_mode(r);
+            while (m >= 0 && t->mode_rate[m] < 0) {
+                speeds[m] = -1;
+                m = pin_retry_slow_refused(r);
+            }
+            d.next_mode = m >= 0 ? m : g_found >= 0 ? g_found : 0;
+        }
         if (a == PIN_RETRY_ACT_PLAY_ON) {
             CHECK(d.slow || d.slow_at > 0, "back to normal speed only from slow play");
-            d.normal_at = now + 0.3;
+            if (t->slow_tape) {
+                d.slow_at = now + 0.3;
+                d.next_mode = g_found;
+                d.fast_since = now;
+            } else {
+                d.normal_at = now + 0.3;
+            }
         } else if (a == PIN_RETRY_ACT_REW && t->ignore_rew) {
             failed = 1;
         } else if (a == PIN_RETRY_ACT_REW) {
@@ -529,6 +592,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         }
     }
     pin_retry_flush(r);
+    pin_retry_log_totals(r);
     pin_retry_get_stats(r, st);
     pin_retry_get_learned(r, &g_learned);
     pin_retry_free(r);
@@ -1011,7 +1075,7 @@ static void test_slow_reread(void)
         run(t, &c, &g_out, &st);
         CHECK(check_complete(t, &g_out, "slow re-read") == 0, "slow re-read: mended");
         CHECK(st.sections == 1 && st.sections_fixed == 1, "slow re-read: one section");
-        CHECK(st.rewinds == (skip ? 2u : 1u), "slow re-read: one more wind only if the deck skipped frames");
+        CHECK(st.rewinds == 1, "slow re-read: one wind, frames the deck skips on its way back were read before");
         tape_free(t);
     }
 
@@ -1043,7 +1107,7 @@ static void test_slow_sound(void)
     CHECK(check_complete(t, &g_out, "slow sound") == 0, "slow sound: mended");
     CHECK(g_sound_wrong == 0, "slow sound: every frame has its own sound");
     CHECK(st.sections == 1 && st.sections_fixed == 1, "slow sound: one section");
-    CHECK(st.rewinds == 2, "slow sound: one re-read, and the seam at normal speed");
+    CHECK(st.rewinds == 1, "slow sound: one re-read, no other for the seam");
     tape_free(t);
 
     /* silence tells no delay: but where the slow read is all silent it needs none */
@@ -1065,7 +1129,7 @@ static void test_slow_sound(void)
     run(t, &c, &g_out, &st);
     CHECK(check_complete(t, &g_out, "slow sound, no delay") == 5 && g_sound_wrong == 0,
           "slow sound, no delay: kept as first read");
-    CHECK(st.rewinds == 2, "slow sound, no delay: one attempt, and the seam");
+    CHECK(st.rewinds == 1, "slow sound, no delay: one attempt");
     tape_free(t);
 
     /* the search for the slow mode plays on past the section: that tape has late sound only */
@@ -1100,6 +1164,89 @@ static void test_slow_trial(void)
     CHECK(st.sections == 2 && st.sections_fixed == 2, "slow trial: two sections");
     CHECK(st.rewinds == 3, "slow trial: one attempt more, in the first section only");
     tape_free(t);
+}
+
+static tape_t *mode_tape(int n)
+{
+    static const double rate[PIN_RETRY_SLOW_MODES] = { 0.33, 0.33, 0.33, 0.1, 0.1, 0.1, 0.1 };
+    tape_t *t = tape_new(n, 0);
+    t->modes = 1;
+    memcpy(t->mode_rate, rate, sizeof(rate));
+    t->slow_rate = rate[0];
+    return t;
+}
+
+/* A section the slow mode found does not mend is read in the others, whatever number of attempts is set; the one that
+ * did it is the first for the next section. */
+static void test_slow_modes(void)
+{
+    pin_retry_cfg_t c;
+    pin_retry_stats_t st;
+    cfg_def(&c);
+    c.slow = 1;
+    c.attempts = 1;
+    for (int sound = 0; sound < 2; sound++) {
+        tape_t *t = mode_tape(3000);
+        t->mode_known = 1;
+        t->sound = sound;
+        t->late[0] = 2881;
+        t->late[1] = 1921;
+        for (int k = 0; k < 5; k++) {
+            t->slow_only[500 + k] = 1;
+            t->needs[1500 + k] = t->needs[2400 + k] = 3;
+        }
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "slow modes") == 0 && g_sound_wrong == 0, "slow modes: all mended");
+        CHECK(st.sections == 3 && st.sections_fixed == 3, "slow modes: three sections");
+        CHECK(st.rewinds == 4, "slow modes: the second section in two modes, the third at once in the better one");
+        CHECK(g_found == 3, "slow modes: the better one is kept");
+        if (!sound) {
+            CHECK(logged("section 2 attempt 1/") && logged("(slow-fwd-1): 0 mended, 5 bad left; damaged blocks: video") &&
+                  logged("(slow-fwd-4): 5 mended, 0 bad left"), "slow modes, log: each attempt with its mode");
+            CHECK(logged("section 2: all mended after 2 attempt(s), 0 of 5 bad left") && logged("; 2 wind(s) back, "),
+                  "slow modes, log: the section");
+            CHECK(logged("in all: 3 section(s): 3 mended, 0 partly, 0 unchanged; 15 bad frame(s) at first, 0 left; mended by "
+                         "attempt 1: 10, 2: 5, 3: 0, later: 0"), "slow modes, log: the totals");
+            CHECK(logged("in all: slow-fwd-1: 2 re-read(s)") && logged("in all: slow-fwd-4: 2 re-read(s)") &&
+                  !logged("in all: normal speed"), "slow modes, log: by mode");
+        }
+        CHECK(logged("back at the tape's speed"), "slow modes, log: the way back to normal speed");
+        tape_free(t);
+    }
+
+    /* a crease: every mode once, later only one of each speed; none is better */
+    tape_t *t = mode_tape(2500);
+    for (int k = 0; k < 5; k++) t->perm[500 + k] = t->perm[1500 + k] = 1;
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "slow modes, crease") == 10, "slow modes, crease: stays");
+    CHECK(st.sections_failed == 2 && st.rewinds == 7 + 2, "slow modes, crease: all modes, then those that differ");
+    CHECK(g_found == 0, "slow modes, crease: the mode found stays");
+    CHECK(logged("nothing mended") && logged("still bad: 01:00:20:00-01:00:20:04 (5)"), "slow modes, crease, log: where");
+    tape_free(t);
+
+    /* refused ones cost no wind */
+    t = mode_tape(1500);
+    t->mode_rate[1] = t->mode_rate[2] = -1;
+    for (int k = 0; k < 5; k++) t->needs[500 + k] = 3;
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "slow modes, refused") == 0 && st.rewinds == 2 && g_found == 3, "slow modes, refused");
+    tape_free(t);
+
+    /* the whole tape plays slowly: the same, and it plays on in the mode found, or in the better one */
+    c.slow = 0;
+    for (int perm = 0; perm < 2; perm++) {
+        t = mode_tape(1500);
+        t->mode_known = t->slow_tape = 1;
+        t->slow_skip = 2;
+        for (int k = 0; k < 5; k++) {
+            t->perm[500 + k] = perm;
+            t->needs[500 + k] = t->needs[1000 + k] = 3;
+        }
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "slow modes, whole tape") == (perm ? 5 : 0), "slow modes, whole tape: complete");
+        CHECK(g_found == 3, "slow modes, whole tape: the better one is kept");
+        tape_free(t);
+    }
 }
 
 static void test_apart(void)
@@ -1433,6 +1580,7 @@ int main(void)
     test_slow_reread();
     test_slow_sound();
     test_slow_trial();
+    test_slow_modes();
     test_apart();
     test_permanent();
     test_attempt_limit();

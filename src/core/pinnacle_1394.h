@@ -31,6 +31,7 @@
 #ifndef PINNACLE_1394_H
 #define PINNACLE_1394_H
 
+#include "pin_foldlog.h"
 #include "pinnacle_device.h"
 #include <stdint.h>
 
@@ -149,10 +150,11 @@ typedef struct pinnacle_1394 {
     int avc_fail;                /* P1394_AVC_FAIL_* of the last command that failed (0 none) */
     unsigned long long reset_ms, req_done_ms;   /* the last bus reset, our last finished read / lock (0 none) */
     /* AV/C round trip (round 13, the USB read-size A/B): from the command's send to its final response,
-     * both paths (p1394_avc, p1394_avc_begin/poll); one INFO line per command */
+     * both paths (p1394_avc, p1394_avc_begin/poll) */
     unsigned long long avc_t0_ms;
     unsigned long avc_rtt_n;
     unsigned avc_rtt_last_ms, avc_rtt_max_ms;
+    pin_fold_times_t avc_times, owed_times;     /* for the log: since the last p1394_log_times() */
     unsigned avc_timeout_ms;     /* the wait that applies to the current command (for the log) */
 
     /* tests only: replaces the EP 0x02 write of p1394_send() (0 = sent) */
@@ -229,6 +231,9 @@ int p1394_compare_swap(pinnacle_1394_t *l, uint16_t node, uint32_t off,
  * not for use while a read loop owns them (p1394_async_service() does the same
  * there). */
 void p1394_answer_owed(pinnacle_1394_t *l);
+/* One log line with the AV/C response times since the last one (none: no line). Comes by itself about once a minute;
+ * call it before the link goes away. */
+void p1394_log_times(pinnacle_1394_t *l);
 
 /* Sends an AV/C command frame to node's FCP_COMMAND register and waits up
  * to timeout_ms for the matching final response (INTERIM is waited past).

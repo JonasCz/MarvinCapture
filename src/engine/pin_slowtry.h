@@ -34,6 +34,10 @@
  *   similar  in picture and in sound each at most PIN_SLOWTRY_NEAR more damage than the best, or half as much
  *            again. Measured over any 20 tape frames (docs/slow-play.md): a mode that reads well has up to 0.5 % by
  *            chance, one audio block lost in every frame is 0.9 %; a mode that loses a track has 5.7 to 8.3 %.
+ *
+ * The mode chosen read one stretch of tape well; a worse one can need another. So a retry whose re-read in that mode
+ * leaves damage reads the section in the others too (pin_retry.h), which this measures on the way where they are not
+ * known yet (pin_slowtry_probe()), and the mode that did better there is the chosen one from then on (pin_slowtry_take()).
  */
 
 #ifndef PIN_SLOWTRY_H
@@ -52,6 +56,7 @@ typedef enum {
     PIN_SLOWTRY_SEND,       /* send PLAY pin_slowtry_operand(), then pin_slowtry_sent() */
     PIN_SLOWTRY_TAKEN,      /* the one that plays is it */
     PIN_SLOWTRY_NORMAL,     /* the deck has no usable one: play normally */
+    PIN_SLOWTRY_OUT,        /* the one probed is refused or stands still: another one */
 } pin_slowtry_action_t;
 
 /* A tape frame as it goes into the file: its damaged DIF blocks and all of them. What is not sound is VIDEO. */
@@ -62,6 +67,7 @@ typedef struct {
 typedef struct {
     int tried;              /* modes done with */
     int chosen;             /* index + 1, 0 none yet */
+    int probe;              /* index + 1 of another mode in use for one re-read, 0 none */
     int measuring;
     double sent_t;
     int raw, tape, moved;   /* frames measured: as they came, of the tape; tape frames before that */
@@ -69,13 +75,14 @@ typedef struct {
     int judged;             /* tape frames with all their copies in it */
     double bad[PIN_SLOWTRY_KINDS], blocks[PIN_SLOWTRY_KINDS];
     double worst[PIN_SLOWTRY_KINDS], worst_blocks[PIN_SLOWTRY_KINDS];  /* the frame with the most damage */
-    double speed[PIN_SLOWTRY_MODES];                    /* 0: not usable */
+    double speed[PIN_SLOWTRY_MODES];                    /* 0: not usable, or not tried */
+    int out[PIN_SLOWTRY_MODES];                         /* tried and not usable */
     double share[PIN_SLOWTRY_MODES][PIN_SLOWTRY_KINDS]; /* damaged, without the worst frame */
 } pin_slowtry_t;
 
 /* A zeroed pin_slowtry_t begins; it is kept for as long as the deck is the same. */
 
-/* The PLAY operand to use now (0x37 .. 0x31), 0 when none is left. */
+/* The PLAY operand to use now (0x37 .. 0x31), 0 when none is left: the probe's, the one chosen, the next to try. */
 unsigned pin_slowtry_operand(const pin_slowtry_t *t);
 /* It was sent: measure, unless it is chosen already. */
 void pin_slowtry_sent(pin_slowtry_t *t, double now);
@@ -86,6 +93,12 @@ pin_slowtry_action_t pin_slowtry_refused(pin_slowtry_t *t);
 /* A frame came; fresh: the first copy of a tape frame; done: the tape frame that is complete with it (the one
  * before), NULL if none. */
 pin_slowtry_action_t pin_slowtry_frame(pin_slowtry_t *t, double now, int fresh, const pin_slowtry_tape_t *done);
+/* From now on mode i (0 .. PIN_SLOWTRY_MODES - 1), for one re-read; -1: the one chosen again. */
+void pin_slowtry_probe(pin_slowtry_t *t, int i);
+/* Mode i is the one chosen from now on. */
+void pin_slowtry_take(pin_slowtry_t *t, int i);
+/* How fast mode i plays: 0.33 ..., 0 not known, -1 not usable. */
+double pin_slowtry_speed(const pin_slowtry_t *t, int i);
 /* "slow-fwd-1" ... of an operand. */
 const char *pin_slowtry_name(unsigned operand);
 

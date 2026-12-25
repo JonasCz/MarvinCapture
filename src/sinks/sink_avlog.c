@@ -27,9 +27,11 @@
  */
 
 #include "pin_sink.h"
+#include "../core/pin_foldlog.h"
 #include "../core/pin_log.h"
 
 #include <libavutil/log.h>
+#include <libavutil/time.h>
 
 #include <pthread.h>
 #include <stdarg.h>
@@ -55,15 +57,31 @@ static void sink_av_log(void *avcl, int level, const char *fmt, va_list vl)
     /* the preview's DV decoder, for every damaged block of a frame (hundreds per frame): the
      * capture's own error counters (dv_error.c) say the same, per frame; this only floods the
      * log until lines are dropped */
-    if (fmt && strstr(fmt, "Concealing bitstream errors"))
+    if (fmt && (strstr(fmt, "Concealing bitstream errors") || strstr(fmt, "AC EOB marker is absent")))
         return;
     if (t_quiet)
         level = AV_LOG_DEBUG + 1;
+    /* anything else a decoder says about every damaged block or picture: once a minute, with how often */
+    unsigned more = 0;
+    if (level <= AV_LOG_ERROR) {
+        static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+        static pin_fold_msgs_t said;
+        pthread_mutex_lock(&mtx);
+        int say = pin_fold_msg(&said, (unsigned long long)(av_gettime_relative() / 1000), fmt, &more);
+        pthread_mutex_unlock(&mtx);
+        if (!say)
+            return;
+    }
     static __thread int in_line_prefix;
     char line[512];
     int prefix = in_line_prefix;
     av_log_format_line(avcl, level, fmt, vl, line, (int)sizeof(line), &prefix);
     in_line_prefix = prefix;
+    if (more) {
+        line[strcspn(line, "\r\n")] = 0;
+        pin_logf(PIN_LOG_WARN, "ffmpeg: %s (and %u more like it since the last such line)\n", line, more);
+        return;
+    }
     pin_logf(level <= AV_LOG_ERROR ? PIN_LOG_WARN : PIN_LOG_DEBUG, "ffmpeg: %s", line);
 }
 

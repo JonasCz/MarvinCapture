@@ -62,6 +62,11 @@ target_link_libraries(test_pin_cond PRIVATE pinnacle_core)
 add_test(NAME pin_cond COMMAND test_pin_cond)
 set_tests_properties(pin_cond PROPERTIES TIMEOUT 60)
 
+# pin_foldlog: repeated log lines as one.
+add_executable(test_foldlog test_foldlog.c)
+target_link_libraries(test_foldlog PRIVATE pinnacle_core)
+add_test(NAME pin_foldlog COMMAND test_foldlog)
+
 # pinnacle_fx2ram: FX2 RAM loader over 0xA0 (C2 / Intel HEX parsing on the real EEPROM dumps,
 # the CPUCS rules, a fake FX2 for the hold / write / read / release sequence).
 add_executable(test_fx2ram test_fx2ram.c)

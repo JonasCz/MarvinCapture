@@ -1193,7 +1193,7 @@ typedef struct {
 
     /* capture */
     int retry_attempt;          /* the attempt running on the current section (1-based), 0 = none */
-    int retry_attempts;         /* the configured maximum (0 when the capture does not retry) */
+    int retry_attempts;         /* the most it can get: as configured, or one per slow speed left to try (0 when the capture does not retry) */
     int scene;                  /* 1-based scene / file number */
     char current_file[PIN_PATH_MAX];
     double elapsed_s;

@@ -188,8 +188,44 @@ static void check_from_stop(void)
           "tape start, does not start slowly: PLAY after 30 s");
 }
 
+/* Another mode for one re-read: measured on the way, the one chosen stays until another is taken. */
+static void check_probe(void)
+{
+    pin_slowtry_t t = { 0 };
+    int sends;
+    double secs;
+    const deck_t d = { .copies = ALL(3) };
+    CHECK(play(&t, &d, &sends, &secs) == 0x37 && pin_slowtry_speed(&t, 0) > 0.3 && pin_slowtry_speed(&t, 3) == 0, "slow 1 chosen");
+    static const int copies[] = { 10, 999, 1, 0 };
+    for (int k = 0; k < 4; k++) {
+        double now = 100;
+        pin_slowtry_probe(&t, 3 + k);
+        CHECK(pin_slowtry_operand(&t) == 0x34u - (unsigned)k, "the probe's operand");
+        pin_slowtry_sent(&t, now);
+        CHECK(t.measuring, "not known yet: measured");
+        pin_slowtry_action_t a = copies[k] ? PIN_SLOWTRY_NONE : pin_slowtry_refused(&t);
+        for (int f = 0; f < 600 && a == PIN_SLOWTRY_NONE && t.measuring; f++) {
+            now += 0.04;
+            int fresh = copies[k] == 999 ? f == 0 : f % copies[k] == 0;
+            pin_slowtry_tape_t done = { { 50, 50 }, { 1692, 108 } };
+            a = pin_slowtry_frame(&t, now, fresh, fresh ? &done : NULL);
+        }
+        double v = pin_slowtry_speed(&t, 3 + k);
+        CHECK(!t.measuring && a == (k == 1 || k == 3 ? PIN_SLOWTRY_OUT : PIN_SLOWTRY_NONE), "only a deck that does not play it wants another");
+        CHECK(k == 0 ? v > 0.08 && v < 0.12 : v < 0, "its speed, or not usable");
+        pin_slowtry_probe(&t, -1);
+        CHECK(pin_slowtry_operand(&t) == 0x37, "the one chosen again");
+    }
+    pin_slowtry_probe(&t, 3);
+    pin_slowtry_sent(&t, 0);
+    CHECK(!t.measuring, "known: not measured again");
+    pin_slowtry_take(&t, 3);
+    CHECK(pin_slowtry_operand(&t) == 0x34 && play(&t, &d, &sends, &secs) == 0x34, "taken");
+}
+
 int main(void)
 {
+    check_probe();
     check_from_stop();
     check_choice();
     CHECK(strcmp(pin_slowtry_name(0x37), "slow-fwd-1") == 0 && strcmp(pin_slowtry_name(0x31), "slowest-fwd") == 0, "names");

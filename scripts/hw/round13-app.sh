@@ -227,7 +227,7 @@ step_usbab() {
     need "usbab-$size" "USB queue for dv: .* x $size B" "the policy took $size B (settings override)"
     capture_check "usbab-$size"
     avc_rtt "usbab-$size"
-    grep -E "dvlink: USB reads|FCP write response" "$OUT/usbab-$size.log" | tail -3
+    grep -E "dvlink: USB reads|p1394: AV/C in the last|FCP write response" "$OUT/usbab-$size.log" | tail -3
   done
   echo "   record per size: AV/C round trip max (idle and capture), FCP write response max ms, frames, dropped,"
   echo "   'longest with none queued' (both endpoints), reads ended early by a zero-length packet (dvlink"
@@ -239,10 +239,13 @@ step_usbab() {
   echo "   docs/reference/fpga-dv.md#zero-length-packet-after-idle)."
 }
 
-avc_rtt() {  # log: the AV/C round trips (p1394, one line per final response) and their maximum
+avc_rtt() {  # log: the AV/C round trips (p1394: "x59 31/47/94 ms" per kind of response, a line a minute) and their maximum
   local log="$OUT/$1.log" n max
-  n=$(grep -c "p1394: AV/C response" "$log" 2>/dev/null || true)
-  max=$(grep -o "p1394: AV/C response .* in [0-9]* ms" "$log" 2>/dev/null | sed 's/.* in \([0-9]*\) ms/\1/' | sort -n | tail -1)
+  local times
+  times=$( { grep "p1394: AV/C in the last" "$log" | sed 's/; our write responses.*//' | grep -oE "x[0-9]+ [0-9]+/[0-9]+/[0-9]+ ms"
+             grep "p1394: AV/C response" "$log" | sed 's/.* in \([0-9]*\) ms.*/x1 0\/0\/\1 ms/'; } 2>/dev/null )
+  n=$(echo "$times" | sed 's/^x\([0-9]*\) .*/\1/' | awk '{ s += $1 } END { print s + 0 }')
+  max=$(echo "$times" | sed 's/.*\/\([0-9]*\) ms/\1/' | sort -n | tail -1)
   if [ "${n:-0}" -gt 0 ]; then echo "   AV/C round trips: $n, max ${max} ms"
   else echo "   FAIL: no AV/C response in $log"; fail=1; fi
   grep -q "no response" "$log" && { echo "   FAIL: an AV/C command timed out ($log)"; fail=1; }

@@ -1225,7 +1225,8 @@ const char *pin_slow_speed_text(int item)
     return item == 0
         ? "Auto tries the deck's slow play speeds, fastest first, while it captures, and takes the one that reads "
           "the tape with the least damage, or the fastest of those that read it about equally well. This takes "
-          "5 to 35 seconds on most decks (90 at most), once per camera."
+          "5 to 35 seconds on most decks (90 at most), once per camera. If a retry at that speed does not mend a bad "
+          "section, the other speeds are tried on it too, one re-read each, and a better one is used from then on."
         : "How fast each speed is depends on the deck, and several can be the same. If the deck refuses the "
           "one chosen, the best one is found as with Auto.";
 }

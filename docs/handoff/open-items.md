@@ -88,7 +88,7 @@ Hardware checks not yet done through the app ([core-runtime.md](../reference/cor
 - GUID check after another driver wrote a foreign value into PCI config 70/74 (500/700: one POWER cycle +
   reload, then ours; Deluxe: refused with "replug").
 - DV read size A/B with the ZEROLENIN firmware (512 B / 4 KiB / 16 KiB at the same queued time): AV/C round
-  trips with the deck stopped (`p1394: AV/C response .. in N ms`) and a 60 s capture per size.
+  trips with the deck stopped (`p1394: AV/C in the last ..`) and a 60 s capture per size.
 - DV capture through the app from a camcorder or deck (frame counts, rewind-then-PLAY, retry re-reads),
   HDV, a bus reset mid-capture (`p1394_restore_connection` with a real camera), FCP write-response timing
   lines from a camera that writes FCP acked pending; a byte compare against a capture of the same tape by

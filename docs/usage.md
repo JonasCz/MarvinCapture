@@ -121,7 +121,7 @@ Both run on the same core library:
   The modes with slow play are greyed out on a deck without it. The retry has the attempts per section and how
   many seconds around the start, the end and scene changes to leave alone; how far and how to wind back is learned
   as it goes. The time a retry spends winding back counts towards neither limit. **Speed to use for slow play**:
-  "Auto" finds the speed the deck reads the tape best at; speeds the deck does not have are greyed out. "Manual
+  "Auto" finds the speed the deck reads the tape best at, and tries the others on a section it does not mend; speeds the deck does not have are greyed out. "Manual
   capture" never retries, and for slow play choose the speed in the "..." menu there. See
   [slow-play.md](slow-play.md); in the CLI: `--retry`, `--retry-slow`, `--double-speed --play-mode slow`,
   `--slow-speed`.
@@ -576,8 +576,8 @@ debug log, see [cli.md](cli.md#log-file-and-stopping).
 The GUIs always write the log (info and up; debug lines too with `--debug`) into a file
 `MarvinCapture-YYYYMMDD-HHMMSS-<pid>.log` in the system's temporary directory: on Windows
 `%TEMP%`, on macOS the per-user temporary directory (`echo $TMPDIR`), on Android the app's
-cache directory. The system cleans these directories up; the program also deletes its own
-log files there once they are more than 7 days old. The core writes the lines from the
+cache directory. At each start the program deletes
+its own log files there that are more than 7 days old (Windows itself does not clean up reliably). The core writes the lines from the
 thread that logs them, so the file is complete even while the window hangs. The path is
 the first line of the console output. On Windows "..." > "Open current log file" / "Open log
 folder" open it (Notepad++ if installed, else Notepad; Explorer); on macOS the same two items
@@ -606,13 +606,14 @@ of them, the frames the full disk queue refused included:
 
 To follow the counters, the log also has:
 
-- `session: frame with errors written at <timecode>: N video, N audio, N missing DIF block(s)`
-  for each frame that went into the file with errors (with retry: after its last re-read; at
-  most 200 per capture);
+- `session: N frame(s) with errors written at <timecode> to <timecode>: N video, N audio, N missing
+  DIF block(s), N in the worst frame` for each run of frames that went into the file with errors
+  (with retry: after their last re-read; up to 12 good frames in a row do not end a run; at most
+  200 lines per capture);
 - `session: counters: N frame(s) in the file, N with errors (+N), N dropped (+N) since the last
   line; retry <what it does>` when the error or drop count changed (at most every 5 s);
 - every retry step: `session: retry: section 3: ...`, its winds, landings and attempts (see
-  [retry.md](retry.md#debug-log-how-well-it-works));
+  [retry.md](retry.md#the-log-how-well-it-works));
 - `session: the deck is not playing forward ...` when the deck rewinds or stops by itself (at the
   end of the tape) and what it sends is kept out of the capture, and frames lost in transit that
   are not counted (during a retry's wind or re-read, before a capture's first frame).
