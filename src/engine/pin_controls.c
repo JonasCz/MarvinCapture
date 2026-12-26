@@ -314,8 +314,8 @@ const char *pin_controls_disabled_text(pin_control_t c)
 const char *pin_controls_note(pin_control_t c)
 {
     if (c == PIN_CTL_DECODER)
-        return "_Hardware_ uses the video decoder IC for processing, _software_ retrieves the raw samples "
-               "from the SAA7113 video decoder's ADC, and assembles the output image in software, "
+        return "_Hardware_ uses the SAA7113 video decoder IC for processing, _software_ retrieves the raw samples "
+               "from the SAA7113's ADC, and assembles the output image in software, "
                "providing line & frame TBC functions.";
     return "";
 }
