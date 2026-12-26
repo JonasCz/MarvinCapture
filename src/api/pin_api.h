@@ -1309,7 +1309,7 @@ typedef struct {
      *           including frames that repeat a neighbour for a lost picture)
      *           or played with its audio replaced by silence; it lags the
      *           picture count by a GOP or a repair;
-     *   analog: up to half of its lines lost or damaged (taken from the frame
+     *   analog: up to half of its lines missed (taken from the frame
      *           before); a frame repeated whole is only dropped, see below.
      * HDV data lost in transit (the 1394 block count jumped) makes the picture it
      * fell into "with error" too.
@@ -1480,8 +1480,8 @@ typedef struct {
      *                               decoder made them
      *   frames_lost_transfer        no frame for the slot, and data was lost on the way meanwhile (the
      *                               computer did not read in time): the frame before repeated
-     *   frames_damaged              more than half of the frame's lines lost or damaged: repeated
-     *   frames_error                up to half lost or damaged: those lines from the frame before
+     *   frames_damaged              more than half of the frame's lines missed (not received, or flagged): repeated
+     *   frames_error                up to half missed: those lines from the frame before
      *   frames_dropped              every repeated frame (the sum of the repeat causes above)
      *   audio_fill_samples          48 kHz samples filled in for audio lost on the way
      *   audio_long_gaps             audio gaps too long to fill (more than 0.68 s)

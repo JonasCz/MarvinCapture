@@ -316,7 +316,7 @@ error" when:
   B pictures that use it). An audio-only gap marks that picture but does not
   spread. A stream break (rewind, pause) restarts the tracking instead of
   counting as loss.
-- **Analog**: up to half of its lines lost or damaged (those lines come from the frame before).
+- **Analog**: up to half of its lines missed (those lines come from the frame before).
   A frame repeated whole is counted as dropped only (by cause, below): the file gets a whole
   picture in its place.
 
@@ -350,10 +350,10 @@ the counter (Windows, macOS) resets it ("Since the counters were reset (0:12)").
 - **Analog** (each frame has one cause): without vertical sync lock (passed through, or the
   previous frame repeated: as "While the sync is lost" says, and also with "pass through when possible"
   where no frame came for a frame period or more with no data lost meanwhile (the signal jumped or
-  stopped), or more than half of it was damaged); missed (the computer did not read in time); more than half of
-  the lines lost or damaged (previous frame repeated); up to half (those lines from the previous
-  frame). Lines are lost or damaged either on the way to the computer or in the signal itself (a jump,
-  a tape dropout that upsets the sync). Every other frame is in the file, once; the file
+  stopped), or more than half of it was missed); missed (the computer did not read in time); more than half of
+  the lines missed (previous frame repeated); up to half (those lines from the previous
+  frame). Lines are missed when the computer did not read from USB in time (assumed the usual cause), or when the
+  decoder loses its place in a tape's signal and cuts a field short. Every other frame is in the file, once; the file
   is constant 25 / 29.97 fps, and after a jump the audio is fitted to the picture (at most 1 %
   faster or slower until they match again; without a jump it is copied as it is). Then the source's
   speed against nominal and the audio lost in transfer in ms (its gaps are bridged or faded,

@@ -606,8 +606,8 @@ static void test_counters(void)
                      "12 missed (computer didn't read from USB in time), previous frame repeated\n"
                      "(\xe2\x9a\xa0 Check that the device is not sharing USB bandwidth with another device, "
                      "try plugging it into a different port)\n"
-                     "3 more than half of the lines lost or damaged, previous frame repeated\n"
-                     "45 up to half of the lines lost or damaged, those lines taken from the previous frame\n\n"
+                     "3 more than half of the lines missed, previous frame repeated\n"
+                     "45 up to half of the lines missed, those lines taken from the previous frame\n\n"
                      "0.04 % fast (source speed)\n"
                      "28 ms of audio lost in transfer (gaps concealed)", "analog tooltip");
         /* the repeat policy for unlocked video, a slow source, a short and a long silence */

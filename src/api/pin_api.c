@@ -2236,8 +2236,8 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
             n = add_line(out, cap, n, unl_rep, " without vsync lock, previous frame repeated");
         if (causes) {
             n = add_missed(st, out, cap, n, st->frames_lost_transfer, ", previous frame repeated");
-            n = add_line(out, cap, n, st->frames_damaged, " more than half of the lines lost or damaged, previous frame repeated");
-            n = add_line(out, cap, n, st->frames_error, " up to half of the lines lost or damaged, those lines taken from the previous frame");
+            n = add_line(out, cap, n, st->frames_damaged, " more than half of the lines missed, previous frame repeated");
+            n = add_line(out, cap, n, st->frames_error, " up to half of the lines missed, those lines taken from the previous frame");
         }
         if (st->write_dropped)
             n = add_line(out, cap, n, st->write_dropped, " not written: the disk was too slow");
