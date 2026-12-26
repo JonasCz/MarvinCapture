@@ -242,7 +242,8 @@ typedef struct {
     unsigned rawdec_hold_ms;      /* araw: a part batch is decoded by pin_anacap_poll once it is this
                                    * old (40 ms) */
     unsigned latency;          /* samples past a slot's end before it is delivered (0 = default:
-                                * acap 1.5 slots, araw 3 slots, the decoder's delay) */
+                                * 3 slots; acap: to know where a field of a short loss of vertical
+                                * sync belongs, pin_acap.h "Cadence"; araw: the decoder's delay) */
     unsigned raw_hold_max;     /* araw: bytes held while the Y / C phase is unknown (0 = 1 MiB);
                                 * beyond it the bytes go on as they came (counted) */
     unsigned raw_align_max;    /* araw: samples from the stream start to wait for the decoder's first
@@ -299,6 +300,8 @@ typedef struct {
     uint64_t field_parity;     /* F not alternating with the field counter */
     /* vertical sync (acap, pin_acap.h "Fields and vertical sync") */
     uint64_t fields_vcut;      /* fields started at the end of V blanking (the decoder's F stuck) */
+    uint64_t fields_moved;     /* fields the decoder had put in the wrong place, moved back (whole lines) */
+    uint64_t fields_unmoved;   /* ... shown before that was known, or their frame was not shown */
     uint64_t fields_dead;      /* fields without a start for too long: their slots no video */
     uint64_t unlocks;          /* times the decoder was taken as vertically unlocked (V periods) */
     uint64_t vperiods_bad;     /* V periods outside the locked range */

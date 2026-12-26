@@ -72,7 +72,7 @@ enum {
     K_LINES, K_LONG, K_SHORT, K_FLAGGED, K_MISSING, K_VDROP, K_RATIO, K_BADCODE,
     K_SYNC_LOSSES, K_SYNTH, K_RESYNCS, K_CLK, K_SLIPS, K_PHASE_CHANGES, K_RAW_LONG, K_RAW_STRAY,
     K_FRAMES, K_SPF_MIN, K_SPF_MAX, K_SPF_BAD, K_SPF5_BAD, K_FIELDS, K_FIELD_MIN, K_FIELD_MAX, K_FIELDS_ODD,
-    K_SLOTS, K_GOOD, K_DAMAGED, K_REPEATED, K_BLACK, K_NOVIDEO, K_UNLOCKED, K_UNLOCKS, K_VCUT, K_DEAD, K_EXTRA, K_HEAVY, K_ROWS_PATCHED,
+    K_SLOTS, K_GOOD, K_DAMAGED, K_REPEATED, K_BLACK, K_NOVIDEO, K_UNLOCKED, K_UNLOCKS, K_VCUT, K_MOVED, K_UNMOVED, K_DEAD, K_EXTRA, K_HEAVY, K_ROWS_PATCHED,
     K_AUDIO_FILL, K_AUDIO_GAPS, K_AUDIO_JUMPS, K_AUDIO_LONGEST, K_JOIN_HELD,
     K_EDGE_LEAD, K_EDGE_START_FILL, K_EDGE_TAIL, K_EDGE_FRAMES, K_PAIRS_PER_SAMPLE,
     K_LUMA_RANGE, K_CHROMA, K_AUDIO_L_DB, K_AUDIO_R_DB, K_AUDIO_DB, K_AUDIO_ACTIVE,
@@ -124,6 +124,8 @@ static const struct {
     { "unlocked", "slots while the decoder was vertically unlocked (not in good)", 1 },
     { "unlocks", "times the decoder was taken as vertically unlocked", 1 },
     { "vcut", "fields started at the end of V blanking (the decoder's F stuck)", 1 },
+    { "moved", "fields put back in place after a short loss of vertical sync", 1 },
+    { "unmoved", "... too late", 1 },
     { "dead", "fields without a start for too long (no video)", 1 },
     { "extra", "frames dropped (second frame for a slot)", 1 },
     { "heavy", "frames with over 50 % of rows bad (replaced whole)", 1 },
@@ -594,6 +596,8 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     v[K_UNLOCKED] = (double)s->slots_unlocked;
     v[K_UNLOCKS] = (double)s->unlocks;
     v[K_VCUT] = (double)s->fields_vcut;
+    v[K_MOVED] = (double)s->fields_moved;
+    v[K_UNMOVED] = (double)s->fields_unmoved;
     v[K_DEAD] = (double)s->fields_dead;
     v[K_EXTRA] = (double)s->frames_extra;
     v[K_HEAVY] = (double)s->frames_heavy;

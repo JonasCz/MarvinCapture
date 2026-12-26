@@ -194,11 +194,41 @@ saturates at 0x7fe / 0x7ff) and source frames were lost. pin_acap now:
   placed (`lines_dead`), slots NOVIDEO until a start or cut (`fields_dead`); at most 288 rows per field;
 - **unlocked**: 3 V periods in a row outside 310-315 (NTSC 260-265) until 2 in range (`unlocks`,
   `vperiods_bad`, `fields_unlocked`); those fields' slots are marked unlocked, also retroactively (the
-  1.5-slot latency covers 3 fields). Single odd periods stay locked.
+  latency covers 3 fields). Single odd periods stay locked.
 
 Measured on that tape (anacheck): 1501 slots = 1478 good, 22 damaged, 0 repeated (before: 11 repeated and
 3 source frames lost); 20 fields cut at V blanking, 3 unlocked stretches. Fields whose F is inverted
 against their timing are placed one frame line high (a slight comb on those frames).
+
+### Fields in the wrong place (short loss of vertical sync)
+
+Found on a VHS tape (510, composite PAL, 2026-12-26): five V periods of 321, 317, 305, 309 and 310 lines, together
+exactly 5 x 312.5. The tape's timing never changed; the SAA7113 ended its V blanking late and F came late or not at
+all, so three fields were placed 9, 10 and 2 lines too high against the one before: two frames with a doubled picture.
+
+pin_acap (`cadence`, only with `on_move`, so in pin_anacap) keeps the source's cadence (PAL 313 / 312, NTSC 263 /
+262 lines from one end of V blanking to the next). While V is more than a line off it, fields are placed as described
+above and remembered (up to 15). Then:
+
+- **V ends on the old cadence twice in a row**: the timing never changed. The fields placed elsewhere are moved
+  (`on_move`: pin_anacap shifts the rows of the frame it still holds, and its position), their unlocked marks are
+  taken back (`fields_moved`).
+- **V keeps another cadence for 6 periods, or none for 15 fields** (a new recording, snow, a gap, pull-in): nothing is
+  moved, the new cadence counts from there.
+
+The **latency is 3 slots** (before: 1.5; the example needs 1.54). It covers 6 disturbed fields; one whose frame is
+already out stays as it was shown (`fields_unmoved`). A moved field's first or last rows are missing (the decoder
+called those lines blanking, so they came without video) and patched from the previous frame.
+
+**Why not by the picture's content** (measured, 5 minutes of a hand-held camera, fields correctly timed): the best
+match against the field before moves 4 % of them by 3 lines or more, against the one 5 fields before 42 %: a pan looks
+the same as a displacement. As a check of the cadence it added nothing on the recordings we have.
+
+Measured (anacheck): the example: 3 fields moved, 2 frames patched, 0 unlocked, the fields' mismatch 9.3 and 7.8 lines
+-> 0.3 and 0.2. The worn tape above: one field moved by 8 lines and one by 1, the snow, the gap and the pull-in as before. 5
+minutes without an event: nothing touched. Test: `test_acap_vsync_loss`.
+
+The software decoder has its own flywheel for this (decode/ycdecode/README.md, "Fields").
 
 ## araw specifics
 

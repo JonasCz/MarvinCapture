@@ -32,6 +32,8 @@
 #define YH_RECS 64
 #define RAW_MAX (2 * PIN_CODEC_MAX_N)
 #define ABUF 256           /* received samples handled at a time */
+#define CAD_MAX 16         /* cadence: fields remembered while V is off it */
+#define CAD_NEW 6          /* ... V periods in a row that make another cadence the source's */
 #define REC_GAP 8          /* a record index this far past the last one: records are missing (a line has ~3) */
 
 typedef struct {
@@ -41,6 +43,15 @@ typedef struct {
     uint64_t slot;
     int used;
 } fbuf_t;
+
+/* a field in a stretch off the cadence */
+typedef struct {
+    uint64_t id;               /* 0 = no field began at that V */
+    unsigned F;
+    int lines;                 /* how far too high its rows are */
+    int64_t mid;               /* its place in mark_unlocked */
+    int marked;                /* marked unlocked now */
+} cadf_t;
 
 struct pin_acap {
     pin_acap_config_t c;
@@ -75,6 +86,16 @@ struct pin_acap {
     int64_t bad_mid[8], good_mid[8]; /* middle (x) of the fields of the current bad / good run */
     uint64_t unl_slot[NOVIDEO_RING]; /* slot + 1 of slots marked unlocked, with a count of fields */
     unsigned unl_cnt[NOVIDEO_RING];
+    /* the source's cadence (on_move) */
+    enum { CAD_NONE, CAD_ON, CAD_OFF } cad_st; /* not known, V is on it, V is off it */
+    unsigned cad_p;            /* parity, by the periods, of the field at cad_q */
+    uint64_t cad_q;            /* host line where V blanking ends by the cadence, the latest field */
+    uint64_t cad_per;          /* the V period before */
+    unsigned cad_ok, cad_new;  /* off it: ends of V on it again / periods of a cadence, in a row */
+    cadf_t cad_last;           /* the field at the last end of V */
+    cadf_t cad[CAD_MAX];       /* off it: [0] the last field before, then every one since */
+    unsigned cad_n;
+    uint64_t fid;              /* the current field's id */
     unsigned par_miss;         /* field starts in a row whose F was not the alternation's */
     /* a field start waiting for the end of its V blanking */
     int pend_fs, pend_exact;
@@ -88,6 +109,7 @@ struct pin_acap {
      * 1 / pps_num samples. */
     int fr_open;
     int fr_has_first, fr_has_second;
+    uint64_t fr_fid[2];        /* per F: its fields' ids */
     uint32_t fr_fc;            /* field counter of the frame's first field */
     int64_t fr_posx;
     int fr_exact;
@@ -403,6 +425,8 @@ static void frame_close(pin_acap_t *a)
         info.rows_missing = missing;
         info.rows_flagged = flagged;
         info.row_status = a->asmb.rows;
+        info.fid[0] = a->fr_fid[0];
+        info.fid[1] = a->fr_fid[1];
         info.transport_loss = transport_count(a) != a->tl_open;
         a->c.on_every(a->c.user, a->asmb.pix, &info);
         return;
@@ -517,6 +541,7 @@ static void frame_open(pin_acap_t *a)
     a->fr_open = 1;
     a->fr_has_first = a->fr_has_second = 0;
     a->fr_filled = a->fr_flagged = 0;
+    a->fr_fid[0] = a->fr_fid[1] = 0;
     a->tl_open = transport_count(a);
     memset(a->asmb.rows, PIN_ACAP_ROW_MISSING, a->h);
 }
@@ -535,12 +560,15 @@ static void field_begin(pin_acap_t *a, unsigned F, uint32_t fc, int64_t startx, 
     a->cur_fc = fc;
     a->fld_l0 = l0;
     a->row0 = row0;
+    a->fid++;
     if (F == second && a->fr_open && a->fr_has_first && !a->fr_has_second && fc - a->fr_fc == 1) {
         a->fr_has_second = 1;
+        a->fr_fid[F] = a->fid;
         return;
     }
     frame_close(a);
     frame_open(a);
+    a->fr_fid[F] = a->fid;
     if (F == first) {
         a->fr_has_first = 1;
         a->fr_fc = fc;
@@ -575,6 +603,11 @@ static void mark_unlocked(pin_acap_t *a, int64_t midx, int d)
         if (a->lead)
             return;
         a->st.fields_unlocked += d > 0 ? 1 : (uint64_t)-1;
+        if (a->cad_last.mid == midx)
+            a->cad_last.marked = d > 0;
+        for (unsigned i = 0; i < a->cad_n; i++)
+            if (a->cad[i].mid == midx)
+                a->cad[i].marked = d > 0;
         if (a->c.on_mark)
             a->c.on_mark(a->c.user, d > 0 ? PIN_ACAP_MARK_UNLOCKED : PIN_ACAP_MARK_RELOCKED,
                          floordiv(midx, a->c.pps_num));
@@ -599,6 +632,12 @@ static void mark_unlocked(pin_acap_t *a, int64_t midx, int d)
     }
 }
 
+/* where mark_unlocked looks for the field whose first active line is at x */
+static int64_t field_mid(const pin_acap_t *a, int64_t x)
+{
+    return x + (int64_t)(a->c.field_lines[0] / 2) * a->c.pairs_per_line * a->c.pps_den;
+}
+
 /* One V period (per lines) ended: the field that began at its start (x = its first active line)
  * is classified; the lock state follows (pin_acap.h, "Fields and vertical sync"). */
 static void lock_period(pin_acap_t *a, uint64_t per, int64_t x)
@@ -608,7 +647,7 @@ static void lock_period(pin_acap_t *a, uint64_t per, int64_t x)
     s->vperiods++;
     if (!c->lock_max)
         return;
-    int64_t mid = x + (int64_t)(c->field_lines[0] / 2) * c->pairs_per_line * c->pps_den;
+    int64_t mid = field_mid(a, x);
     if (per < c->lock_min || per > c->lock_max) {
         s->vperiods_bad++;
         a->good_run = 0;
@@ -670,6 +709,154 @@ static void begin_pending(pin_acap_t *a, int vend)
     field_begin(a, F, a->pend_fc, a->pend_x, a->pend_exact, a->pend_l0, row0);
 }
 
+void pin_acap_move_rows(const pin_acap_config_t *c, uint8_t *pix, uint8_t *rows, unsigned F, int lines,
+                        uint8_t missing)
+{
+    int n = (int)c->field_lines[F & 1], first = (F & 1) == c->top_f ? 0 : 1;
+    int up = lines < 0;
+    for (int j = 0; j < n; j++) {
+        int i = up ? j : n - 1 - j, from = i - lines;   /* never over a line still to be moved */
+        size_t r = (size_t)(2 * i + first), s = (size_t)(2 * from + first);
+        if (from < 0 || from >= n) {
+            rows[r] = missing;
+            continue;
+        }
+        rows[r] = rows[s];
+        if (rows[r] != missing)
+            memcpy(pix + r * c->line_len, pix + s * c->line_len, c->line_len);
+    }
+}
+
+/* ------------------------------------------------------------------ the source's cadence */
+
+static void cad_reset(pin_acap_t *a)
+{
+    a->cad_st = CAD_NONE;
+    a->cad_per = 0;
+    a->cad_n = 0;
+    memset(&a->cad_last, 0, sizeof(a->cad_last));
+}
+
+/* the V period of a field of parity p (PAL 313 / 312, NTSC 263 / 262) */
+static unsigned cad_period(const pin_acap_t *a, unsigned p)
+{
+    const pin_acap_config_t *c = &a->c;
+    return c->field_total[p] + c->v_skip[p] - c->field_first[p] + c->field_first[p ^ 1] - c->v_skip[p ^ 1];
+}
+
+static void cad_move(pin_acap_t *a, const cadf_t *f)
+{
+    const pin_acap_config_t *c = &a->c;
+    int64_t dx = -(int64_t)f->lines * c->pairs_per_line * c->pps_den;
+    a->st.fields_moved++;
+    if (!a->fr_open || a->fr_fid[f->F] != f->id) {
+        c->on_move(c->user, f->id, f->F, f->lines, floordiv(dx + c->pps_num / 2, c->pps_num));
+        return;
+    }
+    /* still being assembled */
+    pin_acap_move_rows(c, a->asmb.pix, a->asmb.rows, f->F, f->lines, PIN_ACAP_ROW_MISSING);
+    a->fr_filled = a->fr_flagged = 0;
+    for (unsigned r = 0; r < a->h; r++) {
+        a->fr_filled += a->asmb.rows[r] != PIN_ACAP_ROW_MISSING;
+        a->fr_flagged += a->asmb.rows[r] == PIN_ACAP_ROW_FLAGGED;
+    }
+    if (f->id == a->fid)
+        a->row0 = (uint64_t)((int64_t)a->row0 - f->lines);
+    if (f->F == c->first_f)
+        a->fr_posx += dx;
+}
+
+/* V came back to the cadence, off lines from it: the fields since it left are where the cadence has them. */
+static void cad_back(pin_acap_t *a, int64_t off)
+{
+    /* the two that brought it back: already there, or the source's interlace changed by a line */
+    unsigned n = off ? a->cad_n - 2 : a->cad_n;
+    for (unsigned i = 1; i < n; i++)
+        if (a->cad[i].id && a->cad[i].lines)
+            cad_move(a, &a->cad[i]);
+    for (unsigned i = 0; i < a->cad_n; i++)
+        if (a->cad[i].marked)
+            mark_unlocked(a, a->cad[i].mid, -1);
+    a->st.unlocked = 0;
+    a->bad_run = a->good_run = 0;
+}
+
+/* V blanking ended at host line aln (x qx), `per` lines after the time before; the field that begins there, if
+ * any, has begun. */
+static void cadence(pin_acap_t *a, uint64_t per, int64_t qx)
+{
+    const pin_acap_config_t *c = &a->c;
+    unsigned v[2] = { cad_period(a, 0), cad_period(a, 1) };
+    if (!c->on_every || !c->on_move || a->lead || v[0] == v[1])
+        return;
+    cadf_t f;
+    memset(&f, 0, sizeof(f));
+    f.mid = field_mid(a, qx);
+    if (a->have_field && !a->fld_dead && a->fid != a->cad_last.id) {
+        f.id = a->fid;
+        f.F = a->cur_F;
+    }
+    /* two periods of a steady source say which field this is */
+    int steady = -1;
+    if (per == v[0] && a->cad_per == v[1])
+        steady = 1;
+    else if (per == v[1] && a->cad_per == v[0])
+        steady = 0;
+    a->cad_per = per;
+
+    if (a->cad_st != CAD_NONE) {
+        uint64_t q = a->cad_q + v[a->cad_p];
+        unsigned p = a->cad_p ^ 1;
+        while ((int64_t)(a->aln - q) > (int64_t)v[0] / 2) {   /* a V blanking that did not come */
+            q += v[p];
+            p ^= 1;
+        }
+        int64_t off = (int64_t)(a->aln - q);
+        int near_ = off >= -1 && off <= 1;
+        if (off < -(int64_t)v[0] / 2) {
+            /* one too many: the cadence waits for the next */
+        } else {
+            if (a->cad_st == CAD_ON && !near_) {
+                a->cad_st = CAD_OFF;
+                a->cad[0] = a->cad_last;
+                a->cad_n = 1;
+                a->cad_ok = a->cad_new = 0;
+            }
+            a->cad_q = q;
+            a->cad_p = p;
+            if (a->cad_st == CAD_OFF) {
+                int64_t k = (int64_t)a->row0 - (int64_t)(q + c->v_skip[f.F]);
+                f.lines = (int)k;
+                if (k <= -(int64_t)c->field_lines[f.F] / 2 || k >= (int64_t)c->field_lines[f.F] / 2)
+                    f.id = 0;
+                a->cad[a->cad_n++] = f;
+                a->cad_ok = near_ ? a->cad_ok + 1 : 0;
+                a->cad_new = steady >= 0 ? a->cad_new + 1 : 0;
+                if (a->cad_ok >= 2) {
+                    cad_back(a, off);
+                    a->cad_st = CAD_ON;
+                    a->cad_n = 0;
+                } else if (a->cad_new >= CAD_NEW || a->cad_n == CAD_MAX) {
+                    a->cad_st = CAD_NONE;
+                    a->cad_n = 0;
+                }
+            }
+            if (a->cad_st == CAD_ON)
+                a->cad_q = a->aln;
+        }
+    }
+    if (steady >= 0 && a->cad_st != CAD_OFF) {
+        a->cad_st = CAD_ON;
+        a->cad_q = a->aln;
+        a->cad_p = (unsigned)steady;
+    }
+    a->cad_last.mid = f.mid;
+    a->cad_last.marked = 0;
+    if (f.id || a->fid != a->cad_last.id)
+        a->cad_last.id = a->fid;
+    a->cad_last.F = a->cur_F;
+}
+
 /* The end of V blanking (the first V = 0 line after V = 1) at host line aln, sample x qx: the V
  * period since the last one; a pending field start begins here, or a field the decoder did not
  * start (F stuck) does. */
@@ -690,6 +877,7 @@ static void vblank_end(pin_acap_t *a, int64_t qx)
         int64_t startx = qx - (int64_t)(c->field_first[F] - c->v_skip[F]) * c->pairs_per_line * c->pps_den;
         field_begin(a, F, a->cur_fc + 1, startx, 0, row0 - c->field_first[F], row0);
     }
+    cadence(a, per, qx);
     a->have_vs = 1;
     a->vs_aln = a->aln;
     a->vs_x = qx;
@@ -752,6 +940,7 @@ static void on_line(pin_acap_t *a, const uint8_t *p, const uint8_t *video, int b
         a->fld_dead = 1;
         a->dead_long = 0;
         a->have_vs = 0;
+        cad_reset(a);
         a->pend_fs = 0;
     }
     if (b0 & PIN_ACAP_H_SYNTH) {
@@ -763,6 +952,7 @@ static void on_line(pin_acap_t *a, const uint8_t *p, const uint8_t *video, int b
         /* no V period across a sync loss */
         a->in_v = 0;
         a->have_vs = 0;
+        cad_reset(a);
         a->pend_fs = 0;
         if (a->have_hw && li != 0x7ff && F == a->hw_F && fc5 == a->hw_fc5)
             a->cur_li = li;
@@ -779,6 +969,7 @@ static void on_line(pin_acap_t *a, const uint8_t *p, const uint8_t *video, int b
             s->stubs++;
         a->in_v = 0;   /* no line count to measure a V period with */
         a->have_vs = 0;
+        cad_reset(a);
         return;
     }
     if (sat) {

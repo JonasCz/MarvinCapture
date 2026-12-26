@@ -89,6 +89,14 @@
  *   as always, the caller decides what an unlocked slot shows. Marks reach slots not yet emitted
  *   (the latency covers unlock_n fields).
  *
+ * - Cadence (on_move set): field starts of a steady source are field_total lines apart, whatever the
+ *   decoder makes of a damaged vertical sync. Once the V periods have shown it, a field whose V
+ *   blanking ends more than a line off it opens a stretch in which the fields are placed as above and
+ *   remembered. If two V blankings in a row end on the old cadence again, the source's timing never
+ *   changed: every field of the stretch that was placed elsewhere is moved (on_move, by whole lines),
+ *   and its unlocked marks are taken back. If V settles on another cadence (CAD_NEW periods) or on
+ *   none (CAD_MAX fields), nothing is moved: a new recording, snow, a gap.
+ *
  * Not thread-safe: one context is used from one thread at a time. One context per stream session
  * (after a stream restart make a new one: the sample index and the counters restart). */
 
@@ -258,6 +266,7 @@ typedef struct {
     unsigned rows_missing;
     unsigned rows_flagged;
     const uint8_t *row_status; /* height entries, PIN_ACAP_ROW_*; for REPEATED: the repeated frame's */
+    uint64_t fid[2];           /* per F: the id of the field on its rows (on_move), 0 = none came */
     int transport_loss;        /* records were lost or dropped (missing line records, VDROP, jumps of the
                                 * records' sample index, undecodable lines) while the frame was assembled: its missing rows may be the
                                 * transport's; 0: every record came, rows missing are the source's */
@@ -282,6 +291,10 @@ enum {
     PIN_ACAP_MARK_RELOCKED,    /* ... that field was fine after all (the decoder locked again there) */
 };
 typedef void (*pin_acap_mark_fn)(void *user, int mark, int64_t pos);
+/* Field `fid` (of a frame on_every had, or not) was placed `lines` field lines too high: its rows (F's,
+ * pin_acap_move_rows) go down by that many (negative: up). dpos: what its start position, and so that
+ * of a frame it begins, changes by (samples). */
+typedef void (*pin_acap_move_fn)(void *user, uint64_t fid, unsigned F, int lines, int64_t dpos);
 /* Raw record: its index (the 16-bit record counter extended; record k covers LLC pairs
  * k * raw_pairs ...), flags (above), the raw bytes. */
 typedef void (*pin_acap_raw_fn)(void *user, uint64_t record, unsigned flags, const uint8_t *data, unsigned len);
@@ -330,6 +343,7 @@ typedef struct {
     pin_acap_frame_fn on_frame;
     pin_acap_every_fn on_every; /* every frame, no slots (above); with on_mark */
     pin_acap_mark_fn on_mark;
+    pin_acap_move_fn on_move;   /* with on_every: misplaced fields, once known (NULL: not looked for) */
     pin_acap_audio_fn on_audio;
     pin_acap_raw_fn on_raw;
     pin_acap_diag_fn on_diag;
@@ -379,6 +393,7 @@ typedef struct {
     uint64_t unlocks;          /* times the decoder was taken as vertically unlocked */
     uint64_t fields_unlocked;  /* fields taken as unlocked (net of those a relock gave back) */
     int unlocked;              /* the decoder is taken as vertically unlocked now */
+    uint64_t fields_moved;     /* fields moved back to the source's cadence (on_move) */
     /* frames */
     uint64_t frames;           /* closed (good or not) */
     uint64_t frames_good;      /* every row present, flags 0 */
@@ -480,6 +495,10 @@ uint64_t pin_acap_slot_start(const pin_acap_t *a, uint64_t k);
 
 /* on_every only. The frame being built: 1 and the sample position it starts at, 0 = none. */
 int pin_acap_open_frame(const pin_acap_t *a, int64_t *pos);
+/* Moves the rows of field F in a frame of cfg's geometry down by `lines` field lines (negative: up). The rows
+ * that nothing moves to get the status `missing`, their pixels stay. */
+void pin_acap_move_rows(const pin_acap_config_t *cfg, uint8_t *pix, uint8_t *rows, unsigned F, int lines,
+                        uint8_t missing);
 /* Ends it now (on_every gets it as it is). */
 void pin_acap_close_frame(pin_acap_t *a);
 /* After pin_acap_flush: where the video frame that the stop cut starts (what follows is not a whole

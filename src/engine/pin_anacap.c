@@ -37,6 +37,7 @@ typedef struct {
     int unlocked;              /* araw: the decoder said so */
     int lead_ok;               /* araw lead-in: locked, can be slot 0 */
     int transport;             /* acap: records were lost while it was made */
+    uint64_t fid[2];           /* acap: its fields' ids (pin_acap's on_move) */
     uint64_t tl;               /* transport losses counted when it came */
 } pend_t;
 
@@ -481,6 +482,13 @@ static pend_t *q_free(pin_anacap_t *c)
     return c->nq < c->qcap ? &c->q[c->nq] : NULL;
 }
 
+static void count_bad(const pin_anacap_t *c, pend_t *e)
+{
+    e->nbad = 0;
+    for (unsigned r = 0; r < c->h; r++)
+        e->nbad += e->rows[r] != PIN_ANACAP_ROW_GOOD;
+}
+
 static void q_push(pin_anacap_t *c, int64_t pos, int unlocked, int transport)
 {
     pend_t *e = &c->q[c->nq++];
@@ -488,9 +496,7 @@ static void q_push(pin_anacap_t *c, int64_t pos, int unlocked, int transport)
     e->unlocked = unlocked;
     e->transport = transport;
     e->tl = transport_count(c);
-    e->nbad = 0;
-    for (unsigned r = 0; r < c->h; r++)
-        e->nbad += e->rows[r] != PIN_ANACAP_ROW_GOOD;
+    count_bad(c, e);
 }
 
 static void q_drop(pin_anacap_t *c, unsigned i)
@@ -514,7 +520,27 @@ static void on_every(void *user, const uint8_t *frame, const pin_acap_frame_info
         e->rows[r] = info->row_status[r] == PIN_ACAP_ROW_FLAGGED   ? PIN_ANACAP_ROW_BAD
                      : info->row_status[r] == PIN_ACAP_ROW_MISSING ? PIN_ANACAP_ROW_MISSING
                                                                    : PIN_ANACAP_ROW_GOOD;
+    e->fid[0] = info->fid[0];
+    e->fid[1] = info->fid[1];
     q_push(c, info->pos, 0, info->transport_loss);
+}
+
+/* acap: the decoder had put a field in the wrong place. Its frame is still here, unless the decoder took
+ * longer to find back than the latency. */
+static void on_move(void *user, uint64_t fid, unsigned F, int lines, int64_t dpos)
+{
+    pin_anacap_t *c = user;
+    for (unsigned i = 0; i < c->nq; i++) {
+        pend_t *e = &c->q[i];
+        if (e->fid[F] != fid)
+            continue;
+        pin_acap_move_rows(&c->c.acap, e->pix, e->rows, F, lines, PIN_ANACAP_ROW_MISSING);
+        count_bad(c, e);
+        if (F == c->c.acap.first_f)
+            e->pos += dpos;
+        return;
+    }
+    c->st.fields_unmoved++;
 }
 
 static void on_mark(void *user, int mark, int64_t pos)
@@ -1003,12 +1029,13 @@ pin_anacap_t *pin_anacap_new(const pin_anacap_config_t *cfg)
     if (cfg->mode == PIN_ANACAP_ACAP) {
         ac.on_every = on_every;
         ac.on_mark = on_mark;
+        ac.on_move = on_move;
     }
     ac.on_raw = cfg->mode == PIN_ANACAP_ARAW ? on_raw : NULL;
     ac.user = c;
     unsigned spf = ac.spf_num / ac.spf_den + 1;
     if (!c->c.latency)
-        c->c.latency = cfg->mode == PIN_ANACAP_ACAP ? ac.latency : 3 * spf;
+        c->c.latency = 3 * spf;
     ac.latency = c->c.latency;
     c->c.acap = ac;
     c->a = pin_acap_new(&ac);
@@ -1265,6 +1292,7 @@ const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c)
     s->resyncs = a->resyncs;
     s->field_parity = a->field_parity;
     s->fields_vcut = a->fields_vcut;
+    s->fields_moved = a->fields_moved - s->fields_unmoved;
     s->fields_dead = a->fields_dead;
     s->unlocks = a->unlocks;
     s->vperiods_bad = a->vperiods_bad;
@@ -1395,7 +1423,7 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
     const pin_anacap_stats_t *s = pin_anacap_stats(c);
     snprintf(buf, cap,
              "%s %s: slots %llu (good %llu, damaged %llu, repeated %llu, black %llu, no video %llu, "
-             "decoder unlocked %llu); V sync: unlocked %llu time(s), fields started at V %llu, dead %llu; LONG %llu, SHORT %llu, missing lines %llu, sync losses %llu, CLK %llu, Y/C slips %llu; "
+             "decoder unlocked %llu); V sync: unlocked %llu time(s), fields started at V %llu, moved %llu (too late %llu), dead %llu; LONG %llu, SHORT %llu, missing lines %llu, sync losses %llu, CLK %llu, Y/C slips %llu; "
              "audio %llu (fill %llu in %llu gaps, jumps %llu); packets lost %llu; "
              "edges (not losses): lead-in %llu samples, tail %llu, part frames %llu, packets cut at the stop %llu; "
              "%s%llu; audio fitted for %llu frame(s) (%llu cut(s)), off by %.2f ms at most, now %.2f; %llu part frame(s) dropped",
@@ -1404,7 +1432,8 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
              (unsigned long long)s->slots_damaged, (unsigned long long)s->slots_repeated,
              (unsigned long long)s->slots_black, (unsigned long long)s->slots_novideo,
              (unsigned long long)s->slots_unlocked, (unsigned long long)s->unlocks,
-             (unsigned long long)s->fields_vcut, (unsigned long long)s->fields_dead,
+             (unsigned long long)s->fields_vcut, (unsigned long long)s->fields_moved,
+             (unsigned long long)s->fields_unmoved, (unsigned long long)s->fields_dead,
              (unsigned long long)(s->lines_long + s->raw_long), (unsigned long long)(s->lines_short + s->raw_short),
              (unsigned long long)s->lines_missing, (unsigned long long)s->sync_losses,
              (unsigned long long)s->clk_restarts, (unsigned long long)s->yc_slips,

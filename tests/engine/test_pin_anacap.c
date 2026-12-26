@@ -575,6 +575,191 @@ static void test_acap_vcr_fields(void)
     pin_anacap_free(c);
 }
 
+/* ---- a short loss of vertical sync (recorded 2026-12-26, a VHS tape on a 510): the source's lines go on as
+ * ever, but the decoder ends its V blanking some lines off and its F comes late or not at all. ---- */
+
+#define VL_MAX 24
+#define VL_STUCK 9999
+
+typedef struct {
+    pin_anacap_t *c;
+    int ntsc;
+    saa_vwin_t win;
+    int64_t field;             /* the source's field, 0 = the first F = 0 one */
+    unsigned j;                /* its line */
+    int64_t from;              /* the first field with an entry below */
+    unsigned n;
+    struct { int v, f; } e[VL_MAX]; /* its V window / its F change come that many lines late */
+    /* the decoder's */
+    int started;
+    unsigned F, li;
+    uint32_t fc;
+    /* what comes out */
+    unsigned slots, bad_rows, patched, unlocked, repeated;
+} vl_t;
+
+static int64_t vl_field_line(const vl_t *v, int64_t f)   /* the line a field starts at, from field 0 */
+{
+    unsigned a = v->ntsc ? 262 : 312, b = a + 1;
+    return (f >> 1) * (int64_t)(a + b) + ((f & 1) ? a : 0);
+}
+
+static void vl_record(void *user, const uint8_t *rec, unsigned len)
+{
+    vl_t *v = user;
+    static uint8_t out[PIN_ACAP_HEADER + PIN_ACAPLINE_BOUND(2048)];
+    memcpy(out, rec, len);
+    unsigned F = rec[0] & PIN_ACAP_H_F;
+    if (rec[0] & PIN_ACAP_H_FSTART) {
+        if (v->started || F == 0)
+            v->field++;
+        v->started |= F == 0;
+        v->j = 0;
+    } else {
+        v->j++;
+    }
+    if (!v->started) {
+        pin_anacap_on_record(v->c, PIN_FPKT_ST_VIDEO, PIN_ACAP_REC_LINE, rec, len);
+        v->F = F;
+        v->fc = rec[2] >> 3;
+        return;
+    }
+    int64_t line = vl_field_line(v, v->field) + v->j;
+    int V = (rec[0] & PIN_ACAP_H_V) != 0, start = (rec[0] & PIN_ACAP_H_FSTART) != 0;
+    int64_t to = v->from + v->n;
+    if (v->n && line >= vl_field_line(v, v->from) && line < vl_field_line(v, to) + 14) {
+        V = 1;
+        start = line == vl_field_line(v, to);
+        F = (unsigned)(to & 1);
+        for (unsigned i = 0; i < v->n; i++) {
+            unsigned p = (unsigned)((v->from + i) & 1);
+            int64_t at = vl_field_line(v, v->from + i), l = line - at - v->e[i].v;
+            if (l >= 0 && l < 400 && saa_vwin_active(&v->win, p, (unsigned)l))
+                V = 0;
+            if (v->e[i].f != VL_STUCK && line == at + v->e[i].f) {
+                start = 1;
+                F = p;
+            }
+        }
+    }
+    if (start) {
+        v->F = F;
+        v->fc++;
+        v->li = 0;
+    } else if (v->li != 0x7ff) {
+        v->li = v->li < 0x7fe ? v->li + 1 : 0x7ff;
+    }
+    out[0] = (uint8_t)(v->F | (V ? PIN_ACAP_H_V : PIN_ACAP_H_PAYLOAD) | (start ? PIN_ACAP_H_FSTART : 0));
+    out[1] = (uint8_t)v->li;
+    out[2] = (uint8_t)(v->li >> 8 | (v->fc & 31) << 3);
+    out[5] = V ? 0 : PIN_ACAP_5_CODED;
+    if (V) {
+        len = PIN_ACAP_HEADER;
+    } else if (!(rec[0] & PIN_ACAP_H_PAYLOAD)) {
+        /* a line of the source's blanking, taken for picture: must not show up */
+        uint8_t l[1440];
+        size_t cl = 0;
+        memset(l, 0xee, sizeof(l));
+        pin_acapline_encode(l, sizeof(l), out + PIN_ACAP_HEADER, sizeof(out) - PIN_ACAP_HEADER, &cl);
+        len = PIN_ACAP_HEADER + (unsigned)cl;
+    }
+    pin_anacap_on_record(v->c, PIN_FPKT_ST_VIDEO, PIN_ACAP_REC_LINE, out, len);
+}
+
+static void vl_audio(void *user, const uint8_t *pkts, unsigned len)
+{
+    pin_anacap_on_audio(((vl_t *)user)->c, pkts, len);
+}
+
+static void vl_slot(void *user, const pin_anacap_slot_t *s)
+{
+    vl_t *v = user;
+    v->slots++;
+    v->unlocked += (s->flags & PIN_ANACAP_V_UNLOCKED) != 0;
+    v->repeated += (s->flags & (PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_BLACK)) != 0;
+    for (unsigned r = 0; r < s->height; r++) {
+        const uint8_t *p = s->video + (size_t)r * s->stride;
+        int patched = s->rows && s->rows[r] == PIN_ANACAP_ROW_PATCHED;
+        v->patched += patched;
+        /* the row of this place in the picture, of this frame (patched: of one before) */
+        if ((unsigned)(p[4] | p[5] << 8) != r || (patched ? rd32(p) >= s->slot : rd32(p) != s->slot))
+            v->bad_rows++;
+    }
+}
+
+static void vl_run(vl_t *v, int ntsc, double frames)
+{
+    pin_anacap_config_t cfg;
+    pin_anacap_config_default(&cfg, PIN_ANACAP_ACAP, ntsc);
+    cfg.on_slot = vl_slot;
+    cfg.user = v;
+    v->ntsc = ntsc;
+    v->win = saa_vwin(ntsc);
+    v->field = -1;
+    v->c = pin_anacap_new(&cfg);
+    asyn_t s;
+    asyn_init(&s, ntsc, 0);
+    s.on_record = vl_record;
+    s.on_audio = vl_audio;
+    s.user = v;
+    asyn_start(&s);
+    asyn_run(&s, ntsc ? ntsc_pairs(frames) : pal_pairs(frames));
+    pin_anacap_finish(v->c);
+}
+
+static void test_acap_vsync_loss(int ntsc)
+{
+    static const struct {
+        const char *name;
+        unsigned n;
+        struct { int v, f; } e[VL_MAX];
+        unsigned moved, patched[2]; /* PAL, NTSC (its V blanking ends 1-2 lines before the first row) */
+    } cases[] = {
+        { "none", 0, { { 0, 0 } }, 0, { 0, 0 } },
+        { "the recorded one", 5, { { 9, 0 }, { 17, 9 }, { 10, VL_STUCK }, { 2, VL_STUCK }, { 0, VL_STUCK } }, 3, { 38, 35 } },
+        { "V early", 1, { { -8, VL_STUCK } }, 1, { 8, 8 } },
+        { "V late", 2, { { 8, 8 }, { 0, VL_STUCK } }, 1, { 8, 8 } },
+        { "V a line late, F with it", 1, { { 1, 1 } }, 0, { 0, 0 } },
+    };
+    for (unsigned odd = 0; odd < 2; odd++)
+        for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            char m[96];
+            snprintf(m, sizeof(m), "vsync loss %s, field %u: %s", ntsc ? "NTSC" : "PAL", 20 + odd, cases[i].name);
+            vl_t v;
+            memset(&v, 0, sizeof(v));
+            v.from = 20 + odd;
+            v.n = cases[i].n;
+            memcpy(v.e, cases[i].e, sizeof(v.e));
+            vl_run(&v, ntsc, 30.2);
+            const pin_anacap_stats_t *st = pin_anacap_stats(v.c);
+            printf("  %s: moved %llu, too late %llu, patched %u, misplaced rows %u, unlocked %u\n", m,
+                   (unsigned long long)st->fields_moved, (unsigned long long)st->fields_unmoved, v.patched, v.bad_rows,
+                   v.unlocked);
+            if (i < 4) {
+                CHECKEQ(v.bad_rows, 0, m);
+                CHECKEQ(v.patched, cases[i].patched[ntsc], m);
+            }
+            CHECKEQ(st->fields_moved, cases[i].moved, m);
+            CHECKEQ(st->fields_unmoved, 0, m);
+            CHECKEQ(v.unlocked + v.repeated, 0, m);
+            CHECKEQ(st->audio_fitted + st->audio_cuts, 0, m);
+            CHECK(v.slots >= 28, m);
+            pin_anacap_free(v.c);
+        }
+    /* V goes to another place and stays there (a new recording, a decoder that has to pull in): it is
+     * followed as it comes, nothing is moved */
+    vl_t v;
+    memset(&v, 0, sizeof(v));
+    v.from = 20;
+    v.n = VL_MAX;
+    for (unsigned i = 0; i < VL_MAX; i++)
+        v.e[i].v = v.e[i].f = 20;
+    vl_run(&v, ntsc, 30.2);
+    CHECKEQ(pin_anacap_stats(v.c)->fields_moved, 0, "V elsewhere for good: nothing moved");
+    CHECKEQ(v.repeated, 0, "V elsewhere for good: every frame");
+    pin_anacap_free(v.c);
+}
+
 /* ---- start and stop edges (hardware 2026-12-19: anacheck's audio_fill 2 and repeated 1 on a clean
  * stream were the edges): the stream starts mid-frame, with samples counted before the first record
  * (the FPGA's first index > 0), and stops mid-frame. Aligned (default): slot 0 = the first whole
@@ -1932,6 +2117,8 @@ int main(int argc, char **argv)
     test_acap_audio_path();
     test_acap_sync_loss();
     test_acap_vcr_fields();
+    test_acap_vsync_loss(0);
+    test_acap_vsync_loss(1);
     test_acap_offspeed();
     test_acap_edges(0, 1, 180, 0.3);    /* stop in the first field (was: the last slot repeated) */
     test_acap_edges(0, 1, 400, 0.01);   /* start in the second field, stop in the blanking */
