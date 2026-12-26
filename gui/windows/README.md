@@ -373,7 +373,7 @@ MarvinCaptureGUI/
   time (tape timecode; for analog the time since capture start), signal
   (check mark / warning sign and "No signal", source type HDV / DV / S-Video / Composite and
   the format label from the core's `video_label`: PAL, NTSC, 1080i25, 720p59.94),
-  frames ("61.8k · 45 err · 0 drop", analog "61.8k · 18 drp"; a click resets them while no video comes in;
+  frames ("61.8k · 45 err · 0 missed", analog "61.8k · 18 missed"; a click resets them while no video comes in;
   the tooltip gives them by cause, docs/usage.md "The frame counter"), storage (one icon: bytes total / current file, free space,
   time left), then the small audio meters and mute. When the window is too narrow
   the bar drops items in this order: free space / time left, recording date, frames, storage,

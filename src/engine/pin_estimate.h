@@ -176,6 +176,8 @@ void pin_rate_add(pin_rate_window_t *w, double t, uint64_t total_bytes);
 /* Average bytes/s over the last PIN_RATE_WINDOW_S, or -1 if the samples span
  * less than min_span_s. */
 double pin_rate_bytes_per_s(const pin_rate_window_t *w, double min_span_s);
+/* The same over the last window_s seconds (at most PIN_RATE_WINDOW_S). */
+double pin_rate_bytes_per_s_over(const pin_rate_window_t *w, double window_s, double min_span_s);
 
 #ifdef __cplusplus
 }

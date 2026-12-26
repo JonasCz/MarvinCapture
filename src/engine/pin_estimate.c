@@ -136,13 +136,18 @@ void pin_rate_add(pin_rate_window_t *w, double t, uint64_t total_bytes)
 
 double pin_rate_bytes_per_s(const pin_rate_window_t *w, double min_span_s)
 {
+    return pin_rate_bytes_per_s_over(w, PIN_RATE_WINDOW_S, min_span_s);
+}
+
+double pin_rate_bytes_per_s_over(const pin_rate_window_t *w, double window_s, double min_span_s)
+{
     if (!w->have_latest || w->count == 0)
         return -1;
     /* the oldest stored sample still inside the window */
     int oldest = -1;
     for (int i = 0; i < w->count; i++) {
         int idx = (w->head + PIN_RATE_SAMPLES - w->count + i) % PIN_RATE_SAMPLES;
-        if (w->latest_t - w->t[idx] <= PIN_RATE_WINDOW_S) { oldest = idx; break; }
+        if (w->latest_t - w->t[idx] <= window_s) { oldest = idx; break; }
     }
     if (oldest < 0)
         return -1;

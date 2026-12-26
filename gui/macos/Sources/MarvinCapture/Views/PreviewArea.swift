@@ -54,7 +54,7 @@ struct PreviewMessageBox: View {
     var body: some View {
         // One fixed size whatever it says, so it does not jump as the text changes: the text area below
         // Marvin holds three lines (the longest texts take two at this width), or two and the countdown,
-        // centred in it.
+        // centred in it. Only the last capture's counts below it make the box taller.
         VStack(spacing: 6) {
             MarvinIdleView(size: CGSize(width: 108, height: 90))   // animated only while this box shows
             VStack(spacing: 8) {
@@ -81,6 +81,14 @@ struct PreviewMessageBox: View {
                 }
             }
             .frame(width: 360, height: 80)   // the text area: its content centred
+            if !model.captureInfoText.isEmpty {
+                // scrolls when the preview is too low for it
+                ViewThatFits(in: .vertical) {
+                    captureInfo
+                    ScrollView { captureInfo }
+                }
+                .frame(width: 360)
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
@@ -89,5 +97,15 @@ struct PreviewMessageBox: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator).opacity(model.previewHasVideo ? 1 : 0))
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)   // centred in the preview
+    }
+
+    /// After a capture, until video comes in again: its counts (pin_preview_capture_info).
+    private var captureInfo: some View {
+        Text(model.captureInfoText)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

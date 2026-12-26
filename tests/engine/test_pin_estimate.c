@@ -90,6 +90,7 @@ int main(void)
     }
     double r = pin_rate_bytes_per_s(&w, 10);
     CHECK(near(r, 2e6, 6e4), "10-minute average");
+    CHECK(near(pin_rate_bytes_per_s_over(&w, 300, 2), 3e6, 6e4), "over the last 5 minutes only");
 
     /* H.264 / HEVC: the quality -> bit rate mapping (pin_estimate.h) */
     double pal = 720.0 * 576 * 25;

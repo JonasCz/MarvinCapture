@@ -95,7 +95,9 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     private SurfaceView surface;
     private LinearLayout card, box, recBadge, banner, controls;
     private GradientDrawable boxBg;
-    private TextView cardText, countdownText, recText, bannerTitle, bannerText;
+    private LinearLayout textArea;
+    private ScrollView captureInfoScroll;
+    private TextView cardText, captureInfo, countdownText, recText, bannerTitle, bannerText;
     private TextView statusShort, signalLine, framesLine, storageLine, caption;
     private ProgressBar cardProgress, countdownBar;
     private MarvinIdleView marvin;
@@ -426,7 +428,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         // Android-only "not supported" text), or two lines and the countdown, centred in it.
         marvin = new MarvinIdleView(this);   // animates while shown
         box.addView(marvin, new LinearLayout.LayoutParams(Ui.dp(this, 108), Ui.dp(this, 90)));
-        LinearLayout textArea = Ui.column(this);
+        textArea = Ui.column(this);
         textArea.setGravity(Gravity.CENTER);
         textArea.setPadding(0, Ui.dp(this, 6), 0, 0);
         cardText = Ui.text(this, "", 14, Ui.TEXT);
@@ -445,6 +447,14 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         countdownBar.setMax(1000);
         textArea.addView(countdownBar, new LinearLayout.LayoutParams(Ui.dp(this, 220), -2));
         box.addView(textArea, new LinearLayout.LayoutParams(-1, Ui.dp(this, 106)));
+        // after a capture, until video comes in again: its counts (pin_preview_capture_info); it gets the
+        // height that is left and scrolls
+        captureInfo = Ui.text(this, "", 12, Ui.TEXT2);
+        captureInfoScroll = new ScrollView(this);
+        captureInfoScroll.setPadding(0, Ui.dp(this, 8), 0, 0);
+        captureInfoScroll.addView(captureInfo, new FrameLayout.LayoutParams(-1, -2));
+        captureInfoScroll.setVisibility(View.GONE);
+        box.addView(captureInfoScroll, new LinearLayout.LayoutParams(-1, -2));
         card.addView(box, new LinearLayout.LayoutParams(Ui.dp(this, 320), -2));
         // on the box, not the layer: over a live picture a tap elsewhere is the preview's (shows the panel)
         box.setOnClickListener(v -> {
@@ -705,6 +715,17 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         show(box, showBox);
         if (showBox) {
             set(cardText, why);
+            String info = has ? st.text(Core.SS_CAPTURE_INFO) : "";
+            boolean hasInfo = !info.isEmpty();
+            set(captureInfo, info);
+            show(captureInfoScroll, hasInfo);
+            // a phone's preview is too low for Marvin and the counts
+            show(marvin, !hasInfo || card.getHeight() >= Ui.dp(this, 560));
+            int areaH = hasInfo ? LinearLayout.LayoutParams.WRAP_CONTENT : Ui.dp(this, 106);
+            if (textArea.getLayoutParams().height != areaH) {
+                textArea.getLayoutParams().height = areaH;
+                textArea.requestLayout();
+            }
             boolean prep = has && state == Core.STATE_PREPARING;
             show(cardProgress, prep);
             if (prep) {

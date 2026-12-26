@@ -116,10 +116,14 @@ int main(int argc, char **argv)
     CHECK_EQ_I(snap.clip_frames_error_audio, 2);
     CHECK_EQ_I(snap.window_frames_error_video, 2);
     CHECK_EQ_I(snap.window_frames_error_audio, 2);
-    char tip[1024];
+    char tip[PIN_FRAMES_DETAIL_MAX];
     pin_format_frames_detail(&snap, tip, sizeof(tip));
     printf("tooltip:\n%s\n", tip);
-    CHECK(strstr(tip, "\n2 w. video errors (") && strstr(tip, "\n2 w. audio errors ("));
+    CHECK(strstr(tip, "\n2 with video errors (") && strstr(tip, "\n2 with audio errors ("));
+    /* lost on the way: no drum head's bad blocks; the file is the whole capture, so no section for it */
+    CHECK(snap.head_blocks[0][0] > 0 && snap.head_blocks[1][1] > 0);
+    CHECK(snap.head_bad[0][0] + snap.head_bad[0][1] + snap.head_bad[1][0] + snap.head_bad[1][1] == 0);
+    CHECK(strstr(tip, "read by head A (0.000 %)") && !strstr(tip, "This file"));
     CHECK(snap.lost_blocks > 0);
     pin_close(s);
 

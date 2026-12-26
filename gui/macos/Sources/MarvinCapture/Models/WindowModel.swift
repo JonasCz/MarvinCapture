@@ -507,6 +507,9 @@ final class WindowModel {
     /// shows the model's own text (no device, opening, ...).
     private(set) var noVideoText = "No device open"
     private(set) var previewBoxVisible = true
+    /// Below that text once a capture has ended, until video comes in again: its counts, or ""
+    /// (pin_preview_capture_info).
+    private(set) var captureInfoText = ""
 
     /// No-signal timeout running during a capture: text and a bar that shrinks to 0.
     private(set) var noSignalCountdownVisible = false
@@ -571,7 +574,7 @@ final class WindowModel {
     private(set) var signalLocked = false
     private(set) var signalLockText = "No signal"
     private(set) var signalTypeText = ""
-    private(set) var framesTotalText = "0 · 0 err · 0 drop"
+    private(set) var framesTotalText = "0 · 0 err · 0 missed"
     private(set) var statusTip = ""
     private(set) var storageTip = ""
     private(set) var storageFreeText = ""
@@ -1030,6 +1033,7 @@ final class WindowModel {
         isCapturing = false
         previewHasVideo = false
         previewBoxVisible = true
+        captureInfoText = ""
     }
 
     /// Handles what the session still holds before it is closed: events are drained only while a session
@@ -1466,6 +1470,7 @@ final class WindowModel {
         let box = Pin.previewMessage(st, hasPicture: previewHasVideo, shown: previewBoxVisible)
         if box.show { set(\.noVideoText, box.text) }
         set(\.previewBoxVisible, box.show)
+        set(\.captureInfoText, Pin.previewCaptureInfo(st))
         let counting = st.state == PIN_STATE_CAPTURING && st.signal == 0 && st.idle_stop_remaining_s >= 0
         if counting {
             let left = Pin.formatRemaining(st.idle_stop_remaining_s)

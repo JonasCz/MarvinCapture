@@ -569,6 +569,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     [ObservableProperty] private string _noVideoText = "No device open";
     [ObservableProperty] private bool _previewBoxVisible = true;
+    /// <summary>Below that text once a capture has ended, until video comes in again: its counts (pin_preview_capture_info).</summary>
+    [ObservableProperty] private string _captureInfoText = "";
+    [ObservableProperty] private bool _captureInfoVisible;
 
     /// <summary>
     /// No-signal timeout running during a capture: shown under "No camera or deck signal" as text and a
@@ -675,7 +678,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _signalLockText = "No signal";
     [ObservableProperty] private string _signalTypeText = "";
     // Frame counters, all from the core: total = since capture start (since app start while idle), clip = current file.
-    [ObservableProperty] private string _framesTotalText = "0 · 0 err · 0 drop";
+    [ObservableProperty] private string _framesTotalText = "0 · 0 err · 0 missed";
     [ObservableProperty] private string _statusTip = "";
     [ObservableProperty] private string _storageTip = "";
     [ObservableProperty] private string _storageFreeText = "";
@@ -1125,6 +1128,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         IsCapturing = false;
         PreviewHasVideo = false;
         PreviewBoxVisible = true;
+        CaptureInfoText = "";
+        CaptureInfoVisible = false;
     }
 
     // ================================================================== deck
@@ -1459,6 +1464,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             NoVideoText = boxText;
         }
         PreviewBoxVisible = box;
+        CaptureInfoText = Native.PreviewCaptureInfo(in st);
+        CaptureInfoVisible = CaptureInfoText.Length > 0;
         bool counting = st.State == PinState.Capturing && st.Signal == 0 && st.IdleStopRemainingS >= 0;
         if (counting)
         {

@@ -64,7 +64,9 @@ int dv_error_analyze(const uint8_t *frame, size_t len, dv_frame_errors_t *out)
         abits = info.audio.bits;
 
     unsigned sta14 = 0, zero_first = 0, nonzero_first = 0;
+    unsigned zero_head[2] = { 0, 0 };
     for (unsigned si = 0; si < nseq; si++) {
+        const unsigned head = si & 1;
         for (unsigned b = 0; b < DV_SEQ_BLOCKS; b++) {
             const uint8_t *blk = frame + (size_t)si * DV_SEQ_SIZE + (size_t)b * DV_BLOCK_SIZE;
             unsigned esct, edbn;
@@ -82,21 +84,30 @@ int dv_error_analyze(const uint8_t *frame, size_t len, dv_frame_errors_t *out)
                 if (sta == 7 || sta == 15) out->video_err++;
                 else if (sta) out->video_concealed++;
                 if (sta == 14) sta14++;
+                out->head_blocks[0][head]++;
+                out->head_bad[0][head] += sta != 0;
             } else if (esct == 3) {
                 out->audio_blocks++;
-                if (audio_block_is_error(blk, abits)) out->audio_err++;
+                out->head_blocks[1][head]++;
+                if (audio_block_is_error(blk, abits)) {
+                    out->audio_err++;
+                    out->head_bad[1][head]++;
+                }
                 if (si < nseq / 2) {
                     int zero = 1;
                     for (int i = 8; i < 80 && zero; i++)
                         if (blk[i]) zero = 0;
-                    if (zero) zero_first++;
+                    if (zero) { zero_first++; zero_head[head]++; }
                     else nonzero_first++;
                 }
             }
         }
     }
-    if (zero_first && nonzero_first)
+    if (zero_first && nonzero_first) {
         out->audio_mute = zero_first;
+        out->head_bad[1][0] += zero_head[0];
+        out->head_bad[1][1] += zero_head[1];
+    }
     if (out->video_blocks && sta14 * 100 >= out->video_blocks * (unsigned)DV_REENCODED_PCT)
         out->reencoded = 1;
     out->frame_dropped = out->missing_blocks * 10u >= out->blocks * 9u;

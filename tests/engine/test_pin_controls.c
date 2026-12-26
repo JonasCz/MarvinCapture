@@ -93,6 +93,7 @@ int main(void)
     CHECK(pin_controls_from_option("unlocked", &c) && c == PIN_CTL_UNLOCKED, "unlocked option");
     CHECK(pin_controls_desc(PIN_CTL_UNLOCKED)->def == 0, "unlocked: pass by default");
     CHECK(pin_controls_parse_value(PIN_CTL_UNLOCKED, "repeat", &v) && v == 1, "unlocked repeat");
+    CHECK(pin_controls_parse_value(PIN_CTL_UNLOCKED, "pass", &v) && v == 0, "unlocked pass");
     CHECK(!pin_controls_parse_value(PIN_CTL_UNLOCKED, "black", &v), "unlocked: no black any more");
     CHECK(!pin_controls_parse_value(PIN_CTL_UNLOCKED, "patch", &v), "unlocked: no patch");
 

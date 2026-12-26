@@ -1765,9 +1765,13 @@ static void reset_frame_counters(pin_session_t *s)
     s->write_dropped = s->audio_write_dropped = 0;
     s->frames_error = s->frames_error_v = s->frames_error_a = 0;
     s->clip_frames_error_v = s->clip_frames_error_a = 0;
+    memset(s->head_blocks, 0, sizeof(s->head_blocks));
+    memset(s->head_bad, 0, sizeof(s->head_bad));
+    memset(s->clip_head_blocks, 0, sizeof(s->clip_head_blocks));
+    memset(s->clip_head_bad, 0, sizeof(s->clip_head_bad));
     s->clip_frames = s->clip_frames_error = s->clip_frames_dropped = s->clip_write_dropped = 0;
     s->frames_unlocked = s->clip_frames_unlocked = 0;
-    s->frames_unlocked_rep = s->frames_lost_transfer = s->frames_source_gap = 0;
+    s->frames_unlocked_rep = s->frames_lost_transfer = 0;
     s->audio_fill_total = s->audio_jumps_total = 0;
     s->counters_frozen = s->counters_reset = 0;
     s->counters_t0 = pin_session_now();
@@ -1810,11 +1814,21 @@ static uint64_t devbuf_begin(pin_session_t *s, int kind, uint64_t count)
         s->devbuf_60hz = hz60;
         s->devbuf_pos = 0;
         s->devbuf_count = count;
+        pin_rate_reset(&s->usb_rate);
     }
     s->devbuf_pos += count >= s->devbuf_count ? count - s->devbuf_count : count;
     s->devbuf_count = count;
     s->devbuf_t = pin_session_now();
     return s->devbuf_pos;
+}
+
+/* The bytes read from the unit so far, for the USB bandwidth; a total going back is a new stream.
+ * Caller holds the lock. */
+static void usb_rate_feed(pin_session_t *s, uint64_t bytes)
+{
+    if (s->usb_rate.have_latest && bytes < s->usb_rate.latest_b)
+        pin_rate_reset(&s->usb_rate);
+    pin_rate_add(&s->usb_rate, pin_session_now(), bytes);
 }
 
 /* One video unit (DV frame / HDV picture / analog frame) arrived. err_v, err_a: which kind of error
@@ -1877,7 +1891,22 @@ typedef struct {
     int unparsed;                /* a DV unit of neither 10 nor 12 sequences: no sink writes it */
     int hdv;                     /* an HDV picture: into HDV MOV / MKV the file counts instead */
     uint64_t video, audio, missing;
+    unsigned head_blocks[2][2], head_bad[2][2];     /* DV: per drum head (dv_error.h) */
 } unit_counts_t;
+
+/* A DV frame's errors as its counts. */
+static void unit_counts_dv(unit_counts_t *uc, const dv_frame_errors_t *e)
+{
+    uc->err = e->frame_error;
+    uc->err_v = e->video_error;
+    uc->err_a = e->audio_error;
+    uc->dropped = e->frame_dropped;
+    uc->video = e->video_err + e->video_concealed;
+    uc->audio = e->audio_err + e->audio_mute;
+    uc->missing = e->missing_blocks;
+    memcpy(uc->head_blocks, e->head_blocks, sizeof(uc->head_blocks));
+    memcpy(uc->head_bad, e->head_bad, sizeof(uc->head_bad));
+}
 
 #define ERR_RUN_GOOD 12     /* so many good frames in a row end a run of frames with errors */
 
@@ -1912,6 +1941,13 @@ static void apply_unit_counts(pin_session_t *s, const unit_counts_t *uc, const c
     int file_counts = uc->hdv && s->sink && s->file_kind == PIN_KIND_HDV &&
                       (s->active_format == PIN_FMT_HDV_MOV || s->active_format == PIN_FMT_HDV_MKV);
     count_frame(s, !file_counts && uc->err, !file_counts && uc->err_v, !file_counts && uc->err_a, uc->dropped);
+    for (int k = 0; k < 2; k++)
+        for (int h = 0; h < 2; h++) {
+            s->head_blocks[k][h] += uc->head_blocks[k][h];
+            s->head_bad[k][h] += uc->head_bad[k][h];
+            s->clip_head_blocks[k][h] += uc->head_blocks[k][h];
+            s->clip_head_bad[k][h] += uc->head_bad[k][h];
+        }
     if (uc->err && !file_counts && s->sink) {
         /* what went into the file with errors (with retry: after every re-read of it), a line per run */
         err_run_t *r = &s->err_run;
@@ -2129,6 +2165,8 @@ static void open_sink_for_scene(pin_session_t *s)
      * pending split were counted into the previous clip: at most ~1 s) */
     s->clip_frames = s->clip_frames_error = s->clip_frames_dropped = s->clip_write_dropped = 0;
     s->clip_frames_error_v = s->clip_frames_error_a = 0;
+    memset(s->clip_head_blocks, 0, sizeof(s->clip_head_blocks));
+    memset(s->clip_head_bad, 0, sizeof(s->clip_head_bad));
     s->clip_frames_unlocked = 0;
     /* a file is announced when its first unit has been written; stdout has no file to wait for */
     s->file_announced = to_stdout;
@@ -2748,13 +2786,7 @@ static void retry_release(void *user, uint8_t *data, size_t len, const void *met
         /* the frame is another than the one that arrived: its statistics anew */
         dv_frame_errors_t derr;
         if (dv_error_analyze(data, len, &derr) == 0) {
-            m.uc.err = derr.frame_error;
-            m.uc.err_v = derr.video_error;
-            m.uc.err_a = derr.audio_error;
-            m.uc.dropped = derr.frame_dropped;
-            m.uc.video = derr.video_err + derr.video_concealed;
-            m.uc.audio = derr.audio_err + derr.audio_mute;
-            m.uc.missing = derr.missing_blocks;
+            unit_counts_dv(&m.uc, &derr);
         }
     }
     if (mended == 2 && m.kind == PIN_KIND_DV && counting(s)) {
@@ -2953,13 +2985,7 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
             dv_frame_errors_t derr;
             if (dv_error_analyze(data, len, &derr) != 0)
                 memset(&derr, 0, sizeof(derr));
-            uc.err = derr.frame_error;
-            uc.err_v = derr.video_error;
-            uc.err_a = derr.audio_error;
-            uc.dropped = derr.frame_dropped;
-            uc.video = derr.video_err + derr.video_concealed;
-            uc.audio = derr.audio_err + derr.audio_mute;
-            uc.missing = derr.missing_blocks;
+            unit_counts_dv(&uc, &derr);
 
             if (!ctx->slow_out)
                 dv_show(s, data, len, is_pal);
@@ -4658,6 +4684,17 @@ static void log_counters(pin_session_t *s, double now)
     s->cnt_log_t = now;
 }
 
+/* "Signal" for DV / HDV means data arrived recently (the hardware's tick and the replay loops).
+ * Caller holds the lock. */
+static void dv_signal_expire(pin_session_t *s, double now)
+{
+    if (s->signal && now - s->last_data_s > 1.0) {
+        s->signal = 0;
+        s->hdv_tc_live = 0;
+        pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
+    }
+}
+
 static void dv_tick(void *user)
 {
     dv_ctx_t *ctx = user;
@@ -4674,12 +4711,7 @@ static void dv_tick(void *user)
     double tnow = pin_session_now();
     log_counters(s, tnow);
 
-    /* "signal" for DV/HDV means data arrived recently */
-    if (s->signal && tnow - s->last_data_s > 1.0) {
-        s->signal = 0;
-        s->hdv_tc_live = 0;
-        pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
-    }
+    dv_signal_expire(s, tnow);
 
     /* Bus watch: a camera switched on or off (or a cable moved) resets the
      * bus. During a capture that ends the capture: the reset interrupts the
@@ -5112,6 +5144,7 @@ static int dv_loop(pin_session_t *s, dv_ctx_t *ctx)
             uint64_t pos = devbuf_begin(s, 2, s->frames);
             pin_devbuf_feed_dv(&s->devbuf, pos, ls.wd.resyncs,
                                ls.fpkt.stream[PIN_FPKT_ST_ISO].fillq, bp);
+            usb_rate_feed(s, ls.usb_bytes);
             pin_session_unlock(s);
         }
         if (wd > 0)
@@ -5358,18 +5391,16 @@ static int analog_video_cb(const pin_asrc_frame_t *f, void *user)
          * came while the decoder was unlocked is counted as that only (each frame has one cause). */
         int c = counting(s);
         count_frame(s, f->damaged && !lost && !f->unlocked, 0, 0, lost);
-        if (f->unlocked) {                  /* in the file as the unlocked policy made it */
+        /* No frame for a frame period and nothing lost on the way: the signal had none (it jumped or
+         * stopped). That is a lost sync too, also where the decoder's status did not say so. */
+        if (f->unlocked || (missing && !f->lost_in_transport)) {
             if (c) {
                 s->frames_unlocked++;
                 s->clip_frames_unlocked++;
                 if (f->repeated) s->frames_unlocked_rep++;
             }
         } else if (missing) {
-            /* no frame for a frame period: data lost on the way meanwhile, or the signal had none */
-            if (c) {
-                if (f->lost_in_transport) s->frames_lost_transfer++;
-                else s->frames_source_gap++;
-            }
+            if (c) s->frames_lost_transfer++;   /* no frame, and data lost on the way meanwhile */
         } else if (f->repeated && f->received && c) {
             s->frames_damaged++;            /* ...because too much of it was lost or damaged */
         }
@@ -5700,6 +5731,7 @@ static int analog_tick(void *user)
         uint64_t pos = devbuf_begin(s, 1, ast_c.slots);
         pin_devbuf_feed_analog(&s->devbuf, pos, cdc, ast_c.lines_vdrop, ast_c.fpga_dropped_records,
                                pin_devbuf_vdrop_pct(fifo), fq ? ast_c.fillq : NULL);
+        usb_rate_feed(s, ast_c.usb_bytes);
     }
     /* The host does not keep up (pin_keepup.h): the software decoder slower than real time, or a
      * stall longer than the host buffer holds. Stopped before (or as soon as) a frame is lost, the
@@ -6335,7 +6367,7 @@ static int replay_end_held(void)
 
 /* The replay loops' share of what a hardware loop keeps up to date in the status (the DV and
  * analog ticks): the capture time, the writer backlog, the bytes on disk, the file-opened event
- * and the rate window behind the time-left estimate. At most every 100 ms (*last: the loop's
+ * the signal going off without data, and the rate window behind the time-left estimate. At most every 100 ms (*last: the loop's
  * own timestamp; the HDV loop runs per 188-byte packet). Status only: the replay device ends a
  * capture at the end of its file, not by the time limits. Caller holds the lock. */
 static void replay_stats(pin_session_t *s, double *last)
@@ -6344,6 +6376,7 @@ static void replay_stats(pin_session_t *s, double *last)
     if (now - *last < 0.1)
         return;
     *last = now;
+    dv_signal_expire(s, now);
     slow_clock(s, now);
     if (s->state == PIN_STATE_CAPTURING && s->capture_start_s > 0)
         s->elapsed_s = now - s->capture_start_s;
@@ -7972,6 +8005,10 @@ static void frame_window(const pin_session_t *s, pin_status_snapshot_t *out, int
     out->window_valid = valid;
 }
 
+/* the USB bandwidth of the status: an average over the last 5 minutes, once 2 s are known */
+#define USB_RATE_WINDOW_S 300.0
+#define USB_RATE_MIN_SPAN_S 2.0
+
 static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -7987,7 +8024,6 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->video_unlocked = s->input != PIN_INPUT_DV && s->video_unlocked;
     out->frames_unlocked_repeated = s->frames_unlocked_rep;
     out->frames_lost_transfer = s->frames_lost_transfer;
-    out->frames_source_gap = s->frames_source_gap;
     out->audio_fill_samples = s->audio_fill_total;
     out->audio_long_gaps = s->audio_jumps_total;
     out->source_speed = s->input != PIN_INPUT_DV && s->analog_stats_valid ? s->analog_stats.speed : 0;
@@ -8003,6 +8039,9 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         out->device_buffer_peak = w[PIN_DEVBUF_TOTAL].est;
         out->device_buffer_avg = pin_devbuf_avg(&w[PIN_DEVBUF_TOTAL]);
     }
+    out->usb_bytes_per_s = pin_rate_bytes_per_s_over(&s->usb_rate, USB_RATE_WINDOW_S, USB_RATE_MIN_SPAN_S);
+    pin_utf8_copy(out->device_name, sizeof(out->device_name),
+                  s->dev.model && s->dev.model->name ? s->dev.model->name : "");
     out->signal = s->signal;
     out->is_60hz = s->is_60hz;
     out->width = s->width; out->height = s->height;
@@ -8033,6 +8072,10 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->frames_error_audio = s->frames_error_a;
     out->clip_frames_error_video = s->clip_frames_error_v;
     out->clip_frames_error_audio = s->clip_frames_error_a;
+    memcpy(out->head_blocks, s->head_blocks, sizeof(out->head_blocks));
+    memcpy(out->head_bad, s->head_bad, sizeof(out->head_bad));
+    memcpy(out->clip_head_blocks, s->clip_head_blocks, sizeof(out->clip_head_blocks));
+    memcpy(out->clip_head_bad, s->clip_head_bad, sizeof(out->clip_head_bad));
     out->clip_frames_dropped = s->clip_frames_dropped + s->clip_write_dropped;
     {
         /* HDV MOV / MKV count their frames with error themselves, and DV to H.264 / HEVC the

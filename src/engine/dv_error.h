@@ -65,6 +65,12 @@ typedef struct {
     unsigned audio_blocks;      /* audio blocks present */
     unsigned audio_err;         /* every sample the error code */
     unsigned audio_mute;        /* partial all-zero pattern, see above */
+    /* The blocks present and the bad ones of them (video: STA != 0; audio: error code or muted) per drum
+     * head, [0 video, 1 audio][0 head A, 1 head B]. A DIF sequence is one track of the tape and the two
+     * heads read the tracks in turn: head A the even ones, head B the odd ones (which of the two is which
+     * the data does not say; as dvmerge). Missing blocks are in neither: lost on the way, not by a head. */
+    unsigned head_blocks[2][2];
+    unsigned head_bad[2][2];
     int reencoded;              /* ~all video blocks STA 14 */
     int frame_error;            /* any of the above; which kind: */
     int video_error;            /* STA, re-encoded, or a missing block that is no audio block: video, but also

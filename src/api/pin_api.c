@@ -1517,7 +1517,7 @@ void pin_format_status_line(const pin_status_snapshot_t *st, char *out, size_t c
         if (ST_HAS(st, analog_behind) && st->analog_behind)
             snprintf(behind, sizeof(behind), "  behind %.1f s (buffer %d %%)", st->analog_buffer_lag_ms / 1000.0,
                      st->analog_buffer_percent);
-        snprintf(out, cap, "REC%s%s%s  scene %d  %.1f MB  %.0f s  err %llu  drops %llu%s%s%s",
+        snprintf(out, cap, "REC%s%s%s  scene %d  %.1f MB  %.0f s  err %llu  missed %llu%s%s%s",
                  tc, deck, nosig, st->scene, mb, st->elapsed_s,
                  (unsigned long long)st->frames_error,
                  (unsigned long long)(st->frames_dropped + st->write_dropped), unl, retry, behind);
@@ -1969,11 +1969,11 @@ void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap)
     if (st_is_analog(st) && st_has_causes(st)) {
         /* every frame received is in the file once: only lost ones are left to tell */
         pin_ui_format_count_short(st->frames_dropped + st->write_dropped, d, sizeof(d));
-        snprintf(out, cap, "%s " MIDDOT " %s drp", f, d);
+        snprintf(out, cap, "%s " MIDDOT " %s missed", f, d);
         return;
     }
     pin_ui_format_count_short(st->frames_dropped + st->write_dropped, d, sizeof(d));
-    snprintf(out, cap, "%s " MIDDOT " %s err " MIDDOT " %s drop", f, e, d);
+    snprintf(out, cap, "%s " MIDDOT " %s err " MIDDOT " %s missed", f, e, d);
 }
 
 void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size_t cap)
@@ -1999,7 +1999,7 @@ void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size
         pin_ui_format_count(st_unlocked(st), n, sizeof(n));
         snprintf(u, sizeof(u), ", without sync %s", n);
     }
-    snprintf(out, cap, "Frames %s, with errors %s, dropped %s%s; %s", f, e, d, u, w);
+    snprintf(out, cap, "Frames %s, with errors %s, missed %s%s; %s", f, e, d, u, w);
 }
 
 static size_t add_text(char *out, size_t cap, size_t n, const char *fmt, ...);
@@ -2057,7 +2057,7 @@ void pin_format_capture_notification(const pin_status_snapshot_t *st, char *titl
     }
     if (dropped) {
         pin_ui_format_count(dropped, n, sizeof(n));
-        k = add_text(bad, sizeof(bad), k, "%s%s%s dropped", k ? ", " : "", n,
+        k = add_text(bad, sizeof(bad), k, "%s%s%s missed", k ? ", " : "", n,
                      k ? "" : dropped == 1 ? " frame" : " frames");
     }
     if (st_unlocked(st)) {
@@ -2127,13 +2127,62 @@ static size_t add_devbuf(const pin_status_snapshot_t *st, char *out, size_t cap,
 
 #define BULLET "\xe2\x80\xa2"
 
-/* "432 w. video errors (98.2 %) • 432 last 5 mins (98.2 %)"; window 0: without that part. */
+#define WARN_SIGN "\xe2\x9a\xa0"
+#define SUB_ARROW "\xe2\x86\xb3"
+
+/* The unit's own lines, at the bottom: its name, the device buffer, the USB bandwidth; nothing when
+ * neither is known. */
+static size_t add_device(const pin_status_snapshot_t *st, char *out, size_t cap, size_t n)
+{
+    double rate = ST_HAS(st, usb_bytes_per_s) ? st->usb_bytes_per_s : -1;
+    if (!(ST_HAS(st, device_buffer_avg) && st->device_buffer_peak >= 0) && rate < 0)
+        return n;
+    n = add_text(out, cap, n, "\n\n%s:", ST_HAS(st, device_name) && st->device_name[0] ? st->device_name : "Device");
+    n = add_devbuf(st, out, cap, n);
+    if (rate >= 0)
+        n = add_text(out, cap, n, "\n%.1f MB/s (USB bandwidth, last 5 min)", rate / 1e6);
+    return n;
+}
+
+/* "3 missed (computer didn't read from USB in time)<tail>", and what to check when it is more than
+ * 0.01 % of the frames. */
+static size_t add_missed(const pin_status_snapshot_t *st, char *out, size_t cap, size_t n, uint64_t missed,
+                         const char *tail)
+{
+    n = add_line(out, cap, n, missed, " missed (computer didn't read from USB in time)%s", tail);
+    if ((double)missed * 10000.0 > (double)st->frames)
+        n = add_text(out, cap, n, "\n(" WARN_SIGN " Check that the %s is not sharing USB bandwidth with another "
+                     "device, try plugging it into a different port)",
+                     ST_HAS(st, device_name) && st->device_name[0] ? st->device_name : "device");
+    return n;
+}
+
+/* DV: the bad blocks each drum head read, in % of the blocks it read (blocks, bad: [head A, head B]), and
+ * a warning when the two differ by more than 1 % (percentage points). Nothing without DV blocks. */
+static size_t add_heads(char *out, size_t cap, size_t n, const uint64_t blocks[2], const uint64_t bad[2])
+{
+    if (!blocks[0] || !blocks[1])
+        return n;
+    for (int h = 0; h < 2; h++) {
+        char c[16], p[24];
+        pin_ui_format_count_short(bad[h], c, sizeof(c));
+        fmt_pct(bad[h], blocks[h], p, sizeof(p));
+        n = add_text(out, cap, n, "\n " SUB_ARROW " %s bad blocks read by head %c (%s)", c, 'A' + h, p);
+    }
+    double d = 100.0 * (double)bad[0] / (double)blocks[0] - 100.0 * (double)bad[1] / (double)blocks[1];
+    if (fabs(d) > 1.0)
+        n = add_text(out, cap, n, "\n (" WARN_SIGN " Asymmetry: the original recording device or your playback "
+                     "machine may have worn or damaged heads)");
+    return n;
+}
+
+/* "432 with video errors (98.2 %) • 432 last 5 mins (98.2 %)"; window 0: without that part. */
 static size_t add_errors(char *out, size_t cap, size_t n, const char *kind, uint64_t err, uint64_t frames,
                          int window, uint64_t werr, uint64_t wframes)
 {
     char p[24], w[24], wp[24];
     fmt_pct(err, frames, p, sizeof(p));
-    n = add_line(out, cap, n, err, " w. %s errors (%s)", kind, p);
+    n = add_line(out, cap, n, err, " with %s errors (%s)", kind, p);
     if (!window)
         return n;
     pin_ui_format_count_short(werr, w, sizeof(w));
@@ -2176,7 +2225,7 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
                                       ? "Since the counters were reset (%s)"
                                       : "Since the input was selected (%s)", t);
     }
-    n = add_line(out, cap, n, st->frames, " frames");
+    n = add_line(out, cap, n, st->frames, st_is_analog(st) ? " frames" : " frames, of which:");
 
     if (st_is_analog(st)) {
         uint64_t unl = st_unlocked(st), unl_rep = causes ? st->frames_unlocked_repeated : 0;
@@ -2186,11 +2235,9 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
         if (unl_rep)
             n = add_line(out, cap, n, unl_rep, " without vsync lock, previous frame repeated");
         if (causes) {
-            n = add_line(out, cap, n, st->frames_lost_transfer, " lost in transfer, previous frame repeated");
+            n = add_missed(st, out, cap, n, st->frames_lost_transfer, ", previous frame repeated");
             n = add_line(out, cap, n, st->frames_damaged, " more than half of the lines lost or damaged, previous frame repeated");
             n = add_line(out, cap, n, st->frames_error, " up to half of the lines lost or damaged, those lines taken from the previous frame");
-            if (st->frames_source_gap)
-                n = add_line(out, cap, n, st->frames_source_gap, " missing in the signal, previous frame repeated");
         }
         if (st->write_dropped)
             n = add_line(out, cap, n, st->write_dropped, " not written: the disk was too slow");
@@ -2213,39 +2260,55 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
             if (st->audio_long_gaps)
                 n = add_line(out, cap, n, st->audio_long_gaps, " audio gap%s longer than 0.68 s, not filled",
                              st->audio_long_gaps == 1 ? "" : "s");
-            n = add_devbuf(st, out, cap, n);
+            n = add_device(st, out, cap, n);
         }
         return;
     }
 
     /* DV / HDV */
-    int kinds = ST_HAS(st, window_frames_error_audio);
+    int kinds = ST_HAS(st, window_frames_error_audio), heads = ST_HAS(st, clip_head_bad);
     if (kinds) {
         int w = st->window_valid && !frozen;
         n = add_errors(out, cap, n, "video", st->frames_error_video, st->frames, w,
                        st->window_frames_error_video, st->window_frames);
+        if (heads)
+            n = add_heads(out, cap, n, st->head_blocks[0], st->head_bad[0]);
         n = add_errors(out, cap, n, "audio", st->frames_error_audio, st->frames, w,
                        st->window_frames_error_audio, st->window_frames);
+        if (heads)
+            n = add_heads(out, cap, n, st->head_blocks[1], st->head_bad[1]);
     }
-    n = add_line(out, cap, n, st->frames_dropped, " lost in transfer (the computer didn't read in time)");
+    n = add_missed(st, out, cap, n, st->frames_dropped, "");
     if (st->write_dropped)
         n = add_line(out, cap, n, st->write_dropped, " not written: the disk was too slow");
-    if (causes && st->device_buffer_peak >= 0 &&
-        st->size >= offsetof(pin_status_snapshot_t, device_buffer_avg) + sizeof(st->device_buffer_avg)) {
-        n = add_text(out, cap, n, "\n");
-        n = add_devbuf(st, out, cap, n);
-    }
-    if (capturing && !frozen && st->clip_frames > 0) {
+    /* the open file, once it is not all there is (a scene cut, a new pass) */
+    if (capturing && !frozen && st->clip_frames > 0 && st->clip_frames != st->frames) {
         n = add_text(out, cap, n, "\n\nThis file");
         if (st->scene > 0)
             n = add_text(out, cap, n, " (scene %d)", st->scene);
-        n = add_line(out, cap, n, st->clip_frames, " frames");
+        n = add_line(out, cap, n, st->clip_frames, " frames, of which:");
         if (kinds) {
             n = add_errors(out, cap, n, "video", st->clip_frames_error_video, st->clip_frames, 0, 0, 0);
+            if (heads)
+                n = add_heads(out, cap, n, st->clip_head_blocks[0], st->clip_head_bad[0]);
             n = add_errors(out, cap, n, "audio", st->clip_frames_error_audio, st->clip_frames, 0, 0, 0);
+            if (heads)
+                n = add_heads(out, cap, n, st->clip_head_blocks[1], st->clip_head_bad[1]);
         }
-        n = add_line(out, cap, n, st->clip_frames_dropped, " lost in transfer");
+        n = add_line(out, cap, n, st->clip_frames_dropped, " missed");
     }
+    n = add_device(st, out, cap, n);
+}
+
+int pin_preview_capture_info(const pin_status_snapshot_t *st, char *out, size_t cap)
+{
+    if (out && cap)
+        out[0] = 0;
+    if (!st || !st_has_causes(st) || !st->counters_frozen || st->state != PIN_STATE_READY || st->signal ||
+        !(st->frames || st->frames_dropped || st->write_dropped))
+        return 0;
+    pin_format_frames_detail(st, out, cap);
+    return 1;
 }
 
 void pin_format_sizes(const pin_status_snapshot_t *st, char *out, size_t cap)

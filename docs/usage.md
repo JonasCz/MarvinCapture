@@ -18,7 +18,7 @@
   worn tape whose decoder loses the field order, the fields are still found and kept. While the video
   decoder has lost the vertical sync (tape snow at the start of play, the gap between two recordings,
   the rolling picture of a new recording until it locks), the file shows what it makes ("pass
-  through", the default) or the last frame repeated: "While the sync is lost" under
+  through when possible", the default) or the last frame repeated: "While the sync is lost" under
   "Additional options" on the desktop (`--unlocked pass|repeat` on the command line, the
   settings file's `[Analog] unlocked`; an old "black" is taken as repeat). Real pictures on a
   damaged stretch are kept either way. Those frames are counted (in the frame counter's tooltip,
@@ -329,29 +329,43 @@ confirmed, the hold-back FIFO: about a second) land in the previous clip.
 ### The frame counter (status bar and tooltip)
 
 The status bar shows the counts short, numbers first (`pin_format_frames`): DV / HDV
-`61.8k · 45 err · 0 drop`, analog `61.8k · 18 drp`
-(drp: frames lost, the one before shown again in their place, or refused by a too slow disk). Its tooltip (`pin_format_frames_detail`) says whose totals they are
+`61.8k · 45 err · 0 missed`, analog `61.8k · 18 missed`
+(missed: frames lost, the one before shown again in their place, or refused by a too slow disk). Its tooltip (`pin_format_frames_detail`) says whose totals they are
 ("Since capture start (41:12)", "Since the input was selected (3:05)", or "Last capture (ended
 14:32, 41:12 long, 3 files)": when a capture ends its totals stay as they were, nothing more is
 counted, until the next capture or input switch). While no video comes in and no capture runs, a click on
 the counter (Windows, macOS) resets it ("Since the counters were reset (0:12)"). Then, one line per cause:
 
-- **DV / HDV**: frames with video errors and frames with audio errors, one line each (`432 w. video errors
+- **DV / HDV**: frames with video errors and frames with audio errors, one line each (`432 with video errors
   (98.2 %) • 432 last 5 mins (98.2 %)`: percent, and the last 5 minutes of frames, 7,500 PAL, 8,991
-  NTSC; not for HDV MOV / MKV or DV to H.264 / HEVC, whose files count their own), frames lost in
-  transfer (the computer did not read in time), frames the disk refused (only when any), and
-  the open file's counts while capturing.
+  NTSC; not for HDV MOV / MKV or DV to H.264 / HEVC, whose files count their own), frames
+  missed (the computer did not read from USB in time), frames the disk refused (only when any), and,
+  while capturing, the same for the open file once it is not the whole capture (after a scene cut).
+  For DV each error line is followed by the bad blocks **per drum head**, in % of the blocks that head
+  read: each DIF sequence is one track on the tape and the two heads read the tracks in turn, head A
+  the even ones, head B the odd ones (which is which the data does not say; the same split as dvmerge).
+  Bad: a video block with an STA error or concealment, an audio block with the error code or muted; blocks
+  lost on the way to the computer are not counted. More than 1 percentage point between the heads gets a
+  warning: a worn, dirty or damaged head in the recording device or the playback machine.
 - **Analog** (each frame has one cause): without vertical sync lock (passed through, or the
-  previous frame repeated, as "While the sync is lost" says); lost in transfer; more than half of
+  previous frame repeated: as "While the sync is lost" says, and also with "pass through when possible"
+  where no frame came for a frame period or more with no data lost meanwhile (the signal jumped or
+  stopped), or more than half of it was damaged); missed (the computer did not read in time); more than half of
   the lines lost or damaged (previous frame repeated); up to half (those lines from the previous
-  frame); missing in the signal (only when any: no frame for a frame period or more and no data
-  lost meanwhile: the signal jumped or stopped). Every other frame is in the file, once; the file
+  frame). Lines are lost or damaged either on the way to the computer or in the signal itself (a jump,
+  a tape dropout that upsets the sync). Every other frame is in the file, once; the file
   is constant 25 / 29.97 fps, and after a jump the audio is fitted to the picture (at most 1 %
   faster or slower until they match again; without a jump it is copied as it is). Then the source's
   speed against nominal and the audio lost in transfer in ms (its gaps are bridged or faded,
   [analog-engine.md](reference/analog-engine.md)).
 
-Both then show the unit's own **device buffer** over the last 5 minutes of frames, e.g. `62 % peak ·
+Missed frames above 0.01 % add a hint to check that the unit does not share its USB bandwidth.
+
+After a capture has ended, the message over the empty preview shows the same text below its sentence
+(`pin_preview_capture_info`) until video comes in again.
+
+Both kinds of tooltip end with the unit's name, its **USB bandwidth** (`3.7 MB/s (USB bandwidth, last 5 min)`: all it sends,
+averaged) and its own **device buffer** over the last 5 minutes of frames, e.g. `62 % peak ·
 18 % average (device buffer, last 5 min)`: analog the FPGA's record FIFO, DV / HDV the FPGA's stream
 FIFO and the FireWire chip's receive FIFO together. A peak near 100 % means the computer read late
 enough that the unit nearly (or at 100 %: really) had to drop data. Only with the images that report
@@ -366,7 +380,7 @@ as video, so every "err" frame is in at least one line:
 | HDV `.m2t` | gap, transport error or bad sync byte on the audio PID | any other: the picture's own damage or its reference's, data lost in transit (which PID is unknown; if audio went too, its counter shows it), damage on PAT / PMT / AUX |
 | HDV MOV / MKV | audio replaced by silence | re-encoded picture |
 
-The fields are in `pin_status_snapshot_t` (`frames_error_video` / `_audio`, "Frame counters by cause", `device_buffer_peak` / `_avg`).
+The fields are in `pin_status_snapshot_t` (`frames_error_video` / `_audio`, "Frame counters by cause", `head_blocks` / `head_bad`, `device_buffer_peak` / `_avg`, `usb_bytes_per_s`).
 
 ### Sizes and time left (live)
 

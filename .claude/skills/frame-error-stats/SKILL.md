@@ -17,6 +17,9 @@ is in both, and whatever is not sound (VAUX, subcode, PAT / PMT, HDV data lost i
 so every error frame has a kind (`video_error || audio_error` == `frame_error`; table in docs/usage.md). A frame is
 counted when the retry engine lets it go; `retry_release()` analyses a mended DV frame anew.
 
+Per drum head (DV, tooltip): `head_blocks` / `head_bad` (+ `clip_`), `[video, audio][head A, head B]`, blocks not
+frames: even DIF sequences head A, odd ones head B. Missing blocks are in neither (lost in transit, not by a head).
+
 Traps (all learned the hard way):
 
 - DIF block layout per sequence of 150: 0 header, 1-2 subcode, 3-5 VAUX, then 9

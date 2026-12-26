@@ -1298,6 +1298,9 @@ const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c)
     s->crc_errors = f->crc_errors[0] + f->crc_errors[1];
     s->fpga_dropped_records = f->stream[PIN_FPKT_ST_VIDEO].dropped;
     memcpy(s->fillq, f->stream[PIN_FPKT_ST_VIDEO].fillq, sizeof(s->fillq));
+    s->usb_bytes = 0;
+    for (unsigned i = 0; i < PIN_FPKT_EPS; i++)
+        s->usb_bytes += f->bytes[i];
     return s;
 }
 

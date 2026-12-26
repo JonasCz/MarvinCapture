@@ -151,6 +151,24 @@ static void test_synthetic(unsigned nseq)
     CHECK(!e.frame_error, "zeros in the second channel pair are not an error");
     free(f);
 
+    /* per drum head: even sequences head A, odd ones head B; missing blocks in neither */
+    f = make_frame(nseq);
+    blk(f, 2, 7)[3] = 0x70;
+    blk(f, 3, 7)[3] = 0xA0;
+    blk(f, 5, 8)[3] = 0x20;
+    for (int i = 0; i < 36; i++) {      /* the 16-bit error code */
+        blk(f, 1, 6)[8 + 2 * i] = 0x80;
+        blk(f, 1, 6)[9 + 2 * i] = 0x00;
+    }
+    memset(blk(f, 0, 6) + 8, 0, 72);    /* a partial mute */
+    memset(blk(f, 4, 9), 0, 80);        /* a missing video block */
+    dv_error_analyze(f, len, &e);
+    CHECK(e.head_bad[0][0] == 1 && e.head_bad[0][1] == 2, "video blocks per head");
+    CHECK(e.head_bad[1][0] == 1 && e.head_bad[1][1] == 1, "audio blocks per head");
+    CHECK(e.head_blocks[0][0] == nseq / 2 * 135 - 1 && e.head_blocks[0][1] == nseq / 2 * 135 &&
+          e.head_blocks[1][0] == nseq / 2 * 9 && e.head_blocks[1][1] == nseq / 2 * 9, "blocks per head");
+    free(f);
+
     /* Samsung-style full re-encode: every video block STA 14 */
     f = make_frame(nseq);
     for (unsigned si = 0; si < nseq; si++)

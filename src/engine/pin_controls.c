@@ -90,7 +90,8 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
     [PIN_CTL_SW_H_POSITION] = { "Horizontal position", -40, 40, 1, 0, PIN_CTL_KIND_SLIDER, "h-position",
                                 "Moves the picture left or right, in pixels." },
     [PIN_CTL_UNLOCKED] = { "While the sync is lost", 0, 1, 1, 0, PIN_CTL_KIND_CHOICE, "unlocked",
-                           "Pass through: shows whatever is passed to the input (snow, noise, garbled frames).\n"
+                           "Pass through when possible: shows whatever is passed to the input (snow, noise, "
+                           "garbled frames). The last frame is held only when no usable frame arrives.\n"
                            "Repeat last: holds the last frame when there is no input sync.\n"
                            "This option is only relevant for unstable inputs such as tape." },
     [PIN_CTL_FIELD_ORDER] = { "Field order", 0, 1, 1, 0, PIN_CTL_KIND_CHOICE, "field-order",
@@ -103,7 +104,7 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
 };
 
 static const char *const g_decoder[] = { "Hardware", "Software" };
-static const char *const g_unlocked[] = { "Pass through", "Repeat last frame" };
+static const char *const g_unlocked[] = { "Pass through when possible", "Repeat last frame" };
 static const char *const g_unlocked_words[] = { "pass", "repeat" };
 static const char *const g_decoder_words[] = { "hardware", "software" };
 static const char *const g_field[] = { "Top field first", "Bottom field first" };

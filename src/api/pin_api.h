@@ -1472,13 +1472,14 @@ typedef struct {
     int video_unlocked;
     /* Appended. Frame counters by cause (totals, like `frames`; pin_format_frames_detail() shows them).
      * Analog, each frame has one cause:
-     *   frames_unlocked             came while the decoder was unlocked; frames_unlocked_repeated of
-     *                               them the unlocked policy replaced by the frame before (REPEAT),
-     *                               the rest passed through as the decoder made them
+     *   frames_unlocked             came while the decoder was unlocked, or did not come at all for a
+     *                               frame period or more with nothing lost on the way (the signal
+     *                               jumped or stopped); frames_unlocked_repeated of them show the
+     *                               frame before (the REPEAT policy, no frame to pass through, or
+     *                               more than half of it damaged), the rest passed through as the
+     *                               decoder made them
      *   frames_lost_transfer        no frame for the slot, and data was lost on the way meanwhile (the
      *                               computer did not read in time): the frame before repeated
-     *   frames_source_gap           no frame for a frame period or more, nothing lost on the way (the
-     *                               signal jumped or stopped): the frame before repeated for that time
      *   frames_damaged              more than half of the frame's lines lost or damaged: repeated
      *   frames_error                up to half lost or damaged: those lines from the frame before
      *   frames_dropped              every repeated frame (the sum of the repeat causes above)
@@ -1493,7 +1494,6 @@ typedef struct {
      * counters_age_s: seconds since the totals started (the capture start, the input switch). */
     uint64_t frames_unlocked_repeated;
     uint64_t frames_lost_transfer;
-    uint64_t frames_source_gap;
     uint64_t audio_fill_samples;
     uint64_t audio_long_gaps;
     double source_speed;
@@ -1544,6 +1544,21 @@ typedef struct {
     int deck_slow_state;
     int deck_slow_mode;
     double deck_slow_speed;
+    /* Appended. DV: the DIF blocks that arrived and the bad ones of them (video: an STA error or
+     * concealment; audio: the error code or muted) by the drum head that read them,
+     * [0 video, 1 audio][0 head A, 1 head B]: head A read the even tracks (DIF sequences), head B the odd
+     * ones; which of the two is which the data does not say. Bad in % of the blocks: much more on one head
+     * than on the other means a worn or dirty head, in the deck or in what recorded the tape. Blocks lost
+     * on the way are in neither. Totals like `frames`; clip_* the current file. HDV and analog: 0. */
+    uint64_t head_blocks[2][2];
+    uint64_t head_bad[2][2];
+    uint64_t clip_head_blocks[2][2];
+    uint64_t clip_head_bad[2][2];
+    /* Appended. Bytes per second read from the unit over USB, the average of the last 5 minutes (all it
+     * sends, headers included); -1 not known (no stream yet). */
+    double usb_bytes_per_s;
+    /* Appended. The open unit's name as in the device list ("Pinnacle Studio 500-USB"); "" for a replay. */
+    char device_name[PIN_NAME_MAX];
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -1558,7 +1573,7 @@ PIN_API pin_status_t pin_get_status(pin_session_t *s, pin_status_snapshot_t *out
 PIN_API pin_status_t pin_get_capture_end_status(pin_session_t *s, pin_status_snapshot_t *out);
 
 /* Ready-made text so every GUI shows the same thing. While capturing:
- * "REC <timecode> [deck]  scene 2  123.4 MB  60 s  err 0  drops 0" (and while a retry works on
+ * "REC <timecode> [deck]  scene 2  123.4 MB  60 s  err 0  missed 0" (and while a retry works on
  * a section, two spaces and pin_format_retry_status()), all of it the
  * whole capture's (MB = total_bytes_written, frames since the capture started). Without a
  * signal "  (no signal 0:14)" after the deck (seconds since the capture's start or its last
@@ -2383,30 +2398,38 @@ PIN_API void pin_format_signal(const pin_status_snapshot_t *st, char *out, size_
  * a session (st NULL) 1 and "" (the GUI has its own text: no device, opening, ...). */
 PIN_API int pin_preview_message(const pin_status_snapshot_t *st, int has_picture, int shown,
                                 char *out, size_t cap);
+/* What that box shows below its text, in a text element of its own: the last capture's counts
+ * (pin_format_frames_detail(), a PIN_FRAMES_DETAIL_MAX buffer), 1 when there is something to show. From a
+ * capture's end, however it ended, while the device is ready and no video comes in; not once the
+ * counters start over (the next capture, an input switch, pin_reset_counters()). Else 0 and "". */
+PIN_API int pin_preview_capture_info(const pin_status_snapshot_t *st, char *out, size_t cap);
 
 /* The status bar's frame counts (next to a frames icon or label), short ("999", "1.2k", "61.8k", "123k", "1.2M"):
- *   DV / HDV  "61.8k · 45 err · 0 drop" (drop = frames_dropped + write_dropped)
- *   analog    "61.8k · 18 drp" (frames_dropped + write_dropped: every frame lost, the one before
+ *   DV / HDV  "61.8k · 45 err · 0 missed" (missed = frames_dropped + write_dropped)
+ *   analog    "61.8k · 18 missed" (frames_dropped + write_dropped: every frame lost, the one before
  *             shown again in its place; the damaged ones are in the tooltip)
  * pin_format_frames_detail(): its multi-line tooltip, the same short counts. A heading "Since capture
  * start (41:12)" / "Since the input was selected (3:05)" / "Since the counters were reset (0:12)" /
  * "Last capture (ended 14:32, 41:12 long,
  * 3 files)" (counters_frozen), then the frames by cause (pin_status_snapshot_t "Frame counters by
- * cause"): DV / HDV with video errors and, on a line of their own, with audio errors ("432 w. video errors
- * (98.2 %) • 432 last 5 mins (98.2 %)", the last 5 minutes while counting only), lost in transfer,
- * not written (only when any), and "This file" while a capture has one open; analog the unlocked /
- * lost / damaged / signal gap lines, the source speed and the audio silence filled in ms. Both then the
- * device buffer's peak and average over the last 5 minutes ("62 % peak · 18 % average (device
- * buffer, last 5 min)", device_buffer_peak / _avg) when known. Pass a 1024-byte buffer (analog runs
- * past 512). */
+ * cause"): DV / HDV with video errors and, on a line of their own, with audio errors ("432 with video errors
+ * (98.2 %) • 432 last 5 mins (98.2 %)", the last 5 minutes while counting only), for DV each followed by the
+ * bad blocks per drum head (head_bad; a warning when their percentages are more than 1 apart), missed
+ * (above 0.01 % with a hint about sharing USB bandwidth), not written (only when any), and "This file" while a
+ * capture has one open whose counts are not the totals (after a scene cut); analog the unlocked /
+ * missed / damaged / signal gap lines, the source speed and the audio silence filled in ms. Both end with
+ * the unit: its name, the device buffer's peak and average over the last 5 minutes ("62 % peak · 18 %
+ * average (device buffer, last 5 min)", device_buffer_peak / _avg) and "3.7 MB/s (USB bandwidth, last 5 min)"
+ * (usb_bytes_per_s), each when known. Pass a PIN_FRAMES_DETAIL_MAX buffer. */
+#define PIN_FRAMES_DETAIL_MAX 2048
 PIN_API void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap);
-/* One line for the end of a capture: "Frames 1,234, with errors 2, dropped 0; 1.5 GB in 2 files"
+/* One line for the end of a capture: "Frames 1,234, with errors 2, missed 0; 1.5 GB in 2 files"
  * (total_bytes_written, capture_files; "nothing written" when no file got video); analog frames
  * written without sync (frames_unlocked) as ", without sync 120" after the drops, when any. */
 PIN_API void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size_t cap);
 /* The desktop notification for a capture that ended; st from pin_get_capture_end_status().
  *   normal end    "Capture for Holiday 1998 done"
- *                 "41:12 · 8.9 GB in 2 files · 12 frames with errors, 3 dropped" (or "no errors"),
+ *                 "41:12 · 8.9 GB in 2 files · 12 frames with errors, 3 missed" (or "no errors"),
  *                 and on a second line why it ended ("End of the tape", "Time limit reached", ...)
  *   abnormal end  "Capture for Holiday 1998 stopped" and stop_text
  *   no video      "Capture for Holiday 1998: no video received" and stop_text

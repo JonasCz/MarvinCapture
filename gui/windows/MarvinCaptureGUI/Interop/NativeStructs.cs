@@ -397,7 +397,6 @@ public unsafe struct PinStatusSnapshot
     // capture (pin_api.h "Frame counters by cause"). pin_format_frames_detail() shows them.
     public ulong FramesUnlockedRepeated;
     public ulong FramesLostTransfer;
-    public ulong FramesSourceGap;
     public ulong AudioFillSamples;
     public ulong AudioLongGaps;
     public double SourceSpeed;
@@ -431,6 +430,15 @@ public unsafe struct PinStatusSnapshot
     public int DeckSlowState;
     public int DeckSlowMode;
     public double DeckSlowSpeed;
+    // Appended later, DV: blocks and bad blocks per drum head, [video A, video B, audio A, audio B] (uint64_t [2][2]
+    // in C): totals, then the current file. pin_format_frames_detail() shows them.
+    public fixed ulong HeadBlocks[4];
+    public fixed ulong HeadBad[4];
+    public fixed ulong ClipHeadBlocks[4];
+    public fixed ulong ClipHeadBad[4];
+    // Appended later: bytes per second over USB (last 5 minutes), -1 not known; the open unit's name.
+    public double UsbBytesPerS;
+    public fixed byte DeviceNameBuf[PinLimits.NameMax];
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 

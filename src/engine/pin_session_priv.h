@@ -160,9 +160,8 @@ struct pin_session {
     uint64_t clip_frames_unlocked; /* the same for the open file */
     int video_unlocked;           /* analog: the latest frame came while the decoder was unlocked */
     /* analog, why a slot shows the frame before (pin_status_snapshot_t, "Frame counters by cause") */
-    uint64_t frames_unlocked_rep;   /* unlocked, the policy repeated the frame before (in frames_unlocked) */
+    uint64_t frames_unlocked_rep;   /* the frame before repeated: policy, or no usable frame (in frames_unlocked) */
     uint64_t frames_lost_transfer;  /* no frame for the slot, data was lost on the way meanwhile */
-    uint64_t frames_source_gap;     /* no frame for the slot, nothing lost: the signal had none */
     uint64_t audio_fill_total;      /* audio samples filled for lost records */
     uint64_t audio_jumps_total;     /* audio gaps too long to fill */
     uint64_t ana_seen_fill, ana_seen_jumps; /* the stream's counters at the last tick */
@@ -186,6 +185,8 @@ struct pin_session {
     uint64_t clip_frames, clip_frames_error, clip_frames_dropped;
     /* DV / HDV: of frames_error those with video errors and those with audio errors (some have both) */
     uint64_t frames_error_v, frames_error_a, clip_frames_error_v, clip_frames_error_a;
+    /* DV: blocks and bad blocks per drum head, [video, audio][head A, head B] (dv_error.h) */
+    uint64_t head_blocks[2][2], head_bad[2][2], clip_head_blocks[2][2], clip_head_bad[2][2];
     /* HDV to MOV / MKV: the files' own counts (sink_hdvmux: frames re-encoded or with audio
      * silenced, frames repeated for lost pictures) of the files closed so far; the open file's
      * are asked from its sink. Its units are not "with error" at arrival. */
@@ -286,6 +287,7 @@ struct pin_session {
     int devbuf_kind, devbuf_60hz;
     uint64_t devbuf_pos, devbuf_count;
     double devbuf_t;
+    pin_rate_window_t usb_rate;     /* (time, bytes read from the unit) of the stream, fed with devbuf */
     pinnacle_analog_config_t analog_cfg;   /* as the source was opened / last changed */
     unsigned analog_width, analog_height;
 

@@ -1044,9 +1044,20 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
+    private static partial int pin_preview_capture_info(in PinStatusSnapshot st, byte* out_, nuint cap);
+
+    /// <summary>The last capture's counts below that box's text; "" when there is nothing to show.</summary>
+    public static string PreviewCaptureInfo(in PinStatusSnapshot st)
+    {
+        const int cap = 2048;   // PIN_FRAMES_DETAIL_MAX
+        byte* buf = stackalloc byte[cap];
+        return pin_preview_capture_info(in st, buf, (nuint)cap) != 0 ? Utf8Fixed.Get(buf, cap) : "";
+    }
+
+    [LibraryImport(Lib)]
     private static partial void pin_format_frames(in PinStatusSnapshot st, byte* out_, nuint cap);
 
-    /// <summary>"Frames 1,234 · 2 err · 0 drop".</summary>
+    /// <summary>"1.2k · 2 err · 0 missed".</summary>
     public static string FormatFrames(in PinStatusSnapshot st)
     {
         const int cap = 160;
@@ -1061,7 +1072,7 @@ public static unsafe partial class Native
     /// <summary>The frames item's multi-line tooltip.</summary>
     public static string FormatFramesDetail(in PinStatusSnapshot st)
     {
-        const int cap = 1024;   // the analog tooltip with the device buffer line runs past 512
+        const int cap = 2048;   // PIN_FRAMES_DETAIL_MAX
         byte* buf = stackalloc byte[cap];
         pin_format_frames_detail(in st, buf, (nuint)cap);
         return Utf8Fixed.Get(buf, cap);
