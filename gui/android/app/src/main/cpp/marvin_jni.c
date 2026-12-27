@@ -786,7 +786,7 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
         return PIN_OK;
 
     char state[128], signal[128], frames[256], frames_detail[PIN_FRAMES_DETAIL_MAX], capture_info[PIN_FRAMES_DETAIL_MAX], sizes[128], free_text[256],
-         storage_detail[1024], line[512], idle_left[64] = "", dur_left[64] = "";
+         storage_detail[1024], line[512], countdown[96], stop_line[96];
     pin_format_state(&st, state, sizeof(state));
     pin_format_signal(&st, signal, sizeof(signal));
     pin_format_frames(&st, frames, sizeof(frames));
@@ -796,10 +796,8 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
     pin_format_storage_free(&st, free_text, sizeof(free_text));
     pin_format_storage_detail(&st, storage_detail, sizeof(storage_detail));
     pin_format_status_line(&st, line, sizeof(line));
-    if (st.idle_stop_remaining_s >= 0)
-        pin_format_remaining(st.idle_stop_remaining_s, idle_left, sizeof(idle_left));
-    if (st.duration_remaining_s >= 0)
-        pin_format_remaining(st.duration_remaining_s, dur_left, sizeof(dur_left));
+    pin_format_stop_countdown(&st, countdown, sizeof(countdown));
+    pin_format_stop_line(&st, stop_line, sizeof(stop_line));
 
     char deck_tip[160], deck_state[160];
     pin_format_deck_tip(st.deck, st.deck_busy, deck_tip, sizeof(deck_tip));
@@ -809,7 +807,7 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
     const char *sv[N_STRS] = {
         short_text, state, signal, frames, frames_detail, sizes, free_text, storage_detail,
         st.detail, st.error_text, st.stop_text, st.current_file, st.video_label, st.timecode,
-        line, pin_manual_capture_block_text(deck_available, st.deck, st.signal), idle_left, dur_left,
+        line, pin_manual_capture_block_text(deck_available, st.deck, st.signal), countdown, stop_line,
         deck_state, deck_tip, capture_info, st.saved_file, saved,
     };
     for (int i = 0; i < N_STRS; i++) {

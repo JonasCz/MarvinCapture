@@ -57,10 +57,10 @@ struct KindSettingsView: View {
             // The two stops, half the width each: Stop after left, Stop no signal right (same in all GUIs).
             HStack(alignment: .top, spacing: 12) {
                 NumberField(title: settings.stopAfterLabel, value: $settings.maxDurationMinutes,
-                            help: "Ends the capture and stops the tape after this many minutes of capture, whether or not signal is present. The time a retry spends winding back and re-reading does not count. 0 disables it.", width: nil)
+                            help: Pin.stopMinutesHelp(0, analog: false), width: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 NumberField(title: settings.stopNoSignalLabel, value: $settings.idleStopMinutes,
-                            help: "Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically).",
+                            help: Pin.stopMinutesHelp(1, analog: false),
                             width: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

@@ -35,7 +35,7 @@ struct DvPanel: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 110)
-                .help("Per-format settings applied based on what is sent by the camera.")
+                .help("DV and HDV tapes have their own settings; the ones that match the tape are used.")
                 .accessibilityLabel("File options for")
             }
             Group {

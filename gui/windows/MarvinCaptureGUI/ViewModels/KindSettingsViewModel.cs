@@ -163,6 +163,8 @@ public sealed partial class KindSettingsViewModel : ObservableObject
     private bool SlowTape => RepairOn && Native.RepairModeSlowTape(EffectiveRepairMode);
     public string StopAfterLabel => Native.StopMinutesLabel(0, SlowTape);
     public string StopNoSignalLabel => Native.StopMinutesLabel(1, SlowTape);
+    public string StopAfterHelp => Native.StopMinutesHelp(0, analog: false);
+    public string StopNoSignalHelp => Native.StopMinutesHelp(1, analog: false);
 
     /// <summary>How the retry works (attempts, ignored damage): this tab's own.</summary>
     public RetryOptionsViewModel RetryOptions { get; } = new();

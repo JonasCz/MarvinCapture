@@ -190,7 +190,7 @@ window with `--device`. The Dock menu exists only while the app runs.
 ## Notifications
 
 A capture that ended while the app is not the active application posts a user
-notification: "Capture for <title> done" with the length, size, errors and why it
+notification: "Capture for <title> finished" with the length, size, errors and why it
 ended, or that it stopped abnormally or received no video (the core's
 `pin_format_capture_notification`, the same text as on Windows). The
 authorisation is requested at the first capture start from the window, not at
@@ -243,7 +243,7 @@ starts another instance of the app, for example to use a second device. Only
 the first instance saves the window frame (`NSWindow` frame autosave
 `MarvinCaptureMain`); later instances read it, offset it by 30 pt per older
 instance (wrapping after 8) and never write it. Closing or quitting while a
-capture runs asks first; confirming stops the capture, shows "Finalizing
+capture runs asks first; confirming stops the capture, shows "Finishing the
 files…" and quits once the core reports READY.
 
 ## Name, title and aspect

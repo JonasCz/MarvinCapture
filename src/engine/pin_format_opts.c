@@ -90,12 +90,11 @@ pin_status_t pin_fmt_options(pin_format_t f, pin_format_options_t *out)
     COPY(out->quality_help,
          "Lower numbers keep more detail and make bigger files; 6 steps up halve the size, 6 down "
          "double it. 18, the default, is hard to tell from the source; 23 is about half the size "
-         "and still good. It is the scale of x264's CRF: the encoder gets the closest setting it "
-         "has (constant quality where it can, else a bit rate worked out from the number).");
+         "and still good.");
 
     out->deinterlace_default = PIN_DEINTERLACE_DEFAULT;
     COPY(out->deinterlace_label, "Interlaced video");
-    COPY(out->deinterlace_keep_label, "Keep fields (25 or 30 fps)");
+    COPY(out->deinterlace_keep_label, "Leave as it is (25 or 30 fps)");
     COPY(out->deinterlace_double_label, "Deinterlace (50 or 60 fps)");
     COPY(out->deinterlace_keep_help,
          "Each interlaced frame is stored as one progressive picture, nothing converted. The "
@@ -172,6 +171,11 @@ void pin_fmt_unavailable_text(pin_format_t f, char *out, size_t cap)
 {
     if (!out || cap == 0)
         return;
-    snprintf(out, cap, "This device has no %s encoder that MarvinCapture can use; choose another "
-             "output format.", pin_fmt_is_hevc(f) ? "HEVC" : "H.264");
+#ifdef __ANDROID__
+    const char *here = "phone or tablet";   /* "device" is the capture unit everywhere else */
+#else
+    const char *here = "computer";
+#endif
+    snprintf(out, cap, "This %s has no %s encoder that MarvinCapture can use. Choose another "
+             "output format.", here, pin_fmt_is_hevc(f) ? "HEVC" : "H.264");
 }

@@ -68,10 +68,10 @@ struct AnalogPanel: View {
                 // The two stops, half the width each: Stop after left, Stop no signal right (same in all GUIs).
                 HStack(alignment: .top, spacing: 12) {
                     NumberField(title: "Stop after (mins)", value: $m.analogMaxDurationMinutes,
-                                help: "Stops the capture after this many minutes, whether or not signal is present. 0 disables it (never stops automatically).", width: nil)
+                                help: Pin.stopMinutesHelp(0, analog: true), width: nil)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     NumberField(title: "Stop no signal (mins)", value: $m.analogIdleStopMinutes,
-                                help: "Stops the capture after this many minutes without signal. 0 disables it (never stops automatically).", width: nil)
+                                help: Pin.stopMinutesHelp(1, analog: true), width: nil)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

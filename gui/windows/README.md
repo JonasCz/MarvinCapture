@@ -258,7 +258,7 @@ MarvinCaptureGUI/
                 MarvinIdle (the animated logo on the no-signal screen, XAML shapes)
   Preview/      D3DPreview (swap chain + render thread), Shaders (HLSL)
   Services/     IAudioMonitorService (stub; WASAPI playback is a later phase),
-                CaptureNotifier (the "Capture for ... done" notification)
+                CaptureNotifier (the "Capture for ... finished" notification)
   MainWindow.xaml(.cs), App.xaml(.cs)
 ```
 
@@ -304,7 +304,7 @@ MarvinCaptureGUI/
   `Native.FormatRetryTooltip` has the counts. See `docs/retry.md`.
 - A capture that ends abnormally (`Native.StopReasonAbnormal`: device or
   camera disconnected, disk almost full, write error) shows a "Capture stopped"
-  dialog with the core's sentence ("Capture stopped with 12:30 captured,
+  dialog with the core's sentence ("Capture stopped with 12m30s captured,
   because ..."), an OK button and, when a file was saved, "Show in folder" (`PIN_EVT_CAPTURE_ENDED`, handled in
   `MainWindow.VM_EngineEvent`); not while closing or while a command-line script
   runs (its `PIN_EVT_DONE` reports the failure instead). A normal end by a limit (no signal, time limit,
@@ -384,7 +384,7 @@ MarvinCaptureGUI/
   automation names spell the items out, one fact per line (frames: total and
   current clip; storage: written, free, time left).
 - Closing the window during a capture asks first. Confirming stops the capture,
-  shows "Finalizing files…" and exits once the core reports READY.
+  shows "Finishing the files…" and exits once the core reports READY.
 - Logoff, shutdown and restart during a capture (or while its files are finalised) are
   blocked like an editor with unsaved work: `Controls/SessionEndGuard` (window subclass)
   registers `ShutdownBlockReasonCreate` and answers `WM_QUERYENDSESSION` with FALSE. If the

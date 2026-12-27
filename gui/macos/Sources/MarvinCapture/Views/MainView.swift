@@ -57,7 +57,7 @@ struct FinalizingOverlay: View {
             Color.black.opacity(0.3)
             VStack(spacing: 14) {
                 ProgressView().controlSize(.large)
-                Text("Finalizing files…").font(.title3.weight(.semibold))
+                Text("Finishing the files…").font(.title3.weight(.semibold))
                 Text("The window closes when the capture is safely written.")
                     .font(.caption).foregroundStyle(.secondary)
             }

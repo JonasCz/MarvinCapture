@@ -307,8 +307,8 @@
                                             Value="{x:Bind VM.AnalogMaxDurationMinutes, Mode=TwoWay}"
                                             IsEnabled="{x:Bind VM.IsIdle, Mode=OneWay}"
                                             AutomationProperties.Name="Stop analog capture after this many minutes, regardless of signal"
-                                            AutomationProperties.HelpText="Stops the capture after this many minutes, whether or not signal is present. 0 disables it (never stops automatically)."
-                                            ToolTipService.ToolTip="Stops the capture after this many minutes, whether or not signal is present. 0 disables it (never stops automatically)." />
+                                            AutomationProperties.HelpText="{x:Bind VM.AnalogStopAfterHelp}"
+                                            ToolTipService.ToolTip="{x:Bind VM.AnalogStopAfterHelp}" />
                                         <NumberBox
                                             Grid.Column="1"
                                             Header="Stop no signal (mins)"
@@ -317,8 +317,8 @@
                                             Value="{x:Bind VM.AnalogIdleStopMinutes, Mode=TwoWay}"
                                             IsEnabled="{x:Bind VM.IsIdle, Mode=OneWay}"
                                             AutomationProperties.Name="Stop analog capture after this many minutes without signal"
-                                            AutomationProperties.HelpText="Stops the capture after this many minutes without signal. 0 disables it (never stops automatically)."
-                                            ToolTipService.ToolTip="Stops the capture after this many minutes without signal. 0 disables it (never stops automatically)." />
+                                            AutomationProperties.HelpText="{x:Bind VM.AnalogStopNoSignalHelp}"
+                                            ToolTipService.ToolTip="{x:Bind VM.AnalogStopNoSignalHelp}" />
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -694,26 +694,26 @@
                                     </StackPanel>
                                 </StackPanel>
                             </Grid>
-                            <!-- after a capture that saved something: the file, and where it is -->
-                            <Grid Grid.Row="2" Margin="0,8,0,0" ColumnSpacing="12"
-                                  Visibility="{x:Bind VM.SavedFileVisible, Mode=OneWay}">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="{x:Bind VM.SavedFileText, Mode=OneWay}" VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="NoWrap"
+                            <!-- after a capture that saved something: the file, and where it is; centred like the text above -->
+                            <StackPanel Grid.Row="2" Spacing="10" Margin="0,4,0,0" HorizontalAlignment="Center"
+                                        Visibility="{x:Bind VM.SavedFileVisible, Mode=OneWay}">
+                                <TextBlock Text="{x:Bind VM.SavedFileText, Mode=OneWay}" HorizontalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                           Style="{StaticResource BodyStrongTextBlockStyle}"
                                            ToolTipService.ToolTip="{x:Bind VM.SavedFilePath, Mode=OneWay}" />
-                                <Button Grid.Column="1" Content="Show in folder" Click="ShowSavedFile_Click" />
-                            </Grid>
-                            <!-- after a capture, until video comes in again: its counts (pin_preview_capture_info);
-                                 scrolls when the preview is too low for them -->
-                            <ScrollViewer Grid.Row="3" Margin="0,8,0,0" VerticalScrollBarVisibility="Auto"
-                                          Visibility="{x:Bind VM.CaptureInfoVisible, Mode=OneWay}">
-                                <TextBlock Text="{x:Bind VM.CaptureInfoText, Mode=OneWay}" TextWrapping="Wrap"
-                                           IsTextSelectionEnabled="True" Style="{StaticResource CaptionTextBlockStyle}"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            </ScrollViewer>
+                                <Button Content="Show in folder" HorizontalAlignment="Center" Click="ShowSavedFile_Click" />
+                            </StackPanel>
+                            <!-- after a capture, until video comes in again: its counts (pin_preview_capture_info), below a
+                                 divider; scrolls when the preview is too low for them -->
+                            <Border Grid.Row="3" Margin="0,20,0,0" Padding="0,14,0,0" BorderThickness="0,1,0,0"
+                                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                    Visibility="{x:Bind VM.CaptureInfoVisible, Mode=OneWay}">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <TextBlock Text="{x:Bind VM.CaptureInfoText, Mode=OneWay}" TextWrapping="Wrap"
+                                               IsTextSelectionEnabled="True" Style="{StaticResource CaptionTextBlockStyle}"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </ScrollViewer>
+                            </Border>
                         </Grid>
                     </Grid>
                 </Grid>
@@ -949,7 +949,7 @@
                     HorizontalAlignment="Center" VerticalAlignment="Center" Padding="32,24">
                 <StackPanel Spacing="16" HorizontalAlignment="Center">
                     <ProgressRing IsActive="True" Width="40" Height="40" />
-                    <TextBlock Text="Finalizing files…" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center"
+                    <TextBlock Text="Finishing the files…" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center"
                                AutomationProperties.LiveSetting="Assertive" />
                     <TextBlock Text="The window closes when the capture is safely written." Style="{StaticResource CaptionTextBlockStyle}"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />

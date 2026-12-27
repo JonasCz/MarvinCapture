@@ -1257,7 +1257,7 @@ public sealed partial class MainWindow : Window
         }
         if (st != PinStatus.Ok)
         {
-            VM.ShowInfo("Can't capture to this location", string.IsNullOrEmpty(check.Message) ? Native.ErrorText(st) : check.Message, 3);
+            VM.ShowInfo(st == PinStatus.ErrCodec ? "Can't capture in this format" : "Can't capture to this location", string.IsNullOrEmpty(check.Message) ? Native.ErrorText(st) : check.Message, 3);
             return;
         }
 

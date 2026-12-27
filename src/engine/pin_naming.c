@@ -236,7 +236,7 @@ int pin_naming_validate(const char *path, char *reason, size_t reason_size)
     if (len == 0)
         return fail(reason, reason_size, "The file name is empty", 0);
     if (len > PIN_NAME_MAX_BYTES)
-        return fail(reason, reason_size, "The file name is too long (over %d bytes)", PIN_NAME_MAX_BYTES);
+        return fail(reason, reason_size, "The file name is too long; choose a shorter one", 0);
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)name[i];
         if (c < 0x20 || c == 0x7f)

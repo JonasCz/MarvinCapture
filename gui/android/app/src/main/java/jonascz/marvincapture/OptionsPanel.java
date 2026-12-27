@@ -234,7 +234,7 @@ final class OptionsPanel extends LinearLayout {
         });
         kindTab.setContentDescription("Show settings for DV or HDV");
         dvBlock.addView(kindTab, Ui.fillWidth());
-        dvBlock.addView(Ui.help(c, "Per-format settings applied based on what is sent by the camera."));
+        dvBlock.addView(Ui.help(c, "DV and HDV tapes have their own settings; the ones that match the tape are used."));
         dvBlock.addView(toggle(c, "Use deck controls",
                 "Show tape transport controls (Play, FF, RW, Stop) for DV inputs. The capture button does an "
                         + "automatic rewind and whole-tape capture, or long press to just capture. With this off, "

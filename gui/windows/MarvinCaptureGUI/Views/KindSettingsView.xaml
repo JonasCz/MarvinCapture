@@ -78,8 +78,8 @@
                 Value="{x:Bind ViewModel.MaxDurationMinutes, Mode=TwoWay}"
                 IsEnabled="{x:Bind IsEditable, Mode=OneWay}"
                 AutomationProperties.Name="Stop this many minutes into the capture, regardless of signal"
-                AutomationProperties.HelpText="Ends the capture and stops the tape after this many minutes of capture, whether or not signal is present. The time a retry spends winding back and re-reading does not count. 0 disables it."
-                ToolTipService.ToolTip="Ends the capture and stops the tape after this many minutes of capture, whether or not signal is present. The time a retry spends winding back and re-reading does not count. 0 disables it." />
+                AutomationProperties.HelpText="{x:Bind ViewModel.StopAfterHelp}"
+                ToolTipService.ToolTip="{x:Bind ViewModel.StopAfterHelp}" />
             <NumberBox
                 Grid.Column="1"
                 Header="{x:Bind ViewModel.StopNoSignalLabel, Mode=OneWay}"
@@ -88,8 +88,8 @@
                 Value="{x:Bind ViewModel.IdleStopMinutes, Mode=TwoWay}"
                 IsEnabled="{x:Bind IsEditable, Mode=OneWay}"
                 AutomationProperties.Name="Stop when no signal for this many minutes"
-                AutomationProperties.HelpText="Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically)."
-                ToolTipService.ToolTip="Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically)." />
+                AutomationProperties.HelpText="{x:Bind ViewModel.StopNoSignalHelp}"
+                ToolTipService.ToolTip="{x:Bind ViewModel.StopNoSignalHelp}" />
         </Grid>
 
         <!-- Error repair: on or off; how, behind the gear. -->

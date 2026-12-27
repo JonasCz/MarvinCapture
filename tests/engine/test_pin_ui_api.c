@@ -123,17 +123,17 @@ static void test_state_and_short(void)
     st.retry_section_s = 14.2;
     st.retry_bad = 5;
     pin_format_status_short(&st, 0, b, sizeof(b));
-    CHECK_STR(b, "Retry 2/3: re-reading 14 s, 5 bad frames left  \xc2\xb7  tape-0001.dv", "retry and file name");
+    CHECK_STR(b, "Retry 2/3: re-reading 14s, 5 bad frames left  \xc2\xb7  tape-0001.dv", "retry and file name");
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry 2/3: re-reading 14 s, 5 bad frames left", "retry: re-reading");
+    CHECK_STR(b, "Retry 2/3: re-reading 14s, 5 bad frames left", "retry: re-reading");
     st.deck_slow_state = PIN_SLOW_STATE_TRYING;
     st.deck_slow_mode = 2;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry 2/3: re-reading 14 s, trying slow 2, 5 bad frames left", "retry: trying a slow speed");
+    CHECK_STR(b, "Retry 2/3: re-reading 14s, trying slow 2, 5 bad frames left", "retry: trying a slow speed");
     st.deck_slow_state = PIN_SLOW_STATE_PLAYING;
     st.deck_slow_speed = 1.0 / 3;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry 2/3: re-reading 14 s at slow 2 (0.33x), 5 bad frames left", "retry: in slow play");
+    CHECK_STR(b, "Retry 2/3: re-reading 14s at slow 2 (0.33x), 5 bad frames left", "retry: in slow play");
     st.retry_phase = PIN_RETRY_PHASE_SEEKING;
     st.deck_slow_state = PIN_SLOW_STATE_NEXT;
     pin_format_retry_status(&st, b, sizeof(b));
@@ -147,10 +147,10 @@ static void test_state_and_short(void)
     st.retry_phase = PIN_RETRY_PHASE_HOLDING;
     st.retry_held_s = 8.4;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Errors found: keeping 8 s to re-read, 5 bad frames", "retry: holding");
+    CHECK_STR(b, "Errors found: keeping 8s to re-read, 5 bad frames", "retry: holding");
     st.stream_kind = PIN_KIND_HDV;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Errors found: keeping 8 s to re-read, 5 bad", "retry: HDV counts GOPs");
+    CHECK_STR(b, "Errors found: keeping 8s to re-read, 5 bad", "retry: HDV counts GOPs");
     st.stream_kind = PIN_KIND_DV;
     st.retry_whole_tape = 1;
     st.retry_held_s = 750;
@@ -160,7 +160,7 @@ static void test_state_and_short(void)
     st.retry_phase = PIN_RETRY_PHASE_REWINDING;
     st.retry_attempt = 1;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry 1/3: rewinding 14 s, 5 bad frames", "retry: rewinding");
+    CHECK_STR(b, "Retry 1/3: rewinding 14s, 5 bad frames", "retry: rewinding");
     st.retry_phase = PIN_RETRY_PHASE_IDLE;
     st.retry_attempt = 0;
     pin_format_retry_status(&st, b, sizeof(b));
@@ -187,7 +187,7 @@ static void test_state_and_short(void)
     CHECK_STR(b, "Finishing the file\xe2\x80\xa6", "status line while finishing, no \"(no signal)\"");
 
     st = snap(PIN_STATE_READY);
-    snprintf(st.stop_text, sizeof(st.stop_text), "Capture finished: 0:05 captured. ...");
+    snprintf(st.stop_text, sizeof(st.stop_text), "Capture finished: 5s captured. ...");
     st.signal = 1;   /* a picture: no hint after the stop text */
     st.stop_reason = PIN_STOP_USER;
     pin_format_status_short(&st, 0, b, sizeof(b));
@@ -202,7 +202,7 @@ static void test_state_and_short(void)
     st.stop_reason = PIN_STOP_NO_SIGNAL;
     st.capture_files = 1;
     pin_format_status_short(&st, 0, b, sizeof(b));
-    CHECK_STR(b, "Capture finished: 0:05 captured. ... Saved tape-0001.avi", "ended on its own: why, and the file");
+    CHECK_STR(b, "Capture finished: 5s captured. ... Saved tape-0001.avi", "ended on its own: why, and the file");
     st.saved_file[0] = 0;
     CHECK(pin_format_saved_file(&st, b, sizeof(b)) == 0 && !b[0], "nothing saved");
     st.stop_reason = PIN_STOP_NO_SIGNAL;
@@ -365,7 +365,7 @@ static void test_counters(void)
     st.counters_reset = 1;
     st.counters_age_s = 12;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK(strncmp(b, "Since the counters were reset (0:12)\n", 37) == 0, "tooltip after a reset");
+    CHECK(strncmp(b, "Since the counters were reset (12s)\n", 36) == 0, "tooltip after a reset");
     st.counters_reset = 0;
     CHECK_STR(pin_counters_reset_hint(PIN_STATE_READY, 0), "Click to reset the counters", "reset: no video");
     CHECK_STR(pin_counters_reset_hint(PIN_STATE_READY, 1), "", "no reset with video coming in");
@@ -409,10 +409,10 @@ static void test_counters(void)
         ns.signal = 0;
         ns.idle_s = 42.7;
         pin_format_status_line(&ns, b, sizeof(b));
-        CHECK(strstr(b, "  (no signal 0:42)  scene 2") != NULL, "capturing without signal: for how long");
+        CHECK(strstr(b, "  (no signal 42s)  scene 2") != NULL, "capturing without signal: for how long");
         ns.idle_s = 3725;
         pin_format_status_line(&ns, b, sizeof(b));
-        CHECK(strstr(b, "(no signal 1:02:05)") != NULL, "an hour without signal");
+        CHECK(strstr(b, "(no signal 1h02m05s)") != NULL, "an hour without signal");
         ns.retry_on = 1;
         ns.retry_phase = PIN_RETRY_PHASE_REWINDING;
         pin_format_status_line(&ns, b, sizeof(b));
@@ -433,7 +433,7 @@ static void test_counters(void)
         us.signal = 0;
         us.idle_s = 19.2;
         pin_format_status_line(&us, b, sizeof(b));
-        CHECK(strstr(b, "  (no signal 0:19)  scene 2") != NULL && strstr(b, "sync lost") == NULL,
+        CHECK(strstr(b, "  (no signal 19s)  scene 2") != NULL && strstr(b, "sync lost") == NULL,
               "no signal: says that, not sync lost");
         CHECK(strstr(b, "no sync 480") != NULL, "...and the frames without sync");
         us.video_unlocked = 0;
@@ -469,7 +469,7 @@ static void test_counters(void)
     st.frames_error_video = st.window_frames_error_video = 2;
     st.frames_error_audio = 1;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK_STR(b, "Since the input was selected (3:05): good\n2 of 1.2k frames have errors (0.2 %)\n\n"
+    CHECK_STR(b, "Since the input was selected (3m05s): good\n2 of 1.2k frames have errors (0.2 %)\n\n"
                  "Tape and deck\n  Picture errors: 2 frames \xc2\xb7 Sound errors: 1 frame\n\n"
                  "Computer and USB\n  Nothing missed", "DV tooltip, no capture");
     /* capturing, with a file open and frames the disk refused */
@@ -491,7 +491,7 @@ static void test_counters(void)
     st.clip_frames_error_audio = 2;
     st.clip_frames_dropped = 3;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK_STR(b, "Since capture start (41:12): good\n"
+    CHECK_STR(b, "Since capture start (41m12s): good\n"
                  "45 of 61.8k frames have errors (0.07 %), 12 in the last 5 min (0.2 %)\n\n"
                  "Tape and deck\n  Picture errors: 45 frames \xc2\xb7 Sound errors: 30 frames\n\n"
                  "Computer and USB\n  3 frames not written: the disk was too slow\n\n"
@@ -597,13 +597,13 @@ static void test_counters(void)
             vs.write_dropped = V[i].unwritten;
             pin_format_frames_detail(&vs, b, sizeof(b));
             char want[64];
-            snprintf(want, sizeof(want), "Since capture start (0:00): %s\n", V[i].want);
+            snprintf(want, sizeof(want), "Since capture start (0s): %s\n", V[i].want);
             CHECK(strncmp(b, want, strlen(want)) == 0, want);
         }
         vs.frames = 100000;
         vs.frames_error = vs.frames_dropped = vs.write_dropped = 0;
         pin_format_frames_detail(&vs, b, sizeof(b));
-        CHECK_STR(b, "Since capture start (0:00): no problems\n100k frames, none with errors\n\n"
+        CHECK_STR(b, "Since capture start (0s): no problems\n100k frames, none with errors\n\n"
                      "Tape and deck\n  No errors\n\nComputer and USB\n  Nothing missed", "DV tooltip, a clean capture");
     }
     /* the precision of the percentages, also where rounding would add a digit in front */
@@ -632,12 +632,12 @@ static void test_counters(void)
     st.capture_end_time = 0;    /* the clock time is the local one: left out here */
     st.write_dropped = 0;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK_STR(b, "Last capture (41:12 long, 3 files): good\n45 of 61.8k frames have errors (0.07 %)\n\n"
+    CHECK_STR(b, "Last capture (41m12s long, 3 files): good\n45 of 61.8k frames have errors (0.07 %)\n\n"
                  "Tape and deck\n  Picture errors: 45 frames \xc2\xb7 Sound errors: 30 frames\n\n"
                  "Computer and USB (Pinnacle Studio 500-USB)\n  Nothing missed", "DV tooltip, frozen");
     st.capture_end_time = 1766000000;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK(strncmp(b, "Last capture (ended ", 20) == 0 && strstr(b, ", 41:12 long, 3 files): good\n"), "frozen: the end time");
+    CHECK(strncmp(b, "Last capture (ended ", 20) == 0 && strstr(b, ", 41m12s long, 3 files): good\n"), "frozen: the end time");
 
     /* analog: the bar and the tooltip by cause */
     {
@@ -656,7 +656,7 @@ static void test_counters(void)
         pin_format_frames(&a, b, sizeof(b));
         CHECK_STR(b, "61.8k \xc2\xb7 36 missed", "analog bar");
         pin_format_frames_detail(&a, b, sizeof(b));
-        CHECK_STR(b, "Since capture start (41:12): many problems\n1.3k of 61.8k frames have problems (2.1 %)\n\n"
+        CHECK_STR(b, "Since capture start (41m12s): many problems\n1.3k of 61.8k frames have problems (2.1 %)\n\n"
                      "Signal\n  1.2k frames without sync, kept as they came\n  21 frames without sync, frozen instead\n"
                      "  Source speed: 0.040 % fast\n\n"
                      "Incomplete frames\n  3 frames frozen instead (more than half of the lines missing)\n"
@@ -701,7 +701,7 @@ static void test_counters(void)
         a.frames = 61800;
         a.source_speed = 1.0;
         pin_format_frames_detail(&a, b, sizeof(b));
-        CHECK_STR(b, "Since capture start (0:00): no problems\n61.8k frames, none with problems\n\n"
+        CHECK_STR(b, "Since capture start (0s): no problems\n61.8k frames, none with problems\n\n"
                      "Signal\n  No frames without sync\n  Source speed: normal\n\nIncomplete frames\n  None\n\n"
                      "Computer and USB\n  Nothing missed", "analog tooltip, clean");
     }
@@ -781,6 +781,26 @@ static void test_plain_texts(void)
     }
     CHECK_STR(pin_capture_action_help(PIN_CAPTURE_STOP_TAPE), "Stops the capture and the tape.", "button help");
 
+    /* the countdowns */
+    st = snap(PIN_STATE_CAPTURING);
+    st.input = PIN_INPUT_DV;
+    st.signal = 1;
+    CHECK(pin_format_stop_line(&st, b, sizeof(b)) == 0 && !b[0], "no limit, no line");
+    st.duration_remaining_s = 750;
+    st.idle_stop_remaining_s = 90;
+    pin_format_stop_line(&st, b, sizeof(b));
+    CHECK_STR(b, "Stopping in 12m30s", "the time limit while there is a signal");
+    CHECK(pin_format_stop_countdown(&st, b, sizeof(b)) == 0 && !b[0], "a signal: no countdown in the box");
+    st.signal = 0;
+    st.capture_with_deck = 1;
+    pin_format_stop_line(&st, b, sizeof(b));
+    CHECK_STR(b, "Stopping capture and tape in 1m30s, no signal", "no signal, with the deck");
+    CHECK(pin_format_stop_countdown(&st, b, sizeof(b)) == 1, "...and the box counts");
+    CHECK_STR(b, "Stopping capture in 1m30s", "box");
+    st.input = PIN_INPUT_COMPOSITE;
+    pin_format_stop_line(&st, b, sizeof(b));
+    CHECK_STR(b, "Stopping in 1m30s, no signal", "analog: no tape to stop");
+
     /* one question for all the output check found */
     pin_output_check_t c;
     memset(&c, 0, sizeof(c));
@@ -798,6 +818,10 @@ static void test_plain_texts(void)
     CHECK_STR(t, "Check the destination", "note and low space: one question");
     CHECK_STR(b, "A note.\n\nOnly 20.0 GB free: room for about 1 h 35 min at this format.", "...with both");
     c.low_space = c.fat32 = 0;
+    c.free_bytes = c.minutes_left = 0;
+    snprintf(c.message, sizeof(c.message), "Could not check");
+    pin_format_output_question(&c, t, sizeof(t), b, sizeof(b));
+    CHECK_STR(b, "Could not check.", "free space not known: not mentioned");
     c.collision = 1;
     CHECK(pin_format_output_question(&c, t, sizeof(t), b, sizeof(b)) == 0, "a taken name has its own question");
 }
@@ -925,13 +949,13 @@ static void test_format_help(void)
     /* the format drop-down's note per kind says which containers are not crash safe */
     char kb[1024];
     pin_format_kind_help(PIN_KIND_HDV, kb, sizeof(kb));
-    CHECK(strncmp(kb, "MOV is not usable", 17) == 0 && strstr(kb, "MKV and the raw .m2t stay readable") != NULL,
+    CHECK(strstr(kb, "the MOV file may not open") != NULL && strstr(kb, "MKV and the raw .m2t stay playable") != NULL,
           "format help: HDV MOV is not crash safe");
     pin_format_kind_help(PIN_KIND_DV, kb, sizeof(kb));
-    CHECK(strncmp(kb, "AVI and MOV are not usable", 26) == 0 &&
-          strstr(kb, "The raw .dv stays readable") != NULL, "format help: DV AVI and MOV are not crash safe");
+    CHECK(strstr(kb, "the AVI or MOV file may not open") != NULL &&
+          strstr(kb, "the raw .dv stays playable") != NULL, "format help: DV AVI and MOV are not crash safe");
     pin_format_kind_help(PIN_KIND_ANALOG, kb, sizeof(kb));
-    CHECK(strncmp(kb, "AVI is not usable", 17) == 0 && strstr(kb, "MKV stays readable") != NULL &&
+    CHECK(strstr(kb, "the AVI file may not open") != NULL && strstr(kb, "MKV stays playable") != NULL &&
           strstr(kb, "MOV") == NULL && strstr(kb, "raw") == NULL, "format help: analog AVI is not crash safe");
 }
 
@@ -1436,8 +1460,8 @@ static void test_capture_notification(void)
     st.total_bytes_written = 1610612736ull;
     st.capture_files = 1;
     pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
-    CHECK_STR(t, "Capture for Holiday 1998 done", "notification: title");
-    CHECK_STR(b, "41:12 \xc2\xb7 1.5 GB in 1 file \xc2\xb7 no errors\nEnd of the tape", "notification: clean");
+    CHECK_STR(t, "Capture for Holiday 1998 finished", "notification: title");
+    CHECK_STR(b, "41m12s \xc2\xb7 1.5 GB in 1 file \xc2\xb7 no errors\nEnd of the tape", "notification: clean");
 
     st.stop_reason = PIN_STOP_USER;
     st.capture_files = 2;
@@ -1445,7 +1469,7 @@ static void test_capture_notification(void)
     st.frames_dropped = 2;
     st.write_dropped = 1;
     pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
-    CHECK_STR(b, "41:12 \xc2\xb7 1.5 GB in 2 files \xc2\xb7 1,234 frames with errors, 3 missed\nStopped by you",
+    CHECK_STR(b, "41m12s \xc2\xb7 1.5 GB in 2 files \xc2\xb7 1,234 frames with errors, 3 missed\nStopped by you",
               "notification: errors and drops");
     st.frames_error = st.frames_dropped = 0;
     pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
@@ -1469,7 +1493,7 @@ static void test_capture_notification(void)
     st.stop_no_video = 0;
     st.stop_reason = PIN_STOP_TIME_LIMIT;
     pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
-    CHECK_STR(t, "Capture done", "notification: no name");
+    CHECK_STR(t, "Capture finished", "notification: no name");
 }
 
 int main(void)

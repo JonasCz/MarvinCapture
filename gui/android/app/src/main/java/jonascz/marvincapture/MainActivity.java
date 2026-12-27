@@ -98,6 +98,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     private LinearLayout textArea;
     private ScrollView captureInfoScroll;
     private LinearLayout savedRow;
+    private View infoDivider;
     private TextView savedText, cardText, captureInfo, countdownText, recText, bannerTitle, bannerText;
     private TextView statusShort, signalLine, framesLine, storageLine, caption;
     private ProgressBar cardProgress, countdownBar;
@@ -449,15 +450,17 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         textArea.addView(countdownBar, new LinearLayout.LayoutParams(Ui.dp(this, 220), -2));
         box.addView(textArea, new LinearLayout.LayoutParams(-1, Ui.dp(this, 106)));
         // after a capture that saved something: the file, and the way to it
-        savedRow = Ui.row(this);
+        savedRow = Ui.column(this);   // centred like the text above
+        savedRow.setGravity(Gravity.CENTER_HORIZONTAL);
         savedText = Ui.text(this, "", 14, Ui.TEXT);
+        savedText.setTypeface(Typeface.DEFAULT_BOLD);
         savedText.setSingleLine(true);
         savedText.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        savedRow.addView(savedText, Ui.weight(1));
-        TextView savedOpen = Ui.text(this, "Library", 14, Ui.ACCENT);
+        savedRow.addView(savedText, Ui.wrap());
+        TextView savedOpen = Ui.text(this, "Show in library", 14, Ui.ACCENT);
         savedOpen.setTypeface(Typeface.DEFAULT_BOLD);
-        savedOpen.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8));
-        savedRow.addView(savedOpen);
+        savedOpen.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
+        savedRow.addView(savedOpen, Ui.wrap());
         savedRow.setOnClickListener(v -> openLibrary());
         savedRow.setVisibility(View.GONE);
         box.addView(savedRow, new LinearLayout.LayoutParams(-1, -2));
@@ -465,7 +468,13 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         // height that is left and scrolls
         captureInfo = Ui.text(this, "", 12, Ui.TEXT2);
         captureInfoScroll = new ScrollView(this);
-        captureInfoScroll.setPadding(0, Ui.dp(this, 8), 0, 0);
+        captureInfoScroll.setPadding(0, Ui.dp(this, 10), 0, 0);
+        infoDivider = new View(this);
+        infoDivider.setBackgroundColor(Ui.BOX_BORDER);
+        infoDivider.setVisibility(View.GONE);
+        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-1, Math.max(1, Ui.dp(this, 1)));
+        dl.topMargin = Ui.dp(this, 8);
+        box.addView(infoDivider, dl);
         captureInfoScroll.addView(captureInfo, new FrameLayout.LayoutParams(-1, -2));
         captureInfoScroll.setVisibility(View.GONE);
         box.addView(captureInfoScroll, new LinearLayout.LayoutParams(-1, -2));
@@ -737,6 +746,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
             boolean hasInfo = !info.isEmpty();
             set(captureInfo, info);
             show(captureInfoScroll, hasInfo);
+            show(infoDivider, hasInfo);
             String saved = has ? st.text(Core.SS_SAVED_TEXT) : "";
             set(savedText, saved);
             show(savedRow, hasInfo && !saved.isEmpty());
@@ -754,11 +764,11 @@ public final class MainActivity extends Activity implements CaptureService.Liste
                 cardProgress.setIndeterminate(p < 0);
                 if (p >= 0) cardProgress.setProgress(p);
             }
-            boolean counting = has && state == Core.STATE_CAPTURING && !st.signal() && st.d[Core.SD_IDLE_LEFT] >= 0;
+            boolean counting = has && !st.text(Core.SS_COUNTDOWN).isEmpty();
             show(countdownText, counting);
             show(countdownBar, counting);
             if (counting) {
-                set(countdownText, "Stopping capture in " + st.text(Core.SS_IDLE_LEFT));
+                set(countdownText, st.text(Core.SS_COUNTDOWN));
                 double total = st.d[Core.SD_IDLE_TOTAL];   // the running capture's own timeout
                 countdownBar.setProgress(total > 0 ? (int) (1000 * Math.min(1, st.d[Core.SD_IDLE_LEFT] / total)) : 0);
             }
@@ -814,7 +824,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         }
         String cap;
         if (finishing) cap = st.text(Core.SS_STATE);
-        else if (capturing) cap = captureSubtitle(st);
+        else if (capturing) cap = st.text(Core.SS_STOP_LINE);
         else if (has && state == Core.STATE_READY && autoCapture)
             cap = st.i[Core.ST_AUTO_ALLOWED] != 0 ? "" : "No camera or deck found";
         else if (has && state == Core.STATE_READY && !st.manualAllowed()) cap = st.text(Core.SS_MANUAL_BLOCK);
@@ -852,15 +862,6 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         getWindow().getInsetsController().setSystemBarsAppearance(
                 (lightStatus ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0)
                         | (lightNav ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0), mask);
-    }
-
-    /** The line under the stop button (port of captureSubtitleText): the no-signal countdown if it
-     *  runs, else the time limit, else none. */
-    private static String captureSubtitle(Status st) {
-        if (st.state() != Core.STATE_CAPTURING) return "";
-        if (!st.signal() && st.d[Core.SD_IDLE_LEFT] >= 0) return "Stopping in " + st.text(Core.SS_IDLE_LEFT) + ", no signal";
-        if (st.d[Core.SD_DURATION_LEFT] >= 0) return "Stopping in " + st.text(Core.SS_DURATION_LEFT);
-        return "";
     }
 
     private static String hms(double seconds) {
@@ -1069,7 +1070,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
             return;
         }
         if (st != Core.OK) {
-            showInfo("Can't capture to this location", message.isEmpty() ? Core.errorText(st) : message, true);
+            showInfo(st == Core.ERR_CODEC ? "Can't capture in this format" : "Can't capture to this location", message.isEmpty() ? Core.errorText(st) : message, true);
             return;
         }
         boolean collision = nums[3] != 0;

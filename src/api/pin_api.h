@@ -855,7 +855,7 @@ typedef struct {
     /* deinterlace: two choices (radio buttons or a drop-down), in pin_deinterlace_t order. */
     int deinterlace_default;                        /* PIN_DEINTERLACE_DOUBLE_RATE */
     char deinterlace_label[PIN_NAME_MAX];           /* "Interlaced video" */
-    char deinterlace_keep_label[PIN_NAME_MAX];      /* "Keep fields (25/30 fps)" */
+    char deinterlace_keep_label[PIN_NAME_MAX];      /* "Leave as it is (25 or 30 fps)" */
     char deinterlace_double_label[PIN_NAME_MAX];    /* "Deinterlace (50/60 fps)" */
     char deinterlace_keep_help[PIN_OPT_HELP_MAX];   /* the warning: interlaced material loses quality */
     char deinterlace_double_help[PIN_OPT_HELP_MAX];
@@ -1112,6 +1112,8 @@ PIN_API const char *pin_slow_speed_text(int item);
 /* The labels of the two stop fields, which 0 "Stop after (mins)", 1 "Stop no signal (mins)"; with
  * slow_play (slow_play will be on) they say that the minutes are tape time. Static strings. */
 PIN_API const char *pin_stop_minutes_label(int which, int slow_play);
+/* Their tooltips; analog: 1 for the analog fields, 0 for the DV / HDV ones. Static strings. */
+PIN_API const char *pin_stop_minutes_help(int which, int analog);
 
 typedef struct {
     uint32_t size;
@@ -1400,7 +1402,7 @@ typedef struct {
      * written (e.g. an empty tape): whatever the reason, no output file was left
      * behind (a file is created by its first frame, never before). When the end was
      * not abnormal (pin_stop_reason_abnormal), stop_text then says so instead of
-     * "Capture finished: 0:00 captured." and PIN_EVT_NO_VIDEO was sent. Cleared
+     * "Capture finished: 0s captured." and PIN_EVT_NO_VIDEO was sent. Cleared
      * when a capture starts. */
     int stop_no_video;
 
@@ -1596,13 +1598,20 @@ PIN_API pin_status_t pin_get_capture_end_status(pin_session_t *s, pin_status_sna
  * "REC <timecode> [deck]  scene 2  123.4 MB  60 s  err 0  missed 0" (and while a retry works on
  * a section, two spaces and pin_format_retry_status()), all of it the
  * whole capture's (MB = total_bytes_written, frames since the capture started). Without a
- * signal "  (no signal 0:14)" after the deck (seconds since the capture's start or its last
+ * signal "  (no signal 14s)" after the deck (seconds since the capture's start or its last
  * frame), analog with a signal but the decoder unlocked "  (sync lost)"; analog frames written
  * without sync (frames_unlocked) "  no sync 120" after the drops, once there are any. */
 PIN_API void pin_format_status_line(const pin_status_snapshot_t *st, char *out, size_t cap);
 /* Seconds as "5m30s" / "1h02m10s" / "45s" (rounded up), for the stop countdowns
  * (idle_stop_remaining_s, duration_remaining_s). */
 PIN_API void pin_format_remaining(double seconds, char *out, size_t cap);
+/* The no-signal countdown for the box over the preview: "Stopping capture in 1m30s", and 1; "" and 0 while it does
+ * not run. */
+PIN_API int pin_format_stop_countdown(const pin_status_snapshot_t *st, char *out, size_t cap);
+/* The line under the stop button the capture was started with: "Stopping in 1m30s, no signal" while that countdown
+ * runs, else "Stopping in 12m30s" to the time limit ("Stopping capture and tape in ..." when the capture drives the
+ * deck), and 1; "" and 0 without either. */
+PIN_API int pin_format_stop_line(const pin_status_snapshot_t *st, char *out, size_t cap);
 /* 1 if a capture that ended this way failed or lost something (device or
  * camera gone, disk full, write error, any error): show a dialog. 0 for the
  * user's own stop and for the limits and end of tape the user asked for. */
@@ -1654,8 +1663,8 @@ typedef enum {
     PIN_EVT_DONE,           /* pin_script_run finished: a = exit code (0 ok, see pin_script_run), text = reason */
     PIN_EVT_DEVICES,        /* device list may have changed (this process's own view) */
     PIN_EVT_CAPTURE_ENDED,  /* a capture ended (after its files were closed): a = pin_stop_reason_t,
-                               text = "Capture finished: 12:30 captured. ..." or, abnormal,
-                               "Capture stopped with 12:30 captured, because ..." */
+                               text = "Capture finished: 12m30s captured. ..." or, abnormal,
+                               "Capture stopped with 12m30s captured, because ..." */
     PIN_EVT_STEP,           /* pin_script_run: a step starts: a = step index, text = its description */
     PIN_EVT_NO_VIDEO,       /* a capture ended that was not abnormal but received no video at all (sent
                                right after PIN_EVT_CAPTURE_ENDED): a = pin_stop_reason_t, text =
@@ -2395,13 +2404,13 @@ PIN_API int pin_format_status_short(const pin_status_snapshot_t *st, int behind_
                                     char *out, size_t cap);
 
 /* The retry of bad sections in one line, "" when the capture does not retry and none did:
- *   holding:    "Errors found: keeping 8 s to re-read, 5 bad frames" (HDV, which counts GOPs, just "5 bad")
+ *   holding:    "Errors found: keeping 8s to re-read, 5 bad frames" (HDV, which counts GOPs, just "5 bad")
  *               (whole tape: "Errors found: keeping 12m30s to re-read at the end, 5 bad frames")
- *   rewinding:  "Retry 1/3: rewinding 14 s, 5 bad frames"
+ *   rewinding:  "Retry 1/3: rewinding 14s, 5 bad frames"
  *   seeking:    "Retry 1/3: finding the section", and with slow play ", then slow 2 (0.33x)" (at normal
  *               speed until there) / " at slow 2 (0.33x)" / ", trying slow 2"
- *   re-reading: "Retry 2/3: re-reading 14 s at slow 2 (0.33x), 5 bad frames left" / "... 14 s, trying slow 2, ..."
- *               / "... 14 s, 5 bad frames left" at normal speed
+ *   re-reading: "Retry 2/3: re-reading 14s at slow 2 (0.33x), 5 bad frames left" / "... 14s, trying slow 2, ..."
+ *               / "... 14s, 5 bad frames left" at normal speed
  *   otherwise:  "Retry: 4 sections, 3 mended, 1 partly" / "Retry: no damage so far"
  * and the multi-line tooltip pin_format_retry_tooltip(): the counts, the learned wind speed,
  * the camera's name. */
@@ -2438,8 +2447,8 @@ PIN_API int pin_preview_capture_info(const pin_status_snapshot_t *st, char *out,
  *   analog    "61.8k · 18 missed" (frames_dropped + write_dropped: every frame lost, the one before
  *             shown again in its place; the damaged ones are in the tooltip)
  * pin_format_frames_detail(): its multi-line tooltip, the same short counts. A heading "Since capture
- * start (41:12)" / "Since the input was selected (3:05)" / "Since the counters were reset (0:12)" /
- * "Last capture (ended 14:32, 41:12 long, 3 files)" (counters_frozen), and once there are frames a verdict:
+ * start (41:12)" / "Since the input was selected (3m05s)" / "Since the counters were reset (12s)" /
+ * "Last capture (ended 14:32, 41m12s long, 3 files)" (counters_frozen), and once there are frames a verdict:
  * ": no problems" / ": good" / ": some problems" / ": many problems" (the last two from more than 0.1 % and
  * 1 % of the frames bad, or 0.01 % and 0.1 % missed or not written; of at least 7500 frames). Then "45 of
  * 61.8k frames have errors (0.07 %), 12 in the last 5 min (0.2 %)" (the last 5 minutes DV / HDV only, while
@@ -2461,12 +2470,12 @@ PIN_API void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_
  * written without sync (frames_unlocked) as ", without sync 120" after the drops, when any. */
 PIN_API void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size_t cap);
 /* The desktop notification for a capture that ended; st from pin_get_capture_end_status().
- *   normal end    "Capture for Holiday 1998 done"
- *                 "41:12 · 8.9 GB in 2 files · 12 frames with errors, 3 missed" (or "no errors"),
+ *   normal end    "Capture for Holiday 1998 finished"
+ *                 "41m12s · 8.9 GB in 2 files · 12 frames with errors, 3 missed" (or "no errors"),
  *                 and on a second line why it ended ("End of the tape", "Time limit reached", ...)
  *   abnormal end  "Capture for Holiday 1998 stopped" and stop_text
  *   no video      "Capture for Holiday 1998: no video received" and stop_text
- * Without a capture_title "Capture done" etc. Pass 320 bytes for the title, 512 for the body. */
+ * Without a capture_title "Capture finished" etc. Pass 320 bytes for the title, 512 for the body. */
 PIN_API void pin_format_capture_notification(const pin_status_snapshot_t *st, char *title, size_t title_cap,
                                              char *body, size_t body_cap);
 PIN_API void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t cap);

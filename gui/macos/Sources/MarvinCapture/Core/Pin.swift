@@ -568,6 +568,18 @@ enum Pin {
     }
     static func formatBytes(_ bytes: UInt64) -> String { format { pin_format_bytes(bytes, $0, $1) } }
     static func formatTimeLeft(_ seconds: Double) -> String { format { pin_format_time_left(seconds, $0, $1) } }
+    /// "Stopping capture in 1m30s" while the no-signal countdown runs, else "".
+    static func formatStopCountdown(_ st: pin_status_snapshot_t) -> String {
+        withStatus(st) { p in format { _ = pin_format_stop_countdown(p, $0, $1) } }
+    }
+    /// The line under the stop button: "Stopping in 12m30s", or "".
+    static func formatStopLine(_ st: pin_status_snapshot_t) -> String {
+        withStatus(st) { p in format { _ = pin_format_stop_line(p, $0, $1) } }
+    }
+    /// The tooltip of "Stop after" (0) or "Stop no signal" (1).
+    static func stopMinutesHelp(_ which: Int, analog: Bool) -> String {
+        String(cString: pin_stop_minutes_help(Int32(which), analog ? 1 : 0))
+    }
     static func formatRemaining(_ seconds: Double) -> String { format { pin_format_remaining(seconds, $0, $1) } }
 
     /// What a dock / taskbar progress indicator shows (mode and 0...1 fraction).

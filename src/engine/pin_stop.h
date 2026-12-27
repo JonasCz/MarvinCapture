@@ -59,13 +59,13 @@ uint64_t pin_stop_file_cap(uint64_t limit);
  * more than half the limit. */
 uint64_t pin_stop_file_cap_queued(uint64_t limit, uint64_t queue_max);
 
-/* "the file reached the 4 GiB size limit of the FAT32 drive" (a limit other than FAT32's own,
+/* "the file reached the 4 GB size limit of the FAT32 drive" (a limit other than FAT32's own,
  * from a test, in MB): the detail of a capture that had to stop there (analog; DV and HDV go on
  * in a new file). */
 void pin_stop_file_limit_text(uint64_t limit, char *out, size_t cap);
 
 /* The output check's note for a FAT32 drive (pin_output_check_t.message): "This is a FAT32 drive:
- * its files cannot pass 4 GiB, so the capture will go on in a new file about every 19 minutes."
+ * files on it cannot be larger than 4 GB, so the capture will go on in a new file about every 19 minutes."
  * (DV and HDV), or for analog "... so the capture will stop after about 3 minutes.". minutes:
  * how long a file lasts at the format's rate. */
 void pin_stop_file_limit_note(uint64_t limit, int analog, double minutes, char *out, size_t cap);
@@ -73,11 +73,11 @@ void pin_stop_file_limit_note(uint64_t limit, int analog, double minutes, char *
 /* pin_stop_reason_abnormal(): device / camera gone, disk full, write or other error. */
 int pin_stop_abnormal(pin_stop_reason_t reason);
 
-/* "12:30" / "1:02:05" / "0:45", rounded down (what was captured). */
+/* "12m30s" / "1h02m05s" / "45s", rounded down (what was captured). */
 void pin_stop_format_duration(double seconds, char *out, size_t cap);
 
-/* A normal end: "Capture finished: 12:30 captured. <Detail>."; an abnormal one (pin_stop_abnormal()):
- * "Capture stopped with 12:30 captured, because <detail>." detail (no capital, no full stop) may be
+/* A normal end: "Capture finished: 12m30s captured. <Detail>."; an abnormal one (pin_stop_abnormal()):
+ * "Capture stopped with 12m30s captured, because <detail>." detail (no capital, no full stop) may be
  * NULL / "" for the reason's default wording; PIN_STOP_USER has none. */
 void pin_stop_message(pin_stop_reason_t reason, double captured_s, const char *detail,
                       char *out, size_t cap);

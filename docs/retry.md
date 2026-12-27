@@ -266,7 +266,7 @@ If the temporary file cannot be written (drive full, no permission), the engine 
 with sections only (`retry_stats.spool_failed`).
 
 While it winds back and re-reads, the no-signal timeout and the time limit stand still, the status
-says what it does (`retry_phase`, `pin_format_retry_status()`: "Retry 2/3: re-reading 14 s at
+says what it does (`retry_phase`, `pin_format_retry_status()`: "Retry 2/3: re-reading 14s at
 slow 2 (0.33x), 5 bad frames left", or "trying slow 2" while that speed is being measured), and a `PIN_EVT_RETRY` reports each change. The status keeps the counts (`retry_sections`,
 `retry_fixed`, `retry_partly`, `retry_failed`, `retry_mended`, `retry_rewinds`, the learned
 `retry_wind_speed`, `retry_whole_tape`, `retry_spool_bytes`) after the capture, and `pin_format_retry_tooltip()` has them as text. Frame

@@ -1666,23 +1666,21 @@ void pin_session_format_kind_help(pin_kind_t kind, char *out, size_t cap)
     /* AVI and MOV get their index, sizes and moov only when the file is closed; an unclean end
      * (kill, power loss, pulled drive, full disk) leaves one that many players cannot open. */
     if (kind == PIN_KIND_ANALOG)
-        snprintf(out, cap, "AVI is not usable in case of unexpected power loss or crash. MKV stays "
-                 "readable.");
+        snprintf(out, cap, "If the computer crashes or loses power during a capture, the AVI file may not open "
+                 "afterwards; an MKV stays playable up to that point.");
     else if (kind == PIN_KIND_DV)
         /* DV has an MKV format only where a hardware encoder is */
-        snprintf(out, cap, "AVI and MOV are not usable in case of unexpected power loss or crash. %s",
+        snprintf(out, cap, "If the computer crashes or loses power during a capture, the AVI or MOV file may not "
+                 "open afterwards; %s playable up to that point.",
                  format_offered_known(PIN_FMT_DV_H264_MKV) || format_offered_known(PIN_FMT_DV_HEVC_MKV)
-                     ? "MKV and the raw .dv stay readable." : "The raw .dv stays readable.");
+                     ? "MKV and the raw .dv stay" : "the raw .dv stays");
     else if (kind == PIN_KIND_HDV)
-        snprintf(out, cap, "MOV is not usable in case of unexpected power loss or crash. MKV and the "
-                 "raw .m2t stay readable.\n\n"
-                 "Note the MOV and MKV for capturing HDV are not truly lossless: undamaged "
-                 "frames are passed through as is, and MarvinCapture re-encodes broken frames with "
-                 "the damage concealed (by ffmpeg's decoder). This improves compatibility with "
-                 "applications such as DaVinci Resolve, preventing clip import failure / rendering "
-                 "failure. However, applications will no longer be able to know where the damage / "
-                 "concealment happened. If you need truly lossless, use the .m2t raw HDV stream "
-                 "instead.");
+        snprintf(out, cap, "If the computer crashes or loses power during a capture, the MOV file may not open "
+                 "afterwards; MKV and the raw .m2t stay playable up to that point.\n\n"
+                 "In MOV and MKV, damaged frames are repaired by re-encoding them; all others are copied as "
+                 "they are. Programs such as DaVinci Resolve can otherwise fail to import or render the file, "
+                 "but afterwards nothing shows where the damage was. For an exact copy of the tape choose the "
+                 "raw .m2t.");
 }
 
 void pin_session_format_scene_split_help(pin_format_t f, char *out, size_t cap)
@@ -1712,7 +1710,8 @@ void pin_session_format_aspect_help(pin_format_t f, char *out, size_t cap)
         return;
     const pin_format_info_t *fi = &g_formats[f];
     if (fi->supports_aspect)
-        snprintf(out, cap, "Override aspect ratio in output file.");
+        snprintf(out, cap, "Marks the file as 4:3 or 16:9, so that players show it in the right shape. "
+                 "Choose 16:9 if a widescreen recording looks squeezed.");
     else
         snprintf(out, cap, "Not possible to set the aspect ratio for .%s files.", fi->extension);
 }

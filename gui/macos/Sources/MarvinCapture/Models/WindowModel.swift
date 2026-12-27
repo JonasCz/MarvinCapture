@@ -1254,7 +1254,8 @@ final class WindowModel {
             return nil
         }
         if st != PIN_OK {
-            showInfo("Can't capture to this location", message.isEmpty ? Pin.errorText(st) : message, .error)
+            showInfo(st == PIN_ERR_CODEC ? "Can't capture in this format" : "Can't capture to this location",
+                     message.isEmpty ? Pin.errorText(st) : message, .error)
             return nil
         }
 
@@ -1390,22 +1391,6 @@ final class WindowModel {
         for o in tickObservers { o() }
     }
 
-    /// The line under the stop button the capture was started with (see `captureSubtitle`): the no-signal
-    /// countdown if it is running, else the time limit, else none.
-    private func captureSubtitleText(_ st: pin_status_snapshot_t) -> String {
-        guard st.state == PIN_STATE_CAPTURING else { return "" }
-        let t: String
-        if st.signal == 0, st.idle_stop_remaining_s >= 0 {
-            t = Pin.formatRemaining(st.idle_stop_remaining_s) + ", no signal"
-        } else if st.duration_remaining_s >= 0 {
-            t = Pin.formatRemaining(st.duration_remaining_s)
-        } else {
-            return ""
-        }
-        if !isDvInput || !captureWithDeck { return "Stopping in \(t)" }
-        return "Stopping capture and tape in \(t)"
-    }
-
     private func applyStatus(_ st: pin_status_snapshot_t) {
         set(\.sessionState, st.state)
         set(\.sessionStateText, Pin.formatState(st))
@@ -1489,13 +1474,13 @@ final class WindowModel {
         set(\.previewBoxVisible, box.show)
         set(\.captureInfoText, Pin.previewCaptureInfo(st))
         set(\.savedFileText, Pin.formatSavedFile(st))
-        let counting = st.state == PIN_STATE_CAPTURING && st.signal == 0 && st.idle_stop_remaining_s >= 0
+        let countdown = Pin.formatStopCountdown(st)
+        let counting = !countdown.isEmpty
         if counting {
-            let left = Pin.formatRemaining(st.idle_stop_remaining_s)
-            set(\.noSignalCountdownText, "Stopping capture in \(left)")
+            set(\.noSignalCountdownText, countdown)
             set(\.noSignalCountdownFraction, activeIdleStopS > 0 ? Swift.min(Swift.max(st.idle_stop_remaining_s / activeIdleStopS, 0), 1) : 0)
         }
-        set(\.captureSubtitle, captureSubtitleText(st))
+        set(\.captureSubtitle, Pin.formatStopLine(st))
         set(\.noSignalCountdownVisible, counting)
         set(\.progressVisible, st.state == PIN_STATE_PREPARING)
         set(\.progressIndeterminate, st.progress_percent < 0)

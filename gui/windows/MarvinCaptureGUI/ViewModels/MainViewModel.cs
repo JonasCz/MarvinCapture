@@ -101,6 +101,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public bool IsIdle => !IsCapturing;
 
+    /// <summary>Tooltips of the analog stop fields.</summary>
+    public string AnalogStopAfterHelp => Native.StopMinutesHelp(0, analog: true);
+    public string AnalogStopNoSignalHelp => Native.StopMinutesHelp(1, analog: true);
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(PlayAndCaptureEnabled), nameof(ManualCaptureTip), nameof(CaptureEnabled), nameof(CanStop),
                               nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckSpeedEnabled), nameof(DeckEjectEnabled), nameof(DeckEjectShown), nameof(DvAutoCaptureEnabled))]
@@ -1485,11 +1489,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         CaptureInfoVisible = CaptureInfoText.Length > 0;
         SavedFileText = Native.FormatSavedFile(in st);
         SavedFileVisible = CaptureInfoVisible && SavedFileText.Length > 0;
-        bool counting = st.State == PinState.Capturing && st.Signal == 0 && st.IdleStopRemainingS >= 0;
+        string countdown = Native.FormatStopCountdown(in st);
+        bool counting = countdown.Length > 0;
         if (counting)
         {
-            var left = Native.FormatRemaining(st.IdleStopRemainingS);
-            NoSignalCountdownText = $"Stopping capture in {left}";
+            NoSignalCountdownText = countdown;
             NoSignalCountdownFraction = _activeIdleStopS > 0 ? Math.Clamp(st.IdleStopRemainingS / _activeIdleStopS, 0, 1) : 0;
         }
         UpdateStopSubtitles(in st);
@@ -1511,40 +1515,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Second line of the stop buttons: only on the button the running capture was started with.
-    /// The time is the no-signal countdown (", no signal") while no signal arrives and that timeout
-    /// counts, else the capture time limit; no line when neither runs.
+    /// Second line of the stop buttons (pin_format_stop_line): only on the button the running capture was started with.
     /// </summary>
     private void UpdateStopSubtitles(in PinStatusSnapshot st)
     {
-        string manual = "", auto = "", analog = "";
-        if (st.State == PinState.Capturing)
-        {
-            string? t = null;
-            if (st.Signal == 0 && st.IdleStopRemainingS >= 0)
-            {
-                t = Native.FormatRemaining(st.IdleStopRemainingS) + ", no signal";
-            }
-            else if (st.DurationRemainingS >= 0)
-            {
-                t = Native.FormatRemaining(st.DurationRemainingS);
-            }
-            if (t is not null)
-            {
-                if (!IsDvInput)
-                {
-                    analog = $"Stopping in {t}";
-                }
-                else if (!_captureWithDeck)
-                {
-                    manual = $"Stopping in {t}";
-                }
-                else
-                {
-                    auto = $"Stopping capture and tape in {t}";
-                }
-            }
-        }
+        string line = Native.FormatStopLine(in st);
+        string analog = IsDvInput ? "" : line;
+        string manual = IsDvInput && !_captureWithDeck ? line : "";
+        string auto = IsDvInput && _captureWithDeck ? line : "";
         ManualSubtitle = manual;
         AutoSubtitle = auto;
         if (_analogStopLine != analog)

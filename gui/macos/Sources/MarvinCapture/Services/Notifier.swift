@@ -30,15 +30,20 @@ final class Notifier {
     private let clicks = NotificationClicks()
     private var available: Bool { Bundle.main.bundleIdentifier != nil }
 
-    /// Asks for .alert and .sound once; call when a capture starts.
-    func requestAuthorizationIfNeeded() {
-        guard available, !requested else { return }
-        requested = true
-        // a notification with a saved file has a "Show in Finder" button
+    /// The "Show in Finder" button of a notification with a saved file. At launch: a click on a notification
+    /// left from before the app was quit starts it again and is delivered then.
+    func registerActions() {
+        guard available else { return }
         let show = UNNotificationAction(identifier: Self.showAction, title: "Show in Finder", options: [])
         UNUserNotificationCenter.current().setNotificationCategories(
             [UNNotificationCategory(identifier: Self.savedCategory, actions: [show], intentIdentifiers: [], options: [])])
         UNUserNotificationCenter.current().delegate = clicks
+    }
+
+    /// Asks for .alert and .sound once; call when a capture starts.
+    func requestAuthorizationIfNeeded() {
+        guard available, !requested else { return }
+        requested = true
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 

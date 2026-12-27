@@ -82,16 +82,18 @@ struct PreviewMessageBox: View {
             }
             .frame(width: 360, height: 80)   // the text area: its content centred
             if !model.captureInfoText.isEmpty, !model.savedFileText.isEmpty {
-                HStack(spacing: 12) {
+                // centred like the text above
+                VStack(spacing: 10) {
                     Text(model.savedFileText)
+                        .fontWeight(.semibold)
                         .lineLimit(1).truncationMode(.middle)
                         .help(model.savedFilePath)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Show in Finder") { WindowModel.showInFinder(model.savedFilePath) }
                 }
                 .frame(width: 360)
             }
             if !model.captureInfoText.isEmpty {
+                Divider().frame(width: 360).padding(.top, 14).padding(.bottom, 8)
                 // scrolls when the preview is too low for it
                 ViewThatFits(in: .vertical) {
                     captureInfo

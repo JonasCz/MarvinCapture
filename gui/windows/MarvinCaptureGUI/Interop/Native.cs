@@ -864,6 +864,28 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
+    private static partial int pin_format_stop_countdown(in PinStatusSnapshot st, byte* out_, nuint cap);
+
+    /// <summary>"Stopping capture in 1m30s" while the no-signal countdown runs, else "".</summary>
+    public static string FormatStopCountdown(in PinStatusSnapshot st)
+    {
+        const int cap = 96;
+        byte* buf = stackalloc byte[cap];
+        return pin_format_stop_countdown(in st, buf, (nuint)cap) != 0 ? Utf8Fixed.Get(buf, cap) : "";
+    }
+
+    [LibraryImport(Lib)]
+    private static partial int pin_format_stop_line(in PinStatusSnapshot st, byte* out_, nuint cap);
+
+    /// <summary>The line under the stop button: "Stopping in 12m30s", or "".</summary>
+    public static string FormatStopLine(in PinStatusSnapshot st)
+    {
+        const int cap = 96;
+        byte* buf = stackalloc byte[cap];
+        return pin_format_stop_line(in st, buf, (nuint)cap) != 0 ? Utf8Fixed.Get(buf, cap) : "";
+    }
+
+    [LibraryImport(Lib)]
     private static partial PinProgressMode pin_status_progress(in PinStatusSnapshot st, double idleTotalS,
                                                                double durationTotalS, ref double fraction);
 
@@ -1548,6 +1570,11 @@ public static unsafe partial class Native
     private static partial nint pin_stop_minutes_label(int which, int slowPlay);
     /// <summary>The label of "Stop after" (0) or "Stop no signal" (1): the minutes are tape time in slow motion.</summary>
     public static string StopMinutesLabel(int which, bool slowPlay) => PtrToUtf8(pin_stop_minutes_label(which, slowPlay ? 1 : 0));
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_stop_minutes_help(int which, int analog);
+    /// <summary>The tooltip of "Stop after" (0) or "Stop no signal" (1).</summary>
+    public static string StopMinutesHelp(int which, bool analog) => PtrToUtf8(pin_stop_minutes_help(which, analog ? 1 : 0));
 
     [LibraryImport(Lib)]
     private static partial void pin_fit_rect(int darNum, int darDen, int w, int h, out int x, out int y, out int rw, out int rh);

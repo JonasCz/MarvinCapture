@@ -45,11 +45,11 @@ uint64_t pin_stop_file_cap_queued(uint64_t limit, uint64_t queue_max)
     return limit - margin;
 }
 
-/* "4 GiB", or a test's limit in MB */
+/* "4 GB" (what a user knows FAT32's 4 GiB as), or a test's limit in MB */
 static void limit_size(uint64_t limit, char *out, size_t cap)
 {
     if (limit == PIN_FAT32_FILE_MAX)
-        snprintf(out, cap, "4 GiB");
+        snprintf(out, cap, "4 GB");
     else
         snprintf(out, cap, "%.1f MB", (double)limit / 1e6);
 }
@@ -80,7 +80,7 @@ void pin_stop_file_limit_note(uint64_t limit, int analog, double minutes, char *
         snprintf(when, sizeof(when), "go on in a new file about every minute");
     else
         snprintf(when, sizeof(when), "go on in a new file about every %ld minutes", m);
-    snprintf(out, cap, "This is a FAT32 drive: its files cannot pass %s, so the capture will %s.",
+    snprintf(out, cap, "This is a FAT32 drive: files on it cannot be larger than %s, so the capture will %s.",
              size, when);
 }
 
@@ -108,9 +108,11 @@ void pin_stop_format_duration(double seconds, char *out, size_t cap)
         return;
     long n = seconds > 0 ? (long)seconds : 0;
     if (n >= 3600)
-        snprintf(out, cap, "%ld:%02ld:%02ld", n / 3600, (n / 60) % 60, n % 60);
+        snprintf(out, cap, "%ldh%02ldm%02lds", n / 3600, (n / 60) % 60, n % 60);
+    else if (n >= 60)
+        snprintf(out, cap, "%ldm%02lds", n / 60, n % 60);
     else
-        snprintf(out, cap, "%ld:%02ld", n / 60, n % 60);
+        snprintf(out, cap, "%lds", n);
 }
 
 static const char *default_detail(pin_stop_reason_t reason)

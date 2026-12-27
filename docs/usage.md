@@ -206,7 +206,7 @@ complete and the HDV picture in progress is dropped ([hdv.md](reference/hdv.md#t
 
 Standard output (`--capture -`) cannot start a new file: a standard, aspect, audio or
 HDV format change goes on in the same stream (raw DIF and TS carry it), but DV <-> HDV
-ends the capture: "Capture stopped with 0:12 captured, because the input changed from
+ends the capture: "Capture stopped with 12s captured, because the input changed from
 DV to HDV; a pipe carries one format only." (an error: dialog, exit 4).
 
 Tested with synthetic streams only (`test_replay_mixed_dv`, `test_replay_mixed_kind`):
@@ -331,10 +331,10 @@ confirmed, the hold-back FIFO: about a second) land in the previous clip.
 The status bar shows the counts short, numbers first (`pin_format_frames`): DV / HDV
 `61.8k · 45 err · 0 missed`, analog `61.8k · 18 missed`
 (missed: frames lost, the one before shown again in their place, or refused by a too slow disk). Its tooltip (`pin_format_frames_detail`) says whose totals they are
-("Since capture start (41:12)", "Since the input was selected (3:05)", or "Last capture (ended
-14:32, 41:12 long, 3 files)": when a capture ends its totals stay as they were, nothing more is
+("Since capture start (41m12s)", "Since the input was selected (3m05s)", or "Last capture (ended
+14:32, 41m12s long, 3 files)": when a capture ends its totals stay as they were, nothing more is
 counted, until the next capture or input switch). While no video comes in and no capture runs, a click on
-the counter (Windows, macOS) resets it ("Since the counters were reset (0:12)"). A verdict follows it:
+the counter (Windows, macOS) resets it ("Since the counters were reset (12s)"). A verdict follows it:
 
 | Verdict | Frames with errors (analog: without sync, or incomplete) | Frames missed or not written |
 |---|---|---|
@@ -347,7 +347,7 @@ The worse of the two counts. The shares are of at least 7,500 frames (5 minutes)
 of a capture is not "many problems". Example:
 
 ```
-Since capture start (10:16): some problems
+Since capture start (10m16s): some problems
 11 of 10.8k frames have errors (0.1 %), none in the last 5 min
 
 Tape and deck
@@ -432,8 +432,8 @@ rate; implausible values (< 1 GB/h, > 300 GB/h) are ignored.
 
 Every end of a capture is reported once, after its files are closed, as
 `PIN_EVT_CAPTURE_ENDED` (`a` = `pin_stop_reason_t`, text = one sentence such as
-"Capture stopped with 12:30 captured, because the output drive is almost
-full (60 MB left)." or, for a normal end, "Capture finished: 12:30 captured. The end of the tape was reached.") and in the status (`stop_reason`, `stop_captured_s`,
+"Capture stopped with 12m30s captured, because the output drive is almost
+full (60 MB left)." or, for a normal end, "Capture finished: 12m30s captured. The end of the tape was reached.") and in the status (`stop_reason`, `stop_captured_s`,
 `stop_text`, kept until the next capture starts). The captured time is the
 frame count, not the wall time (a retry's re-reads are not counted twice).
 
@@ -534,7 +534,7 @@ short of it (about 3.7 GiB): their sink holds up to 224 MiB of its own that only
 reaches the file later (64 MiB of GOPs waiting to be checked, 160 MiB waiting
 behind a repair; `PIN_HDVMUX_QUEUE_MAX` in `src/sinks/pin_sink.h`), plus 16 MiB
 for the index written at close (`pin_stop_file_cap_queued()`). An analog capture stops there instead
-(`DISK_FULL`, "the file reached the 4 GiB size limit of the FAT32 drive"; about
+(`DISK_FULL`, "the file reached the 4 GB size limit of the FAT32 drive"; about
 3.5 min of AVI, 8 min of FFV1), with the file finished. Standard output is not
 affected. The output check says which happens before the capture starts. Use
 exFAT or NTFS for long analog captures.

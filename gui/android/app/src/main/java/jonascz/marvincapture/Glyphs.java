@@ -285,7 +285,7 @@ final class Glyphs {
             if (recording == this.recording && finishing == this.finishing) return;
             this.recording = recording;
             this.finishing = finishing;
-            setContentDescription(finishing ? "Finalizing" : recording ? "Stop capture" : "Start capture");
+            setContentDescription(finishing ? "Finishing the files" : recording ? "Stop capture" : "Start capture");
             invalidate();
         }
 

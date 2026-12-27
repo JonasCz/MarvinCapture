@@ -739,7 +739,7 @@ public final class CaptureService extends Service {
         if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         int state = status.state();
         if (session == 0 || state == Core.STATE_STOPPING || state == Core.STATE_CLOSED) {
-            b.setContentTitle(state == Core.STATE_STOPPING ? status.text(Core.SS_STATE) : "Finalizing…")
+            b.setContentTitle(state == Core.STATE_STOPPING ? status.text(Core.SS_STATE) : "Finishing the files…")
                     .setProgress(0, 0, true);
         } else if (!status.isCapturing()) {
             b.setContentTitle("Starting capture…");
@@ -751,10 +751,9 @@ public final class CaptureService extends Service {
                     .setUsesChronometer(true)
                     .setShowWhen(true)
                     .setWhen(captureStartWall);
-            String left = status.signal() ? status.text(Core.SS_DURATION_LEFT) : status.text(Core.SS_IDLE_LEFT);
+            String left = status.text(Core.SS_STOP_LINE);
             if (!left.isEmpty()) b.setStyle(new Notification.BigTextStyle().bigText(
-                    status.text(Core.SS_SIZES) + " " + status.text(Core.SS_STORAGE_FREE) + "\nStopping in " + left
-                            + (status.signal() ? "" : ", no signal")));
+                    status.text(Core.SS_SIZES) + " " + status.text(Core.SS_STORAGE_FREE) + "\n" + left));
         }
         if (session != 0 && status.stopAllowed()) {
             PendingIntent stop = PendingIntent.getService(this, 1,

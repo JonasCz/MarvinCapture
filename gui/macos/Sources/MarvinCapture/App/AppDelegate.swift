@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One window per process: no tab bar, and no "Show Tab Bar" / "Merge All Windows" menu items.
         NSWindow.allowsAutomaticWindowTabbing = false
+        Notifier.shared.registerActions()
         let startup = Startup.run()
         var model: AppModel?
         if case .ok = startup {

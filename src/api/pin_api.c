@@ -1303,6 +1303,18 @@ const char *pin_stop_minutes_label(int which, int slow_play)
     return slow_play ? "St. no signal (tape mins)" : "Stop no signal (mins)";
 }
 
+const char *pin_stop_minutes_help(int which, int analog)
+{
+    if (which == 0)
+        return analog ? "Stops the capture after this many minutes, whether or not there is a signal. 0 = never."
+                      : "Stops the capture and the tape after this many minutes of capture, whether or not there is "
+                        "a signal. Time spent winding back and re-reading does not count. 0 = never.";
+    return analog ? "Stops the capture when there has been no signal for this many minutes, as after the end of the "
+                    "recording. 0 = never."
+                  : "Stops the capture when nothing has come from the tape for this many minutes: this is how the "
+                    "end of the recording is found. Time spent winding back does not count. 0 = never.";
+}
+
 const char *pin_retry_setting_help(int which)
 {
     switch (which) {
@@ -1373,9 +1385,14 @@ int pin_format_output_question(const pin_output_check_t *c, char *title, size_t 
     /* a name that is taken has a question of its own (overwrite) */
     const char *msg = c->collision ? "" : c->message;
     if (!msg[0] && c->fat32)
-        msg = "This is a FAT32 drive: its files cannot pass 4 GiB.";
+        msg = "This is a FAT32 drive: files on it cannot be larger than 4 GB.";
     if (!msg[0] && !c->low_space)
         return 0;
+    if (!c->free_bytes && !c->low_space) {      /* the free space could not be read */
+        snprintf(title, title_cap, "Check the destination");
+        snprintf(text, text_cap, "%s%s", msg, msg[strlen(msg) - 1] != '.' ? "." : "");
+        return 1;
+    }
     char size[32], room[48];
     pin_ui_format_bytes(c->free_bytes, size, sizeof(size));
     unsigned long long m = c->minutes_left;
@@ -1576,11 +1593,9 @@ void pin_format_status_line(const pin_status_snapshot_t *st, char *out, size_t c
          * retry winds back and re-reads, which has no pictures on purpose */
         char nosig[40] = "";
         if (!st->signal && !(st->retry_on && st->retry_phase >= PIN_RETRY_PHASE_REWINDING)) {
-            long long t = st->idle_s > 0 ? (long long)st->idle_s : 0;
-            if (t >= 3600)
-                snprintf(nosig, sizeof(nosig), "  (no signal %lld:%02lld:%02lld)", t / 3600, t / 60 % 60, t % 60);
-            else
-                snprintf(nosig, sizeof(nosig), "  (no signal %lld:%02lld)", t / 60, t % 60);
+            char t[24];
+            pin_stop_format_duration(st->idle_s, t, sizeof(t));
+            snprintf(nosig, sizeof(nosig), "  (no signal %s)", t);
         } else if (st->signal && ST_HAS(st, video_unlocked) && st->video_unlocked) {
             /* analog: a signal, but the decoder lost the vertical sync (tape snow, a rolling picture) */
             snprintf(nosig, sizeof(nosig), "  (sync lost)");
@@ -1656,21 +1671,14 @@ int pin_validate_output_name(const char *name, char *reason, size_t cap)
 int pin_check_text_lengths(const char *path, const char *title, char *reason, size_t cap)
 {
     const char *what = NULL;
-    size_t have = 0, max = 0;
-    if (path && strlen(path) >= PIN_PATH_MAX) {
+    if (path && strlen(path) >= PIN_PATH_MAX)
         what = "The output path";
-        have = strlen(path);
-        max = PIN_PATH_MAX - 1;
-    } else if (title && strlen(title) >= PIN_TEXT_MAX) {
+    else if (title && strlen(title) >= PIN_TEXT_MAX)
         what = "The file name";
-        have = strlen(title);
-        max = PIN_TEXT_MAX - 1;
-    }
     if (!what)
         return 1;
     if (reason && cap)
-        snprintf(reason, cap, "%s is too long (%zu bytes; at most %zu). Choose a shorter folder or name.",
-                 what, have, max);
+        snprintf(reason, cap, "%s is too long. Choose a shorter folder or name.", what);
     return 0;
 }
 
@@ -1886,13 +1894,40 @@ int pin_format_status_short(const pin_status_snapshot_t *st, int behind_hub, cha
     return 0;
 }
 
-/* A stretch of tape: "14 s", "12m30s". */
+/* A stretch of tape: "14s", "12m30s", to the nearest second. */
 static void retry_length(double s, char *out, size_t cap)
 {
-    if (s < 59.5)
-        snprintf(out, cap, "%.0f s", s);
-    else
-        pin_format_remaining(s, out, cap);
+    pin_stop_format_duration(s + 0.5, out, cap);
+}
+
+int pin_format_stop_countdown(const pin_status_snapshot_t *st, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return 0;
+    out[0] = 0;
+    if (!st || st->state != PIN_STATE_CAPTURING || st->signal || st->idle_stop_remaining_s < 0)
+        return 0;
+    char t[32];
+    pin_format_remaining(st->idle_stop_remaining_s, t, sizeof(t));
+    snprintf(out, cap, "Stopping capture in %s", t);
+    return 1;
+}
+
+int pin_format_stop_line(const pin_status_snapshot_t *st, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return 0;
+    out[0] = 0;
+    if (!st || st->state != PIN_STATE_CAPTURING)
+        return 0;
+    int idle = !st->signal && st->idle_stop_remaining_s >= 0;
+    if (!idle && st->duration_remaining_s < 0)
+        return 0;
+    char t[32];
+    pin_format_remaining(idle ? st->idle_stop_remaining_s : st->duration_remaining_s, t, sizeof(t));
+    snprintf(out, cap, "%s in %s%s", st->input == PIN_INPUT_DV && st->capture_with_deck
+                                         ? "Stopping capture and tape" : "Stopping", t, idle ? ", no signal" : "");
+    return 1;
 }
 
 void pin_format_retry_status(const pin_status_snapshot_t *st, char *out, size_t cap)
@@ -2150,7 +2185,7 @@ void pin_format_capture_notification(const pin_status_snapshot_t *st, char *titl
         snprintf(body, body_cap, "%s", st->stop_text);
         return;
     }
-    snprintf(title, title_cap, "Capture%s%s done", of, name);
+    snprintf(title, title_cap, "Capture%s%s finished", of, name);
 
     char len[24], size[80] = "", bad[128] = "", n[32];
     pin_stop_format_duration(st->stop_captured_s, len, sizeof(len));

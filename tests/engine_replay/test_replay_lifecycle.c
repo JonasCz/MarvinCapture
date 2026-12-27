@@ -320,7 +320,7 @@ static void test_cancel_then_close_fail(const char *dv)
 /* Stop while the capture waits for its first frame (the replay holds the first byte back for
  * 60 s): the API shows it as capturing, the stop takes effect at once, no file. The no-signal
  * time counts from the capture's start, not from the session's (the status line once said
- * "no signal 0:14" right after PLAY: the bring-up and the wait before the capture). */
+ * "no signal 14s" right after PLAY: the bring-up and the wait before the capture). */
 static void test_stop_waiting(const char *dv)
 {
     pin_test_setenv("PIN_REPLAY_HOLD_MS", "60000");
@@ -346,7 +346,7 @@ static void test_stop_waiting(const char *dv)
     char line[256];
     pin_format_status_line(&snap, line, sizeof(line));
     printf("status: %s\n", line);
-    CHECK(strstr(line, "(no signal 0:00)") || strstr(line, "(no signal 0:01)"));
+    CHECK(strstr(line, "(no signal 0s)") || strstr(line, "(no signal 1s)"));
 
     CHECK(pin_capture_stop(s) == PIN_OK);
     pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 3000, &snap);
