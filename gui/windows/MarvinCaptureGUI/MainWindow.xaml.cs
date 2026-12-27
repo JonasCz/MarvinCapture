@@ -41,6 +41,7 @@ public sealed partial class MainWindow : Window
     private readonly TaskbarButton _taskbar;
     private readonly SessionEndGuard _sessionEnd;
     private readonly IconicThumbnail _iconicThumb;
+    private (int W, int H) _iconicSize = (145, 109); // the supplied thumbnail's bitmap; until the first request the usual one at 100 %
     private bool _released;
     private readonly SemaphoreSlim _dialogGate = new(1, 1);
 
@@ -80,7 +81,7 @@ public sealed partial class MainWindow : Window
         _notifier = new CaptureNotifier(() => DispatcherQueue.TryEnqueue(ShowFromNotification));
         _sessionEnd = new SessionEndGuard(_hwnd, () => VM.IsCapturing, VM.StopCapture, SaveWindowGeometry, ReleaseSession);
         _iconicThumb = new IconicThumbnail(_hwnd, DispatcherQueue,
-            (w, h) => _preview?.RenderThumbnail(w, h) ?? 0,
+            RenderIconicThumbnail,
             live => _preview?.SetThumbnailLive(live),
             () => _preview?.LastThumbnailInfo ?? "no preview");
         ConsoleOutput.RegisterCtrlHandler(DispatcherQueue, ReleaseSession);
@@ -360,15 +361,33 @@ public sealed partial class MainWindow : Window
                       && (_preview.HasFrame || VM.SignalLocked);
         if (active)
         {
-            // The shell applies the thumbnail clip to the supplied bitmap too: a clip in window pixels
-            // leaves nothing of a 200 px thumbnail (an empty grey box). No clip while supplying it.
-            _taskbar.SetThumbnailClip(null);
+            // The shell applies the thumbnail clip to the supplied bitmap too, and gives the thumbnail
+            // the clip's shape. So the clip is the whole bitmap: one in window pixels leaves nothing of
+            // it (an empty grey box), and without one the thumbnail can get the shape of the window,
+            // with the 4:3 bitmap stretched to it.
+            _taskbar.SetThumbnailClip((0, 0, _iconicSize.W, _iconicSize.H));
         }
         _iconicThumb.SetActive(active);
         if (!active)
         {
             UpdateThumbnailClip();
         }
+    }
+
+    /// <summary>The picture for IconicThumbnail; the clip follows the bitmap's size (it depends on the DPI).</summary>
+    private nint RenderIconicThumbnail(int maxWidth, int maxHeight)
+    {
+        if (_preview is null)
+        {
+            return 0;
+        }
+        nint bmp = _preview.RenderThumbnail(maxWidth, maxHeight, out int w, out int h);
+        if (bmp != 0 && (w, h) != _iconicSize)
+        {
+            _iconicSize = (w, h);
+            DispatcherQueue.TryEnqueue(UpdateIconicThumbnail); // not from inside the window procedure
+        }
+        return bmp;
     }
 
     /// <summary>Marvin animates only while the message box over the preview shows and the window is on screen.</summary>
@@ -795,13 +814,18 @@ public sealed partial class MainWindow : Window
     /// pixels), or the whole window when no preview area is visible. Always 4:3, the shape of the
     /// thumbnail slot (the shell stretches another shape): a 16:9 picture is cropped at the sides.
     /// Without video a 4:3 piece of the preview centred on the message box. Cheap: the shell
-    /// is only called when the rectangle changes.
+    /// is only called when the rectangle changes. While the window supplies the thumbnail the clip
+    /// belongs to that bitmap (UpdateIconicThumbnail).
     /// </summary>
     private void UpdateThumbnailClip()
     {
+        if (_iconicThumb.IsActive)
+        {
+            return;
+        }
         (int, int, int, int)? clip = null;
         var xr = RootGrid.XamlRoot;
-        if (xr is not null && !_iconicThumb.IsActive && PreviewFrame.Visibility == Visibility.Visible
+        if (xr is not null && PreviewFrame.Visibility == Visibility.Visible
             && PreviewFrame.ActualWidth >= 1 && PreviewFrame.ActualHeight >= 1)
         {
             double s = xr.RasterizationScale;

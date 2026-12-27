@@ -8243,14 +8243,16 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
          * the generic "no signal" */
         snprintf(out->detail, sizeof(out->detail), "%s",
                  pin_ui_dv_no_signal_text(s->state, s->camera_present, s->deck));
-    } else if (!s->signal && s->input == PIN_INPUT_DV && s->state == PIN_STATE_CAPTURING &&
+    } else if (!s->signal && s->input == PIN_INPUT_DV &&
+               (s->state == PIN_STATE_CAPTURING || waiting_first_frame(s)) &&
                s->deck == PIN_DECK_PLAYING) {
         /* playing, nothing arrives: the gap after the rewind-first, else a blank part or the
-         * end of the recording */
+         * end of the recording. Right after the rewind the capture is usually still READY,
+         * waiting for its first frame; the frame count is then still the last capture's */
         snprintf(out->detail, sizeof(out->detail), "%s",
                  pin_ui_dv_playing_no_signal_text(
                      s->capture_opts.start_deck && s->capture_opts.rewind_first && s->rewind_done,
-                     s->frames > 0, s->capture_opts.idle_stop_minutes > 0));
+                     !waiting_first_frame(s) && s->frames > 0, s->capture_opts.idle_stop_minutes > 0));
     } else if (s->state == PIN_STATE_READY && !s->signal && s->input != PIN_INPUT_DV) {
         snprintf(out->detail, sizeof(out->detail),
                  "No video signal on the %s input. Check the cable and that the source is running.",

@@ -247,7 +247,9 @@ close. The rules that keep it so:
   DIB no larger than the size in `WM_DWMSENDICONICTHUMBNAIL`'s lParam, HIWORD = width) and drives
   `D3DPreview.SetThumbnailLive`; preview decoding while minimised = `!_paused || _thumbLive`.
   The shell crops a supplied bitmap with `SetThumbnailClip` too (a window-pixel clip left an empty grey
-  thumbnail), so the clip is cleared while `IconicThumbnail.IsActive`.
+  thumbnail) and shapes the thumbnail after the clip (without one: sometimes the window's shape, the
+  bitmap stretched to it), so while `IconicThumbnail.IsActive` the clip is the bitmap's own rectangle.
+  Both kinds of thumbnail are always 4:3, a 16:9 picture cropped at the sides.
 - Thumbnail-button clicks go through the same view-model enable rules and
   `StartCaptureAsync` as the window buttons; Stop uses `PIN_STOP_DECK_AS_STARTED`.
 

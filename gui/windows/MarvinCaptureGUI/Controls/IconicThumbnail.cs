@@ -53,7 +53,7 @@ public sealed class IconicThumbnail : IDisposable
         Win32.SetWindowSubclass(hwnd, _procPtr, SubclassId, 0);
     }
 
-    /// <summary>The window supplies its thumbnail now (no thumbnail clip then: the shell would crop the bitmap with it).</summary>
+    /// <summary>The window supplies its thumbnail now (the thumbnail clip must be the bitmap's rectangle then: the shell crops the bitmap with it).</summary>
     public bool IsActive => _active;
 
     /// <summary>Supply the thumbnail (minimised with video) or let DWM draw it; cheap when nothing changes. UI thread.</summary>

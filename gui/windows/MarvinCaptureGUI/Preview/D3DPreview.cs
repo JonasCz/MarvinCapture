@@ -286,12 +286,13 @@ public sealed class D3DPreview : IDisposable
     /// <summary>
     /// The last frame, display aspect applied, as a top-down 32-bit DIB section that fits in
     /// maxWidth x maxHeight (what DwmSetIconicThumbnail takes); the caller deletes it. 0 when
-    /// there is no frame. The bitmap is always 4:3, a 16:9 picture letterboxed in black: the shell
-    /// stretches a bitmap of another shape to its slot (a squeezed 16:9). UI thread; D3D use is
-    /// under _gate like every other caller's.
+    /// there is no frame. The bitmap (width x height) is always 4:3 and filled: a 16:9 picture is
+    /// cropped at the sides, like the thumbnail of the window on screen (MainWindow.UpdateThumbnailClip).
+    /// UI thread; D3D use is under _gate like every other caller's.
     /// </summary>
-    public unsafe nint RenderThumbnail(int maxWidth, int maxHeight)
+    public unsafe nint RenderThumbnail(int maxWidth, int maxHeight, out int width, out int height)
     {
+        width = height = 0;
         if (maxWidth < 1 || maxHeight < 1)
         {
             LastThumbnailInfo = $"no bitmap: max size {maxWidth}x{maxHeight}";
@@ -307,7 +308,12 @@ public sealed class D3DPreview : IDisposable
             Native.FitRect(4, 3, maxWidth, maxHeight, out _, out _, out int w, out int h);
             w = Math.Clamp(w, 1, maxWidth);
             h = Math.Clamp(h, 1, maxHeight);
-            Native.FitRect(_lastFrame.DarNum, _lastFrame.DarDen, w, h, out int px, out int py, out int pw, out int ph);
+            width = w;
+            height = h;
+            // The picture covers the bitmap, centred; what sticks out is cut off by the render target.
+            double dar = _lastFrame.DarNum > 0 && _lastFrame.DarDen > 0
+                ? (double)_lastFrame.DarNum / _lastFrame.DarDen : 4.0 / 3;
+            float pw = (float)Math.Max(w, h * dar), ph = (float)Math.Max(h, w / dar);
 
             var desc = new Texture2DDescription
             {
@@ -329,7 +335,7 @@ public sealed class D3DPreview : IDisposable
 
             _context.OMSetRenderTargets(rtv);
             _context.ClearRenderTargetView(rtv, new Color4(0, 0, 0, 1));
-            _context.RSSetViewport(new Viewport(px, py, Math.Max(1, pw), Math.Max(1, ph)));
+            _context.RSSetViewport(new Viewport((w - pw) / 2, (h - ph) / 2, pw, ph));
             DrawQuad();
             _context.CopyResource(staging, target);
 

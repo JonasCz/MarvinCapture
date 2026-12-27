@@ -237,7 +237,8 @@ picture yet), the window supplies the thumbnail itself
 (`Controls/IconicThumbnail.cs`: `DWMWA_FORCE_ICONIC_REPRESENTATION`, `WM_DWMSENDICONICTHUMBNAIL`,
 `DwmSetIconicThumbnail`). DWM asks only while the thumbnail is on screen; each request turns the preview's
 frames back on (`pin_preview_enable`, newest frame uploaded every ~150 ms, nothing presented), answers
-with the frame drawn to the requested size, and asks for a refresh 200 ms later. A second without a
+with the frame drawn to the requested size (4:3, a 16:9 picture cropped at the sides; the thumbnail
+clip is then the bitmap's rectangle, which keeps the shell from stretching it), and asks for a refresh 200 ms later. A second without a
 request turns decoding off again, so nothing is decoded while nobody looks.
 
 ## Layout
