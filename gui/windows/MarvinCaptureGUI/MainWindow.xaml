@@ -74,13 +74,16 @@
                           AutomationProperties.Name="Capture settings">
                 <StackPanel Spacing="10" Padding="16,4,12,12">
 
-                    <InfoBar IsOpen="{x:Bind VM.InfoOpen, Mode=TwoWay}"
+                    <!-- Collapsed while closed: a closed InfoBar still gets the panel's Spacing. -->
+                    <InfoBar Visibility="{x:Bind local:MainWindow.Shown(VM.InfoOpen), Mode=OneWay}"
+                             IsOpen="{x:Bind VM.InfoOpen, Mode=TwoWay}"
                              Title="{x:Bind VM.InfoTitle, Mode=OneWay}"
                              Message="{x:Bind VM.InfoMessage, Mode=OneWay}"
                              Severity="{x:Bind local:MainWindow.Severity(VM.InfoSeverity), Mode=OneWay}"
                              AutomationProperties.LiveSetting="Assertive" />
 
-                    <InfoBar IsOpen="{x:Bind VM.UpdateOpen, Mode=TwoWay}" IsClosable="True"
+                    <InfoBar Visibility="{x:Bind local:MainWindow.Shown(VM.UpdateOpen), Mode=OneWay}"
+                             IsOpen="{x:Bind VM.UpdateOpen, Mode=TwoWay}" IsClosable="True"
                              Severity="Informational"
                              Title="{x:Bind VM.UpdateTitle, Mode=OneWay}"
                              Message="{x:Bind VM.UpdateMessage, Mode=OneWay}">
@@ -90,7 +93,8 @@
                         </InfoBar.ActionButton>
                     </InfoBar>
 
-                    <InfoBar IsOpen="{x:Bind VM.PowerPlanWarningOpen, Mode=OneWay}" IsClosable="True"
+                    <InfoBar Visibility="{x:Bind local:MainWindow.Shown(VM.PowerPlanWarningOpen), Mode=OneWay}"
+                             IsOpen="{x:Bind VM.PowerPlanWarningOpen, Mode=OneWay}" IsClosable="True"
                              Severity="Warning" Title="Power plan"
                              Message="{x:Bind VM.PowerPlanWarningText}"
                              Closed="PowerPlanBar_Closed">
