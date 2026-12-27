@@ -18,6 +18,8 @@
 
 #include "pin_devsel.h"
 #include "pin_handover.h"
+#include "pin_settings.h"
+#include "pin_ui_text.h"
 #include "pin_usb_topology.h"
 #include "../core/pin_str.h"
 #include "../core/pinnacle_device.h"
@@ -230,8 +232,7 @@ int pin_devsel_list(pin_device_info_t *out, int max)
 
 int pin_devsel_is_explicit_id(const char *want)
 {
-    return want && want[0] && strcmp(want, "first") != 0 && !pin_devsel_looks_like_serial(want) &&
-           strncmp(want, "replay:", 7) != 0 && strncmp(want, "fd:", 3) != 0;
+    return want && strncmp(want, "usb:", 4) == 0;
 }
 
 int pin_devsel_open_unit_info(const pinnacle_enum_entry_t *entries, int n, const char *want,
@@ -313,6 +314,14 @@ static void put(char *out, size_t cap, size_t *len, const char *fmt, ...)
         *len += (size_t)w < cap - *len ? (size_t)w : cap - *len - 1;
 }
 
+static int utf8_chars(const char *s)
+{
+    int n = 0;
+    for (; *s; s++)
+        n += ((unsigned char)*s & 0xC0) != 0x80;
+    return n;
+}
+
 int pin_devsel_table_text(char *out, size_t cap, const pin_device_info_t *devs, int n, int shown,
                           int kind, int *no_driver, int *behind_hub)
 {
@@ -334,7 +343,19 @@ int pin_devsel_table_text(char *out, size_t cap, const pin_device_info_t *devs, 
         if ((int)strlen(st) > sw)
             sw = (int)strlen(st);
     }
+    /* the GUIs' "Relabel device" names, when a unit has one (widths in characters, not bytes) */
+    int lw = 0;
+    for (int i = 0; i < shown; i++) {
+        char label[256];
+        pin_devsel_label(devs[i].serial, devs[i].id, label, sizeof(label));
+        if (utf8_chars(label) > lw)
+            lw = utf8_chars(label);
+    }
+    if (lw && lw < 5)
+        lw = 5;
     put(out, cap, &len, "Devices:\n  %-14s %-26s %-9s %-*s ", "id", "name", "vid:pid", sw, "serial");
+    if (lw)
+        put(out, cap, &len, "%-*s ", lw, "label");
     if (kind >= 0)
         put(out, cap, &len, "%-10s ", output_column(kind));
     put(out, cap, &len, "%s\n", "state");
@@ -350,6 +371,12 @@ int pin_devsel_table_text(char *out, size_t cap, const pin_device_info_t *devs, 
         pin_devsel_serial_text(d->serial, sn, sizeof(sn));
         put(out, cap, &len, "  %-14s %-26s %04x:%04x %-*s ", d->id, d->name, d->vid, d->pid, sw,
             sn[0] ? sn : "-");
+        if (lw) {
+            char label[256];
+            if (!pin_devsel_label(d->serial, d->id, label, sizeof(label)))
+                snprintf(label, sizeof(label), "-");
+            put(out, cap, &len, "%s%*s ", label, lw - utf8_chars(label), "");
+        }
         if (kind >= 0)
             put(out, cap, &len, "%-10s ", pin_devsel_can_output(d, (pinnacle_output_t)kind) ? "yes" : "no");
         put(out, cap, &len, "%s\n", state);
@@ -393,14 +420,12 @@ static int is_hex16(const char *s)
     return 1;
 }
 
-/* The digits of a label serial as typed: "61702907", "...61702907" or the whole 18-digit label
+/* The digits of a label serial as typed: "61702907" or the whole 18-digit label
  * number; NULL if s is not one (8 to 10 digits: the GUID's low word in decimal; 18: the label). */
 static const char *label_digits(const char *s)
 {
     if (!s)
         return NULL;
-    if (strncmp(s, "...", 3) == 0)
-        s += 3;
     size_t n = strlen(s);
     if (!((n >= 8 && n <= 10) || n == 18))
         return NULL;
@@ -455,7 +480,7 @@ void pin_devsel_serial_text(const char *serial, char *out, size_t cap)
         snprintf(out, cap, "%s", serial ? serial : "");
         return;
     }
-    snprintf(out, cap, "...%s%s", dig, pin_devsel_serial_unique(serial) ? "" : " (not unique)");
+    snprintf(out, cap, "%s%s", dig, pin_devsel_serial_unique(serial) ? "" : " (not unique)");
 }
 
 int pin_devsel_serial_matches(const char *serial, const char *want)
@@ -472,6 +497,45 @@ int pin_devsel_serial_matches(const char *serial, const char *want)
     if (wn < dn || (wn != dn && wn != 18))
         return 0;
     return strcmp(w + wn - dn, dig) == 0;
+}
+
+int pin_devsel_label(const char *serial, const char *id, char *out, size_t cap)
+{
+    char key[256], path[4096], v[256] = "";
+    if (!out || cap == 0)
+        return 0;
+    out[0] = 0;
+    if (pin_settings_device_key(serial, id, "label", key, sizeof(key)) != 0 ||
+        pin_settings_default_path(path, sizeof(path)) != 0 ||
+        pin_settings_read(path, key, v, sizeof(v)) != 0)
+        return 0;
+    pin_ui_device_label_clean(v, PIN_DEVICE_LABEL_MAX, out, cap);   /* may have been edited by hand */
+    return out[0] != 0;
+}
+
+int pin_devsel_label_matches(const char *serial, const char *id, const char *want)
+{
+    char label[256];
+    return want && pin_devsel_label(serial, id, label, sizeof(label)) && strcasecmp(label, want) == 0;
+}
+
+/* The entry want names: an id as listed, else a serial, else a label; from entry `from` on. */
+static int find_from(const pin_device_info_t *devs, int n, const char *want, int from)
+{
+    int serial = pin_devsel_looks_like_serial(want);
+    for (int i = from; i < n; i++)
+        if (serial ? devs[i].serial[0] && pin_devsel_serial_matches(devs[i].serial, want)
+                   : pin_devsel_label_matches(devs[i].serial, devs[i].id, want))
+            return i;
+    return -1;
+}
+
+static int find_unit(const pin_device_info_t *devs, int n, const char *want)
+{
+    for (int i = 0; i < n; i++)
+        if (strcmp(devs[i].id, want) == 0)
+            return i;
+    return find_from(devs, n, want, 0);
 }
 
 int pin_devsel_pick(const pin_device_info_t *devs, int n, pinnacle_output_t kind, const char *want,
@@ -497,19 +561,14 @@ int pin_devsel_pick(const pin_device_info_t *devs, int n, pinnacle_output_t kind
         return -1;
     }
 
-    int hit = -1, serial_unknown = 0;
-    for (int i = 0; i < n && hit < 0; i++)
-        if (strcmp(devs[i].id, want) == 0)
-            hit = i;
-    if (hit < 0 && pin_devsel_looks_like_serial(want))
-        for (int i = 0; i < n && hit < 0; i++) {
-            if (devs[i].serial[0] && pin_devsel_serial_matches(devs[i].serial, want))
-                hit = i;
-            else if (!devs[i].serial[0] && devs[i].state != PIN_DEV_UNSUPPORTED)
-                serial_unknown++;
-        }
+    int hit = find_unit(devs, n, want), serial_unknown = 0;
     if (hit < 0) {
-        snprintf(err, err_cap, "no device %s %s", pin_devsel_looks_like_serial(want) ? "with serial" : "with id", want);
+        int usb_id = strncmp(want, "usb:", 4) == 0;
+        for (int i = 0; !usb_id && i < n; i++)
+            if (!devs[i].serial[0] && devs[i].state != PIN_DEV_UNSUPPORTED)
+                serial_unknown++;
+        snprintf(err, err_cap, "no device %s %s", pin_devsel_looks_like_serial(want) ? "with serial" :
+                 usb_id ? "with id" : "with id or label", want);
         if (serial_unknown) {
             size_t l = strlen(err);
             snprintf(err + l, err_cap - l, " (%d unit(s) did not tell their serial, e.g. because they are "
@@ -559,29 +618,15 @@ int pin_devsel_filter(pin_device_info_t *devs, int n, const char *want)
     for (int i = 0; i < n; i++)
         if (strcmp(devs[i].id, want) == 0)
             devs[k++] = devs[i];
-    if (k == 0 && pin_devsel_looks_like_serial(want))
-        for (int i = 0; i < n; i++)
-            if (devs[i].serial[0] && pin_devsel_serial_matches(devs[i].serial, want))
-                devs[k++] = devs[i];
+    if (k == 0)
+        for (int i = find_from(devs, n, want, 0); i >= 0; i = find_from(devs, n, want, i + 1))
+            devs[k++] = devs[i];
     return k;
 }
 
 static int usable_state(pin_dev_state_t s)
 {
     return s == PIN_DEV_READY || s == PIN_DEV_OPEN_HERE;
-}
-
-/* The entry want names (id exactly, else a serial as -d takes it), -1 if none. */
-static int find_unit(const pin_device_info_t *devs, int n, const char *want)
-{
-    for (int i = 0; i < n; i++)
-        if (strcmp(devs[i].id, want) == 0)
-            return i;
-    if (pin_devsel_looks_like_serial(want))
-        for (int i = 0; i < n; i++)
-            if (devs[i].serial[0] && pin_devsel_serial_matches(devs[i].serial, want))
-                return i;
-    return -1;
 }
 
 static pin_devsel_ask_t ask_state(const pin_device_info_t *devs, int idx)

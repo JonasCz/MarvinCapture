@@ -2527,11 +2527,11 @@ PIN_API uint32_t pin_device_holder_pid(const char *want);
 
 /* A device's serial (pin_device_info_t.serial, the 16-hex 1394 GUID) as on its box label, the
  * one way every list, status text and log summary shows it. The label number has 18 decimal
- * digits, of which only the last 8 are in the GUID (its low word), so it shows as "..." and those
- * digits: GUID 00308D1203AD82FB, label 241000845161702907 -> "...61702907". A GUID that is not
+ * digits, of which only the last 8 are in the GUID (its low word), so it shows as those
+ * digits: GUID 00308D1203AD82FB, label 241000845161702907 -> "61702907". A GUID that is not
  * unique to the unit (FFFF01010909A4A4, the constant a MovieBox Deluxe reports when its ID EEPROM could not be read) gets " (not unique)"
  * after it. Anything else (e.g. "" or "REPLAY") is copied as is. -d / pin_open() take it back
- * (the digits, with or without the "...", or the whole label number). */
+ * (the digits or the whole label number; also a unit's label, pin_device_label_set()). */
 PIN_API void pin_format_serial(const char *serial, char *out, size_t cap);
 
 /* The text shown after the device's name in lists: its label if it has one, else its serial as

@@ -20,6 +20,7 @@
  * (pin_devsel_pick) and the device table prints (pin_devsel_table_text). No hardware. */
 
 #include "pin_devsel.h"
+#include "pin_settings.h"
 #include "../core/pinnacle_lock.h"
 
 #include <stdio.h>
@@ -191,7 +192,7 @@ static void test_filter(void)
     memcpy(f, d, sizeof(d));
     CHECK(pin_devsel_filter(f, 4, "usb:3-1") == 1 && strcmp(f[0].id, "usb:3-1") == 0, "by id");
     memcpy(f, d, sizeof(d));
-    CHECK(pin_devsel_filter(f, 4, "...61702907") == 1 && strcmp(f[0].id, "usb:1-1") == 0, "by label serial");
+    CHECK(pin_devsel_filter(f, 4, "61702907") == 1 && strcmp(f[0].id, "usb:1-1") == 0, "by label serial");
     memcpy(f, d, sizeof(d));
     CHECK(pin_devsel_filter(f, 4, "61702907") == 1 && strcmp(f[0].id, "usb:1-1") == 0, "by the last 8 digits");
     memcpy(f, d, sizeof(d));
@@ -199,8 +200,23 @@ static void test_filter(void)
     memcpy(f, d, sizeof(d));
     CHECK(pin_devsel_filter(f, 4, "usb:9-9") == 0, "no such id: none");
     memcpy(f, d, sizeof(d));
-    CHECK(pin_devsel_filter(f, 4, "...12345678") == 0, "no such serial: none");
+    CHECK(pin_devsel_filter(f, 4, "12345678") == 0, "no such serial: none");
     CHECK(pin_devsel_filter(NULL, 4, "usb:1-1") == 0 && pin_devsel_filter(f, 0, "usb:1-1") == 0, "nothing in");
+    /* a label (settings.ini in the working directory); without the file no unit has one */
+    pin_settings_set_dir("test_pin_devsel_settings");
+    char path[1024], table[2048];
+    CHECK(pin_settings_default_path(path, sizeof(path)) == 0, "settings path");
+    remove(path);
+    memcpy(f, d, sizeof(d));
+    CHECK(pin_devsel_filter(f, 4, "MV890") == 0, "no settings file: no label");
+    pin_settings_kv_t kv = { "dev_00308D1203AD82FB.label", "MV890" };
+    CHECK(pin_settings_update(path, &kv, 1) == 0, "label stored");
+    memcpy(f, d, sizeof(d));
+    CHECK(pin_devsel_filter(f, 4, "mv890") == 1 && strcmp(f[0].id, "usb:1-1") == 0, "by label, any case");
+    pin_devsel_table_text(table, sizeof(table), d, 4, 4, -1, NULL, NULL);
+    CHECK(strstr(table, "label") && strstr(table, "MV890"), "label listed");
+    remove(path);
+    pin_settings_set_dir(NULL);
 }
 
 int main(void)
@@ -261,7 +277,7 @@ int main(void)
     /* a serial, any letter case */
     CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_DV, "aaaaaaaa00000000", &idx, err, sizeof(err)) == 0 && idx == 0,
           "serial lower case");
-    CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_DV, "...2863311530", &idx, err, sizeof(err)) == 0 && idx == 0,
+    CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_DV, "2863311530", &idx, err, sizeof(err)) == 0 && idx == 0,
           "serial as on the label");
     CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_ANALOG, "AAAAAAAA00000000", &idx, err, sizeof(err)) != 0 &&
           strstr(err, "cannot do"), "serial of an incapable unit");
@@ -275,25 +291,25 @@ int main(void)
     {
         char b[64];
         pin_devsel_serial_text("00308d1203ad82fb", b, sizeof(b));
-        CHECK(!strcmp(b, "...61702907"), "500-USB label serial: %s", b);
+        CHECK(!strcmp(b, "61702907"), "500-USB label serial: %s", b);
         /* as real devices enumerate it: stored (EEPROM) byte order, low byte first */
         pin_devsel_serial_text("FB82AD03128D3000", b, sizeof(b));
-        CHECK(!strcmp(b, "...61702907"), "500-USB, stored order: %s", b);
+        CHECK(!strcmp(b, "61702907"), "500-USB, stored order: %s", b);
         pin_devsel_serial_text("36959603128D3000", b, sizeof(b));
-        CHECK(!strcmp(b, "...60200246"), "700-USB, stored order: %s", b);
+        CHECK(!strcmp(b, "60200246"), "700-USB, stored order: %s", b);
         CHECK(pin_devsel_serial_matches("FB82AD03128D3000", "61702907") &&
               pin_devsel_serial_matches("FB82AD03128D3000", "241000845161702907"), "stored order matches label");
         pin_devsel_serial_text("00308D1200000007", b, sizeof(b));
-        CHECK(!strcmp(b, "...00000007"), "zero-padded: %s", b);
+        CHECK(!strcmp(b, "00000007"), "zero-padded: %s", b);
         pin_devsel_serial_text("ffff01010909a4a4", b, sizeof(b));
-        CHECK(!strcmp(b, "...16908287 (not unique)"), "Deluxe constant flagged: %s", b);
+        CHECK(!strcmp(b, "16908287 (not unique)"), "Deluxe constant flagged: %s", b);
         /* the Deluxe's GUID from its ID EEPROM (00308d12:0288dbfe, label 203560741542523646), in the
          * stored order pinnacle_deluxe_guid_parse gives (tests/test_fx2fw_client.c) */
         pin_devsel_serial_text("FEDB8802128D3000", b, sizeof(b));
-        CHECK(!strcmp(b, "...42523646"), "Deluxe from its EEPROM: %s", b);
+        CHECK(!strcmp(b, "42523646"), "Deluxe from its EEPROM: %s", b);
         CHECK(pin_devsel_serial_unique("FEDB8802128D3000"), "Deluxe EEPROM GUID is unique");
         CHECK(pin_devsel_serial_matches("FEDB8802128D3000", "42523646") &&
-              pin_devsel_serial_matches("FEDB8802128D3000", "...42523646") &&
+              pin_devsel_serial_matches("FEDB8802128D3000", "42523646") &&
               pin_devsel_serial_matches("FEDB8802128D3000", "203560741542523646") &&
               !pin_devsel_serial_matches("FEDB8802128D3000", "61702907"), "Deluxe -d by label");
         CHECK(!pin_devsel_serial_unique("FFFF01010909A4A4") && pin_devsel_serial_unique("00308D1203AD82FB"),
@@ -305,13 +321,13 @@ int main(void)
         pin_devsel_serial_text("00308d1203ad82fb", b, 6);
         CHECK(strlen(b) == 5, "cut to the buffer");
 
-        CHECK(pin_devsel_looks_like_serial("61702907") && pin_devsel_looks_like_serial("...61702907") &&
+        CHECK(pin_devsel_looks_like_serial("61702907") && pin_devsel_looks_like_serial("61702907") &&
               pin_devsel_looks_like_serial("241000845161702907") && !pin_devsel_looks_like_serial("6170290") &&
               !pin_devsel_looks_like_serial("....61702907") && !pin_devsel_looks_like_serial("1"),
               "label forms");
         const char *g = "00308D1203AD82FB";
         CHECK(pin_devsel_serial_matches(g, "00308d1203ad82fb") && pin_devsel_serial_matches(g, "61702907") &&
-              pin_devsel_serial_matches(g, "...61702907") && pin_devsel_serial_matches(g, "241000845161702907"),
+              pin_devsel_serial_matches(g, "61702907") && pin_devsel_serial_matches(g, "241000845161702907"),
               "matches: hex, digits, shown text, whole label number");
         CHECK(!pin_devsel_serial_matches(g, "61702908") && !pin_devsel_serial_matches(g, "161702907") &&
               !pin_devsel_serial_matches(g, "241000845161702908") && !pin_devsel_serial_matches("", "61702907") &&
@@ -325,7 +341,7 @@ int main(void)
     CHECK(pin_devsel_table_text(t, sizeof(t), d, 4, 4, PINNACLE_OUT_ANALOG, &nd, &hub) == 4 && !nd && !hub,
           "rows");
     CHECK(strstr(t, "analog out") && strstr(t, "usb:3-1") && strstr(t, "in use (pid 4242)"), "table: %s", t);
-    CHECK(strstr(t, "...2863311530") && !strstr(t, "AAAAAAAA") && !strstr(t, "aaaaaaaa"),
+    CHECK(strstr(t, "2863311530") && !strstr(t, "AAAAAAAA") && !strstr(t, "aaaaaaaa"),
           "table: the serial as on the label, no hex: %s", t);
     char *l = strstr(t, "usb:2-1");
     CHECK(l && strstr(l, " no "), "510 analog: no");

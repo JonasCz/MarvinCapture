@@ -345,8 +345,8 @@ static void test_cli_examples(void)
     CHECK(sc->has_device && strcmp(sc->device, "usb:1-1") == 0 && !sc->debug, "--list-devices: -d before it applies");
     pin_script_destroy(sc);
     /* -d and --debug apply to the listing wherever they stand (round 13: the listing ran before --debug applied) */
-    CHECK(PARSE(sc, err, "--list-devices", "--debug", "--device", "...61702907") == PIN_OK && sc->list_devices &&
-          sc->debug && sc->has_device && strcmp(sc->device, "...61702907") == 0, "--list-devices --debug --device ID");
+    CHECK(PARSE(sc, err, "--list-devices", "--debug", "--device", "61702907") == PIN_OK && sc->list_devices &&
+          sc->debug && sc->has_device && strcmp(sc->device, "61702907") == 0, "--list-devices --debug --device ID");
     pin_script_destroy(sc);
     CHECK(PARSE(sc, err, "--debug", "--list-devices", "--device=usb:2-1") == PIN_OK && sc->debug &&
           sc->has_device && strcmp(sc->device, "usb:2-1") == 0, "--debug --list-devices --device=ID");

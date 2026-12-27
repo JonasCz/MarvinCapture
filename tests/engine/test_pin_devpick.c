@@ -50,8 +50,8 @@ static int g_failures = 0;
         }                                                                    \
     } while (0)
 
-/* The two 510s of the Windows bug report (docs/reference/core-runtime.md#windows-on-hardware): usb:1-8 = ...82338660
- * (labelled "MV890"), usb:2-1 = ...03502862. Serials as the core lists them (stored order). */
+/* The two 510s of the Windows bug report (docs/reference/core-runtime.md#windows-on-hardware): usb:1-8 = 82338660
+ * (labelled "MV890"), usb:2-1 = 03502862. Serials as the core lists them (stored order). */
 #define SER_18 "6463E804128D3000"
 #define SER_21 "0E733500128D3000"
 #define NAME "Pinnacle Studio 510-USB"
@@ -116,13 +116,13 @@ static void test_remembered(void)
     /* present but in use by another window: never silently another one */
     l[1] = unit("usb:2-1", SER_21, PIN_DEV_IN_USE, 4242);
     CHECK(pin_device_pick_initial(l, 2, NULL, SER_21, note, sizeof(note)) == 0, "remembered in use: the free one");
-    CHECK_STR(note, "The device used last time, " NAME " (...03502862), can't be opened: in use by another "
+    CHECK_STR(note, "The device used last time, " NAME " (03502862), can't be opened: in use by another "
               "window (pid 4242). Opened " NAME " (MV890) instead.", "in use: said so");
 
     /* ... and nothing else free: none, and why */
     l[0] = unit("usb:1-8", SER_18, PIN_DEV_PREPARING, 77);
     CHECK(pin_device_pick_initial(l, 2, NULL, SER_21, note, sizeof(note)) == -1, "nothing usable");
-    CHECK_STR(note, "The device used last time, " NAME " (...03502862), can't be opened: in use by another "
+    CHECK_STR(note, "The device used last time, " NAME " (03502862), can't be opened: in use by another "
               "window (pid 4242).", "nothing usable: the reason only");
 
     /* OPEN_HERE counts as usable (the GUI has it open already) */
@@ -133,7 +133,7 @@ static void test_remembered(void)
     /* absent: the existing rule, and said so (with its label when it has one) */
     pin_device_info_t one[1] = { unit("usb:1-8", SER_18, PIN_DEV_READY, 0) };
     CHECK(pin_device_pick_initial(one, 1, NULL, SER_21, note, sizeof(note)) == 0, "remembered absent");
-    CHECK_STR(note, "The device used last time (...03502862) is not connected. Opened " NAME " (MV890) instead.",
+    CHECK_STR(note, "The device used last time (03502862) is not connected. Opened " NAME " (MV890) instead.",
               "absent: said so");
     CHECK(pin_device_label_set(SER_21, "usb:2-1", "NV-GS17E") == PIN_OK, "label 2-1");
     pin_device_pick_initial(one, 1, NULL, SER_21, note, sizeof(note));
@@ -158,7 +158,7 @@ static void test_old_values(void)
 {
     char note[1024];
     pin_device_info_t l[2] = { unit("usb:1-8", SER_18, PIN_DEV_READY, 0), unit("usb:2-1", SER_21, PIN_DEV_READY, 0) };
-    const char *old[] = { "REPLAY", "61702907", "...03502862", "241000845161702907", "MV890", "dev_x", "usb",
+    const char *old[] = { "REPLAY", "61702907", "03502862", "241000845161702907", "MV890", "dev_x", "usb",
                           "6463E804128D30", "6463E804128D3000ZZ", "\xff\xfe\x80", "first", " " };
     for (size_t i = 0; i < sizeof(old) / sizeof(old[0]); i++) {
         CHECK(pin_device_pick_initial(l, 2, NULL, old[i], note, sizeof(note)) == 0, old[i]);

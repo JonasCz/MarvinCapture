@@ -16,7 +16,7 @@ Refused as probably not meant: a transport action or another --capture right aft
 Settings cannot change while a capture is open (from --capture until the next transport action, --capture or the end of the arguments).
 
 General:
-  -d, --device ID          device id (usb:2-1), serial (as on the label: its last 8 digits, e.g. 61702907), or a .dv/.ts/.m2t file or a dv image USB dump to replay (default: first device). See the device list at the end of this text. Only before the first action.
+  -d, --device ID          device id (usb:2-1), serial (as on the label: its last 8 digits, e.g. 61702907), label ("Relabel device" in the app), or a .dv/.ts/.m2t file or a dv image USB dump to replay (default: first device). See the device list at the end of this text. Only before the first action.
                            fd:N: the USB device behind open file descriptor N, for Android, where programs cannot list USB devices (Termux: termux-usb passes the descriptor; see docs/cli.md). Linux and Android only.
   --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.
   --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)

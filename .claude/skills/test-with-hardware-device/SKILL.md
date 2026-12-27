@@ -44,21 +44,21 @@ automated code tests (`ctest`, replay tests), which need no device; see the
   loaded, above all in the app.
 - **Measured results go into the docs** (the matching docs/reference page); commit and push to `main`
   after each step; ask the owner when a decision is theirs.
-- Serial numbers are shown as on the box label (last 8 digits in decimal, `...61702907`) everywhere.
+- Serial numbers are shown as on the box label (last 8 digits in decimal, `61702907`) everywhere.
 - The cables come from an old box: a "totally silent" signal with no other explanation means ask the owner.
 
 ## The rigs (2026-12-20)
 
-- **Linux host** `jonas@192.168.0.103` (skill linux-host-device): a **500** (...61702907) and a **700**
-  (...60200246), the 700's S-Video, composite and audio out into the 500, and
+- **Linux host** `jonas@192.168.0.103` (skill linux-host-device): a **500** (61702907) and a **700**
+  (60200246), the 700's S-Video, composite and audio out into the 500, and
   FireWire between them. Driven from Windows or the Mac with `scripts/linux-remote.sh`; the round-13
   scripts take `TOOL=` / `CLI=` / `ANACHECK=` pointing at the Linux build and device roles from
   `scripts/hw/round13-lib.sh` (`PLAYOUT=`, `CAPTURE=`, `DV_TX=` / `DV_RX=`); every script has `--dry-run`.
 - **Rig lock:** one agent or person drives the Linux boxes at a time: `scripts/hw/rig-lock.sh take|try|release|who
   NAME` (`take` waits on the host: run it in the background). Never steal the lock; ask the lead. Parallel
   agents share a brief in `build/agents/COMMON.md` (git-ignored).
-- **Windows PC** (the lead): two 510s on WinUSB, usb:2-1 (...03502862, the test unit) and usb:1-8
-  (...82338660, the owner's VCR / VHS box, composite). The lint and other scripts call `python3 -I` and need
+- **Windows PC** (the lead): two 510s on WinUSB, usb:2-1 (03502862, the test unit) and usb:1-8
+  (82338660, the owner's VCR / VHS box, composite). The lint and other scripts call `python3 -I` and need
   numpy: from Git Bash a shim `build/tools/bin/python3` points at `C:\Python310`.
 - Two analog captures can share a USB bus with real pictures (acap ~7-10 MB/s each, 23 with pure noise; limit
   ~30 MB/s per bus); noisy or uncoded-araw captures want a bus each.

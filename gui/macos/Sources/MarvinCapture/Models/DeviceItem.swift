@@ -63,7 +63,7 @@ struct DeviceItem: Identifiable, Hashable {
     var isUsable: Bool { unavailableReason == nil }
 
     /// Shown in the list after the name: the user's label (pin_device_label), else the serial as on
-    /// the box label ("...61702907", pin_format_serial) once known, else the USB port id.
+    /// the box label ("61702907", pin_format_serial) once known, else the USB port id.
     let shortId: String
     var displayName: String { "\(name) (\(shortId))" }
 

@@ -669,7 +669,7 @@ records).
 - **Audio beside video** (510, 2026-12-22, a probe image with test records and counting samples): see
   [audio path](fx2-firmware.md#audio-path). The CPU route and the direct route carried every sample next to
   video up to 43.7 MB/s.
-- **Revision 8 on the 510** (...03502862, 2026-12-22; source the 700 playing through aplay):
+- **Revision 8 on the 510** (03502862, 2026-12-22; source the 700 playing through aplay):
   - Test pattern, 150 frames on each audio route: every one of 124,416,000 picture bytes equals the generator formula.
   - DVD content over S-Video for 600 s with 44 register reads/s: 15,001 of 15,001 frames good, 8,640,669 coded lines
     (2.97x, 7.3 MB/s), none undecodable, 28,802,429 samples, none lost, FX2 ring at most 1 packet. Moving `testsrc2`

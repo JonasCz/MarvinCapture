@@ -2617,7 +2617,7 @@ int pin_device_pick_initial(const pin_device_info_t *devs, int n, const char *wa
     }
     if (r.remembered == PIN_DEVSEL_ASK_ABSENT) {
         char label[256];
-        /* a serial shows its label (or "...61702907"), an id as it is */
+        /* a serial shows its label (or "61702907"), an id as it is */
         if (strncmp(remembered, "usb:", 4) == 0)
             snprintf(label, sizeof(label), "%s", remembered);
         else

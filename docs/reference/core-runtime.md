@@ -259,7 +259,7 @@ the input and standard; otherwise acap, with the reason logged (`session: softwa
   choice or standard the source does not run yet; the runner does not time out a capture start while the
   session prepares; the choice cannot change while a capture is starting.
 
-Measured (510 `...82338660`, VHS PAL composite, 2 min FFV1 each): `--decoder software` loaded araw at the
+Measured (510 `82338660`, VHS PAL composite, 2 min FFV1 each): `--decoder software` loaded araw at the
 first bring-up, 3011 slots (good 3005, damaged 1, repeated 5, unlocked 1), packets lost 0, audio fill 0;
 acap 3005 slots (good 3001, unlocked 4), lost 0, fill 0.
 

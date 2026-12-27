@@ -33,7 +33,7 @@
 # overrides).
 #
 # SELECTOR picks one unit when there are several of a model: its USB id as MarvinCaptureCLI
-# --list-devices prints it (usb:BUS-PORT.PORT...) or its label serial (...61702907, the last 8 digits
+# --list-devices prints it (usb:BUS-PORT.PORT...) or its label serial (61702907, the last 8 digits
 # are enough). Both MarvinFpgaTool and MarvinCaptureCLI take either with -d (pin_devsel_pick); the
 # library always passes the USB id (stable while the unit stays plugged into the same port, also
 # across our firmware's takeover and the Deluxe's re-enumeration).
@@ -141,16 +141,16 @@ r13_devices() {
     if [ -z "${lines:-}" ] && [ "$DRY_RUN" = 1 ]; then
         # no units (or no CLI) in a dry run: stand-ins, so the flow can be read
         echo "(dry run: no units found: using stand-ins usb:1-1 deluxe, usb:2-1 500, usb:3-1 510, usb:4-1 700)"
-        lines="usb:1-1 0206 ...00000001
-usb:2-1 0213 ...61702907
-usb:3-1 0223 ...00000510
-usb:4-1 0212 ...00000700"
+        lines="usb:1-1 0206 00000001
+usb:2-1 0213 61702907
+usb:3-1 0223 00000510
+usb:4-1 0212 00000700"
     fi
     while read -r id pid ser; do
         [ -n "$id" ] || continue
         DEV_ID[$NDEV]="$id"
         DEV_MODEL[$NDEV]="$(r13_model_of_pid "$pid")"
-        case "$ser" in ...*) ser="${ser#...}"; ser="${ser%% *}" ;; *) ser="" ;; esac
+        case "$ser" in [0-9]*) ;; *) ser="" ;; esac
         DEV_SERIAL[$NDEV]="$ser"
         NDEV=$((NDEV + 1))
     done <<EOF
@@ -167,7 +167,7 @@ r13_pick() {
     for ((i = 0; i < NDEV; i++)); do
         [ "${DEV_MODEL[$i]}" = "$model" ] || continue
         if [ -n "$sel" ]; then
-            local s="${sel#...}"
+            local s="$sel"
             if [ "${DEV_ID[$i]}" != "$sel" ] && { [ -z "${DEV_SERIAL[$i]}" ] || [ "${DEV_SERIAL[$i]%$s}" = "${DEV_SERIAL[$i]}" ]; }; then
                 continue
             fi
@@ -231,10 +231,10 @@ r13_deluxe_ee_end() {
 }
 
 r13_show() {
-    [ -n "$P_ID" ] && r13_log "playout: $P_MODEL ${P_SERIAL:+...$P_SERIAL }$P_ID (bus $(r13_bus_of "$P_ID"), hubs $(r13_hubs_of "$P_ID"))"
+    [ -n "$P_ID" ] && r13_log "playout: $P_MODEL ${P_SERIAL:+$P_SERIAL }$P_ID (bus $(r13_bus_of "$P_ID"), hubs $(r13_hubs_of "$P_ID"))"
     local i
     for ((i = 0; i < NCAP; i++)); do
-        r13_log "capture $i: ${CAP_MODEL[$i]} ${CAP_SERIAL[$i]:+...${CAP_SERIAL[$i]} }${CAP_ID[$i]} on ${CAP_INPUT[$i]} (bus $(r13_bus_of "${CAP_ID[$i]}"), hubs $(r13_hubs_of "${CAP_ID[$i]}")) -> ${CAP_DIR[$i]}"
+        r13_log "capture $i: ${CAP_MODEL[$i]} ${CAP_SERIAL[$i]:+${CAP_SERIAL[$i]} }${CAP_ID[$i]} on ${CAP_INPUT[$i]} (bus $(r13_bus_of "${CAP_ID[$i]}"), hubs $(r13_hubs_of "${CAP_ID[$i]}")) -> ${CAP_DIR[$i]}"
         if [ "${CAP_MODEL[$i]}" = 510 ]; then
             if [ -f "${CAP_DIR[$i]}/first510.ok" ]; then r13_log "  510: first contact passed (${CAP_DIR[$i]}/first510.ok)"
             else r13_log "  510: no first510.ok yet: run 'round13-analog.sh first510' first (R13_510_OK=1 overrides)"; fi

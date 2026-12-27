@@ -121,7 +121,7 @@ in the config channel (the model table marks it by its FX2 board, `PINNACLE_MODE
   in its small C0 ID EEPROM (24C01 at I2C 0x50): low word at 0x74 (repeated at 0x7C), high word
   `00308d12` at 0x78, both big-endian; 0x70 holds the box label's first 9 digits. The core reads it
   read-only (vendor firmware: I2C op 02 random reads; our firmware: its Deluxe build's one read-only
-  EEPROM exception) and uses it for the device list / `-d` (`...42523646` for label
+  EEPROM exception) and uses it for the device list / `-d` (`42523646` for label
   `203560741542523646`), the lock record, our firmware's INFO stash and the 1394 GUID (FW323 PCI config
   70/74, in the vendor driver's order: the 32-bit halves swapped against IEEE EUI-64, so a box the vendor
   driver ran on already holds our value; owner 2026-12-19). If the read fails the open is refused (owner 2026-12-19; no fallback to the constant)

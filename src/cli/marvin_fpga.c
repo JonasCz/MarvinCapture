@@ -295,7 +295,7 @@ static void usage(void)
 
 /* ------------------------------------------------------------------ argument helpers */
 
-/* The serial as on the box label ("...61702907": the IEEE GUID's low word in decimal; owner's rule,
+/* The serial as on the box label ("61702907": the IEEE GUID's low word in decimal; owner's rule,
  * pin_devsel_serial_text) from the GUID in IEEE order (hi = 00308d12, lo = 03ad82fb on the 500). */
 static const char *sn_ieee(uint32_t hi, uint32_t lo, char *buf, size_t cap)
 {

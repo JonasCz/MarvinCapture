@@ -49,8 +49,7 @@ void pin_devsel_fill_info(const pinnacle_enum_entry_t *e, pin_device_info_t *d);
  * unit is never opened. */
 void pin_devsel_fill_info_probe(const pinnacle_enum_entry_t *e, pin_device_info_t *d, int probe);
 
-/* 1 if want names a unit by its id as given (e.g. "usb:2-3"): not NULL/""/"first", not a
- * serial, not "replay:..." or "fd:...". pin_open() uses such an id without looking at other
+/* 1 if want names a unit by its USB port id ("usb:2-3"), not by serial or label. pin_open() uses such an id without looking at other
  * units, and so do the lookups below. */
 int pin_devsel_is_explicit_id(const char *want);
 
@@ -97,8 +96,8 @@ int pin_devsel_table_text(char *out, size_t cap, const pin_device_info_t *devs, 
                           int kind, int *no_driver, int *behind_hub);
 
 /* 1 if s is a unit's serial: as pin_device_info_t.serial has it (16 hex digits, the 1394 GUID),
- * or as the box label and pin_devsel_serial_text() show it (the last 8 digits, optionally after
- * "...", or the whole 18-digit label number). */
+ * or as the box label and pin_devsel_serial_text() show it (the last 8 digits, or the whole
+ * 18-digit label number). */
 int pin_devsel_looks_like_serial(const char *s);
 
 /* The constant GUID every MovieBox Deluxe reports at FX2 RAM 0x78 (the same on every unit): not
@@ -109,8 +108,8 @@ int pin_devsel_looks_like_serial(const char *s);
 
 /* The serial as on the device's box label. The label number has 18 decimal digits; its last 8
  * are the GUID's low word (500-USB: label 241000845161702907, GUID 00308d12 03ad82fb, 0x03ad82fb
- * = 61702907), the first 10 are not in the GUID. So a 16-hex serial shows as "..." + the low word
- * in decimal, at least 8 digits ("...61702907"), with " (not unique)" after it for the fallback GUID all
+ * = 61702907), the first 10 are not in the GUID. So a 16-hex serial shows as the low word
+ * in decimal, at least 8 digits ("61702907"), with " (not unique)" after it for the fallback GUID all
  * MovieBox Deluxe units share (PIN_DEVSEL_DELUXE_GUID). The first 10 label digits are not shown:
  * the 500/700 store none of them; the Deluxe's EEPROM holds the first 9 but not the 10th, which
  * is no check digit of a common scheme (Luhn, EAN 3/1, mod 11 tried on both labels). Anything else (e.g. "" or "REPLAY") is copied as is. */
@@ -124,8 +123,15 @@ int pin_devsel_serial_unique(const char *serial);
  * pin_devsel_serial_text() shows. */
 int pin_devsel_serial_matches(const char *serial, const char *want);
 
+/* The name the user gave the unit (the GUIs' "Relabel device", settings.ini), by its serial,
+ * else its id: 1 and out filled, 0 when it has none (also without a settings file). */
+int pin_devsel_label(const char *serial, const char *id, char *out, size_t cap);
+
+/* 1 if want is the unit's label (letter case ignored). */
+int pin_devsel_label_matches(const char *serial, const char *id, const char *want);
+
 /* -d ID for an output of kind: picks the unit among the n listed. want is NULL, "" or "first"
- * (the first free unit that can do the output), a listed id ("usb:2-1") or a serial of a listed
+ * (the first free unit that can do the output), a listed id ("usb:2-1"), a label, or a serial of a listed
  * unit (pin_devsel_serial_matches(): 16 hex digits, any letter case, or as on its label).
  * Returns 0 and the index in *index. Otherwise -1,
  * with err filled with a message that names the problem and, where it helps, the units that
@@ -135,8 +141,8 @@ int pin_devsel_pick(const pin_device_info_t *devs, int n, pinnacle_output_t kind
                     int *index, char *err, size_t err_cap);
 
 /* --list-devices -d WANT: keeps, in place and in order, the entries WANT names as pin_devsel_pick()
- * finds a unit: the id exactly as listed, else (WANT looks like a serial) the units whose serial
- * matches it (pin_devsel_serial_matches). WANT NULL / "" / "first": every entry kept. Returns how many
+ * finds a unit: the id exactly as listed, else the units whose serial
+ * (pin_devsel_serial_matches) or label matches it. WANT NULL / "" / "first": every entry kept. Returns how many
  * are kept (0: none matches). */
 int pin_devsel_filter(pin_device_info_t *devs, int n, const char *want);
 

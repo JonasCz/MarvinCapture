@@ -407,7 +407,7 @@ static int open_unit(pin_usbtest_run_t *h, char *why, size_t cap)
     pin_device_info_t devs[16];
     char err[512] = "";
     /* the quiet list opens no unit; a serial has to be read from them */
-    int n = want && pin_devsel_looks_like_serial(want) ? pin_devsel_list(devs, 16) : pin_devsel_list_quiet(devs, 16);
+    int n = want && !pin_devsel_is_explicit_id(want) ? pin_devsel_list(devs, 16) : pin_devsel_list_quiet(devs, 16);
     int idx = -1;
     if (n > 16)
         n = 16;

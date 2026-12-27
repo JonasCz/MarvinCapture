@@ -782,7 +782,10 @@ static int resolve_serial(const char *want, char *out, size_t out_size)
                 if (st == 1 && k < nseen)
                     memcpy(seen[k].serial, serial, sizeof(serial));
             }
-            if (st == 1 && pin_devsel_serial_matches(serial, want)) {
+            /* a unit without a serial may still be labelled by its id */
+            if (st >= 0 && ((st == 1 && pin_devsel_serial_matches(serial, want)) ||
+                            (!pin_devsel_looks_like_serial(want) &&
+                             pin_devsel_label_matches(st == 1 ? serial : "", e->id, want)))) {
                 pin_logf(PIN_LOG_DEBUG, "pin_open: serial %s is %s\n", want, e->id);
                 pin_str_copy(out, out_size, e->id);
                 return 0;
@@ -867,10 +870,10 @@ static int resolve_device_id(const char *want, char *out, size_t out_size)
             return 0;
         }
 
-        /* Anything but a serial is used as given (an enumerated id; or an id of a unit that
+        /* Anything but a serial or a label is used as given (an enumerated id; or an id of a unit that
          * just unplugged, which then fails with a clear error at the hardware open). So a GUI
          * opening by id enumerates nothing here: pin_open() on its UI thread stays quick. */
-        if (pin_devsel_looks_like_serial(want)) {
+        if (!pin_devsel_is_explicit_id(want)) {
             pinnacle_enum_entry_t entries[16];
             int n = pinnacle_enumerate(entries, 16);
             if (n > 16) n = 16;

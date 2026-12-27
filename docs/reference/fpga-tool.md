@@ -16,7 +16,7 @@ monitor and pciprobe images; their `fw-*` counterparts: `fw-fpga-load`, `fw-i2c-
 MarvinFpgaTool [-d ID] [--debug] COMMAND [options]
 ```
 
-`-d` picks the unit (id such as `usb:2-1`, the serial as on the box label (`61702907` or `...61702907`, the
+`-d` picks the unit (id such as `usb:2-1`, the serial as on the box label (`61702907`, the
 last 8 digits) or the 16-hex GUID; default the first free one), as in the
 other tools. `MarvinFpgaTool --help` lists everything.
 
