@@ -45,8 +45,11 @@
  * noisy capture produces without false-splitting, while still catching a
  * genuine edit.
  *
- * HDV (pin_scene_config_hdv()): debounce_frames = 3 GOPs and sparse_tc, see
- * there.
+ * How far a timecode may be ahead grows by the frames fed since the last one: HDV has one per GOP, and the
+ * frames of a DV dropout come without. So the next good one after a stretch without still continues the run.
+ * Backward stays a break; a timecode that stands still (a camera that writes 00:00:00:00 in every GOP) does not.
+ *
+ * HDV (pin_scene_config_hdv()): debounce_frames = 3 GOPs, see there.
  */
 
 #ifndef PIN_SCENE_H
@@ -87,22 +90,14 @@ typedef struct {
     double date_gap_seconds;
     double tc_jump_seconds;
     double fps; /* nominal frame rate, e.g. 29.97, 25, 23.976 */
-    /* Records carry a timecode only now and then (HDV: once per GOP), and
-     * frame_index counts frames: a timecode may run ahead of the one it is
-     * compared with by the frames fed since that one, plus tc_jump_seconds.
-     * So the next good GOP after one or more with a damaged or missing GOP
-     * header still continues the run. Backward stays a break, and a timecode
-     * that stands still (a camera that writes 00:00:00:00 in every GOP) stays
-     * continuous, both as without it. 0 (DV): measured from the last record. */
-    int sparse_tc;
 } pin_scene_config_t;
 
-/* debounce_frames = 5, date_gap_seconds = 1.0, tc_jump_seconds = 1.0, sparse_tc = 0. */
+/* debounce_frames = 5, date_gap_seconds = 1.0, tc_jump_seconds = 1.0. */
 void pin_scene_config_defaults(pin_scene_config_t *cfg, double fps);
 
 /* HDV, fed one record per picture with the GOP header's timecode on the
- * picture that carries it: the defaults, with debounce_frames = 3 (GOPs) and
- * sparse_tc = 1. Three GOPs are about 1-1.5 s at 1080i (12 or 15 pictures),
+ * picture that carries it: the defaults, with debounce_frames = 3 (GOPs).
+ * Three GOPs are about 1-1.5 s at 1080i (12 or 15 pictures),
  * 0.3 s at 720p (6): a GOP or two with a wrong timecode (a damaged GOP header,
  * a dropout) never split, while a real jump is confirmed at the third GOP of
  * the new run, about two GOPs after it began -- no later in practice than the
@@ -113,7 +108,7 @@ typedef struct {
     int tc_valid;
     int tc_hour, tc_minute, tc_second, tc_frame;
     int tc_drop_frame;
-    long tc_index; /* frame_index of the record the timecode came from (sparse_tc) */
+    long tc_index; /* frame_index of the record the timecode came from */
     int date_valid;
     int date_day, date_month, date_year;
     int time_valid;

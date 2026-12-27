@@ -2769,6 +2769,33 @@ static void unit_commit(pin_session_t *s, const uint8_t *data, size_t len, const
         pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
 }
 
+/* A DV frame's scene record. In a dropout (half of the picture or more damaged) a deck sends old or made up timecodes and
+ * dates: they say nothing, or every dropout would be a new scene. */
+static void scene_rec_dv(pin_scene_record_t *rec, const dv_frame_info_t *info, const dv_frame_errors_t *e)
+{
+    memset(rec, 0, sizeof(*rec));
+    if (!e->reencoded && (e->video_err + e->video_concealed + e->missing_blocks) * 2 >= e->video_blocks + e->missing_blocks)
+        return;
+    if (info->timecode.valid) {
+        rec->tc_valid = 1;
+        rec->tc_hour = info->timecode.hour; rec->tc_minute = info->timecode.minute;
+        rec->tc_second = info->timecode.second; rec->tc_frame = info->timecode.frame;
+        rec->tc_drop_frame = info->timecode.drop_frame;
+    }
+    if (info->rec_date.valid) {
+        rec->date_valid = 1;
+        rec->date_day = info->rec_date.day; rec->date_month = info->rec_date.month;
+        rec->date_year = info->rec_date.year;
+    }
+    if (info->rec_time.valid) {
+        rec->time_valid = 1;
+        rec->time_hour = info->rec_time.hour; rec->time_minute = info->rec_time.minute;
+        rec->time_second = info->rec_time.second;
+    }
+    rec->rec_start_valid = info->rec_start_valid;
+    rec->rec_start = info->rec_start;
+}
+
 /* The retry engine lets a unit go (pin_retry_release_fn): into the capture. Under the lock. */
 static void retry_release(void *user, uint8_t *data, size_t len, const void *meta, unsigned read,
                           int mended)
@@ -2790,6 +2817,9 @@ static void retry_release(void *user, uint8_t *data, size_t len, const void *met
         dv_frame_errors_t derr;
         if (dv_error_analyze(data, len, &derr) == 0) {
             unit_counts_dv(&m.uc, &derr);
+            dv_frame_info_t info;
+            if (m.have_rec && dv_subcode_parse_frame(data, len, &info) == 0)
+                scene_rec_dv(&m.rec, &info, &derr);     /* and its timecode */
         }
     }
     if (mended == 2 && m.kind == PIN_KIND_DV && counting(s)) {
@@ -2995,24 +3025,7 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
 
             /* the scene record (scene split, capture_unit()) */
             have_rec = 1;
-            if (info.timecode.valid) {
-                rec.tc_valid = 1;
-                rec.tc_hour = info.timecode.hour; rec.tc_minute = info.timecode.minute;
-                rec.tc_second = info.timecode.second; rec.tc_frame = info.timecode.frame;
-                rec.tc_drop_frame = info.timecode.drop_frame;
-            }
-            if (info.rec_date.valid) {
-                rec.date_valid = 1;
-                rec.date_day = info.rec_date.day; rec.date_month = info.rec_date.month;
-                rec.date_year = info.rec_date.year;
-            }
-            if (info.rec_time.valid) {
-                rec.time_valid = 1;
-                rec.time_hour = info.rec_time.hour; rec.time_minute = info.rec_time.minute;
-                rec.time_second = info.rec_time.second;
-            }
-            rec.rec_start_valid = info.rec_start_valid;
-            rec.rec_start = info.rec_start;
+            scene_rec_dv(&rec, &info, &derr);
         } else {
             /* not 10 or 12 whole sequences (a bogus resync): says nothing about the format;
              * the sink counts it as damaged and drops it */

@@ -1490,7 +1490,7 @@ typedef struct {
      *   frames_dropped              every repeated frame (the sum of the repeat causes above)
      *   audio_fill_samples          48 kHz samples filled in for audio lost on the way
      *   audio_long_gaps             audio gaps too long to fill (more than 0.68 s)
-     *   source_speed                the source's speed against nominal (1.0), 0 = not known (live)
+     *   source_speed                the source's speed against nominal (1.0) over the last 5 min, 0 = not known
      * DV / HDV: window_frames / window_frames_error the frames and frames with errors among the last
      * window_size (5 minutes of frames, 7500 PAL / 8991 NTSC; fewer at the start); window_valid 0
      * when the file counts its own errors (HDV MOV / MKV, DV to H.264 / HEVC): no window then.
@@ -2422,7 +2422,7 @@ PIN_API int pin_preview_capture_info(const pin_status_snapshot_t *st, char *out,
  * bad blocks per drum head (head_bad; a warning when their percentages are more than 1 apart), missed
  * (above 0.01 % with a hint about sharing USB bandwidth), not written (only when any), and "This file" while a
  * capture has one open whose counts are not the totals (after a scene cut); analog the unlocked /
- * missed / damaged / signal gap lines, the source speed and the audio silence filled in ms. Both end with
+ * missed / damaged / signal gap lines, the source speed (last 5 min) and the audio silence filled in ms. Both end with
  * the unit: its name, the device buffer's peak and average over the last 5 minutes ("62 % peak · 18 %
  * average (device buffer, last 5 min)", device_buffer_peak / _avg) and "3.7 MB/s (USB bandwidth, last 5 min)"
  * (usb_bytes_per_s), each when known. Pass a PIN_FRAMES_DETAIL_MAX buffer. */

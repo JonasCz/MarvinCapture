@@ -127,7 +127,7 @@ and cuts) and preview decode.
   HDV scene splitting has only the MPEG-2 GOP header's `time_code` to go on
   (`hdv_parse_picture()`), in the picture that opens each GOP. It feeds
   `pin_scene_feed()` once per picture (the others without a timecode) with
-  `pin_scene_config_hdv()` (3 GOPs, `sparse_tc`), holds every picture from a
+  `pin_scene_config_hdv()` (3 GOPs), holds every picture from a
   pending break's first one in the hold-back FIFO (`pin_holdback.h`) and
   cuts on that GOP's first picture; the new file starts with the latest
   PAT/PMT (`hdv_psi_scan()` in `dv_write_cb()`). See [docs/reference/hdv.md](../../docs/reference/hdv.md).

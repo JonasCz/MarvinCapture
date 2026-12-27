@@ -2249,15 +2249,17 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
             n = add_text(out, cap, n, "\n");
             if (st->source_speed > 0) {
                 double dev = (st->source_speed - 1.0) * 100.0;
-                if (fabs(dev) < 0.005)
+                if (fabs(dev) < 0.0005)
                     n = add_text(out, cap, n, "\non speed (source speed)");
                 else
-                    n = add_text(out, cap, n, "\n%.2f %% %s (source speed)", fabs(dev), dev > 0 ? "fast" : "slow");
+                    n = add_text(out, cap, n, "\n%.3f %% %s (source speed)", fabs(dev), dev > 0 ? "fast" : "slow");
             }
             double ms = st->audio_fill_samples / 48.0;
-            if (ms >= 1000.0)
+            if (ms == 0)
+                n = add_text(out, cap, n, "\n0 ms of audio lost in transfer");
+            else if (ms >= 1000.0)
                 n = add_text(out, cap, n, "\n%.1f s of audio lost in transfer (gaps concealed)", ms / 1000.0);
-            else if (ms > 0 && ms < 10.0)
+            else if (ms < 10.0)
                 n = add_text(out, cap, n, "\n%.1f ms of audio lost in transfer (gaps concealed)", ms);
             else
                 n = add_text(out, cap, n, "\n%.0f ms of audio lost in transfer (gaps concealed)", ms);

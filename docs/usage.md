@@ -356,7 +356,7 @@ the counter (Windows, macOS) resets it ("Since the counters were reset (0:12)").
   decoder loses its place in a tape's signal and cuts a field short. Every other frame is in the file, once; the file
   is constant 25 / 29.97 fps, and after a jump the audio is fitted to the picture (at most 1 %
   faster or slower until they match again; without a jump it is copied as it is). Then the source's
-  speed against nominal and the audio lost in transfer in ms (its gaps are bridged or faded,
+  speed against nominal (average of the last 5 minutes) and the audio lost in transfer in ms (its gaps are bridged or faded,
   [analog-engine.md](reference/analog-engine.md)).
 
 Missed frames above 0.01 % add a hint to check that the unit does not share its USB bandwidth.

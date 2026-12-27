@@ -608,7 +608,7 @@ static void test_counters(void)
                      "try plugging it into a different port)\n"
                      "3 more than half of the lines missed, previous frame repeated\n"
                      "45 up to half of the lines missed, those lines taken from the previous frame\n\n"
-                     "0.04 % fast (source speed)\n"
+                     "0.040 % fast (source speed)\n"
                      "28 ms of audio lost in transfer (gaps concealed)", "analog tooltip");
         /* the repeat policy for unlocked video, a slow source, a short and a long silence */
         a.frames_unlocked_repeated = a.frames_unlocked;
@@ -618,12 +618,16 @@ static void test_counters(void)
         pin_format_frames_detail(&a, b, sizeof(b));
         CHECK(strstr(b, "\n1.2k without vsync lock, previous frame repeated\n") != NULL &&
               strstr(b, "passed through") == NULL, "unlocked: repeated");
-        CHECK(strstr(b, "\n0.02 % slow (source speed)\n0.8 ms of audio lost in transfer") != NULL, "slow, 0.8 ms");
+        CHECK(strstr(b, "\n0.020 % slow (source speed)\n0.8 ms of audio lost in transfer") != NULL, "slow, 0.8 ms");
         CHECK(strstr(b, "\n1 audio gap longer than 0.68 s, not filled") != NULL, "a long gap");
         a.source_speed = 0;
         a.audio_fill_samples = 48000 * 3 / 2;
         pin_format_frames_detail(&a, b, sizeof(b));
         CHECK(strstr(b, "source speed") == NULL && strstr(b, "\n1.5 s of audio lost") != NULL, "speed unknown, 1.5 s");
+        a.audio_fill_samples = 0;
+        pin_format_frames_detail(&a, b, sizeof(b));
+        CHECK(strstr(b, "\n0 ms of audio lost in transfer") != NULL && strstr(b, "concealed") == NULL, "no audio lost");
+        a.audio_fill_samples = 48000 * 3 / 2;
         a.device_buffer_peak = 87;
         a.device_buffer_avg = 13;
         a.usb_bytes_per_s = 9.04e6;

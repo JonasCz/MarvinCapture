@@ -105,6 +105,19 @@ deck in `tests/engine/test_pin_retry.c`); the session feeds it the units and dri
    re-phased where reads join (`pin_retry_cc_fix_t`), so the raw `.m2t` and the MOV / MKV repair
    (`sink_hdvmux.c`) see one continuous stream; the PAT / PMT at the start of a file follow the
    file's own order (`hdv_psi_out`).
+   **Timecodes in a dropout** (DV, `keys_repair()`). In a dropout the deck loses its hold of the tape. The Panasonic NV-GS17
+   with a DVCAM tape sends 50 frames for 41 timecodes then (it seems to fall back to DV speed, 1/1.5 of DVCAM's, and to catch up), repeats and skips some, and mixes two neighbouring frames in one; other
+   decks may show old timecodes. Lined up by those, a third of the re-read's good frames found no place. So before a re-read,
+   where the timecodes before and after the damage can be relied on (undamaged pictures that follow each other), and the
+   number of frames that came (the time that passed) is 0.6 to 1.6 times what the timecodes say, the frames between get
+   the timecodes they must have, as many as possible keeping their own. A frame that had another one is replaced as a whole.
+   Frames too many are taken out once the re-read has the ones around them; missing ones the re-read puts in. If the numbers do not fit
+   (a recording that begins there), everything is left as read. The log has a line `timecodes in a dropout` for
+   each. In the re-read itself a damaged frame whose timecode does not go on from the one before is not used.
+   On an NV-GS17 tape with a dropout of 2 to 3 s every minute or so (2026-12-27, 7.5 minutes, one re-read of each plus the other
+   speeds): of 298 damaged frames 6 were left, with 27 sound blocks in all, and every timecode followed the one before.
+   Without this, 39 % of such frames stayed bad.
+   A frame with half of its picture damaged or more has no say in scene changes either (scene split, "ignore damage").
 6. **Again, or go on.** When the re-read runs past the section, the section is done if it is clean.
    Otherwise, with **attempts** left (default 2, 1-10), it winds back again, now to the first slot
    still bad, also after an attempt that mended nothing (a head clog can take several passes to

@@ -248,6 +248,31 @@ static int feed_gops(pin_scene_detector_t *d, long *idx, long tc0, int gops, con
 }
 
 /* the user's cool-down: one GOP with a wrong timecode never splits */
+/* A dropout of 3 s, whose frames have no timecode to go by, is no new scene; a new recording after it is one. */
+static void test_dropout_no_cut(void)
+{
+    for (int jump = 0; jump < 2; jump++) {
+        pin_scene_detector_t d;
+        pin_scene_config_t cfg;
+        pin_scene_config_defaults(&cfg, 25.0);
+        pin_scene_init(&d, &cfg);
+        int cuts = 0;
+        for (int i = 0; i < 400; i++) {
+            pin_scene_record_t r;
+            memset(&r, 0, sizeof(r));
+            r.frame_index = i;
+            if (i < 100 || i >= 175) {
+                const int f = 90000 + i + (jump && i >= 175 ? 1500 : 0);
+                r.tc_valid = 1;
+                r.tc_hour = f / 90000; r.tc_minute = f / 1500 % 60; r.tc_second = f / 25 % 60; r.tc_frame = f % 25;
+            }
+            long at;
+            cuts += pin_scene_feed(&d, &r, &at) != 0;
+        }
+        CHECK(cuts == jump, "a dropout is no scene change, a jump of the timecode over it is");
+    }
+}
+
 static void test_hdv_stray_gops_absorbed(void)
 {
     pin_scene_config_t cfg;
@@ -273,13 +298,6 @@ static void test_hdv_stray_gops_absorbed(void)
     idx = 0;
     long lost[8] = { -2, -2, -1, -1, -1, -2, -2, -2 };
     CHECK(!feed_gops(&d, &idx, t0, 8, lost, &cut), "HDV: lost GOP headers never split");
-
-    /* without sparse_tc the same loss would have split (the next GOP is 48 frames on) */
-    pin_scene_config_t plain = cfg;
-    plain.sparse_tc = 0;
-    pin_scene_init(&d, &plain);
-    idx = 0;
-    CHECK(feed_gops(&d, &idx, t0, 8, lost, &cut), "plain: the same loss reads as a jump");
 }
 
 /* a real jump: confirmed at the third GOP, back-dated to the first */
@@ -418,6 +436,7 @@ int main(void)
     test_invalid_tc_stretch_is_neutral();
     test_rec_start_held();
     test_date_pack_missing_at_midnight();
+    test_dropout_no_cut();
     test_hdv_stray_gops_absorbed();
     test_hdv_jump_confirms();
     test_hdv_zero_tc_never_cuts();

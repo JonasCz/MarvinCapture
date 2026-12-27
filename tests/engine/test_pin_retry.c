@@ -96,6 +96,11 @@ typedef struct {
     int conceal_play;           /* ... and as it starts to play after a wind (Canon MV890: about a second) */
     double run_on, run_on_young;    /* s of tape it winds on after PLAY; the same from a wind begun less than 0.3 s ago */
     double slow_delay_s;        /* from the command until the speed changes */
+    /* dropouts at normal speed: drop_len frames of the tape from each of drop_at on come as drop_n, all damaged, that show old
+     * timecodes and pictures. drop_kind 0: the one before, now and then a right one, and the second one of the dropout at
+     * its end; 1: none; 2: of anywhere; 3: the tape slips, one is repeated or skipped now and then (NV-GS17) */
+    int drop_at[4], drop_len, drop_n, drop_kind;
+    int drop_once;              /* only on the first read */
     int slow_tape;              /* the tape as a whole plays in the mode found (cfg.slow 0) */
     unsigned char *needs;       /* damaged unless read in this mode or a later one */
 } tape_t;
@@ -251,11 +256,14 @@ static int dv_damaged(const uint8_t *f, size_t len)
     return g_reenc ? e.video_err > 0 : e.frame_error;
 }
 
+static int g_dropouts;
 static void on_release(void *user, uint8_t *data, size_t len, const void *meta, unsigned read, int mended)
 {
     out_t *o = user;
     (void)mended;
     int k = *(const int *)meta;
+    if (len == FRAME_LEN && g_dropouts)
+        k = dv_index(data);     /* a frame of a dropout is in the place of another */
     if (len == FRAME_LEN) {
         CHECK(dv_index(data) == k, "the released frame is the one its descriptor names");
         o->idx[o->n] = k;
@@ -278,6 +286,8 @@ static void on_release(void *user, uint8_t *data, size_t len, const void *meta, 
 typedef struct {
     double at;
     int k, dam, cc, lost, slow, sta14;
+    int drop;           /* of a dropout: 1 with the timecode of tape frame old, 2 without; it shows that frame */
+    int old;
 } inflight_t;
 
 #define DELIVERY_S 0.3      /* frames reach the engine this long after the deck sent them */
@@ -370,6 +380,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     g_sound_wrong = 0;
     g_sta14 = 0;
     g_reenc = t->reenc;
+    g_dropouts = t->drop_len;
     uint8_t *frame = malloc(FRAME_LEN);
     double dt = 1.0 / FPS / 4;
     int failed = 0;
@@ -430,6 +441,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                 f->at = now + DELIVERY_S;
                 d.last_k = k;
                 f->k = k;
+                f->drop = 0;
                 f->dam = t->perm[k] || t->reads[k] <= t->trans[k] || k >= t->n ||
                          trial_bad || (t->slow_only[k] && !d.slow) ||
                          (t->needs[k] && (!d.slow || d.mode < t->needs[k]));
@@ -438,6 +450,23 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                 f->cc = d.cc;
                 f->slow = d.slow;
                 d.cc += 1;
+                for (int s = 0; s < 4 && t->drop_len && !d.slow; s++) {
+                    const int j = k - t->drop_at[s], a = t->drop_at[s];
+                    if (!a || j < 0 || j >= t->drop_len || (t->drop_once && t->reads[k] > 1))
+                        continue;
+                    const int from = j * t->drop_n / t->drop_len, to = (j + 1) * t->drop_n / t->drop_len;
+                    const inflight_t f0 = *f;
+                    qt--;
+                    for (int i = from; i < to; i++) {
+                        inflight_t *g = &q[qt++ % 4096];
+                        *g = f0;
+                        g->drop = t->drop_kind == 1 ? 2 : 1;
+                        g->old = t->drop_kind == 3 ? a + (i * t->drop_len + i * 7 % 5 * 12) / t->drop_n - 1 + (i > 0)
+                               : t->drop_kind == 2 ? a - 40 + i * 37 % 90
+                               : i == t->drop_n - 1 ? a + 1 : i % 7 == 3 && i < t->drop_len ? a + i : a - 1;
+                    }
+                    break;
+                }
             }
             if (d.p > t->n + t->extra + 2 * FPS && !t_end)
                 t_end = now;
@@ -451,6 +480,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                     inflight_t *f = &q[qt++ % 4096];
                     f->at = now + DELIVERY_S;
                     f->k = k;
+                    f->drop = 0;
                     f->dam = 0;
                     f->sta14 = 0;
                     f->lost = 0;
@@ -490,10 +520,17 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                     }
                     if (f->sta14)
                         all_sta14(frame);
+                    if (f->drop) {
+                        make_dv(frame, f->old, 0);
+                        for (unsigned i = 0; i < NSEQ * 150; i++)
+                            if (i % 150 >= 6 && (i % 150 - 6) % 16)
+                                frame[i * 80 + 3] = 0x70;
+                    }
                     u.data = frame;
                     u.len = FRAME_LEN;
                     u.key_valid = !(dam && t->notc[k]) && !(t->notc2[k] && t->reads[k] > 1);
-                    u.key = tape_key(t, k);
+                    u.key = tape_key(t, f->drop ? f->old : k);
+                    u.key_valid &= f->drop != 2;
                     if (k == t->garble_at && t->garble_at && t->reads[k] <= 1)
                         u.key = KEY_BASE + 77777;
                     u.clock_valid = 1;
@@ -630,6 +667,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                 inflight_t *f = &q[qt++ % 4096];
                 f->at = d.switch_at;
                 f->k = d.last_k;
+                f->drop = 0;
                 f->dam = 0;
                 f->sta14 = 0;
                 f->lost = 0;
@@ -1387,6 +1425,68 @@ static void test_slow_lead(void)
 
 /* How far the tape moves with a command is learned: a search that runs on for 6 s of tape after PLAY, but for 1 s if it had
  * only just begun (Canon MV890); a deck that takes long to change its speed. */
+/* Dropouts in which the deck repeats old timecodes and pictures, and sends more or fewer frames than the tape has there: the
+ * frames get the timecodes they must have, so that the re-read's go where they belong, and none is too many. */
+static void test_dropout(void)
+{
+    static const int came[] = { 48, 42, 38, 63, 28 };     /* the last two: DVCAM tape at DV speed, DV tape at DVCAM speed */
+    pin_retry_cfg_t c;
+    pin_retry_stats_t st;
+    for (int slow = 0; slow < 2; slow++)
+        for (int kind = 0; kind < 4; kind++)
+            for (int k = 0; k < 5; k++) {
+                cfg_def(&c);
+                c.slow = slow;
+                c.attempts = 1;
+                tape_t *t = tape_new(2600, 0);
+                t->slow_rate = 1.0 / 3;
+                t->search_rate = 8;
+                t->search_pics = 1;
+                t->drop_len = 42;
+                t->drop_n = came[k];
+                t->drop_kind = kind;
+                t->drop_at[0] = 600;
+                t->drop_at[1] = slow ? 1000 : 0;
+                t->drop_at[2] = 2000;
+                if (!slow)  /* read well the second time */
+                    t->drop_once = 1;
+                run(t, &c, &g_out, &st);
+                char what[64];
+                snprintf(what, sizeof(what), "dropout, kind %d, %d frames for 42%s", kind, came[k], slow ? ", slow" : "");
+                int bad = check_complete(t, &g_out, what);
+                printf("%s: %d bad, %llu section(s), %llu wind(s)\n", what, bad, (unsigned long long)st.sections,
+                       (unsigned long long)st.rewinds);
+                CHECK(bad == 0, what);
+                CHECK(st.rewinds == st.sections, "dropout: one re-read each");
+                CHECK(logged("timecodes in a dropout"), "dropout: said so");
+                tape_free(t);
+            }
+    /* more or fewer frames than any tape speed explains */
+    for (int k = 0; k < 2; k++) {
+        cfg_def(&c);
+        tape_t *t = tape_new(1500, 0);
+        t->drop_len = 42;
+        t->drop_n = k ? 20 : 76;
+        t->drop_kind = 3;
+        t->drop_at[0] = 600;
+        run(t, &c, &g_out, &st);
+        CHECK(logged("left as read") && !logged("put right"), "dropout with too many or too few frames: left alone");
+        tape_free(t);
+    }
+    /* a recording begins in the dropout: its timecodes are not as far apart as the time that passed */
+    cfg_def(&c);
+    c.ignore_s = 0;
+    tape_t *t = tape_new(1500, 0);
+    t->drop_len = 42;
+    t->drop_n = 48;
+    t->drop_at[0] = 600;
+    t->key_jump_at = 620;
+    t->key_jump = 5000;
+    run(t, &c, &g_out, &st);
+    CHECK(logged("left as read") && !logged("put right"), "dropout with a new recording in it: left alone");
+    tape_free(t);
+}
+
 static void test_moves(void)
 {
     pin_retry_cfg_t c;
@@ -1761,6 +1861,7 @@ int main(void)
     test_deck_concealed();
     test_slow_lead();
     test_moves();
+    test_dropout();
     test_apart();
     test_permanent();
     test_attempt_limit();

@@ -47,6 +47,10 @@ typedef struct {
     uint64_t s, e;
 } span_t;
 
+#define SPEED_WINDOW_MS 300000u
+#define SPEED_STEP_MS 5000u
+#define SPEED_POINTS (SPEED_WINDOW_MS / SPEED_STEP_MS + 1)
+
 struct pin_anacap {
     pin_anacap_config_t c;
     pin_fpkt_t *fp;
@@ -131,9 +135,9 @@ struct pin_anacap {
     double coder_t;
     int coder_rewrite, coder_pend_ph;
 
-    /* speed */
-    int have_t0;
-    uint64_t t0_ms, s0;
+    /* speed: (time, samples) every SPEED_STEP_MS over the last SPEED_WINDOW_MS, a ring */
+    uint64_t sp_ms[SPEED_POINTS], sp_s[SPEED_POINTS];
+    unsigned sp_head, sp_n;
 };
 
 static int64_t floordiv(int64_t a, int64_t b)
@@ -1227,16 +1231,24 @@ void pin_anacap_on_audio(pin_anacap_t *c, const uint8_t *data, size_t len)
 static void speed_update(pin_anacap_t *c, uint64_t now_ms)
 {
     uint64_t samples = aud_end(c);
-    if (!c->have_t0) {
-        if (samples) {
-            c->have_t0 = 1;
-            c->t0_ms = now_ms;
-            c->s0 = samples;
-        }
+    if (!samples)
         return;
+    /* against the oldest point still inside the window */
+    for (unsigned i = 0; i < c->sp_n; i++) {
+        unsigned k = (c->sp_head + SPEED_POINTS - c->sp_n + i) % SPEED_POINTS;
+        if (now_ms - c->sp_ms[k] > SPEED_WINDOW_MS)
+            continue;
+        if (now_ms > c->sp_ms[k] + 1000)
+            c->st.speed = (double)(samples - c->sp_s[k]) / 48.0 / (double)(now_ms - c->sp_ms[k]);
+        break;
     }
-    if (now_ms > c->t0_ms + 1000)
-        c->st.speed = (double)(samples - c->s0) / 48.0 / (double)(now_ms - c->t0_ms);
+    if (!c->sp_n || now_ms >= c->sp_ms[(c->sp_head + SPEED_POINTS - 1) % SPEED_POINTS] + SPEED_STEP_MS) {
+        c->sp_ms[c->sp_head] = now_ms;
+        c->sp_s[c->sp_head] = samples;
+        c->sp_head = (c->sp_head + 1) % SPEED_POINTS;
+        if (c->sp_n < SPEED_POINTS)
+            c->sp_n++;
+    }
 }
 
 void pin_anacap_feed(pin_anacap_t *c, unsigned ep, const uint8_t *data, size_t len, uint64_t now_ms)

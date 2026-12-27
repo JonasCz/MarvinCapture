@@ -100,6 +100,10 @@
 #define BREAK_CONFIRM_HDV 2   /* GOPs */
 #define END_AGAIN_S 10.0      /* a recording's end that comes back after it was retried */
 #define DTS_WRAP (INT64_C(1) << 33)
+#define KEYS_MAX_S 60.0       /* keys_repair(): the longest dropout */
+#define KEYS_RATE_MIN 0.6     /* ... and the frames that came per timecode (2 frames more or less always pass). A deck that */
+#define KEYS_RATE_MAX 1.6     /* loses a DVCAM tape falls back to DV speed, 1/1.5 of the tape's: 3 frames for 2; the other way
+                                 round 2 for 3 */
 
 typedef struct {
     uint8_t *data;          /* NULL: in the temporary file at off */
@@ -126,6 +130,7 @@ typedef struct {
     int64_t ldts;
     int retried;            /* part of a section that was retried: never opens one again */
     int edge;               /* near an edge of a recording (cfg.ignore_s): damage here is kept */
+    int extra;              /* DV: one more than the tape has there: the deck made it up in a dropout (keys_repair()) */
     int tail;               /* DV: came after a wind was asked for: its damage may be the deck's, leaving PLAY */
     unsigned mend_read;     /* read + 1 of the attempt that last counted this slot as mended */
     unsigned read;
@@ -298,6 +303,8 @@ struct pin_retry {
     double seek_t;          /* the last PLAY went out */
     int probing;            /* the attempt's mode is not known yet: measured on the way to the section */
     int repeated;           /* the section was read in all the deck's speeds, and this attempt or one before is again in one */
+    int64_t read_key;       /* DV, re-reading: the timecode of the frame before */
+    int read_key_valid;
     int reenc;              /* pin_retry_reencodes() */
     int run14, run_other;   /* until that is known: frames in a row that are STA 14 only, that are not */
     /* how far the tape moves with a transport command (s of tape; 0 not known yet) */
@@ -488,6 +495,12 @@ static double key_rate_tc(const pin_retry_t *r)
 static double key_seconds(const pin_retry_t *r, int64_t a, int64_t b)
 {
     return (double)key_diff(r, a, b) / key_rate(r);
+}
+
+/* DV: timecode b is the one after a, allowing for drop-frame timecode. */
+static int key_next(const pin_retry_t *r, int64_t a, int64_t b)
+{
+    return b == a + 1 || (r->fps > 27 && b == a + 3);
 }
 
 static int key_near(const pin_retry_t *r, int64_t a, int64_t b)
@@ -1206,6 +1219,7 @@ static int slot_add(pin_retry_t *r, slot_t *s, const pin_retry_unit_t *u, int di
 /* The slot asks for a re-read. */
 static int slot_bad(const pin_retry_t *r, const slot_t *s)
 {
+    if (s->extra) return 0;     /* it goes once the frames around it are there (extras_drop()) */
     if (s->late) return 1;      /* no usable sound yet: near an edge too, it is not the tape's damage */
     if (s->edge) return 0;      /* the start / end of a recording, a scene change: ignored */
     if (s->hole) return 1;
@@ -1429,6 +1443,8 @@ void pin_retry_lost(pin_retry_t *r, unsigned long frames)
 /* ---- sections --------------------------------------------------------- */
 
 static int anchor_start(const pin_retry_t *r, int bad);
+static void keys_repair(pin_retry_t *r);
+static void extras_drop(pin_retry_t *r);
 static void judge_slot(pin_retry_t *r, int i, double now);
 static void count_mended(pin_retry_t *r, slot_t *s);
 
@@ -1592,6 +1608,7 @@ static void attempt_begin(pin_retry_t *r, double now)
     r->mended_now = 0;
     r->reseeks = 0;
     r->sec_end = r->n - 1;
+    keys_repair(r);
     r->coast = 0;
     r->rd_bad = r->rd_blocks = 0;
     r->mode_judged = 0;
@@ -1608,6 +1625,192 @@ static void attempt_begin(pin_retry_t *r, double now)
      * since the last unit: that is further to wind back. */
     double blank = r->last_push > 0 && now - r->last_push > 0.5 ? now - r->last_push : 0;
     wind_back(r, now, r->pos + blank, 1);
+}
+
+/* Whether the timecode of slot i can be relied on: an undamaged picture, and one next to it follows. */
+static int key_sure(const pin_retry_t *r, int i)
+{
+    const slot_t *s = r->s[i], *p = i > 0 ? r->s[i - 1] : NULL, *q = i + 1 < r->n ? r->s[i + 1] : NULL;
+    return s->key_valid && !s->extra && !video_bad(s) &&
+           ((p && p->key_valid && !p->extra && key_next(r, p->key, s->key)) ||
+            (q && q->key_valid && !q->extra && key_next(r, s->key, q->key)));
+}
+
+/* Gives slot s the timecode key. What a frame with another one shows is not this frame: all of it is to be replaced. */
+static void key_give(slot_t *s, int64_t key)
+{
+    if (s->key_valid && s->key != key) {
+        const size_t nb = s->u[0].len / DV_BLOCK_SIZE;
+        if (!s->map)
+            s->map = malloc(nb ? nb : 1);
+        if (s->map)
+            memset(s->map, DV_BLOCK_ERROR, nb);
+        s->grade = DV_BLOCK_ERROR;
+        s->snd_sure = 0;
+    }
+    s->key = key;
+    s->key_valid = 1;
+}
+
+/* Which of n frames from slot `at` on go with which of m timecodes from `key` on, in order, all of the fewer ones used: so that
+ * most keep the timecode they came with (*own). Returns which of the more to leave out (n > m: frames, else timecodes; to be
+ * freed), NULL without memory. */
+static uint8_t *keys_align(const pin_retry_t *r, int at, int n, int64_t key, int m, int *own)
+{
+    const int many = n > m ? n : m, few = n > m ? m : n, off = many - few, w = off + 1;
+    /* best[i][o]: the first i of the many, o of them left out */
+    int *best = malloc((size_t)(many + 1) * (size_t)w * sizeof(int));
+    uint8_t *skip = calloc((size_t)many + 1, 1);
+    if (!best || !skip) {
+        free(best);
+        free(skip);
+        return NULL;
+    }
+    for (int i = 0; i <= many; i++)
+        for (int o = 0; o < w; o++) {
+            int b = i == 0 && o == 0 ? 0 : -1000000;
+            if (i > 0 && o > 0 && best[(i - 1) * w + o - 1] > b)
+                b = best[(i - 1) * w + o - 1];
+            if (i > 0 && i - o >= 1 && i - o <= few) {
+                const int f = i - 1, g = i - o - 1;     /* this one of the many, that of the few */
+                const slot_t *s = r->s[at + (n > m ? f : g)];
+                const int v = best[(i - 1) * w + o] + (s->key_valid && s->key == key + (n > m ? g : f));
+                if (v > b)
+                    b = v;
+            }
+            best[i * w + o] = b;
+        }
+    *own = best[many * w + off];
+    for (int i = many, o = off; i > 0; i--)
+        if (o > 0 && best[(i - 1) * w + o - 1] == best[i * w + o]) {
+            skip[i - 1] = 1;
+            o--;
+        }
+    free(best);
+    return skip;
+}
+
+/* DV: in a dropout the deck loses its hold of the tape: it repeats and skips timecodes (Panasonic NV-GS17: 50 frames for 41
+ * timecodes, each a mixture of two frames) or shows old ones, so it sends more or fewer frames than the tape has there. Where the timecodes before and after it can be relied on, and are as far apart as the time that
+ * passed (the frames that came) says, the frames between get the ones they must have; what is too many is marked
+ * (extras_drop()), what is missing a re-read puts in. */
+static void keys_repair(pin_retry_t *r)
+{
+    if (r->hdv)
+        return;
+    int a = -1;
+    for (int b = r->sec_start > 0 ? r->sec_start : 0; b < r->n; b++) {
+        if (!key_sure(r, b))
+            continue;
+        const int from = a;
+        a = b;
+        if (from < 0 || b == from + 1)
+            continue;
+        /* n frames for m timecodes */
+        const int64_t k0 = r->s[from]->key, k1 = r->s[b]->key, m = k1 - k0 - 1;
+        int n = 0, wrong = 0, had = 0;
+        for (int i = from + 1; i < b; i++) {
+            had += r->s[i]->extra;
+            if (r->s[i]->extra)
+                continue;
+            n++;
+            wrong += !r->s[i]->key_valid || r->s[i]->key != k0 + n;
+        }
+        if (!wrong && n == m)
+            continue;
+        if (had || m < 1 || n < 1 || n > KEYS_MAX_S * r->fps || n < KEYS_RATE_MIN * (double)m - 2 ||
+            n > KEYS_RATE_MAX * (double)m + 2) {
+            if (wrong && !had)
+                rlog(r, "retry: timecodes at %.1f s of tape: %d frame(s) came for %lld between the good ones: left as read\n",
+                     r->s[from + 1]->pos, n, (long long)m);
+            continue;
+        }
+        int best = 0;
+        uint8_t *skip = keys_align(r, from + 1, n, k0 + 1, (int)m, &best);
+        if (!skip)
+            continue;
+        char was[160];
+        size_t o = 0;
+        was[0] = 0;
+        for (int i = from + 1; i < b && o + 24 < sizeof(was); i++) {
+            const slot_t *s = r->s[i], *p = r->s[i - 1];
+            char t[32];
+            if (i > from + 1 && s->key_valid && p->key_valid && key_next(r, p->key, s->key))
+                continue;
+            o += (size_t)snprintf(was + o, sizeof(was) - o, " %s", s->key_valid ? place_text(r, s, t, sizeof(t)) : "none");
+        }
+        int fixed = 0;
+        const int few = n < m ? n : (int)m;
+        for (int i = 0, k = 0; i < n || (n < m && k < m);) {
+            /* skip: by frame if they are too many, by timecode if too few */
+            if (n < m && skip[k]) {
+                k++;
+                r->s[from + 1 + i]->hole = 1;   /* the next one, or the good one after: the re-read has to come this far */
+                continue;
+            }
+            slot_t *s = r->s[from + 1 + i];
+            if (n >= m && skip[i++]) {
+                s->extra = 1;
+                s->key_valid = 0;
+                continue;
+            }
+            if (n < m)
+                i++;
+            const int64_t key = k0 + 1 + k++;
+            fixed += !s->key_valid || s->key != key;
+            key_give(s, key);
+        }
+        free(skip);
+        char t0[32], t1[32];
+        rlog(r, "retry: timecodes in a dropout between %s and %s: %d frame(s) came for %lld; %d right, %d put right, %d too many, "
+                 "%lld missing (runs began at%s)\n", place_text(r, r->s[from], t0, sizeof(t0)),
+             place_text(r, r->s[b], t1, sizeof(t1)), n, (long long)m, best, fixed, n - few,
+             (long long)m - few, was);
+    }
+    /* what is bad may be more now */
+    if (r->sec_start >= 0)
+        for (int i = r->sec_start; i < r->n; i++)
+            if (slot_bad(r, r->s[i])) {
+                if (i < r->first_bad)
+                    r->first_bad = i;
+                break;
+            }
+}
+
+/* Takes the frames the deck made up out where the tape's own around them are there, good, and follow each other. */
+static void extras_drop(pin_retry_t *r)
+{
+    int out = 0;
+    for (int i = r->sec_start > 0 ? r->sec_start : 1; i < r->n; i++) {
+        if (!r->s[i]->extra)
+            continue;
+        int e = i;
+        while (e < r->n && r->s[e]->extra)
+            e++;
+        const slot_t *p = r->s[i - 1], *q = e < r->n ? r->s[e] : NULL;
+        if (!q || !p->key_valid || !q->key_valid || !key_next(r, p->key, q->key) || slot_bad(r, p) || slot_bad(r, q)) {
+            i = e;
+            continue;
+        }
+        const int k = e - i;
+        for (int j = i; j < e; j++) {
+            r->held_bytes -= r->s[j]->bytes;
+            if (r->snd && r->snd->held_of == r->s[j])
+                r->snd->held_of = NULL;
+            slot_free(r->s[j]);
+        }
+        memmove(r->s + i, r->s + e, (size_t)(r->n - e) * sizeof(slot_t *));
+        r->n -= k;
+        int *const at[] = { &r->first_bad, &r->last_bad, &r->sec_end, &r->cursor };
+        for (int j = 0; j < 4; j++)
+            if (*at[j] >= e)
+                *at[j] -= k;
+            else if (*at[j] >= i)
+                *at[j] = i - 1;
+        out += k;
+    }
+    if (out)
+        rlog(r, "retry: %d frame(s) taken out that the tape does not have (the deck repeated old ones in a dropout)\n", out);
 }
 
 /* Frames the deck itself skipped (it changed its speed): the timecode runs ahead from one slot to the
@@ -1696,6 +1899,7 @@ static void section_trigger(pin_retry_t *r, double now, const char *why)
         section_close(r);
         return;
     }
+    keys_repair(r);
     r->st.sections++;
     r->trigger_t = now;
     r->attempt = 0;
@@ -2193,6 +2397,7 @@ static void slow_late(pin_retry_t *r)
 static void attempt_end(pin_retry_t *r, double now)
 {
     int first, mode;
+    extras_drop(r);
     if (r->join_pass) {
         attempt_log(r);
         join_done(r, now);
@@ -2410,6 +2615,20 @@ static void recording_end(pin_retry_t *r)
         edge_mark(r, r->pos, "the recording ends");
 }
 
+/* Half of the frame's video blocks or more are damaged. */
+static int mostly_bad(const slot_t *s)
+{
+    unsigned bad = 0, n = 0;
+    for (size_t b = 0; s->map && b < s->u[0].len / DV_BLOCK_SIZE; b++) {
+        const unsigned k = b % DV_SEQ_BLOCKS;
+        if (k < 6 || (k - 6) % 16 == 0)
+            continue;
+        n++;
+        bad += s->map[b] > DV_BLOCK_SUSPECT;
+    }
+    return n && bad * 2 >= n;
+}
+
 /* Whether a slot at pos with key (and clock) continues a run whose last keyed slot is at rpos
  * with rkey (rclock): the key moved as far as the tape did, within BREAK_JUMP_S, and so did the
  * recording clock. A hole (frames lost in transit) lets the key run ahead. */
@@ -2435,8 +2654,8 @@ static int run_continues(const pin_retry_t *r, double rpos, int64_t rkey, int rc
  * with a garbled timecode goes back to the old run and is no change). */
 static void break_watch(pin_retry_t *r, const slot_t *s, const pin_retry_unit_t *u)
 {
-    if (!s->key_valid)
-        return;
+    if (!s->key_valid || (!r->hdv && mostly_bad(s)))
+        return;     /* (nor does a dropout's timecode, or its clock, say anything) */
     int cv = !r->hdv && u->clock_valid;
     if (!r->run_valid || run_continues(r, r->run_pos, r->run_key, r->run_clock_valid, r->run_clock,
                                        s->pos, s->key, cv, u->clock, s->hole)) {
@@ -3104,6 +3323,7 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
         double reading = r->s[i]->pos - landing;
         learn(&r->st.cycle_s, (now - r->trigger_t) - (reading > 0 ? reading : 0));
         r->matched = 1;
+        r->read_key_valid = 0;
         r->lead_in = r->probing = 0;
         r->phase = PIN_RETRY_REREADING;
         r->cursor = i;
@@ -3115,6 +3335,18 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
 
     /* lined up: the next slot, by key or by position */
     int i = -1;
+    if (!r->hdv && n->key_valid) {
+        /* a damaged frame whose timecode does not go on from the one before: the deck shows an old one in a dropout, and
+         * what is in the frame is as old */
+        const slot_t *c = r->s[r->cursor];
+        const int on = (c->key_valid && key_next(r, c->key, n->key)) || (r->read_key_valid && key_next(r, r->read_key, n->key));
+        r->read_key = n->key;
+        r->read_key_valid = 1;
+        if (!on && video_bad(n)) {
+            slot_free(n);
+            return 0;
+        }
+    }
     if (n->key_valid) {
         i = find_key(r, n->key, r->cursor + 1);
         if (i < 0 && r->s[r->cursor]->key_valid) {
@@ -3124,7 +3356,7 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
             double d = key_seconds(r, n->key, c->key);
             double step = c->dur > 0 ? c->dur : 1.0 / r->fps;
             int j = (int)floor(d / step + 0.5);
-            if (j >= 1 && r->cursor + j <= r->sec_end && !r->s[r->cursor + j]->key_valid) {
+            if (j >= 1 && r->cursor + j <= r->sec_end && !r->s[r->cursor + j]->key_valid && !r->s[r->cursor + j]->extra) {
                 i = r->cursor + j;
                 r->s[i]->key = n->key;
                 r->s[i]->key_valid = 1;
@@ -3165,9 +3397,11 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
             return 0;
         }
     } else {
-        if (r->cursor + 1 > r->sec_end)
-            return 1;
         i = r->cursor + 1;
+        while (i <= r->sec_end && r->s[i]->extra)
+            i++;
+        if (i > r->sec_end)
+            return 1;
     }
     merge_into(r, i, n);
     if (i > r->cursor)

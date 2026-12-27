@@ -27,14 +27,12 @@ void pin_scene_config_defaults(pin_scene_config_t *cfg, double fps)
     cfg->date_gap_seconds = 1.0;
     cfg->tc_jump_seconds = 1.0;
     cfg->fps = fps;
-    cfg->sparse_tc = 0;
 }
 
 void pin_scene_config_hdv(pin_scene_config_t *cfg, double fps)
 {
     pin_scene_config_defaults(cfg, fps);
     cfg->debounce_frames = 3;
-    cfg->sparse_tc = 1;
 }
 
 void pin_scene_init(pin_scene_detector_t *d, const pin_scene_config_t *cfg)
@@ -194,9 +192,11 @@ static cont_t classify(const pin_scene_state_t *base, const pin_scene_record_t *
         if (delta < -day / 2)
             delta += day; /* midnight wrap: forward, not backward */
         long jump_frames = (long)(cfg->tc_jump_seconds * cfg->fps + 0.5);
-        /* sparse records: the frames fed since base's timecode may have moved it on */
-        if (cfg->sparse_tc && r->frame_index > base->tc_index)
-            jump_frames += r->frame_index - base->tc_index;
+        /* the frames fed since base's timecode may have moved it on: HDV has one per GOP, the frames of a DV dropout have none
+         * to go by */
+        long since = r->frame_index - base->tc_index - 1;
+        if (since > 0)
+            jump_frames += since;
         if (delta < 0)
             tc_result = CONT_BREAK;
         else if (delta > jump_frames)

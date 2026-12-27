@@ -62,7 +62,7 @@
  * Off-speed sources and VCRs: LLC is line-locked to the source, and the codec runs from LLC, so
  * a source running 1 % fast gives 1 % more lines and samples per host second, and the file plays
  * 1 % slow: picture and sound stay together (nothing is resampled or dropped). The measured speed
- * (samples per host second against 48 kHz) is in the stats. A VCR stop / unplug makes the SAA7113
+ * (samples per host second against 48 kHz, over the last 5 minutes) is in the stats. A VCR stop / unplug makes the SAA7113
  * free-run: synthetic lines (SYNTH), NOVIDEO slots (black), the audio goes on; the first EAV after
  * it (RESYNC) and the next field start bring frames back.
  *
@@ -344,7 +344,7 @@ typedef struct {
     uint64_t fillq[4];             /* packets per fill quartile of the FPGA record FIFO (pin_fpkt fillq) */
     uint64_t usb_bytes;            /* bytes read on both endpoints */
     /* speed */
-    double speed;              /* samples per host second / 48000 (1.0 = nominal), 0 = not known */
+    double speed;              /* samples per host second / 48000 over the last 5 min (1.0 = nominal), 0 = not known */
 } pin_anacap_stats_t;
 
 typedef struct pin_anacap pin_anacap_t;
