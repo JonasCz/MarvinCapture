@@ -109,7 +109,7 @@ int main(void)
     pin_control_t lc[2];
     int32_t lv[2];
     CHECK(pin_controls_linked(PIN_CTL_SW_FULL_FRAME, 1, lc, lv, 2) == 2 && lc[0] == PIN_CTL_BRIGHTNESS &&
-          lv[0] == 145 && lc[1] == PIN_CTL_CONTRAST && lv[1] == 55, "full frame on");
+          lv[0] == 155 && lc[1] == PIN_CTL_CONTRAST && lv[1] == 55, "full frame on");
     CHECK(pin_controls_linked(PIN_CTL_SW_FULL_FRAME, 0, lc, lv, 2) == 2 && lv[0] == 128 && lv[1] == 64,
           "full frame off: defaults");
     CHECK(pin_controls_linked(PIN_CTL_FIELD_ORDER, 1, lc, lv, 2) == 0, "no linked controls");

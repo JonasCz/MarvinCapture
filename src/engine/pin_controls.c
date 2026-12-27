@@ -161,7 +161,7 @@ int pin_controls_linked(pin_control_t c, int32_t value, pin_control_t *ctl, int3
         return 0;
     /* the blanking is black or near it: lifted and flattened so that it can be seen */
     const pin_control_t l[] = { PIN_CTL_BRIGHTNESS, PIN_CTL_CONTRAST };
-    const int32_t v[] = { 145, 55 };
+    const int32_t v[] = { 155, 55 };
     for (int i = 0; i < 2 && i < cap; i++) {
         ctl[i] = l[i];
         val[i] = value ? v[i] : g_ctl[l[i]].def;
