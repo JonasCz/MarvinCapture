@@ -36,15 +36,17 @@ struct ModelAlert: Identifiable {
     let id = UUID()
     var title: String
     var message: String
+    /// The last file the capture saved, for a "Show in Finder" button; "" = none.
+    var savedFile = ""
 }
 
-/// A question to ask before a capture may start ("Check the destination", "Low disk space",
+/// A question to ask before a capture may start (the core's one about the destination,
 /// "Replace existing file?"). Show them in order; any "no" cancels.
 struct CaptureConfirmation: Identifiable {
     let id = UUID()
     var title: String
     var message: String
-    /// The affirmative button ("Capture anyway", "OK", "Overwrite"); the other one is "Cancel".
+    /// The affirmative button ("Capture anyway", "Overwrite"); the other one is "Cancel".
     var primaryButton: String
 }
 
@@ -134,6 +136,8 @@ final class WindowModel {
     /// The end text of a capture that failed while the close flow was finalising it (a file not
     /// written completely): the close flow stays open and shows it.
     @ObservationIgnored var quitEndError: String?
+    /// The last file that capture saved, "" = none.
+    @ObservationIgnored var quitEndFile = ""
     /// The abnormal end of the latest capture was already shown (or notified); cleared when a capture starts.
     @ObservationIgnored private var captureEndReported = true
 
@@ -258,12 +262,12 @@ final class WindowModel {
         isFinishing ? sessionStateText : isCapturing ? "Stop capture" : "Manual capture"
     }
     var manualCaptureHelp: String {
-        if isCapturing { return "Stops capture without issuing a command to the deck" }
+        if isCapturing { return Pin.captureActionHelp(PIN_CAPTURE_STOP) }
         if !playAndCaptureEnabled {
             let why = Pin.manualCaptureBlockText(deckAvailable: deckAvailable, deck: deckState, signal: signalLocked)
             if !why.isEmpty { return why }
         }
-        return "Captures whatever the camera or deck is sending, without issuing deck control commands. No retry of sections with errors: that needs deck control."
+        return Pin.captureActionHelp(PIN_CAPTURE_START_MANUAL)
     }
     /// The countdown line goes under the button the capture was started with only.
     var manualCaptureCaption: String? { isCapturing && !captureWithDeck && !captureSubtitle.isEmpty ? captureSubtitle : nil }
@@ -271,8 +275,7 @@ final class WindowModel {
         isFinishing ? sessionStateText : isCapturing ? "Stop capture & stop tape" : "Automatic rewind & capture"
     }
     var primaryDvHelp: String {
-        if !isCapturing { return "Rewind tape, play, start capture, and stop tape at end of capture" }
-        return "Stop capture and issue a stop tape playback command to the deck"
+        Pin.captureActionHelp(isCapturing ? PIN_CAPTURE_STOP_TAPE : PIN_CAPTURE_START_AUTO)
     }
     var primaryDvCaption: String? { isCapturing && captureWithDeck && !captureSubtitle.isEmpty ? captureSubtitle : nil }
     /// Analog: the selected input while idle, the countdown (if any) while capturing.
@@ -295,7 +298,7 @@ final class WindowModel {
         didSet {
             guard inputIndex != oldValue else { return }
             if let s = session, !loading {
-                report(Pin.setInput(s, inputIndex), "Switch input")
+                report(Pin.setInput(s, inputIndex), "Could not switch the input")
                 refreshControls()
             }
             saveSetting("gui.last_input", String(inputIndex))
@@ -313,7 +316,7 @@ final class WindowModel {
     func refreshInputs() {
         let texts: [String?] = (0..<3).map { i in
             let a = Pin.inputAvailable(i)
-            return a.ok ? nil : (a.why.isEmpty ? Pin.strerror(PIN_ERR_UNSUPPORTED) : a.why)
+            return a.ok ? nil : (a.why.isEmpty ? Pin.errorText(PIN_ERR_UNSUPPORTED) : a.why)
         }
         if texts != inputUnavailableText { inputUnavailableText = texts }
         if usableInput(inputIndex) != inputIndex { inputIndex = Int(PIN_INPUT_DV.rawValue) }
@@ -339,7 +342,7 @@ final class WindowModel {
             guard let v = selectedStandard else { return }
             saveSetting("gui.std", String(v.std.rawValue))
             if let s = session, !loading, v != oldValue {
-                report(Pin.setStandard(s, v.std), "Set standard")
+                report(Pin.setStandard(s, v.std), "Could not set the video standard")
                 refreshControls()   // hue is only meaningful for NTSC; the core flips `enabled`
             }
         }
@@ -510,6 +513,29 @@ final class WindowModel {
     /// Below that text once a capture has ended, until video comes in again: its counts, or ""
     /// (pin_preview_capture_info).
     private(set) var captureInfoText = ""
+    /// "Saved tape-0001.avi" above those counts, with the "Show in Finder" button; "" = none.
+    private(set) var savedFileText = ""
+    /// The last file the last capture saved, whole path, until the next capture; "" = none.
+    private(set) var savedFilePath = ""
+
+    /// The saved file selected in Finder, else the output folder (the status bar's storage item).
+    func showOutputInFinder() {
+        if savedFilePath.isEmpty { Self.showInFinder(isDvInput ? dvOutputDir : analogOutputDir) }
+        else { Self.showInFinder(savedFilePath) }
+    }
+
+    /// Finder on a file (selected) or a folder; a path that is gone: the nearest folder that is there.
+    static func showInFinder(_ path: String) {
+        guard !path.isEmpty else { return }
+        var url = URL(fileURLWithPath: path)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
+        while !FileManager.default.fileExists(atPath: url.path), url.path != "/" { url.deleteLastPathComponent() }
+        NSWorkspace.shared.open(url)
+    }
 
     /// No-signal timeout running during a capture: text and a bar that shrinks to 0.
     private(set) var noSignalCountdownVisible = false
@@ -574,6 +600,7 @@ final class WindowModel {
     private(set) var signalLocked = false
     private(set) var signalLockText = "No signal"
     private(set) var signalTypeText = ""
+    private(set) var signalTip = "No device open"
     private(set) var framesTotalText = "0 · 0 err · 0 missed"
     private(set) var statusTip = ""
     private(set) var storageTip = ""
@@ -581,7 +608,7 @@ final class WindowModel {
     private(set) var framesTip = ""
     /// A click on the frame counter resets it now (no video coming in; the core's rule).
     private(set) var framesResettable = false
-    private(set) var sizeText = "0 B / 0 B"
+    private(set) var sizeText = "0 B"
     // The meters are pushed into AppKit views (LevelMeterView), not observed: a 30 Hz change must not
     // run the SwiftUI graph. Only the accessibility text is observed (refreshed at most every 0.5 s).
     @ObservationIgnored private(set) var audioPeakLeft = WindowModel.meterFloorDb
@@ -649,7 +676,7 @@ final class WindowModel {
     }
 
     private func report(_ st: pin_status_t, _ what: String) {
-        if st != PIN_OK { showInfo(what, Pin.strerror(st), st == PIN_ERR_STATE ? .warning : .error) }
+        if st != PIN_OK { showInfo(what, Pin.errorText(st), st == PIN_ERR_STATE ? .warning : .error) }
     }
 
     // MARK: launch / script
@@ -986,7 +1013,7 @@ final class WindowModel {
         }
         let (status, opened) = Pin.open(dev.id)
         guard status == PIN_OK, let s = opened else {
-            showInfo("Could not open the device", "\(dev.name): \(Pin.strerror(status))", .error)
+            showInfo("Could not open the device", "\(dev.name): \(Pin.errorText(status))", .error)
             noVideoText = "Could not open the device"
             return false
         }
@@ -1012,7 +1039,7 @@ final class WindowModel {
         // choice picks the image, acap or araw), not with the defaults and then again
         if let std = selectedStandard { Pin.setStandard(s, std.std) }
         applySavedControls()
-        report(Pin.setInput(s, inputIndex), "Prepare device")
+        report(Pin.setInput(s, inputIndex), "Could not prepare the device")
         refreshControls()
         noVideoText = "Preparing device…"
         pushOutputHint()
@@ -1038,6 +1065,8 @@ final class WindowModel {
         previewHasVideo = false
         previewBoxVisible = true
         captureInfoText = ""
+        savedFileText = ""
+        savedFilePath = ""
     }
 
     /// Handles what the session still holds before it is closed: events are drained only while a session
@@ -1127,19 +1156,19 @@ final class WindowModel {
 
     private func sendDeck(_ cmd: DeckCommand) {
         guard let s = session, !isCapturing else { return }
-        report(Pin.deck(s, cmd.native), "Deck command")
+        report(Pin.deck(s, cmd.native), "Deck command failed")
     }
 
     /// A click on the status bar's frame counter.
     func userRequestedCounterReset() {
         guard framesResettable, let s = session else { return }
-        report(Pin.resetCounters(s), "Reset counters")
+        report(Pin.resetCounters(s), "Could not reset the counters")
     }
 
     /// An item of the playback speed menu.
     func userRequestedDeckSpeed(_ speed: Pin.DeckSpeed) {
         guard let s = session, !isCapturing else { return }
-        report(Pin.deckSpeed(s, speed.index), "Deck command")
+        report(Pin.deckSpeed(s, speed.index), "Deck command failed")
     }
 
     /// The status snapshot's camera_name ("Vendor Model", "" without one), shown before the deck state.
@@ -1215,7 +1244,7 @@ final class WindowModel {
         // "Automatic rewind & capture" = rewind to the start of the tape, play, record.
         let opts = buildCaptureOpts(startDeck: playFirst, rewindFirst: playFirst)
         guard let s = session else {
-            showInfo("Can't capture to this location", Pin.strerror(PIN_ERR_STATE), .error)
+            showInfo("Can't capture to this location", Pin.errorText(PIN_ERR_STATE), .error)
             return nil
         }
         let (st, check) = Pin.checkOutput(s, opts)
@@ -1225,27 +1254,15 @@ final class WindowModel {
             return nil
         }
         if st != PIN_OK {
-            showInfo("Can't capture to this location", "\(Pin.strerror(st)) \(message)".trimmingCharacters(in: .whitespaces), .error)
+            showInfo("Can't capture to this location", message.isEmpty ? Pin.errorText(st) : message, .error)
             return nil
         }
 
         var confirmations: [CaptureConfirmation] = []
         let firstPath = cString(check.first_path)
-        if !message.isEmpty || check.fat32 != 0 {
-            var msg = message
-            if check.fat32 != 0, msg.isEmpty {
-                msg = "The destination is a FAT32 drive: its files cannot pass 4 GiB."
-            }
-            confirmations.append(CaptureConfirmation(
-                title: "Check the destination",
-                message: "\(msg)\n\nFree space: \(Pin.formatBytes(check.free_bytes)) (about \(check.minutes_left) minutes at this format).",
-                primaryButton: "Capture anyway"))
-        }
-        if check.low_space != 0 {
-            confirmations.append(CaptureConfirmation(
-                title: "Low disk space",
-                message: "Only \(Pin.formatBytes(check.free_bytes)) free on \(Self.volumeName(for: firstPath)). Continue?",
-                primaryButton: "OK"))
+        // everything the core found in one question; a taken name has its own below
+        if let q = Pin.outputQuestion(check) {
+            confirmations.append(CaptureConfirmation(title: q.title, message: q.text, primaryButton: "Capture anyway"))
         }
         if check.collision != 0 {
             confirmations.append(CaptureConfirmation(
@@ -1256,13 +1273,6 @@ final class WindowModel {
         return CapturePlan(opts: opts, confirmations: confirmations, overwrite: check.collision != 0, inputIndex: inputIndex)
     }
 
-    /// The volume a path is (or would be) on, for "Only 1.2 GB free on ...".
-    private static func volumeName(for path: String) -> String {
-        var url = URL(fileURLWithPath: path)
-        while !FileManager.default.fileExists(atPath: url.path), url.path != "/" { url.deleteLastPathComponent() }
-        return (try? url.resourceValues(forKeys: [.volumeNameKey]))?.volumeName ?? "the output drive"
-    }
-
     @discardableResult
     func startCapture(_ o: pin_capture_opts_t, overwrite: Bool) -> pin_status_t {
         guard let s = session else { return PIN_ERR_STATE }
@@ -1270,7 +1280,7 @@ final class WindowModel {
         if st == PIN_OK {
             captureStarted()
         }
-        report(st, "Start capture")
+        report(st, "Could not start the capture")
         return st
     }
 
@@ -1294,19 +1304,19 @@ final class WindowModel {
     /// pin_capture_stop: the deck is stopped only if the capture started it.
     func stopCapture() {
         guard let s = session else { return }
-        report(Pin.captureStop(s, deck: nil), "Stop capture")
+        report(Pin.captureStop(s, deck: nil), "Could not stop the capture")
     }
 
     /// Stops the capture and decides about the tape: true = deck Stop, false = leave it running.
     func stopCapture(stopDeck: Bool) {
         guard let s = session else { return }
-        report(Pin.captureStop(s, deck: stopDeck ? PIN_STOP_DECK_YES : PIN_STOP_DECK_NO), "Stop capture")
+        report(Pin.captureStop(s, deck: stopDeck ? PIN_STOP_DECK_YES : PIN_STOP_DECK_NO), "Could not stop the capture")
     }
 
     /// Stops the way the capture was started (manual: tape keeps running; automatic: tape stops too).
     func stopCaptureAsStarted() {
         guard let s = session else { return }
-        report(Pin.captureStop(s, deck: PIN_STOP_DECK_AS_STARTED), "Stop capture")
+        report(Pin.captureStop(s, deck: PIN_STOP_DECK_AS_STARTED), "Could not stop the capture")
     }
 
     // MARK: polling
@@ -1406,7 +1416,9 @@ final class WindowModel {
         set(\.statusShortText, short)
         let capturingState = Pin.stateIsCapturing(st.state)
         set(\.statusSubText, capturingState ? sessionStateText : "")
-        set(\.statusTip, !statusSubText.isEmpty && statusSubText != statusShortText ? "\(statusSubText)\n\(statusShortText)" : statusShortText)
+        set(\.savedFilePath, st.state == PIN_STATE_READY ? cString(st.saved_file) : "")
+        let tip = !statusSubText.isEmpty && statusSubText != statusShortText ? "\(statusSubText)\n\(statusShortText)" : statusShortText
+        set(\.statusTip, savedFilePath.isEmpty ? tip : tip + "\nClick to show the file in Finder")
         if hubReady, let hint = openDevice?.hubHint { statusTip = hint }
 
         let tc = cString(st.timecode)
@@ -1423,8 +1435,9 @@ final class WindowModel {
         set(\.recDateText, st.input == PIN_INPUT_DV ? cString(st.rec_datetime) : "")
 
         set(\.signalLocked, st.signal != 0)
-        set(\.signalLockText, signalLocked ? "Locked" : "No signal")
+        set(\.signalLockText, signalLocked ? "Receiving" : "No signal")
         set(\.signalTypeText, Pin.formatSignal(st))
+        set(\.signalTip, Pin.formatSignalTip(st))
 
         set(\.framesTotalText, Pin.formatFrames(st))
         let resetHint = Pin.countersResetHint(state: st.state, signal: signalLocked)
@@ -1454,7 +1467,7 @@ final class WindowModel {
 
         set(\.diskLow, st.disk_low != 0)
         set(\.storageFreeText, Pin.formatStorageFree(st))
-        set(\.storageTip, Pin.formatStorageDetail(st))
+        set(\.storageTip, Pin.formatStorageDetail(st) + "\n\nClick to open the output folder")
         set(\.hasDiskInfo, st.disk_free_bytes > 0)
 
         if capturingState {
@@ -1475,6 +1488,7 @@ final class WindowModel {
         if box.show { set(\.noVideoText, box.text) }
         set(\.previewBoxVisible, box.show)
         set(\.captureInfoText, Pin.previewCaptureInfo(st))
+        set(\.savedFileText, Pin.formatSavedFile(st))
         let counting = st.state == PIN_STATE_CAPTURING && st.signal == 0 && st.idle_stop_remaining_s >= 0
         if counting {
             let left = Pin.formatRemaining(st.idle_stop_remaining_s)
@@ -1516,13 +1530,13 @@ final class WindowModel {
             if e.a >= 3 { showInfo("Error", e.text, .error) }
             else if e.a == 2 { showInfo("Warning", e.text, .warning) }
         case PIN_EVT_ERROR:
-            showInfo(Pin.strerror(pin_status_t(rawValue: UInt32(clamping: e.a))), e.text, .error)
+            showInfo("Error", e.text, .error)
         case PIN_EVT_FILE_OPENED:
             lastLogLine = "Writing \(e.text)"
         case PIN_EVT_FILE_CLOSED:
             let st = pin_status_t(rawValue: UInt32(clamping: e.a))
-            lastLogLine = st == PIN_OK ? "Saved \(e.text)" : "Problem finalising \(e.text): \(Pin.strerror(st))"
-            if st != PIN_OK { showInfo("File not finalised cleanly", lastLogLine, .error) }
+            lastLogLine = st == PIN_OK ? "Saved \(e.text)" : "\(e.text) may be incomplete. \(Pin.errorText(st))"
+            if st != PIN_OK { showInfo("A file could not be completed", lastLogLine, .error) }
         case PIN_EVT_SCENE:
             lastLogLine = "Scene \(e.a)"
         case PIN_EVT_RETRY:
@@ -1570,16 +1584,19 @@ final class WindowModel {
         case PIN_EVT_CAPTURE_ENDED:
             captureEndReported = true
             let abnormal = Pin.stopReasonAbnormal(pin_stop_reason_t(rawValue: UInt32(clamping: e.a)))
+            // The core's text covers every kind of end (done, stopped, no video received).
+            let ended = session.flatMap { Pin.captureEndNotification($0) }
             if abnormal {
                 // A dialog with how much was captured. A normal end only goes to the status bar. Not
                 // while closing or running unattended command-line steps.
-                if !quiet && !scriptRunning { onAlert?(ModelAlert(title: "Capture stopped", message: e.text)) }
-                if isFinalizingForClose && !isClosing { quitEndError = e.text }
+                if !quiet && !scriptRunning {
+                    onAlert?(ModelAlert(title: "Capture stopped", message: e.text, savedFile: ended?.savedFile ?? ""))
+                }
+                if isFinalizingForClose && !isClosing { quitEndError = e.text; quitEndFile = ended?.savedFile ?? "" }
             }
             if !quiet {
-                // The core's text covers every kind of end (done, stopped, no video received).
-                if let session, let n = Pin.captureEndNotification(session) {
-                    Notifier.shared.postIfInactive(title: n.title, body: n.body)
+                if let n = ended {
+                    Notifier.shared.postIfInactive(title: n.title, body: n.body, savedFile: n.savedFile)
                 }
                 onAttention?(abnormal)
             }
@@ -1633,7 +1650,7 @@ final class WindowModel {
         guard pendingScript, let script, let s = session, sessionState == PIN_STATE_READY else { return }
         pendingScript = false
         let st = script.run(on: s)
-        report(st, "Command line")
+        report(st, "Could not run the command line")
         scriptRunning = st == PIN_OK
         // The script's captures end with a notification too (an unattended tape run is the
         // typical case); ask for permission now, as a window-started capture does.

@@ -44,7 +44,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // An abnormal capture end as a sheet. The app stays in the background (the critical Dock bounce
             // calls the user back); taking the focus away from another app is not ours to do.
             m.window.onAlert = { a in
-                Task { @MainActor in await Alerts.shared.notify(title: a.title, message: a.message, bringForward: false) }
+                Task { @MainActor in
+                    await Alerts.shared.captureStopped(title: a.title, message: a.message, savedFile: a.savedFile,
+                                                       bringForward: false)
+                }
             }
             let dock = DockTile()
             dockTile = dock

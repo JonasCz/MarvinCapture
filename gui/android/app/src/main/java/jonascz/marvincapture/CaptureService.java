@@ -323,7 +323,7 @@ public final class CaptureService extends Service {
                 opening--;
                 if (s == 0) {
                     if (c != null) c.close();
-                    cardText = "Could not open " + name + ": " + Core.strerror(st[0]);
+                    cardText = "Could not open " + name + ": " + Core.errorText(st[0]);
                     if (listener != null) listener.onSessionChanged();
                     return;
                 }
@@ -670,7 +670,7 @@ public final class CaptureService extends Service {
                 break;
             case Core.EVT_NO_VIDEO:
                 pendingFinished = null;
-                notifyResult(CH_RESULT, "No video received", text);
+                notifyResult(CH_RESULT, "No video received", text, false);
                 break;
             default:
                 break;
@@ -683,7 +683,7 @@ public final class CaptureService extends Service {
         if (listener != null && listenerVisible && listener.onCaptureFailed(title, text)) return;
         unseenTitle = title;
         unseenText = text;
-        notifyResult(CH_ALERT, title, text);
+        notifyResult(CH_ALERT, title, text, false);
     }
 
     private void flushPendingFinished() {
@@ -695,7 +695,9 @@ public final class CaptureService extends Service {
      *  nothing left to do), which would drop it. */
     private void flushFinishedNow() {
         if (pendingFinished == null) return;
-        notifyResult(CH_RESULT, "Capture finished", pendingFinished);
+        String text = pendingFinished, title = "Capture finished";
+        if (text.startsWith(title + ": ")) text = text.substring(title.length() + 2);   // not said twice
+        notifyResult(CH_RESULT, title, text, true);
         pendingFinished = null;
     }
 
@@ -720,6 +722,11 @@ public final class CaptureService extends Service {
     private PendingIntent openAppIntent() {
         Intent i = new Intent(this, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private PendingIntent openLibraryIntent() {
+        Intent i = new Intent(this, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("library", true);
+        return PendingIntent.getActivity(this, 2, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     private Notification buildOngoing() {
@@ -791,13 +798,14 @@ public final class CaptureService extends Service {
         stopSelf();   // only ends the service once the activity is unbound too
     }
 
-    private void notifyResult(String channel, String title, String text) {
+    /** library: a tap opens the library, where the captured file is. */
+    private void notifyResult(String channel, String title, String text, boolean library) {
         Notification n = new Notification.Builder(this, channel)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
-                .setContentIntent(openAppIntent())
+                .setContentIntent(library ? openLibraryIntent() : openAppIntent())
                 .setAutoCancel(true)
                 .build();
         getSystemService(NotificationManager.class).notify(NOTIF_RESULT, n);

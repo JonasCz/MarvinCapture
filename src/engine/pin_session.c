@@ -327,7 +327,7 @@ static void set_state(pin_session_t *s, pin_state_t st)
 static void set_error(pin_session_t *s, pin_status_t err, const char *msg)
 {
     s->last_error = err;
-    strncpy(s->error_text, msg ? msg : pin_strerror(err), sizeof(s->error_text) - 1);
+    strncpy(s->error_text, msg ? msg : pin_error_text(err), sizeof(s->error_text) - 1);
     s->error_text[sizeof(s->error_text) - 1] = 0;
     set_state(s, PIN_STATE_ERROR);
     pin_session_push_event(s, PIN_EVT_ERROR, (int32_t)err, s->error_text);
@@ -3700,6 +3700,9 @@ static void capture_report_end(pin_session_t *s, pin_stop_reason_t why, const ch
     s->capture_end_time = (int64_t)time(NULL);
     /* no unit reached any file (they are closed by now): there is nothing to keep */
     s->stop_no_video = s->units_total == 0;
+    pin_closer_take_saved(s->closer, s->saved_file, sizeof(s->saved_file));
+    if (pin_path_is_stdout(s->capture_opts.path))
+        s->saved_file[0] = 0;
     int say_no_video = s->stop_no_video && !pin_stop_abnormal(why);
     build_stop_text(s, why, detail, say_no_video, 0, s->stop_text, sizeof(s->stop_text));
     build_stop_text(s, why, detail, say_no_video, 1, s->stop_text_short, sizeof(s->stop_text_short));
@@ -4447,6 +4450,8 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
         s->stop_text_short[0] = 0;
         s->close_failed = 0;
         pin_closer_take_failure(s->closer, NULL, NULL, 0);
+        s->saved_file[0] = 0;
+        pin_closer_take_saved(s->closer, NULL, 0);
         s->capture_began = 0;
         s->capture_want_start = 1;
         s->capture_req_s = pin_session_now();
@@ -8204,6 +8209,8 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->stop_reason = s->stop_reason;
     out->stop_no_video = s->stop_no_video;
     out->stop_captured_s = s->stop_captured_s;
+    if (s->counters_frozen)     /* a capture has ended and nothing new was started */
+        pin_str_copy(out->saved_file, sizeof(out->saved_file), s->saved_file);
     if (s->capture_opts.title[0])
         pin_utf8_copy(out->capture_title, sizeof(out->capture_title), s->capture_opts.title);
     else if (!pin_path_is_stdout(s->capture_opts.path))
@@ -8231,9 +8238,9 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         snprintf(out->detail, sizeof(out->detail), "%s", s->step_text);
     } else if (s->state == PIN_STATE_READY && !s->signal && out->stop_text[0] &&
                pin_ui_stop_unasked(s->stop_reason, s->stop_no_video)) {
-        /* after a capture that stopped on its own the preview says why and what to do next,
-         * the same sentence as the status bar (pin_format_status_short()), until the next one */
-        pin_ui_stop_status_text(out->stop_text, s->stop_reason, s->input, s->signal,
+        /* after a capture that stopped on its own the preview says why (and, when it got no video,
+         * what to do next), like the status bar (pin_format_status_short()), until the next one */
+        pin_ui_stop_status_text(out->stop_text, s->stop_reason, s->stop_no_video, s->input, s->signal,
                                 s->camera_present, s->deck, out->detail, sizeof(out->detail));
     } else if (!s->signal && s->input == PIN_INPUT_DV &&
                (s->state == PIN_STATE_READY || s->state == PIN_STATE_REWINDING ||

@@ -185,7 +185,7 @@ final class PlayerView extends FrameLayout {
                 if (r == Core.OK) engine = new CoreEngine(h[0]);
                 else if (r == Core.ERR_CODEC) engine = new PhoneEngine(path);
                 else {
-                    showMessage("Cannot open this file: " + Core.strerror(r) + ".");
+                    showMessage("Cannot open this file. " + Core.errorText(r));
                     return;
                 }
                 slider.setEnabled(true);
@@ -283,7 +283,7 @@ final class PlayerView extends FrameLayout {
         wasEnded = ended;
         if (!playing || dragging || pinned) keepControls();   // paused: the controls stay
         else if (controlsShown && android.os.SystemClock.uptimeMillis() > hideAt) setControlsShown(false);
-        if (st[Core.PS_ERROR] != Core.OK) showMessage("Playback stopped: " + Core.strerror((int) st[Core.PS_ERROR]) + ".");
+        if (st[Core.PS_ERROR] != Core.OK) showMessage("Playback stopped. " + Core.errorText((int) st[Core.PS_ERROR]));
     }
 
     // ---- the core's player -------------------------------------------------------------------

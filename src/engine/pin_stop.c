@@ -18,6 +18,7 @@
 
 #include "pin_stop.h"
 #include "pin_format_opts.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -107,11 +108,9 @@ void pin_stop_format_duration(double seconds, char *out, size_t cap)
         return;
     long n = seconds > 0 ? (long)seconds : 0;
     if (n >= 3600)
-        snprintf(out, cap, "%ldh%02ldm%02lds", n / 3600, (n / 60) % 60, n % 60);
-    else if (n >= 60)
-        snprintf(out, cap, "%ldm%02lds", n / 60, n % 60);
+        snprintf(out, cap, "%ld:%02ld:%02ld", n / 3600, (n / 60) % 60, n % 60);
     else
-        snprintf(out, cap, "%lds", n);
+        snprintf(out, cap, "%ld:%02ld", n / 60, n % 60);
 }
 
 static const char *default_detail(pin_stop_reason_t reason)
@@ -140,7 +139,7 @@ void pin_stop_decode_slow_text(int software, const char *why, char *out, size_t 
     const char *w = why && why[0] ? why : NULL;
     if (software)
         snprintf(out, cap, "this computer could not run the software decoder fast enough%s%s%s; set Decoder to "
-                 "Hardware (MarvinCaptureCLI: --decoder hardware), or close other programs",
+                 "Hardware, or close other programs",
                  w ? " (" : "", w ? w : "", w ? ")" : "");
     else
         snprintf(out, cap, "this computer could not keep up with the analog stream%s%s%s; close other programs",
@@ -175,10 +174,14 @@ void pin_stop_message(pin_stop_reason_t reason, double captured_s, const char *d
     pin_stop_format_duration(captured_s, dur, sizeof(dur));
     if (!detail || !detail[0])
         detail = default_detail(reason);
-    if (reason == PIN_STOP_USER || !detail)
-        snprintf(out, cap, "Capture stopped after capturing %s.", dur);
-    else
-        snprintf(out, cap, "Capture stopped after capturing %s, because %s.", dur, detail);
+    if (pin_stop_abnormal(reason)) {
+        snprintf(out, cap, "Capture stopped with %s captured, because %s.", dur, detail ? detail : "of an error");
+    } else {
+        /* the user's own stop has no reason to give */
+        int n = snprintf(out, cap, "Capture finished: %s captured.", dur);
+        if (reason != PIN_STOP_USER && detail && n > 0 && (size_t)n < cap)
+            snprintf(out + n, cap - (size_t)n, " %c%s.", toupper((unsigned char)detail[0]), detail + 1);
+    }
     pin_utf8_trim_end(out);
 }
 

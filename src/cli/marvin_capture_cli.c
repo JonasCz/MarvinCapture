@@ -683,6 +683,8 @@ int main(int argc, char **argv)
                 break;
             case PIN_EVT_CAPTURE_ENDED:
                 say("%s", ev.text);
+                if (strstr(ev.text, "set Decoder to Hardware"))
+                    say("(--decoder hardware)");
                 snprintf(ended_text, sizeof(ended_text), "%s", ev.text);
                 print_capture_summary(s);
                 break;

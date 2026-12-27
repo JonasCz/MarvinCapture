@@ -33,30 +33,35 @@ int main(void)
 {
     char b[256];
     pin_stop_format_duration(750.9, b, sizeof(b));
-    CHECK(strcmp(b, "12m30s") == 0, "minutes, rounded down");
+    CHECK(strcmp(b, "12:30") == 0, "minutes, rounded down");
     pin_stop_format_duration(3725, b, sizeof(b));
-    CHECK(strcmp(b, "1h02m05s") == 0, "hours");
+    CHECK(strcmp(b, "1:02:05") == 0, "hours");
     pin_stop_format_duration(-1, b, sizeof(b));
-    CHECK(strcmp(b, "0s") == 0, "negative is 0s");
+    CHECK(strcmp(b, "0:00") == 0, "negative is 0:00");
 
     pin_stop_message(PIN_STOP_USER, 45, NULL, b, sizeof(b));
-    CHECK(strcmp(b, "Capture stopped after capturing 45s.") == 0, "user stop has no reason");
+    CHECK(strcmp(b, "Capture finished: 0:45 captured.") == 0, "user stop has no reason");
+    pin_stop_message(PIN_STOP_NO_SIGNAL, 3024, "there was no camera or deck signal for 5 minutes", b, sizeof(b));
+    CHECK(strcmp(b, "Capture finished: 50:24 captured. There was no camera or deck signal for 5 minutes.") == 0,
+          "a normal end is no failure");
+    pin_stop_message(PIN_STOP_TIME_LIMIT, 60, NULL, b, sizeof(b));
+    CHECK(strcmp(b, "Capture finished: 1:00 captured. The time limit was reached.") == 0, "normal, default wording");
     pin_stop_message(PIN_STOP_CAMERA_LOST, 750, NULL, b, sizeof(b));
-    CHECK(strcmp(b, "Capture stopped after capturing 12m30s, because the FireWire connection "
+    CHECK(strcmp(b, "Capture stopped with 12:30 captured, because the FireWire connection "
                     "to the camera was interrupted.") == 0, "default wording");
     pin_stop_message(PIN_STOP_DISK_FULL, 60, "the output drive is almost full (60 MB left)", b, sizeof(b));
-    CHECK(strcmp(b, "Capture stopped after capturing 1m00s, because the output drive is almost "
+    CHECK(strcmp(b, "Capture stopped with 1:00 captured, because the output drive is almost "
                     "full (60 MB left).") == 0, "caller's detail");
     pin_stop_message(PIN_STOP_ERROR, 1, "", b, sizeof(b));
-    CHECK(strcmp(b, "Capture stopped after capturing 1s, because of an error.") == 0, "empty detail");
+    CHECK(strcmp(b, "Capture stopped with 0:01 captured, because of an error.") == 0, "empty detail");
 
     {
         char d[200];
         pin_stop_decode_slow_text(1, "it fell 2.7 s behind", d, sizeof(d));
         pin_stop_message(PIN_STOP_DECODE_SLOW, 30, d, b, sizeof(b));
-        CHECK(strcmp(b, "Capture stopped after capturing 30s, because this computer could not run the software "
-                        "decoder fast enough (it fell 2.7 s behind); set Decoder to Hardware (MarvinCaptureCLI: "
-                        "--decoder hardware), or close other programs.") == 0, "decode slow wording (software)");
+        CHECK(strcmp(b, "Capture stopped with 0:30 captured, because this computer could not run the software "
+                        "decoder fast enough (it fell 2.7 s behind); set Decoder to Hardware, "
+                        "or close other programs.") == 0, "decode slow wording (software)");
         pin_stop_decode_slow_text(0, NULL, d, sizeof(d));
         CHECK(strcmp(d, "this computer could not keep up with the analog stream; close other programs") == 0,
               "decode slow wording (hardware decoder)");
@@ -64,10 +69,10 @@ int main(void)
         CHECK(strstr(b, "could not keep up with the analog stream") != NULL, "decode slow default wording");
     }
     pin_stop_message(PIN_STOP_PIPE_SLOW, 30, NULL, b, sizeof(b));
-    CHECK(strcmp(b, "Capture stopped after capturing 30s, because the program reading the output "
+    CHECK(strcmp(b, "Capture stopped with 0:30 captured, because the program reading the output "
                     "can't keep up.") == 0, "pipe slow wording");
     pin_stop_message(PIN_STOP_PIPE_CLOSED, 30, NULL, b, sizeof(b));
-    CHECK(strcmp(b, "Capture stopped after capturing 30s, because the program reading the output "
+    CHECK(strcmp(b, "Capture stopped with 0:30 captured, because the program reading the output "
                     "exited.") == 0, "pipe closed wording");
     pin_stop_message_no_video(PIN_STOP_USER, "tape.dv", NULL, b, sizeof(b));
     CHECK(strcmp(b, "No video received; nothing was captured to tape.dv.") == 0, "no video, user stop");

@@ -381,6 +381,7 @@ struct pin_session {
     char stop_text[PIN_PATH_MAX];       /* the whole sentence, with full paths (the event's text) */
     char stop_text_short[PIN_TEXT_MAX]; /* the same, fitted to pin_status_snapshot_t.stop_text */
     int stop_no_video;       /* the capture ended without a single video unit written */
+    char saved_file[PIN_PATH_MAX];      /* the last file it saved, "" = none (pin_status_snapshot_t.saved_file) */
     pin_status_snapshot_t end_status;   /* the status at that moment (pin_get_capture_end_status()) */
     int have_end_status;
     unsigned close_failed;   /* files of this capture whose close failed (collected from the closer) */

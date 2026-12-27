@@ -73,16 +73,17 @@ void pin_stop_file_limit_note(uint64_t limit, int analog, double minutes, char *
 /* pin_stop_reason_abnormal(): device / camera gone, disk full, write or other error. */
 int pin_stop_abnormal(pin_stop_reason_t reason);
 
-/* "12m30s" / "1h02m05s" / "45s", rounded down (what was captured). */
+/* "12:30" / "1:02:05" / "0:45", rounded down (what was captured). */
 void pin_stop_format_duration(double seconds, char *out, size_t cap);
 
-/* "Capture stopped after capturing 12m30s, because <detail>." detail may be
+/* A normal end: "Capture finished: 12:30 captured. <Detail>."; an abnormal one (pin_stop_abnormal()):
+ * "Capture stopped with 12:30 captured, because <detail>." detail (no capital, no full stop) may be
  * NULL / "" for the reason's default wording; PIN_STOP_USER has none. */
 void pin_stop_message(pin_stop_reason_t reason, double captured_s, const char *detail,
                       char *out, size_t cap);
 
 /* PIN_STOP_DECODE_SLOW's detail (for pin_stop_message): "this computer could not run the software
- * decoder fast enough (<why>); set Decoder to Hardware (MarvinCaptureCLI: --decoder hardware), or
+ * decoder fast enough (<why>); set Decoder to Hardware, or
  * close other programs" (software: araw), else that it could not keep up with the analog stream.
  * why: pin_keepup_why()'s text, may be NULL / "". */
 void pin_stop_decode_slow_text(int software, const char *why, char *out, size_t cap);

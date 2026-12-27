@@ -86,6 +86,17 @@ final class Alerts {
         _ = await ask(title: title, message: message, buttons: [Button(title: "OK")], bringForward: bringForward)
     }
 
+    /// An abnormal capture end: OK, and "Show in Finder" when the capture saved a file.
+    func captureStopped(title: String, message: String, savedFile: String, bringForward: Bool = true) async {
+        guard !savedFile.isEmpty else {
+            await notify(title: title, message: message, bringForward: bringForward)
+            return
+        }
+        let choice = await ask(title: title, message: message,
+                               buttons: [Button(title: "Show in Finder"), Button(title: "OK")], bringForward: bringForward)
+        if choice == 0 { WindowModel.showInFinder(savedFile) }
+    }
+
     /// An alert with a one-line text field under the message: returns the text when the first
     /// button (the default) is clicked, nil for the other. `maxLength` limits the typed characters;
     /// line breaks are not accepted. `reset` adds an undo button right of the field that puts

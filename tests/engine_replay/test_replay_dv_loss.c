@@ -125,6 +125,7 @@ int main(int argc, char **argv)
     CHECK(snap.head_bad[0][0] + snap.head_bad[0][1] + snap.head_bad[1][0] + snap.head_bad[1][1] == 0);
     CHECK(!strstr(tip, "head A") && !strstr(tip, "This file"));
     CHECK(snap.lost_blocks > 0);
+    CHECK(strcmp(snap.saved_file, "dv_loss_test_cap.dv") == 0);
     pin_close(s);
 
     long cap_len = 0;

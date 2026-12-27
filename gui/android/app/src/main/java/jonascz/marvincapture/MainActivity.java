@@ -97,7 +97,8 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     private GradientDrawable boxBg;
     private LinearLayout textArea;
     private ScrollView captureInfoScroll;
-    private TextView cardText, captureInfo, countdownText, recText, bannerTitle, bannerText;
+    private LinearLayout savedRow;
+    private TextView savedText, cardText, captureInfo, countdownText, recText, bannerTitle, bannerText;
     private TextView statusShort, signalLine, framesLine, storageLine, caption;
     private ProgressBar cardProgress, countdownBar;
     private MarvinIdleView marvin;
@@ -447,6 +448,19 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         countdownBar.setMax(1000);
         textArea.addView(countdownBar, new LinearLayout.LayoutParams(Ui.dp(this, 220), -2));
         box.addView(textArea, new LinearLayout.LayoutParams(-1, Ui.dp(this, 106)));
+        // after a capture that saved something: the file, and the way to it
+        savedRow = Ui.row(this);
+        savedText = Ui.text(this, "", 14, Ui.TEXT);
+        savedText.setSingleLine(true);
+        savedText.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        savedRow.addView(savedText, Ui.weight(1));
+        TextView savedOpen = Ui.text(this, "Library", 14, Ui.ACCENT);
+        savedOpen.setTypeface(Typeface.DEFAULT_BOLD);
+        savedOpen.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8));
+        savedRow.addView(savedOpen);
+        savedRow.setOnClickListener(v -> openLibrary());
+        savedRow.setVisibility(View.GONE);
+        box.addView(savedRow, new LinearLayout.LayoutParams(-1, -2));
         // after a capture, until video comes in again: its counts (pin_preview_capture_info); it gets the
         // height that is left and scrolls
         captureInfo = Ui.text(this, "", 12, Ui.TEXT2);
@@ -543,6 +557,10 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         statusShort.setTypeface(Typeface.DEFAULT_BOLD);
         statusShort.setMaxLines(2);
         statusShort.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        statusShort.setOnClickListener(v -> {   // "Saved ...": to the file
+            if (svc != null && svc.hasSession() && !svc.captureActive() && !svc.status().text(Core.SS_SAVED_FILE).isEmpty())
+                openLibrary();
+        });
         // the status card: the short status on top, the details below it (two columns when wide)
         LinearLayout statusCard = Ui.column(this);
         statusCard.setBackground(Ui.card(this));
@@ -719,6 +737,9 @@ public final class MainActivity extends Activity implements CaptureService.Liste
             boolean hasInfo = !info.isEmpty();
             set(captureInfo, info);
             show(captureInfoScroll, hasInfo);
+            String saved = has ? st.text(Core.SS_SAVED_TEXT) : "";
+            set(savedText, saved);
+            show(savedRow, hasInfo && !saved.isEmpty());
             // a phone's preview is too low for Marvin and the counts
             show(marvin, !hasInfo || card.getHeight() >= Ui.dp(this, 560));
             int areaH = hasInfo ? LinearLayout.LayoutParams.WRAP_CONTENT : Ui.dp(this, 106);
@@ -855,11 +876,11 @@ public final class MainActivity extends Activity implements CaptureService.Liste
                 else if (a == 2) showInfo("Warning", text, false);
                 break;
             case Core.EVT_ERROR:
-                showInfo(Core.strerror(a), text, true);
+                showInfo("Error", text, true);
                 break;
             case Core.EVT_FILE_CLOSED:
                 updateLibraryCount();
-                if (a != Core.OK) showInfo("File not finalised cleanly", text + ": " + Core.strerror(a), true);
+                if (a != Core.OK) showInfo("A file could not be completed", text + " may be incomplete. " + Core.errorText(a), true);
                 break;
             case Core.EVT_NO_VIDEO:
                 showInfo("No video received", text, false);
@@ -882,8 +903,6 @@ public final class MainActivity extends Activity implements CaptureService.Liste
 
     private void showInfo(String title, String message, boolean error) {
         if (!visible) return;
-        // pin_strerror's texts are lower case ("not allowed in the current state")
-        if (!title.isEmpty()) title = Character.toUpperCase(title.charAt(0)) + title.substring(1);
         bannerTitle.setText(title);
         bannerText.setText(message);
         ((GradientDrawable) banner.getBackground()).setColor(error ? 0x40ff6b61 : 0x40ffc04d);
@@ -940,7 +959,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         b.setOnClickListener(v -> {
             if (svc == null) return;
             int st = svc.deck(cmd);
-            if (st != Core.OK) showInfo("Deck", Core.strerror(st), st != Core.ERR_STATE);
+            if (st != Core.OK) showInfo("Deck command failed", Core.errorText(st), st != Core.ERR_STATE);
         });
         gridCell(row, b, 1);
         return b;
@@ -962,7 +981,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         popup.setOnMenuItemClickListener(item -> {
             if (svc == null) return true;
             int r = svc.deckSpeed(item.getItemId());
-            if (r != Core.OK) showInfo("Deck", Core.strerror(r), r != Core.ERR_STATE);
+            if (r != Core.OK) showInfo("Deck command failed", Core.errorText(r), r != Core.ERR_STATE);
             return true;
         });
         popup.show();
@@ -1042,7 +1061,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         }
         CaptureService.Plan p = svc.buildPlan(auto);
         long[] nums = new long[5];
-        String[] strs = { "", "" };
+        String[] strs = { "", "", "", "" };
         int st = Core.checkOutput(svc.session(), p.path, p.title, p.opts, nums, strs);
         String message = strs[1] != null ? strs[1] : "";
         if (st == Core.ERR_ARG && !message.isEmpty()) {
@@ -1050,20 +1069,13 @@ public final class MainActivity extends Activity implements CaptureService.Liste
             return;
         }
         if (st != Core.OK) {
-            showInfo("Can't capture to this location", (Core.strerror(st) + " " + message).trim(), true);
+            showInfo("Can't capture to this location", message.isEmpty() ? Core.errorText(st) : message, true);
             return;
         }
-        boolean fat32 = nums[2] != 0, collision = nums[3] != 0, low = nums[4] != 0;
+        boolean collision = nums[3] != 0;
         List<String[]> confirm = new ArrayList<>();
-        if (!message.isEmpty() || fat32) {
-            String msg = message.isEmpty() ? "The destination is a FAT32 drive: its files cannot pass 4 GiB." : message;
-            confirm.add(new String[] { "Check the destination", msg + "\n\nFree space: " + Core.formatBytes(nums[0])
-                    + " (about " + nums[1] + " minutes at this format).", "Capture anyway" });
-        }
-        if (low) {
-            confirm.add(new String[] { "Low disk space", "Only " + Core.formatBytes(nums[0])
-                    + " free on this device's storage. Continue?", "OK" });
-        }
+        // everything the core found in one question; a taken name has its own below
+        if (!strs[2].isEmpty()) confirm.add(new String[] { strs[2], strs[3], "Capture anyway" });
         if (collision) {
             confirm.add(new String[] { "Replace existing file?", strs[0] + "\n\nalready exists. Do you want to overwrite it?",
                     "Overwrite" });
@@ -1093,7 +1105,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         if (!storageAvailable()) return;   // it may have gone while a question was open
         int st = svc.startCapture(p, overwrite);
         if (st != Core.OK) {
-            showInfo("Start capture", Core.strerror(st), st != Core.ERR_STATE);
+            showInfo("Could not start the capture", Core.errorText(st), st != Core.ERR_STATE);
             return;
         }
         banner.setVisibility(View.GONE);

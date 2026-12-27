@@ -94,19 +94,20 @@ const char *pin_ui_device_held_elsewhere_text(void);
  * capture starts. reason / no_video as pin_status_snapshot_t.stop_reason / stop_no_video. */
 int pin_ui_stop_unasked(pin_stop_reason_t reason, int no_video);
 
-/* What to do next to see a picture after a capture that stopped on its own, by the input and
+/* What to do next to see a picture after a capture that got no video (no_video), by the input and
  * the deck state now: stopped "Rewind and press Play to see the picture." (after the end of
  * the tape or a no-signal stop; else "Press Play ..."), winding / no tape / no camera the
- * pin_ui_dv_no_signal_text() sentence, analog "Check the cable ...". "" while a signal arrives
- * and after PIN_STOP_DEVICE_LOST. Static, never NULL. */
-const char *pin_ui_stop_hint(pin_stop_reason_t reason, pin_input_t input, int signal,
+ * pin_ui_dv_no_signal_text() sentence, analog "Check the cable ...". "" after a capture that got
+ * video (the user is done with the tape and wants the file), while a signal arrives and after
+ * PIN_STOP_DEVICE_LOST. Static, never NULL. */
+const char *pin_ui_stop_hint(pin_stop_reason_t reason, int no_video, pin_input_t input, int signal,
                              int camera_present, pin_deck_state_t deck);
 
-/* stop_text + " " + pin_ui_stop_hint(): the one sentence both the status bar
- * (pin_format_status_short()) and the preview (pin_status_snapshot_t.detail) show after a
- * capture that stopped on its own. Cut at a character boundary when it does not fit. */
-void pin_ui_stop_status_text(const char *stop_text, pin_stop_reason_t reason, pin_input_t input,
-                             int signal, int camera_present, pin_deck_state_t deck,
+/* stop_text + " " + pin_ui_stop_hint(): what the preview (pin_status_snapshot_t.detail) shows after
+ * a capture that stopped on its own; the status bar (pin_format_status_short()) adds the saved
+ * file. Cut at a character boundary when it does not fit. */
+void pin_ui_stop_status_text(const char *stop_text, pin_stop_reason_t reason, int no_video,
+                             pin_input_t input, int signal, int camera_present, pin_deck_state_t deck,
                              char *out, size_t cap);
 
 /* The brand of a camera / deck by the IEEE company id (OUI) in its configuration ROM, for a

@@ -310,10 +310,10 @@ int pin_ui_stop_unasked(pin_stop_reason_t reason, int no_video)
     return (reason != PIN_STOP_NONE && reason != PIN_STOP_USER) || no_video != 0;
 }
 
-const char *pin_ui_stop_hint(pin_stop_reason_t reason, pin_input_t input, int signal,
+const char *pin_ui_stop_hint(pin_stop_reason_t reason, int no_video, pin_input_t input, int signal,
                              int camera_present, pin_deck_state_t deck)
 {
-    if (signal || reason == PIN_STOP_DEVICE_LOST)
+    if (!no_video || signal || reason == PIN_STOP_DEVICE_LOST)
         return "";
     if (input != PIN_INPUT_DV)
         return "Check the cable and that the source is running.";
@@ -331,13 +331,13 @@ const char *pin_ui_stop_hint(pin_stop_reason_t reason, pin_input_t input, int si
     }
 }
 
-void pin_ui_stop_status_text(const char *stop_text, pin_stop_reason_t reason, pin_input_t input,
-                             int signal, int camera_present, pin_deck_state_t deck,
+void pin_ui_stop_status_text(const char *stop_text, pin_stop_reason_t reason, int no_video,
+                             pin_input_t input, int signal, int camera_present, pin_deck_state_t deck,
                              char *out, size_t cap)
 {
     if (!out || !cap)
         return;
-    const char *hint = pin_ui_stop_hint(reason, input, signal, camera_present, deck);
+    const char *hint = pin_ui_stop_hint(reason, no_video, input, signal, camera_present, deck);
     if (!stop_text)
         stop_text = "";
     if (stop_text[0] && hint[0])

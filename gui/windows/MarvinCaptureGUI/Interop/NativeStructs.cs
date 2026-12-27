@@ -439,6 +439,10 @@ public unsafe struct PinStatusSnapshot
     // Appended later: bytes per second over USB (last 5 minutes), -1 not known; the open unit's name.
     public double UsbBytesPerS;
     public fixed byte DeviceNameBuf[PinLimits.NameMax];
+    // Appended later: the last file the last capture saved (whole path), "" for none; Native.FormatSavedFile is its text.
+    public fixed byte SavedFileBuf[PinLimits.PathMax];
+
+    public string SavedFile { get { fixed (byte* p = SavedFileBuf) return Utf8Fixed.Get(p, PinLimits.PathMax); } }
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 

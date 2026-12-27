@@ -232,7 +232,7 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 buttons: [.init(title: "Save"), .init(title: "Cancel")]) else { return }
             let st = Pin.setDeviceLabel(serial: dev.serial, id: dev.id, text)
             if st != PIN_OK {
-                m.showInfo("Could not save the label", Pin.strerror(st), .error)
+                m.showInfo("Could not save the label", Pin.errorText(st), .error)
                 return
             }
             m.refreshDevices()

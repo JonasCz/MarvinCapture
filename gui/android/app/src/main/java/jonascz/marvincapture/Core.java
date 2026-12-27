@@ -107,7 +107,8 @@ final class Core {
             SS_SIZES = 5, SS_STORAGE_FREE = 6, SS_STORAGE_DETAIL = 7, SS_DETAIL = 8, SS_ERROR = 9,
             SS_STOP_TEXT = 10, SS_CURRENT_FILE = 11, SS_VIDEO_LABEL = 12, SS_TIMECODE = 13,
             SS_STATUS_LINE = 14, SS_MANUAL_BLOCK = 15, SS_IDLE_LEFT = 16, SS_DURATION_LEFT = 17,
-            SS_DECK_STATE = 18, SS_DECK_TIP = 19, SS_CAPTURE_INFO = 20, SS_COUNT = 21;
+            SS_DECK_STATE = 18, SS_DECK_TIP = 19, SS_CAPTURE_INFO = 20,
+            SS_SAVED_FILE = 21, SS_SAVED_TEXT = 22, SS_COUNT = 23;
 
     // ---- process-wide ----------------------------------------------------------------------
 
@@ -117,6 +118,8 @@ final class Core {
     /** What the app is, for the About box (the core's text, the same in every GUI). */
     static native String appAbout();
     static native String strerror(int status);
+    /** The error as whole sentences for the user, with what to do (strerror is for the log). */
+    static native String errorText(int status);
     static native String noDevicesHint();
     static native int setAppDirs(String config, String runtime, String temp);
     static native int setFirmwareDir(String dir);

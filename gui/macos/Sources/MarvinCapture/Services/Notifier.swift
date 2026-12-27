@@ -24,24 +24,53 @@ import UserNotifications
 final class Notifier {
     static let shared = Notifier()
 
+    private static let savedCategory = "capture-saved", showAction = "show-in-finder", fileKey = "file"
+
     private var requested = false
+    private let clicks = NotificationClicks()
     private var available: Bool { Bundle.main.bundleIdentifier != nil }
 
     /// Asks for .alert and .sound once; call when a capture starts.
     func requestAuthorizationIfNeeded() {
         guard available, !requested else { return }
         requested = true
+        // a notification with a saved file has a "Show in Finder" button
+        let show = UNNotificationAction(identifier: Self.showAction, title: "Show in Finder", options: [])
+        UNUserNotificationCenter.current().setNotificationCategories(
+            [UNNotificationCategory(identifier: Self.savedCategory, actions: [show], intentIdentifiers: [], options: [])])
+        UNUserNotificationCenter.current().delegate = clicks
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     /// Posts only while the app is not the active application (otherwise the window shows it).
-    func postIfInactive(title: String, body: String) {
+    func postIfInactive(title: String, body: String, savedFile: String) {
         guard available, !NSApp.isActive else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
+        if !savedFile.isEmpty {
+            content.categoryIdentifier = Self.savedCategory
+            content.userInfo = [Self.fileKey: savedFile]
+        }
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { _ in }
+    }
+
+    /// The button's identifier and the file's key, for the delegate (which is not on the main actor).
+    fileprivate nonisolated static func fileToShow(_ response: UNNotificationResponse) -> String? {
+        guard response.actionIdentifier == "show-in-finder" else { return nil }
+        return response.notification.request.content.userInfo["file"] as? String
+    }
+}
+
+/// A click on "Show in Finder" (a click on the notification itself just activates the app).
+private final class NotificationClicks: NSObject, UNUserNotificationCenterDelegate {
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        if let file = Notifier.fileToShow(response) {
+            DispatchQueue.main.async { MainActor.assumeIsolated { WindowModel.showInFinder(file) } }
+        }
+        completionHandler()
     }
 }

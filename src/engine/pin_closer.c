@@ -53,6 +53,7 @@ struct pin_closer {
     unsigned failed;          /* files whose close failed since pin_closer_take_failure() */
     pin_status_t fail_status; /* the first of them */
     char fail_path[PIN_PATH_MAX];
+    char saved_path[PIN_PATH_MAX];   /* the last file closed well with video in it */
 };
 
 /* Stops the writer, counts, closes. Returns the close status. final_path: the name the file
@@ -137,6 +138,10 @@ static void report(pin_closer_t *c, const job_t *j, pin_status_t st, uint64_t un
             c->fail_status = st;
             snprintf(c->fail_path, sizeof(c->fail_path), "%s", path ? path : "");
         }
+        pthread_mutex_unlock(&c->lock);
+    } else if (units > 0) {
+        pthread_mutex_lock(&c->lock);
+        snprintf(c->saved_path, sizeof(c->saved_path), "%s", path ? path : "");
         pthread_mutex_unlock(&c->lock);
     }
     pin_closer_done_t d = { .status = st, .units = units, .announced = j->announced, .path = path };
@@ -313,6 +318,19 @@ unsigned pin_closer_take_failure(pin_closer_t *c, pin_status_t *status, char *pa
     c->failed = 0;
     pthread_mutex_unlock(&c->lock);
     return n;
+}
+
+void pin_closer_take_saved(pin_closer_t *c, char *path, size_t cap)
+{
+    if (path && cap)
+        path[0] = 0;
+    if (!c)
+        return;
+    pthread_mutex_lock(&c->lock);
+    if (path && cap)
+        snprintf(path, cap, "%s", c->saved_path);
+    c->saved_path[0] = 0;
+    pthread_mutex_unlock(&c->lock);
 }
 
 uint64_t pin_closer_pending_bytes(pin_closer_t *c)

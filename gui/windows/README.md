@@ -304,8 +304,8 @@ MarvinCaptureGUI/
   `Native.FormatRetryTooltip` has the counts. See `docs/retry.md`.
 - A capture that ends abnormally (`Native.StopReasonAbnormal`: device or
   camera disconnected, disk almost full, write error) shows a "Capture stopped"
-  dialog with the core's sentence ("Capture stopped after capturing 12m30s,
-  because ...") and an OK button (`PIN_EVT_CAPTURE_ENDED`, handled in
+  dialog with the core's sentence ("Capture stopped with 12:30 captured,
+  because ..."), an OK button and, when a file was saved, "Show in folder" (`PIN_EVT_CAPTURE_ENDED`, handled in
   `MainWindow.VM_EngineEvent`); not while closing or while a command-line script
   runs (its `PIN_EVT_DONE` reports the failure instead). A normal end by a limit (no signal, time limit,
   end of tape) only replaces "Ready" in the status bar with that sentence
@@ -375,8 +375,8 @@ MarvinCaptureGUI/
   (check mark / warning sign and "No signal", source type HDV / DV / S-Video / Composite and
   the format label from the core's `video_label`: PAL, NTSC, 1080i25, 720p59.94),
   frames ("61.8k · 45 err · 0 missed", analog "61.8k · 18 missed"; a click resets them while no video comes in;
-  the tooltip gives them by cause, docs/usage.md "The frame counter"), storage (one icon: bytes total / current file, free space,
-  time left), then the small audio meters and mute. When the window is too narrow
+  the tooltip gives them by cause, docs/usage.md "The frame counter"), storage (one icon: bytes in total and, with several files, in the
+  current one, free space, time left; a click opens the output folder), then the small audio meters and mute. When the window is too narrow
   the bar drops items in this order: free space / time left, recording date, frames, storage,
   time, deck (the file text just trims); minimum window width is 1000 DIP. All
   numbers come from the core status: totals count since capture start (since

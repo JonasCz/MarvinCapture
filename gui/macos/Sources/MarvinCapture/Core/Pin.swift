@@ -28,6 +28,20 @@ enum Pin {
     static var apiVersionMatches: Bool { apiVersion == expectedApiVersion }
 
     static func strerror(_ s: pin_status_t) -> String { String(cString: pin_strerror(s)) }
+    /// The error as whole sentences for the user, with what to do (strerror is for logs and the command line).
+    static func errorText(_ s: pin_status_t) -> String { String(cString: pin_error_text(s)) }
+    /// Tooltip of a DV/HDV capture button.
+    static func captureActionHelp(_ a: pin_capture_action_t) -> String { String(cString: pin_capture_action_help(a)) }
+    /// What to ask before the capture starts (all but a taken name, `collision`); nil for nothing.
+    static func outputQuestion(_ check: pin_output_check_t) -> (title: String, text: String)? {
+        var c = check
+        var text = ""
+        var ask = false
+        let title = format { t, tcap in
+            text = format { b, bcap in ask = pin_format_output_question(&c, t, tcap, b, bcap) != 0 }
+        }
+        return ask ? (title, text) : nil
+    }
 
     /// Where our FPGA images are (dv.rbf, acap.rbf, ...; optional, the core also searches next to itself).
     @discardableResult
@@ -178,14 +192,14 @@ enum Pin {
     }
 
     /// The notification for the capture that ended last in this session; nil if none has.
-    static func captureEndNotification(_ s: Session) -> (title: String, body: String)? {
+    static func captureEndNotification(_ s: Session) -> (title: String, body: String, savedFile: String)? {
         var st = makeStatusSnapshot()
         guard pin_get_capture_end_status(s, &st) == PIN_OK else { return nil }
         var body = ""
         let title = format { t, tcap in
             body = format { b, bcap in pin_format_capture_notification(&st, t, tcap, b, bcap) }
         }
-        return (title, body)
+        return (title, body, cString(st.saved_file))
     }
 
     // MARK: analog controls
@@ -524,6 +538,14 @@ enum Pin {
     /// The last capture's counts below that box's text; "" when there is nothing to show.
     static func previewCaptureInfo(_ st: pin_status_snapshot_t) -> String {
         withStatus(st) { p in format(capacity: Int(PIN_FRAMES_DETAIL_MAX)) { _ = pin_preview_capture_info(p, $0, $1) } }
+    }
+    /// "Saved tape-0001.avi" after a capture, "" when there is no saved file.
+    static func formatSavedFile(_ st: pin_status_snapshot_t) -> String {
+        withStatus(st) { p in format { _ = pin_format_saved_file(p, $0, $1) } }
+    }
+    /// "Receiving DV · PAL", "No signal from the camera or deck".
+    static func formatSignalTip(_ st: pin_status_snapshot_t) -> String {
+        withStatus(st) { p in format { pin_format_signal_tip(p, $0, $1) } }
     }
     static func formatFrames(_ st: pin_status_snapshot_t) -> String {
         withStatus(st) { p in format { pin_format_frames(p, $0, $1) } }

@@ -116,7 +116,7 @@ final class CloseFlow {
                 model.quitEndError = nil
                 model.isFinalizingForClose = false
                 cancelled()
-                Task { @MainActor in await Alerts.shared.notify(title: "Capture stopped", message: text) }
+                Task { @MainActor in await Alerts.shared.captureStopped(title: "Capture stopped", message: text, savedFile: model.quitEndFile) }
             } else {
                 finish()
             }

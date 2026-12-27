@@ -111,6 +111,9 @@ PIN_API const char *pin_app_build_date(void);    /* "2026-12-23": the day the co
 /* What the app is, for the About box of every GUI: one paragraph, plain text, no newline. */
 PIN_API const char *pin_app_about(void);
 PIN_API const char *pin_strerror(pin_status_t s);
+/* The same for a user to read: whole sentences with what to do ("The device is not ready. Unplug it and
+ * plug it back in."), "" for PIN_OK. For the GUIs; pin_strerror() is for logs and the command line. */
+PIN_API const char *pin_error_text(pin_status_t s);
 
 /* Optional. Where the FPGA bitstreams live. Searched in order: this dir,
  * the settings key Paths/firmware_dir, firmware/ next to the core library,
@@ -1129,6 +1132,14 @@ typedef struct {
 PIN_API pin_status_t pin_check_output(pin_session_t *s, const pin_capture_opts_t *o,
                                       pin_output_check_t *out);
 
+/* What to ask before a capture may start, one question for everything the check found but a taken name
+ * (collision: ask separately whether to overwrite): "Check the destination" or "Low disk space", and "<the
+ * note>\n\n12.3 GB free: room for about 1 h 05 min at this format." ("Only 12.3 GB free: ..." when low_space).
+ * Returns 1 when there is something to ask ("Capture anyway" / "Cancel"), else 0. Pass 64 bytes for the title,
+ * 512 for the text. */
+PIN_API int pin_format_output_question(const pin_output_check_t *c, char *title, size_t title_cap,
+                                       char *text, size_t text_cap);
+
 /* Non-blocking. Lets the core track the target volume/format while READY
  * (before a capture actually starts), so pin_get_status()'s disk_free_bytes
  * / est_seconds_left / disk_low are meaningful in the GUI's output panel
@@ -1389,7 +1400,7 @@ typedef struct {
      * written (e.g. an empty tape): whatever the reason, no output file was left
      * behind (a file is created by its first frame, never before). When the end was
      * not abnormal (pin_stop_reason_abnormal), stop_text then says so instead of
-     * "Capture stopped after capturing 0s ..." and PIN_EVT_NO_VIDEO was sent. Cleared
+     * "Capture finished: 0:00 captured." and PIN_EVT_NO_VIDEO was sent. Cleared
      * when a capture starts. */
     int stop_no_video;
 
@@ -1564,6 +1575,10 @@ typedef struct {
     double usb_bytes_per_s;
     /* Appended. The open unit's name as in the device list ("Pinnacle Studio 500-USB"); "" for a replay. */
     char device_name[PIN_NAME_MAX];
+    /* Appended. The last file the last capture saved, whole path: from the capture's end until the next
+     * capture, an input switch or pin_reset_counters(). "" when it saved none (or wrote to standard
+     * output). For "Show in folder"; pin_format_saved_file() is its text. */
+    char saved_file[PIN_PATH_MAX];
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -1639,7 +1654,8 @@ typedef enum {
     PIN_EVT_DONE,           /* pin_script_run finished: a = exit code (0 ok, see pin_script_run), text = reason */
     PIN_EVT_DEVICES,        /* device list may have changed (this process's own view) */
     PIN_EVT_CAPTURE_ENDED,  /* a capture ended (after its files were closed): a = pin_stop_reason_t,
-                               text = "Capture stopped after capturing 12m30s, because ..." */
+                               text = "Capture finished: 12:30 captured. ..." or, abnormal,
+                               "Capture stopped with 12:30 captured, because ..." */
     PIN_EVT_STEP,           /* pin_script_run: a step starts: a = step index, text = its description */
     PIN_EVT_NO_VIDEO,       /* a capture ended that was not abnormal but received no video at all (sent
                                right after PIN_EVT_CAPTURE_ENDED): a = pin_stop_reason_t, text =
@@ -2339,6 +2355,8 @@ typedef enum {
 
 PIN_API int pin_capture_action_allowed(pin_state_t state, int deck_available,
                                        pin_capture_action_t action);
+/* The DV/HDV capture buttons' tooltips: what the action does. Static. */
+PIN_API const char *pin_capture_action_help(pin_capture_action_t action);
 
 /* DV/HDV "Manual capture" (START_MANUAL, but it records what is already arriving and
  * never issues deck commands): enabled only in state READY with an incoming video signal
@@ -2359,12 +2377,16 @@ PIN_API int pin_state_is_capturing(pin_state_t state);
  * "Rewinding to the start", "Error". */
 PIN_API void pin_format_state(const pin_status_snapshot_t *st, char *out, size_t cap);
 
+/* "Saved tape-0001.avi" / "Saved 3 files (last: tape-0003.avi)" (saved_file), and 1; "" and 0 without one. */
+PIN_API int pin_format_saved_file(const pin_status_snapshot_t *st, char *out, size_t cap);
+
 /* The status bar's first line: while capturing the file name (no directory) and, while the
  * retry works on a section, pin_format_retry_status() + "  ·  " in front of it (what does not fit is cut
  * at the end); a tape played slowly has "  ·  slow 2 (0.33x)" / "  ·  trying slow 2" after it; while READY
- * after a capture that ended on its own or without video, the core's stop_text and, without a
- * signal, what to do to see the picture ("... Rewind and press Play to see the picture.", by
- * the deck state now; the preview's detail says the same sentence); "Error: "
+ * after a capture, until the next one: when it ended on its own or without video the core's stop_text and,
+ * without video or a signal, what to do to see the picture ("... Rewind and press Play to see the
+ * picture.", by the deck state now); then the saved file (pin_format_saved_file(), alone after the user's
+ * own stop); "Error: "
  * + the error text; "Preparing: " + detail; else pin_format_state(). behind_hub = the open
  * device sits behind a USB hub (pin_device_info_t.hub_depth > 0): READY then reads
  * "Ready (connection via USB hub detected, see readme)" and the function returns 1 (the
@@ -2373,13 +2395,13 @@ PIN_API int pin_format_status_short(const pin_status_snapshot_t *st, int behind_
                                     char *out, size_t cap);
 
 /* The retry of bad sections in one line, "" when the capture does not retry and none did:
- *   holding:    "Retry: damage, holding 8 s, 5 bad"
- *               (whole tape: "Retry: holding 12m30s, 5 bad, re-read at the end")
- *   rewinding:  "Retry 1/3: rewinding, 5 bad in 14 s"
+ *   holding:    "Errors found: keeping 8 s to re-read, 5 bad frames" (HDV, which counts GOPs, just "5 bad")
+ *               (whole tape: "Errors found: keeping 12m30s to re-read at the end, 5 bad frames")
+ *   rewinding:  "Retry 1/3: rewinding 14 s, 5 bad frames"
  *   seeking:    "Retry 1/3: finding the section", and with slow play ", then slow 2 (0.33x)" (at normal
  *               speed until there) / " at slow 2 (0.33x)" / ", trying slow 2"
- *   re-reading: "Retry 2/3: re-reading 14 s at slow 2 (0.33x), 5 bad left" / "... 14 s, trying slow 2, ..."
- *               / "... 14 s, 5 bad left" at normal speed
+ *   re-reading: "Retry 2/3: re-reading 14 s at slow 2 (0.33x), 5 bad frames left" / "... 14 s, trying slow 2, ..."
+ *               / "... 14 s, 5 bad frames left" at normal speed
  *   otherwise:  "Retry: 4 sections, 3 mended, 1 partly" / "Retry: no damage so far"
  * and the multi-line tooltip pin_format_retry_tooltip(): the counts, the learned wind speed,
  * the camera's name. */
@@ -2390,6 +2412,8 @@ PIN_API void pin_format_retry_tooltip(const pin_status_snapshot_t *st, char *out
  * signal " · " + the format: DV/HDV the snapshot's video_label ("PAL", "1080i25"), analog
  * the decoder's standard (PAL, NTSC, PAL-M, PAL-N, PAL-60, NTSC-4.43, NTSC-J, SECAM). */
 PIN_API void pin_format_signal(const pin_status_snapshot_t *st, char *out, size_t cap);
+/* Its tooltip: "Receiving DV · PAL", "No signal from the camera or deck", "No signal on the S-Video input". */
+PIN_API void pin_format_signal_tip(const pin_status_snapshot_t *st, char *out, size_t cap);
 
 /* The message box a GUI floats over its preview (black while there is no picture): whether to
  * show it (1) and its text. has_picture: the preview drew a frame lately; shown: the box was up
@@ -2447,7 +2471,7 @@ PIN_API void pin_format_capture_notification(const pin_status_snapshot_t *st, ch
                                              char *body, size_t body_cap);
 PIN_API void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t cap);
 
-/* "1.5 GB / 300.0 MB": everything this capture wrote / the current file. */
+/* "1.5 GB (300.0 MB this file)": everything this capture wrote and the current file; one file: "1.5 GB". */
 PIN_API void pin_format_sizes(const pin_status_snapshot_t *st, char *out, size_t cap);
 
 /* "· 20.0 GB free · 1 h 35 min left": the free space (only when known, disk_free_bytes

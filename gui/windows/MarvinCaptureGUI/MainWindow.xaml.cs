@@ -78,7 +78,8 @@ public sealed partial class MainWindow : Window
 
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         _taskbar = new TaskbarButton(_hwnd);
-        _notifier = new CaptureNotifier(() => DispatcherQueue.TryEnqueue(ShowFromNotification));
+        _notifier = new CaptureNotifier(() => DispatcherQueue.TryEnqueue(ShowFromNotification),
+            path => DispatcherQueue.TryEnqueue(() => ShowInFolder(path)));
         _sessionEnd = new SessionEndGuard(_hwnd, () => VM.IsCapturing, VM.StopCapture, SaveWindowGeometry, ReleaseSession);
         _iconicThumb = new IconicThumbnail(_hwnd, DispatcherQueue,
             RenderIconicThumbnail,
@@ -176,9 +177,8 @@ public sealed partial class MainWindow : Window
     public static double EnabledOpacity(bool enabled) => enabled ? 1.0 : 0.45;
     public static string StartStopName(bool capturing) => capturing ? "Stop capture" : "Start capture";
     public static string Label(string name, string value) => $"{name}: {value}";
-    public static string SignalName(string lockText, string type) => type.Length > 0 ? $"Signal: {lockText}, {type}" : $"Signal: {lockText}";
     public static string StorageName(string tip, bool low) => (low ? "Low disk space. " : "Storage: ") + tip;
-    /// <summary>"DV · PAL" with a signal (the check mark says locked), "No signal · DV" without.</summary>
+    /// <summary>"DV · PAL" with a signal (the check mark says so), "No signal · DV" without.</summary>
     public static string SignalText(bool locked, string lockText, string type) =>
         type.Length == 0 ? lockText : locked ? type : lockText + " · " + type;
     public static Visibility Shown(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
@@ -561,7 +561,7 @@ public sealed partial class MainWindow : Window
                 _quitEndError = null;
                 _finalizingForClose = false;
                 FinalizingOverlay.Visibility = Visibility.Collapsed;
-                _ = ShowDialogAsync("Capture stopped", text, null, "OK");
+                _ = ShowCaptureStoppedAsync(text, _quitEndFile);
             }
             else
             {
@@ -746,12 +746,13 @@ public sealed partial class MainWindow : Window
         }
         if (Native.CaptureEndNotification(session) is { } n)
         {
-            _notifier.Show(n.Title, n.Body);
+            _notifier.Show(n.Title, n.Body, n.SavedFile);
         }
     }
 
     /// <summary>The end text of a capture that failed while the window was finalising it for quitting.</summary>
     private string? _quitEndError;
+    private string _quitEndFile = "";
 
     /// <summary>The error bar's text that was open when the last capture ended normally; it does not turn the taskbar red.</summary>
     private string? _normalEndInfoMessage;
@@ -937,6 +938,60 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>The status text: the saved file in its folder, once a capture has saved one.</summary>
+    private void StatusFile_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+    {
+        if (VM.SavedFilePath.Length > 0)
+        {
+            ShowInFolder(VM.SavedFilePath);
+        }
+    }
+
+    private void ShowSavedFile_Click(object sender, RoutedEventArgs e) => ShowInFolder(VM.SavedFilePath);
+
+    /// <summary>The storage item: the output folder, with the saved file selected if there is one.</summary>
+    private void StatusStorage_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+    {
+        string dir = VM.IsDvInput ? VM.DvOutputDir : VM.AnalogOutputDir;
+        ShowInFolder(VM.SavedFilePath.Length > 0 ? VM.SavedFilePath : dir);
+    }
+
+    /// <summary>The last file of the capture that just ended, "" for none (from the end status: the session
+    /// itself may be on its way out, e.g. after an unplug).</summary>
+    private string LastSavedFile() =>
+        VM.Session is { } s && Native.CaptureEndNotification(s) is { } n ? n.SavedFile : "";
+
+    private async Task ShowCaptureStoppedAsync(string text, string savedFile)
+    {
+        if (await ShowDialogAsync("Capture stopped", text, savedFile.Length > 0 ? "Show in folder" : null, "OK")
+            == ContentDialogResult.Primary)
+        {
+            ShowInFolder(savedFile);
+        }
+    }
+
+    /// <summary>Explorer on a file's folder with the file selected, or on a folder; a path that is gone: its folder.</summary>
+    private void ShowInFolder(string path)
+    {
+        try
+        {
+            string full = Path.GetFullPath(path); // backslashes only: explorer does not take "/" in /select
+            string? dir = Directory.Exists(full) ? full : Path.GetDirectoryName(full);
+            if (!File.Exists(full) && !Directory.Exists(dir))
+            {
+                VM.ShowInfo("Could not open the folder", $"{dir ?? full} does not exist.", 2);
+                return;
+            }
+            // explorer parses its own command line: the raw string, not ArgumentList's quoting
+            var args = File.Exists(full) ? $"/select,\"{full}\"" : $"\"{dir}\"";
+            Process.Start(new ProcessStartInfo("explorer.exe", args) { UseShellExecute = false });
+        }
+        catch (Exception ex)
+        {
+            VM.ShowInfo("Could not open the folder", ex.Message, 3);
+        }
+    }
+
     private void StatusFrames_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e) =>
         VM.UserRequestedCounterReset();
 
@@ -1033,12 +1088,13 @@ public sealed partial class MainWindow : Window
         if (e.Kind == PinEventKind.CaptureEnded && Native.StopReasonAbnormal((PinStopReason)e.A) &&
             !_closing && !_finalizingForClose && !_scriptRunning)
         {
-            _ = ShowDialogAsync("Capture stopped", e.Text, null, "OK");
+            _ = ShowCaptureStoppedAsync(e.Text, LastSavedFile());
         }
         else if (e.Kind == PinEventKind.CaptureEnded && Native.StopReasonAbnormal((PinStopReason)e.A) &&
                  _finalizingForClose && !_closing)
         {
             _quitEndError = e.Text; // shown instead of quitting (OnStatusTick)
+            _quitEndFile = LastSavedFile();
         }
         // A capture that received no video at all (an empty tape): no file was written. A
         // warning bar; a command-line script reports it itself through its exit code (Done).
@@ -1201,37 +1257,15 @@ public sealed partial class MainWindow : Window
         }
         if (st != PinStatus.Ok)
         {
-            VM.ShowInfo("Can't capture to this location", $"{Native.StrError(st)} {check.Message}".Trim(), 3);
+            VM.ShowInfo("Can't capture to this location", string.IsNullOrEmpty(check.Message) ? Native.ErrorText(st) : check.Message, 3);
             return;
         }
 
-        if (!string.IsNullOrEmpty(check.Message) || check.Fat32 != 0)
+        // everything the core found in one question; a taken name has its own below
+        if (Native.OutputQuestion(in check) is { } q
+            && await ShowDialogAsync(q.Title, q.Text, "Capture anyway", "Cancel") != ContentDialogResult.Primary)
         {
-            var msg = check.Message;
-            if (check.Fat32 != 0 && string.IsNullOrEmpty(msg))
-            {
-                msg = "The destination is a FAT32 drive: its files cannot pass 4 GiB.";
-            }
-            var free = Native.FormatBytes(check.FreeBytes);
-            var r = await ShowDialogAsync("Check the destination",
-                $"{msg}\n\nFree space: {free} (about {check.MinutesLeft} minutes at this format).",
-                "Capture anyway", "Cancel");
-            if (r != ContentDialogResult.Primary)
-            {
-                return;
-            }
-        }
-
-        if (check.LowSpace != 0)
-        {
-            var drive = Path.GetPathRoot(Path.GetFullPath(check.FirstPath)) ?? "the output drive";
-            var r = await ShowDialogAsync("Low disk space",
-                $"Only {Native.FormatBytes(check.FreeBytes)} free on {drive}. Continue?",
-                "OK", "Cancel");
-            if (r != ContentDialogResult.Primary)
-            {
-                return;
-            }
+            return;
         }
 
         bool overwrite = false;
@@ -1350,7 +1384,7 @@ public sealed partial class MainWindow : Window
         var status = Native.DeviceLabelSet(dev.Serial, dev.Id, box.Text);
         if (status != PinStatus.Ok)
         {
-            VM.ShowInfo("Could not save the label", Native.StrError(status), 3);
+            VM.ShowInfo("Could not save the label", Native.ErrorText(status), 3);
             return;
         }
         MainViewModel.UpdateJumpList();

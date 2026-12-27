@@ -38,6 +38,11 @@ public static unsafe partial class Native
     public static uint ApiVersion() => pin_api_version();
     public static string VersionString() => PtrToUtf8(pin_version_string());
     public static string StrError(PinStatus s) => PtrToUtf8(pin_strerror(s));
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_error_text(PinStatus s);
+    /// <summary>The error as whole sentences for the user, with what to do (StrError is for logs and the command line).</summary>
+    public static string ErrorText(PinStatus s) => PtrToUtf8(pin_error_text(s));
     public static PinStatus SetFirmwareDir(string dir) => pin_set_firmware_dir(dir);
 
     private static string PtrToUtf8(nint p) => p == 0 ? string.Empty : (Marshal.PtrToStringUTF8(p) ?? string.Empty);
@@ -713,6 +718,18 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
+    private static partial int pin_format_output_question(in PinOutputCheck c, byte* title, nuint titleCap, byte* text, nuint textCap);
+    /// <summary>What to ask before the capture starts (all but a taken name, Collision); null for nothing.</summary>
+    public static (string Title, string Text)? OutputQuestion(in PinOutputCheck check)
+    {
+        const int titleCap = 64, textCap = 512;
+        byte* title = stackalloc byte[titleCap];
+        byte* text = stackalloc byte[textCap];
+        return pin_format_output_question(in check, title, (nuint)titleCap, text, (nuint)textCap) != 0
+            ? (Utf8Fixed.Get(title, titleCap), Utf8Fixed.Get(text, textCap)) : null;
+    }
+
+    [LibraryImport(Lib)]
     private static partial PinStatus pin_capture_start(SafeHandle s, in PinCaptureOpts o, int overwrite);
     public static PinStatus CaptureStart(SafeHandle s, in PinCaptureOpts o, bool overwrite) =>
         pin_capture_start(s, in o, overwrite ? 1 : 0);
@@ -780,8 +797,9 @@ public static unsafe partial class Native
     private static partial void pin_format_capture_notification(in PinStatusSnapshot st, byte* title, nuint titleCap,
                                                                 byte* body, nuint bodyCap);
 
-    /// <summary>The notification for the capture that ended last in this session; null if none has.</summary>
-    public static (string Title, string Body)? CaptureEndNotification(SafeHandle s)
+    /// <summary>The notification for the capture that ended last in this session; null if none has.
+    /// SavedFile: the last file it saved, "" for none.</summary>
+    public static (string Title, string Body, string SavedFile)? CaptureEndNotification(SafeHandle s)
     {
         var st = PinStatusSnapshot.Create();
         if (pin_get_capture_end_status(s, ref st) != PinStatus.Ok)
@@ -792,7 +810,7 @@ public static unsafe partial class Native
         byte* title = stackalloc byte[titleCap];
         byte* body = stackalloc byte[bodyCap];
         pin_format_capture_notification(in st, title, (nuint)titleCap, body, (nuint)bodyCap);
-        return (Utf8Fixed.Get(title, titleCap), Utf8Fixed.Get(body, bodyCap));
+        return (Utf8Fixed.Get(title, titleCap), Utf8Fixed.Get(body, bodyCap), st.SavedFile);
     }
 
     [LibraryImport(Lib)]
@@ -991,6 +1009,11 @@ public static unsafe partial class Native
         pin_capture_action_allowed(state, deckAvailable ? 1 : 0, action) != 0;
 
     [LibraryImport(Lib)]
+    private static partial nint pin_capture_action_help(PinCaptureAction action);
+    /// <summary>Tooltip of a DV/HDV capture button.</summary>
+    public static string CaptureActionHelp(PinCaptureAction action) => PtrToUtf8(pin_capture_action_help(action));
+
+    [LibraryImport(Lib)]
     private static partial int pin_manual_capture_allowed(PinState state, int deckAvailable, PinDeckState deck, int signal);
 
     /// <summary>DV/HDV "Manual capture" start is enabled (core rule: READY, and video already arriving or a camera with the deck playing).</summary>
@@ -1072,6 +1095,29 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
+    private static partial int pin_format_saved_file(in PinStatusSnapshot st, byte* out_, nuint cap);
+
+    /// <summary>"Saved tape-0001.avi" after a capture, "" when there is no saved file.</summary>
+    public static string FormatSavedFile(in PinStatusSnapshot st)
+    {
+        const int cap = 512;
+        byte* buf = stackalloc byte[cap];
+        return pin_format_saved_file(in st, buf, (nuint)cap) != 0 ? Utf8Fixed.Get(buf, cap) : "";
+    }
+
+    [LibraryImport(Lib)]
+    private static partial void pin_format_signal_tip(in PinStatusSnapshot st, byte* out_, nuint cap);
+
+    /// <summary>"Receiving DV · PAL", "No signal from the camera or deck".</summary>
+    public static string FormatSignalTip(in PinStatusSnapshot st)
+    {
+        const int cap = 160;
+        byte* buf = stackalloc byte[cap];
+        pin_format_signal_tip(in st, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
+
+    [LibraryImport(Lib)]
     private static partial void pin_format_frames(in PinStatusSnapshot st, byte* out_, nuint cap);
 
     /// <summary>"1.2k · 2 err · 0 missed".</summary>
@@ -1098,7 +1144,7 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial void pin_format_sizes(in PinStatusSnapshot st, byte* out_, nuint cap);
 
-    /// <summary>"1.5 GB / 300.0 MB": this capture / the current file.</summary>
+    /// <summary>"1.5 GB (300.0 MB this file)": this capture and the current file.</summary>
     public static string FormatSizes(in PinStatusSnapshot st)
     {
         const int cap = 96;

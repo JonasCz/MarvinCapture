@@ -128,7 +128,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             if (IsCapturing)
             {
-                return "Stops capture without issuing a command to the deck";
+                return Native.CaptureActionHelp(PinCaptureAction.Stop);
             }
             if (!PlayAndCaptureEnabled)
             {
@@ -138,7 +138,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     return t;
                 }
             }
-            return "Captures whatever the camera or deck is sending, without issuing deck control commands. No retry of sections with errors: that needs deck control.";
+            return Native.CaptureActionHelp(PinCaptureAction.StartManual);
         }
     }
 
@@ -198,9 +198,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool DvAutoStopRed => IsCapturing;
     public bool DvAutoIdle => !DvAutoStopRed;
 
-    public string DvAutoCaptureTip => !IsCapturing
-        ? "Rewind tape, play, start capture, and stop tape at end of capture"
-        : "Stop capture and issue a stop tape playback command to the deck";
+    public string DvAutoCaptureTip => Native.CaptureActionHelp(IsCapturing ? PinCaptureAction.StopTape : PinCaptureAction.StartAuto);
 
     public string PrimaryDvTitle => IsFinishing ? SessionStateText : IsCapturing ? "Stop capture & stop tape" : "Automatic rewind & capture";
     public string PrimaryDvGlyph => IsCapturing ? "\uE71A" : "\uE896"; // Stop / Download
@@ -253,7 +251,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         if (Session is { IsInvalid: false } && !_loading)
         {
-            Report(Native.SetInput(Session, (PinInput)value), "Switch input");
+            Report(Native.SetInput(Session, (PinInput)value), "Could not switch the input");
             RefreshControls();
         }
         SaveSetting("gui.last_input", value.ToString(CultureInfo.InvariantCulture));
@@ -305,7 +303,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         UpdateDecoderNotes();
         if (value is not null && Session is { IsInvalid: false } && !_loading)
         {
-            Report(Native.SetStandard(Session, value.Std), "Set standard");
+            Report(Native.SetStandard(Session, value.Std), "Could not set the video standard");
             // Hue is only meaningful for NTSC; the core flips pin_control_info_t.enabled.
             RefreshControls();
         }
@@ -572,6 +570,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Below that text once a capture has ended, until video comes in again: its counts (pin_preview_capture_info).</summary>
     [ObservableProperty] private string _captureInfoText = "";
     [ObservableProperty] private bool _captureInfoVisible;
+    /// <summary>"Saved tape-0001.avi" above those counts, with the "Show in folder" button.</summary>
+    [ObservableProperty] private string _savedFileText = "";
+    [ObservableProperty] private bool _savedFileVisible;
+    /// <summary>The last file the last capture saved, whole path, until the next capture; "" for none.</summary>
+    [ObservableProperty] private string _savedFilePath = "";
 
     /// <summary>
     /// No-signal timeout running during a capture: shown under "No camera or deck signal" as text and a
@@ -677,6 +680,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _signalLocked;
     [ObservableProperty] private string _signalLockText = "No signal";
     [ObservableProperty] private string _signalTypeText = "";
+    [ObservableProperty] private string _signalTip = "No device open";
     // Frame counters, all from the core: total = since capture start (since app start while idle), clip = current file.
     [ObservableProperty] private string _framesTotalText = "0 · 0 err · 0 missed";
     [ObservableProperty] private string _statusTip = "";
@@ -685,7 +689,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _framesTip = "";
     /// <summary>A click on the frame counter resets it now (no video coming in; the core's rule).</summary>
     [ObservableProperty] private bool _framesResettable;
-    [ObservableProperty] private string _sizeText = "0 B / 0 B";
+    [ObservableProperty] private string _sizeText = "0 B";
     [ObservableProperty] private double _audioPeakLeft = MeterFloorDb;
     [ObservableProperty] private double _audioPeakRight = MeterFloorDb;
     [ObservableProperty] private string _audioPeakText = "L — R —";
@@ -1030,7 +1034,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var status = Native.Open(dev.Id, out var session);
         if (status != PinStatus.Ok || session is null)
         {
-            ShowInfo("Could not open the device", $"{dev.Name}: {Native.StrError(status)}", 3);
+            ShowInfo("Could not open the device", $"{dev.Name}: {Native.ErrorText(status)}", 3);
             NoVideoText = "Could not open the device";
             return false;
         }
@@ -1063,7 +1067,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             Native.SetStandard(Session, SelectedStandard.Std);
         }
         ApplySavedControls();
-        Report(Native.SetInput(Session, SelectedInput), "Prepare device");
+        Report(Native.SetInput(Session, SelectedInput), "Could not prepare the device");
         RefreshControls();
         NoVideoText = "Preparing device…";
         PushOutputHint();
@@ -1137,6 +1141,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         PreviewBoxVisible = true;
         CaptureInfoText = "";
         CaptureInfoVisible = false;
+        SavedFilePath = SavedFileText = "";
+        SavedFileVisible = false;
     }
 
     // ================================================================== deck
@@ -1152,7 +1158,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             return; // the deck buttons are disabled during capture
         }
-        Report(Native.Deck(Session, cmd), "Deck command");
+        Report(Native.Deck(Session, cmd), "Deck command failed");
     }
 
     /// <summary>Called by the view when the user picks item i of the playback speed menu.</summary>
@@ -1160,7 +1166,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (FramesResettable && Session is { IsInvalid: false })
         {
-            Report(Native.ResetCounters(Session), "Reset counters");
+            Report(Native.ResetCounters(Session), "Could not reset the counters");
         }
     }
 
@@ -1170,7 +1176,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             return;
         }
-        Report(Native.DeckSpeed(Session, i), "Deck command");
+        Report(Native.DeckSpeed(Session, i), "Deck command failed");
     }
 
     // the status snapshot's camera_name ("Vendor Model", "" without one), shown before the deck state
@@ -1265,7 +1271,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(DvAutoStopRed));
             OnPropertyChanged(nameof(DvAutoIdle));
         }
-        Report(st, "Start capture");
+        Report(st, "Could not start the capture");
         return st;
     }
 
@@ -1273,7 +1279,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (Session is { IsInvalid: false })
         {
-            Report(Native.CaptureStop(Session), "Stop capture");
+            Report(Native.CaptureStop(Session), "Could not stop the capture");
         }
     }
 
@@ -1288,7 +1294,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (Session is { IsInvalid: false })
         {
-            Report(Native.CaptureStopAsStarted(Session), "Stop capture");
+            Report(Native.CaptureStopAsStarted(Session), "Could not stop the capture");
         }
     }
 
@@ -1297,7 +1303,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (Session is { IsInvalid: false })
         {
-            Report(Native.CaptureStop(Session, stopDeck), "Stop capture");
+            Report(Native.CaptureStop(Session, stopDeck), "Could not stop the capture");
         }
     }
 
@@ -1399,8 +1405,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _activeDurationS = st.CaptureDurationS;
         }
         StatusSubText = capturingState ? SessionStateText : "";
-        StatusTip = StatusSubText.Length > 0 && StatusSubText != StatusShortText
+        SavedFilePath = st.State == PinState.Ready ? st.SavedFile : "";
+        string tip = StatusSubText.Length > 0 && StatusSubText != StatusShortText
             ? $"{StatusSubText}\n{StatusShortText}" : StatusShortText;
+        // one assignment: a tooltip string that changes and changes back every tick would never show
+        StatusTip = SavedFilePath.Length > 0 ? tip + "\nClick to show the file in its folder" : tip;
         if (hubReady && OpenDevice?.HubHint is { } hint)
         {
             StatusTip = hint;
@@ -1421,8 +1430,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RecDateText = st.Input == PinInput.Dv ? st.RecDatetime : "";
 
         SignalLocked = st.Signal != 0;
-        SignalLockText = SignalLocked ? "Locked" : "No signal";
+        SignalLockText = SignalLocked ? "Receiving" : "No signal";
         SignalTypeText = Native.FormatSignal(in st);
+        SignalTip = Native.FormatSignalTip(in st);
 
         FramesTotalText = Native.FormatFrames(in st);
         string resetHint = Native.CountersResetHint(st.State, SignalLocked);
@@ -1455,7 +1465,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         DiskLow = st.DiskLow != 0;
         StorageFreeText = Native.FormatStorageFree(in st);
-        StorageTip = Native.FormatStorageDetail(in st);
+        StorageTip = Native.FormatStorageDetail(in st) + "\n\nClick to open the output folder";
         HasDiskInfo = st.DiskFreeBytes > 0;
 
         IsCapturing = capturingState;
@@ -1473,6 +1483,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         PreviewBoxVisible = box;
         CaptureInfoText = Native.PreviewCaptureInfo(in st);
         CaptureInfoVisible = CaptureInfoText.Length > 0;
+        SavedFileText = Native.FormatSavedFile(in st);
+        SavedFileVisible = CaptureInfoVisible && SavedFileText.Length > 0;
         bool counting = st.State == PinState.Capturing && st.Signal == 0 && st.IdleStopRemainingS >= 0;
         if (counting)
         {
@@ -1564,7 +1576,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 }
                 break;
             case PinEventKind.Error:
-                ShowInfo(Native.StrError((PinStatus)evt.A), evt.Text, 3);
+                ShowInfo("Error", evt.Text, 3);
                 break;
             case PinEventKind.FileOpened:
                 LastLogLine = $"Writing {evt.Text}";
@@ -1572,10 +1584,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             case PinEventKind.FileClosed:
                 LastLogLine = (PinStatus)evt.A == PinStatus.Ok
                     ? $"Saved {evt.Text}"
-                    : $"Problem finalising {evt.Text}: {Native.StrError((PinStatus)evt.A)}";
+                    : $"{evt.Text} may be incomplete. {Native.ErrorText((PinStatus)evt.A)}";
                 if ((PinStatus)evt.A != PinStatus.Ok)
                 {
-                    ShowInfo("File not finalised cleanly", LastLogLine, 3);
+                    ShowInfo("A file could not be completed", LastLogLine, 3);
                 }
                 break;
             case PinEventKind.Scene:
@@ -1634,7 +1646,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (st != PinStatus.Ok)
         {
-            ShowInfo(what, Native.StrError(st), st == PinStatus.ErrState ? 2 : 3);
+            ShowInfo(what, Native.ErrorText(st), st == PinStatus.ErrState ? 2 : 3);
         }
     }
 
@@ -1895,7 +1907,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return PinStatus.ErrState;
         }
         var st = Native.ScriptRun(Session, script);
-        Report(st, "Command line");
+        Report(st, "Could not run the command line");
         return st;
     }
 

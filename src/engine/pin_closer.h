@@ -101,6 +101,10 @@ unsigned pin_closer_failures(pin_closer_t *c);
  * status and name. */
 unsigned pin_closer_take_failure(pin_closer_t *c, pin_status_t *status, char *path, size_t cap);
 
+/* The path of the last file closed without an error and with video in it since the last call, "" for
+ * none; cleared. path may be NULL. */
+void pin_closer_take_saved(pin_closer_t *c, char *path, size_t cap);
+
 uint64_t pin_closer_pending_bytes(pin_closer_t *c);
 
 /* Closes what is still queued and ends the thread. */

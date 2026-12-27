@@ -127,6 +127,7 @@ MJ_FN(jint, apiVersion)(JNIEnv *env, jclass c) { (void)env; (void)c; return (jin
 MJ_FN(jstring, versionString)(JNIEnv *env, jclass c) { (void)c; return mj_string(env, pin_version_string()); }
 MJ_FN(jstring, appVersion)(JNIEnv *env, jclass c) { (void)c; return mj_string(env, pin_app_version()); }
 MJ_FN(jstring, appAbout)(JNIEnv *env, jclass c) { (void)c; return mj_string(env, pin_app_about()); }
+MJ_FN(jstring, errorText)(JNIEnv *env, jclass c, jint st) { (void)c; return mj_string(env, pin_error_text((pin_status_t)st)); }
 MJ_FN(jstring, strerror)(JNIEnv *env, jclass c, jint st) { (void)c; return mj_string(env, pin_strerror((pin_status_t)st)); }
 MJ_FN(jstring, noDevicesHint)(JNIEnv *env, jclass c) { (void)c; return mj_string(env, pin_no_devices_hint()); }
 
@@ -560,7 +561,7 @@ MJ_FN(jstring, inputUnavailable)(JNIEnv *env, jclass c, jint in)
     char why[256];
     if (pin_input_available((pin_input_t)in, why, sizeof(why)))
         return NULL;
-    return mj_string(env, why[0] ? why : pin_strerror(PIN_ERR_UNSUPPORTED));
+    return mj_string(env, why[0] ? why : pin_error_text(PIN_ERR_UNSUPPORTED));
 }
 MJ_FN(jint, setStandard)(JNIEnv *env, jclass c, jlong s, jint std) { (void)env; (void)c; return (jint)pin_set_standard(S(s), (pin_std_t)std); }
 MJ_FN(jint, setControl)(JNIEnv *env, jclass c, jlong s, jint ctl, jint v) { (void)env; (void)c; return (jint)pin_set_control(S(s), (pin_control_t)ctl, v); }
@@ -654,7 +655,8 @@ static int build_opts(JNIEnv *env, jstring path, jstring title, jintArray opts, 
     return 1;
 }
 
-/* nums: {free_bytes, minutes_left, fat32, collision, low_space}; strs: {first_path, message}. */
+/* nums: {free_bytes, minutes_left, fat32, collision, low_space}; strs: {first_path, message, and what to ask
+ * before the capture (pin_format_output_question()): title, text, "" for nothing}. */
 MJ_FN(jint, checkOutput)(JNIEnv *env, jclass c, jlong s, jstring path, jstring title, jintArray opts,
                          jlongArray nums, jobjectArray strs)
 {
@@ -669,10 +671,15 @@ MJ_FN(jint, checkOutput)(JNIEnv *env, jclass c, jlong s, jstring path, jstring t
     jlong n[5] = { (jlong)chk.free_bytes, (jlong)chk.minutes_left, chk.fat32, chk.collision, chk.low_space };
     if (nums && (*env)->GetArrayLength(env, nums) >= 5)
         (*env)->SetLongArrayRegion(env, nums, 0, 5, n);
-    if (strs && (*env)->GetArrayLength(env, strs) >= 2) {
-        jstring a = mj_string(env, chk.first_path), b = mj_string(env, chk.message);
-        (*env)->SetObjectArrayElement(env, strs, 0, a);
-        (*env)->SetObjectArrayElement(env, strs, 1, b);
+    if (strs && (*env)->GetArrayLength(env, strs) >= 4) {
+        char title[64] = "", text[512] = "";
+        pin_format_output_question(&chk, title, sizeof(title), text, sizeof(text));
+        const char *v[4] = { chk.first_path, chk.message, title, text };
+        for (int i = 0; i < 4; i++) {
+            jstring js = mj_string(env, v[i]);
+            (*env)->SetObjectArrayElement(env, strs, i, js);
+            (*env)->DeleteLocalRef(env, js);
+        }
     }
     return (jint)st;
 }
@@ -723,7 +730,7 @@ MJ_FN(jint, pollEvent)(JNIEnv *env, jclass c, jlong s, jintArray a, jobjectArray
 #define N_INTS 34
 #define N_LONGS 7
 #define N_DOUBLES 11
-#define N_STRS 21
+#define N_STRS 23
 
 MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArray longs,
                        jdoubleArray dbls, jobjectArray strs)
@@ -797,11 +804,13 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
     char deck_tip[160], deck_state[160];
     pin_format_deck_tip(st.deck, st.deck_busy, deck_tip, sizeof(deck_tip));
     pin_format_deck_state(st.deck, st.camera_name, deck_state, sizeof(deck_state));
+    char saved[PIN_TEXT_MAX];
+    pin_format_saved_file(&st, saved, sizeof(saved));
     const char *sv[N_STRS] = {
         short_text, state, signal, frames, frames_detail, sizes, free_text, storage_detail,
         st.detail, st.error_text, st.stop_text, st.current_file, st.video_label, st.timecode,
         line, pin_manual_capture_block_text(deck_available, st.deck, st.signal), idle_left, dur_left,
-        deck_state, deck_tip, capture_info,
+        deck_state, deck_tip, capture_info, st.saved_file, saved,
     };
     for (int i = 0; i < N_STRS; i++) {
         jstring js = mj_string(env, sv[i]);

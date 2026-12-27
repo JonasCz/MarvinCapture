@@ -206,7 +206,7 @@ complete and the HDV picture in progress is dropped ([hdv.md](reference/hdv.md#t
 
 Standard output (`--capture -`) cannot start a new file: a standard, aspect, audio or
 HDV format change goes on in the same stream (raw DIF and TS carry it), but DV <-> HDV
-ends the capture: "Capture stopped after capturing 12s, because the input changed from
+ends the capture: "Capture stopped with 0:12 captured, because the input changed from
 DV to HDV; a pipe carries one format only." (an error: dialog, exit 4).
 
 Tested with synthetic streams only (`test_replay_mixed_dv`, `test_replay_mixed_kind`):
@@ -432,17 +432,21 @@ rate; implausible values (< 1 GB/h, > 300 GB/h) are ignored.
 
 Every end of a capture is reported once, after its files are closed, as
 `PIN_EVT_CAPTURE_ENDED` (`a` = `pin_stop_reason_t`, text = one sentence such as
-"Capture stopped after capturing 12m30s, because the output drive is almost
-full (60 MB left).") and in the status (`stop_reason`, `stop_captured_s`,
+"Capture stopped with 12:30 captured, because the output drive is almost
+full (60 MB left)." or, for a normal end, "Capture finished: 12:30 captured. The end of the tape was reached.") and in the status (`stop_reason`, `stop_captured_s`,
 `stop_text`, kept until the next capture starts). The captured time is the
 frame count, not the wall time (a retry's re-reads are not counted twice).
 
 `pin_stop_reason_abnormal()` splits the reasons. **Abnormal** (device or camera
 gone, disk full, write error, any error): the GUI shows the sentence in a
-dialog with an OK button, and `MarvinCaptureCLI` exits with 4. **Normal** (the
+dialog (with a button to the saved file), and `MarvinCaptureCLI` exits with 4. **Normal** (the
 user's stop, the no-signal timeout, the time limit, end of tape): no dialog;
 the GUI shows the sentence in the status bar instead of "Ready" until the next
-capture starts (not for the user's own stop).
+capture starts (not for the user's own stop), followed by the saved file: "Saved tape-0001.avi"
+(`pin_format_saved_file()`, status field `saved_file`), which is all it shows after the user's own stop.
+"Show in folder" / "Show in Finder" (Android: the library) is in the message over the empty preview, on the
+notification, and a click on the status text away; a click on the storage item opens the output folder. Advice
+about the tape or the cable is only given when the capture got no video.
 
 | reason | when |
 |---|---|

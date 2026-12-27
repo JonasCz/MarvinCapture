@@ -75,6 +75,8 @@ private struct FileItem: View {
                 .lineLimit(1).truncationMode(.tail)
                 .accessibilityLabel(model.statusLine)
         }
+        .contentShape(Rectangle())
+        .onTapGesture { if !model.savedFilePath.isEmpty { model.showOutputInFinder() } }
         .help(model.statusTip)
     }
 }
@@ -131,11 +133,9 @@ private struct SignalItem: View {
             Text(StatusBarMetrics.signalText(model))
         }
         .fixedSize()
-        .help("Signal: lock state, source type and video format")
+        .help(model.signalTip)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(model.signalTypeText.isEmpty
-                            ? "Signal: \(model.signalLockText)"
-                            : "Signal: \(model.signalLockText), \(model.signalTypeText)")
+        .accessibilityLabel(model.signalTip)
     }
 }
 
@@ -183,6 +183,8 @@ private struct StorageItem: View {
             Text(model.sizeText).foregroundStyle(model.diskLow ? Color.red : Color.secondary)
         }
         .fixedSize()
+        .contentShape(Rectangle())
+        .onTapGesture { model.showOutputInFinder() }
         .heldHelp(model.storageTip)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel((model.diskLow ? "Low disk space. " : "Storage: ") + model.storageTip)

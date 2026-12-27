@@ -188,6 +188,11 @@ int main(void)
     CHECK(fr.frames == 0 && fr.error == 0 && fr.repeated == 0, "a sink that counts no frames");
     pin_closer_take(c, &bytes, &units, NULL);
     CHECK(bytes == 0 && units == 0, "taken once");
+    char spath[64] = "x";
+    pin_closer_take_saved(c, spath, sizeof(spath));
+    CHECK(strcmp(spath, "scene1") == 0, "the last file saved: not the empty one");
+    pin_closer_take_saved(c, spath, sizeof(spath));
+    CHECK(!spath[0], "saved: taken once");
 
     /* a sink that counts its frames (HDV MOV / MKV): what it still counted and wrote while
      * closing, beyond what was counted at hand-over */

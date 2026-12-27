@@ -668,6 +668,7 @@
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
                             <!-- animated only while this box shows, see MainWindow.UpdateMarvinIdle -->
@@ -693,9 +694,21 @@
                                     </StackPanel>
                                 </StackPanel>
                             </Grid>
+                            <!-- after a capture that saved something: the file, and where it is -->
+                            <Grid Grid.Row="2" Margin="0,8,0,0" ColumnSpacing="12"
+                                  Visibility="{x:Bind VM.SavedFileVisible, Mode=OneWay}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{x:Bind VM.SavedFileText, Mode=OneWay}" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="NoWrap"
+                                           ToolTipService.ToolTip="{x:Bind VM.SavedFilePath, Mode=OneWay}" />
+                                <Button Grid.Column="1" Content="Show in folder" Click="ShowSavedFile_Click" />
+                            </Grid>
                             <!-- after a capture, until video comes in again: its counts (pin_preview_capture_info);
                                  scrolls when the preview is too low for them -->
-                            <ScrollViewer Grid.Row="2" Margin="0,8,0,0" VerticalScrollBarVisibility="Auto"
+                            <ScrollViewer Grid.Row="3" Margin="0,8,0,0" VerticalScrollBarVisibility="Auto"
                                           Visibility="{x:Bind VM.CaptureInfoVisible, Mode=OneWay}">
                                 <TextBlock Text="{x:Bind VM.CaptureInfoText, Mode=OneWay}" TextWrapping="Wrap"
                                            IsTextSelectionEnabled="True" Style="{StaticResource CaptionTextBlockStyle}"
@@ -761,7 +774,7 @@
                      capture state too. pin_format_status_line is this live region's automation name.
                      A Grid, not a horizontal StackPanel: a StackPanel measures its children with
                      unlimited width, so the text would be clipped instead of ending in "...". -->
-                <Grid ColumnSpacing="6" VerticalAlignment="Center"
+                <Grid ColumnSpacing="6" VerticalAlignment="Center" Background="Transparent" Tapped="StatusFile_Tapped"
                       ToolTipService.ToolTip="{x:Bind VM.StatusTip, Mode=OneWay}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -800,8 +813,8 @@
                 <!-- signal: lock state, what is arriving (HDV / DV / S-Video / Composite) and its format (PAL, 1080i25, ...) -->
                 <StackPanel Grid.Column="4" x:Name="StatusSignalHost" Margin="24,0,0,0" VerticalAlignment="Center">
                     <StackPanel Style="{StaticResource StatusItemStyle}"
-                                ToolTipService.ToolTip="Signal: lock state, source type and video format"
-                                AutomationProperties.Name="{x:Bind local:MainWindow.SignalName(VM.SignalLockText, VM.SignalTypeText), Mode=OneWay}">
+                                ToolTipService.ToolTip="{x:Bind VM.SignalTip, Mode=OneWay}"
+                                AutomationProperties.Name="{x:Bind VM.SignalTip, Mode=OneWay}">
                         <FontIcon Glyph="&#xE930;" Style="{StaticResource StatusIconStyle}"
                                   Visibility="{x:Bind VM.SignalLocked, Mode=OneWay}" />
                         <FontIcon Glyph="&#xE7BA;" Style="{StaticResource StatusIconStyle}"
@@ -826,10 +839,10 @@
                     </StackPanel>
                 </StackPanel>
 
-                <!-- storage, one icon: size written (total / current file), then free space and time left
+                <!-- storage, one icon: size written (total, and the current file once there are several), then free space and time left
                      (critical colour when the core says disk_low) -->
                 <StackPanel Grid.Column="6" x:Name="StatusStorageHost" Margin="24,0,0,0" VerticalAlignment="Center">
-                    <StackPanel Style="{StaticResource StatusItemStyle}"
+                    <StackPanel Style="{StaticResource StatusItemStyle}" Background="Transparent" Tapped="StatusStorage_Tapped"
                                 AutomationProperties.Name="{x:Bind local:MainWindow.StorageName(VM.StorageTip, VM.DiskLow), Mode=OneWay}">
                         <ToolTipService.ToolTip>
                             <ToolTip Content="{x:Bind VM.StorageTip, Mode=OneWay}" />

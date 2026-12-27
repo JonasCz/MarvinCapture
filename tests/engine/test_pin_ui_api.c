@@ -123,17 +123,17 @@ static void test_state_and_short(void)
     st.retry_section_s = 14.2;
     st.retry_bad = 5;
     pin_format_status_short(&st, 0, b, sizeof(b));
-    CHECK_STR(b, "Retry 2/3: re-reading 14 s, 5 bad left  \xc2\xb7  tape-0001.dv", "retry and file name");
+    CHECK_STR(b, "Retry 2/3: re-reading 14 s, 5 bad frames left  \xc2\xb7  tape-0001.dv", "retry and file name");
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry 2/3: re-reading 14 s, 5 bad left", "retry: re-reading");
+    CHECK_STR(b, "Retry 2/3: re-reading 14 s, 5 bad frames left", "retry: re-reading");
     st.deck_slow_state = PIN_SLOW_STATE_TRYING;
     st.deck_slow_mode = 2;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry 2/3: re-reading 14 s, trying slow 2, 5 bad left", "retry: trying a slow speed");
+    CHECK_STR(b, "Retry 2/3: re-reading 14 s, trying slow 2, 5 bad frames left", "retry: trying a slow speed");
     st.deck_slow_state = PIN_SLOW_STATE_PLAYING;
     st.deck_slow_speed = 1.0 / 3;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry 2/3: re-reading 14 s at slow 2 (0.33x), 5 bad left", "retry: in slow play");
+    CHECK_STR(b, "Retry 2/3: re-reading 14 s at slow 2 (0.33x), 5 bad frames left", "retry: in slow play");
     st.retry_phase = PIN_RETRY_PHASE_SEEKING;
     st.deck_slow_state = PIN_SLOW_STATE_NEXT;
     pin_format_retry_status(&st, b, sizeof(b));
@@ -147,16 +147,20 @@ static void test_state_and_short(void)
     st.retry_phase = PIN_RETRY_PHASE_HOLDING;
     st.retry_held_s = 8.4;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry: damage, holding 8 s, 5 bad", "retry: holding");
+    CHECK_STR(b, "Errors found: keeping 8 s to re-read, 5 bad frames", "retry: holding");
+    st.stream_kind = PIN_KIND_HDV;
+    pin_format_retry_status(&st, b, sizeof(b));
+    CHECK_STR(b, "Errors found: keeping 8 s to re-read, 5 bad", "retry: HDV counts GOPs");
+    st.stream_kind = PIN_KIND_DV;
     st.retry_whole_tape = 1;
     st.retry_held_s = 750;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry: holding 12m30s, 5 bad, re-read at the end", "retry: whole tape");
+    CHECK_STR(b, "Errors found: keeping 12m30s to re-read at the end, 5 bad frames", "retry: whole tape");
     st.retry_whole_tape = 0;
     st.retry_phase = PIN_RETRY_PHASE_REWINDING;
     st.retry_attempt = 1;
     pin_format_retry_status(&st, b, sizeof(b));
-    CHECK_STR(b, "Retry 1/3: rewinding, 5 bad in 14 s", "retry: rewinding");
+    CHECK_STR(b, "Retry 1/3: rewinding 14 s, 5 bad frames", "retry: rewinding");
     st.retry_phase = PIN_RETRY_PHASE_IDLE;
     st.retry_attempt = 0;
     pin_format_retry_status(&st, b, sizeof(b));
@@ -183,11 +187,24 @@ static void test_state_and_short(void)
     CHECK_STR(b, "Finishing the file\xe2\x80\xa6", "status line while finishing, no \"(no signal)\"");
 
     st = snap(PIN_STATE_READY);
-    snprintf(st.stop_text, sizeof(st.stop_text), "Capture stopped after capturing 5s, because ...");
+    snprintf(st.stop_text, sizeof(st.stop_text), "Capture finished: 0:05 captured. ...");
     st.signal = 1;   /* a picture: no hint after the stop text */
     st.stop_reason = PIN_STOP_USER;
     pin_format_status_short(&st, 0, b, sizeof(b));
     CHECK_STR(b, "Ready", "the user's own stop is not shown");
+    snprintf(st.saved_file, sizeof(st.saved_file), "C:\\Video/tape-0001.avi");
+    st.capture_files = 1;
+    CHECK(pin_format_status_short(&st, 1, b, sizeof(b)) == 0, "a saved file: no hub text");
+    CHECK_STR(b, "Saved tape-0001.avi", "...but the file");
+    st.capture_files = 3;
+    pin_format_status_short(&st, 0, b, sizeof(b));
+    CHECK_STR(b, "Saved 3 files (last: tape-0001.avi)", "several files");
+    st.stop_reason = PIN_STOP_NO_SIGNAL;
+    st.capture_files = 1;
+    pin_format_status_short(&st, 0, b, sizeof(b));
+    CHECK_STR(b, "Capture finished: 0:05 captured. ... Saved tape-0001.avi", "ended on its own: why, and the file");
+    st.saved_file[0] = 0;
+    CHECK(pin_format_saved_file(&st, b, sizeof(b)) == 0 && !b[0], "nothing saved");
     st.stop_reason = PIN_STOP_NO_SIGNAL;
     pin_format_status_short(&st, 1, b, sizeof(b));
     CHECK_STR(b, st.stop_text, "stop text wins over the hub text");
@@ -206,11 +223,15 @@ static void test_state_and_short(void)
     st.deck = PIN_DECK_STOPPED;
     st.stop_reason = PIN_STOP_END_OF_TAPE;
     snprintf(st.stop_text, sizeof(st.stop_text),
-             "Capture stopped after capturing 1h02m30s, because the camera stopped at the end of the "
-             "recording.");
+             "No video received; nothing was captured to tape.");
+    st.stop_no_video = 1;
     pin_format_status_short(&st, 0, b, sizeof(b));
-    CHECK_STR(b, "Capture stopped after capturing 1h02m30s, because the camera stopped at the end of "
-                 "the recording. Rewind and press Play to see the picture.", "end of tape: rewind and play");
+    CHECK_STR(b, "No video received; nothing was captured to tape. Rewind and press Play to see the picture.",
+              "no video at the end of the tape: rewind and play");
+    st.stop_no_video = 0;
+    pin_format_status_short(&st, 0, b, sizeof(b));
+    CHECK_STR(b, st.stop_text, "a capture with video: no advice about the tape");
+    st.stop_no_video = 1;
     st.stop_reason = PIN_STOP_TIME_LIMIT;
     pin_format_status_short(&st, 0, b, sizeof(b));
     CHECK(strstr(b, " Press Play to see the picture.") != NULL, "time limit: play");
@@ -699,11 +720,14 @@ static void test_counters(void)
 
     st = snap(PIN_STATE_READY);
     pin_format_sizes(&st, b, sizeof(b));
-    CHECK_STR(b, "0 B / 0 B", "sizes zero");
+    CHECK_STR(b, "0 B", "sizes zero");
     st.total_bytes_written = 1610612736ull;
     st.clip_bytes_written = 300ull << 20;
     pin_format_sizes(&st, b, sizeof(b));
-    CHECK_STR(b, "1.5 GB / 300.0 MB", "sizes");
+    CHECK_STR(b, "1.5 GB (300.0 MB this file)", "sizes, several files");
+    st.clip_bytes_written = st.total_bytes_written;
+    pin_format_sizes(&st, b, sizeof(b));
+    CHECK_STR(b, "1.5 GB", "sizes, one file");
 
     st = snap(PIN_STATE_READY);
     pin_format_storage_free(&st, b, sizeof(b));
@@ -728,8 +752,54 @@ static void test_counters(void)
     st.disk_low = 1;
     pin_format_storage_detail(&st, b, sizeof(b));
     CHECK_STR(b, "Written in this capture: 2.0 KB\nWritten in the current file: 1.0 KB\n"
-                 "Free on the output volume: 1.0 GB\n2 h 00 min left\n\n"
+                 "Free on the output volume: 1.0 GB\n2 h 00 min left at this format\n\n"
                  "Low disk space: less than 1 hour or 50 GB left", "detail full");
+}
+
+static void test_plain_texts(void)
+{
+    char b[512], t[64];
+    pin_status_snapshot_t st = snap(PIN_STATE_READY);
+    st.input = PIN_INPUT_DV;
+    pin_format_signal_tip(&st, b, sizeof(b));
+    CHECK_STR(b, "No signal from the camera or deck", "signal tip: DV, none");
+    st.signal = 1;
+    st.stream_kind = PIN_KIND_DV;
+    snprintf(st.video_label, sizeof(st.video_label), "PAL");
+    pin_format_signal_tip(&st, b, sizeof(b));
+    CHECK_STR(b, "Receiving DV \xc2\xb7 PAL", "signal tip: DV");
+    st.input = PIN_INPUT_COMPOSITE;
+    st.signal = 0;
+    pin_format_signal_tip(&st, b, sizeof(b));
+    CHECK_STR(b, "No signal on the composite input", "signal tip: analog, none");
+
+    /* every status has a sentence of its own, every capture button a tooltip */
+    CHECK_STR(pin_error_text(PIN_OK), "", "no error, no text");
+    for (int i = PIN_ERR_ABI; pin_strerror((pin_status_t)i)[0] != '?'; i += PIN_ERR_ARG - PIN_ERR_ABI) {
+        const char *e = pin_error_text((pin_status_t)i);
+        CHECK(e[0] >= 'A' && e[0] <= 'Z' && e[strlen(e) - 1] == '.' && strcmp(e, "Unknown error.") != 0, e);
+    }
+    CHECK_STR(pin_capture_action_help(PIN_CAPTURE_STOP_TAPE), "Stops the capture and the tape.", "button help");
+
+    /* one question for all the output check found */
+    pin_output_check_t c;
+    memset(&c, 0, sizeof(c));
+    c.size = sizeof(c);
+    c.free_bytes = 20ull << 30;
+    c.minutes_left = 95;
+    CHECK(pin_format_output_question(&c, t, sizeof(t), b, sizeof(b)) == 0 && !t[0] && !b[0], "nothing to ask");
+    c.low_space = 1;
+    CHECK(pin_format_output_question(&c, t, sizeof(t), b, sizeof(b)) == 1, "low space: asks");
+    CHECK_STR(t, "Low disk space", "low space: title");
+    CHECK_STR(b, "Only 20.0 GB free: room for about 1 h 35 min at this format.", "low space");
+    c.fat32 = 1;
+    snprintf(c.message, sizeof(c.message), "A note.");
+    pin_format_output_question(&c, t, sizeof(t), b, sizeof(b));
+    CHECK_STR(t, "Check the destination", "note and low space: one question");
+    CHECK_STR(b, "A note.\n\nOnly 20.0 GB free: room for about 1 h 35 min at this format.", "...with both");
+    c.low_space = c.fat32 = 0;
+    c.collision = 1;
+    CHECK(pin_format_output_question(&c, t, sizeof(t), b, sizeof(b)) == 0, "a taken name has its own question");
 }
 
 static void test_deck_name(void)
@@ -1236,21 +1306,24 @@ static void test_stop_hint(void)
     CHECK(pin_ui_stop_unasked(PIN_STOP_USER, 1), "the user's stop without video");
     CHECK(pin_ui_stop_unasked(PIN_STOP_END_OF_TAPE, 0), "end of tape");
 
-    CHECK_STR(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 0, 1, PIN_DECK_STOPPED),
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, 1, PIN_INPUT_DV, 0, 1, PIN_DECK_STOPPED),
               "Rewind and press Play to see the picture.", "end of tape, stopped");
-    CHECK_STR(pin_ui_stop_hint(PIN_STOP_TIME_LIMIT, PIN_INPUT_DV, 0, 1, PIN_DECK_STOPPED),
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_TIME_LIMIT, 1, PIN_INPUT_DV, 0, 1, PIN_DECK_STOPPED),
               "Press Play to see the picture.", "time limit, stopped");
-    CHECK(strstr(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 0, 1, PIN_DECK_REWINDING),
+    CHECK(strstr(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, 1, PIN_INPUT_DV, 0, 1, PIN_DECK_REWINDING),
                  "Rewinding the tape") != NULL, "the camera rewinds");
-    CHECK_STR(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 1, 1, PIN_DECK_STOPPED), "",
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, 1, PIN_INPUT_DV, 1, 1, PIN_DECK_STOPPED), "",
               "a signal: no hint");
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, 0, PIN_INPUT_DV, 0, 1, PIN_DECK_STOPPED), "", "video saved: no hint");
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_NO_SIGNAL, 0, PIN_INPUT_COMPOSITE, 0, -1, PIN_DECK_UNKNOWN), "",
+              "analog, video saved: nothing about the cable");
 
     char b[PIN_TEXT_MAX];
-    pin_ui_stop_status_text("Capture stopped after capturing 5s.", PIN_STOP_END_OF_TAPE, PIN_INPUT_DV,
+    pin_ui_stop_status_text("No video received.", PIN_STOP_END_OF_TAPE, 1, PIN_INPUT_DV,
                             0, 1, PIN_DECK_STOPPED, b, sizeof(b));
-    CHECK_STR(b, "Capture stopped after capturing 5s. Rewind and press Play to see the picture.",
+    CHECK_STR(b, "No video received. Rewind and press Play to see the picture.",
               "stop text + hint");
-    pin_ui_stop_status_text("Capture \xc3\xa9", PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 1, 1,
+    pin_ui_stop_status_text("Capture \xc3\xa9", PIN_STOP_END_OF_TAPE, 1, PIN_INPUT_DV, 1, 1,
                             PIN_DECK_STOPPED, b, 10);
     CHECK_STR(b, "Capture ", "cut on a character boundary");
 }
@@ -1408,6 +1481,7 @@ int main(void)
     test_rules();
     test_dv_no_signal_text();
     test_dv_playing_no_signal_text();
+    test_plain_texts();
     test_stop_hint();
     test_device_label_clean();
     test_window_title();

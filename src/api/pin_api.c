@@ -208,6 +208,38 @@ int pin_update_known(pin_update_info_t *info)
     return info->available;
 }
 
+const char *pin_error_text(pin_status_t s)
+{
+    switch (s) {
+    case PIN_OK: return "";
+    case PIN_ERR_ABI: return "The parts of MarvinCapture do not match. Install it again.";
+    case PIN_ERR_ARG: return "One of the settings is not valid.";
+    case PIN_ERR_STATE: return "This is not possible right now.";
+    case PIN_ERR_NOT_FOUND: return "The device was not found. Check that it is plugged in.";
+    case PIN_ERR_BUSY: return "Another program is using the device. Close it and try again.";
+#ifdef _WIN32
+    case PIN_ERR_NO_DRIVER: return "The device's driver is not installed. Run the MarvinCapture setup again.";
+#else
+    case PIN_ERR_NO_DRIVER: return "There is no driver for the device.";
+#endif
+    case PIN_ERR_USB: return "The USB connection to the device failed. Unplug the device and plug it back in.";
+    case PIN_ERR_FIRMWARE: return "The device could not be started (firmware). Unplug it and plug it back in; "
+                                  "if that does not help, install MarvinCapture again.";
+    case PIN_ERR_NOT_READY: return "The device is not ready. Unplug it and plug it back in.";
+    case PIN_ERR_NO_CAMERA: return "No camera or deck was found on the FireWire port.";
+    case PIN_ERR_DECK: return "The camera or deck did not accept the command.";
+    case PIN_ERR_IO: return "The file or folder could not be read or written.";
+    case PIN_ERR_EXISTS: return "A file with this name already exists.";
+    case PIN_ERR_DISK_FULL: return "The disk is full.";
+    case PIN_ERR_CODEC: return "The file format or the video encoder failed.";
+    case PIN_ERR_NOMEM: return "There is not enough memory.";
+    case PIN_ERR_INTERNAL: return "Something went wrong inside MarvinCapture. The log file has the details.";
+    case PIN_ERR_UNSUPPORTED: return "This is not available.";
+    case PIN_ERR_UNPLUGGED: return "The device was disconnected.";
+    }
+    return "Unknown error.";
+}
+
 const char *pin_strerror(pin_status_t s)
 {
     switch (s) {
@@ -1251,6 +1283,19 @@ const char *pin_slow_speed_text(int item)
           SLOW_SPEED_NOTES;
 }
 
+const char *pin_capture_action_help(pin_capture_action_t action)
+{
+    switch (action) {
+    case PIN_CAPTURE_START_MANUAL:
+        return "Captures what the camera or deck is sending, without controlling the tape. Sections with errors "
+               "are not read again: that needs control of the tape.";
+    case PIN_CAPTURE_START_AUTO: return "Rewinds the tape, plays and captures it, and stops the tape at the end.";
+    case PIN_CAPTURE_STOP: return "Stops the capture; the tape keeps playing.";
+    case PIN_CAPTURE_STOP_TAPE: return "Stops the capture and the tape.";
+    }
+    return "";
+}
+
 const char *pin_stop_minutes_label(int which, int slow_play)
 {
     if (which == 0)
@@ -1317,6 +1362,34 @@ pin_status_t pin_check_output(pin_session_t *s, const pin_capture_opts_t *o,
 {
     pin_capture_opts_t buf;
     WATCHED(pin_status_t, pin_session_check_output(s, pin_capture_opts_import(o, &buf), out));
+}
+
+int pin_format_output_question(const pin_output_check_t *c, char *title, size_t title_cap,
+                               char *text, size_t text_cap)
+{
+    if (!c || !title || !title_cap || !text || !text_cap)
+        return 0;
+    title[0] = text[0] = 0;
+    /* a name that is taken has a question of its own (overwrite) */
+    const char *msg = c->collision ? "" : c->message;
+    if (!msg[0] && c->fat32)
+        msg = "This is a FAT32 drive: its files cannot pass 4 GiB.";
+    if (!msg[0] && !c->low_space)
+        return 0;
+    char size[32], room[48];
+    pin_ui_format_bytes(c->free_bytes, size, sizeof(size));
+    unsigned long long m = c->minutes_left;
+    if (m >= 60)
+        snprintf(room, sizeof(room), "about %llu h %02llu min", m / 60, m % 60);
+    else if (m)
+        snprintf(room, sizeof(room), "about %llu min", m);
+    else
+        snprintf(room, sizeof(room), "less than a minute");
+    size_t len = strlen(msg);
+    snprintf(title, title_cap, "%s", msg[0] ? "Check the destination" : "Low disk space");
+    snprintf(text, text_cap, "%s%s%s%s%s free: room for %s at this format.", msg,
+             len && msg[len - 1] != '.' ? "." : "", len ? "\n\n" : "", c->low_space ? "Only " : "", size, room);
+    return 1;
 }
 
 pin_status_t pin_set_output_hint(pin_session_t *s, const pin_capture_opts_t *o)
@@ -1741,6 +1814,28 @@ static void slow_text(const pin_status_snapshot_t *st, const char *at, const cha
         snprintf(out, cap, "%sslow %d%s", at, st->deck_slow_mode, speed);
 }
 
+int pin_format_saved_file(const pin_status_snapshot_t *st, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return 0;
+    out[0] = 0;
+    if (!st || !ST_HAS(st, saved_file) || !st->saved_file[0])
+        return 0;
+    const char *file = st->saved_file;
+    for (const char *p = file; *p; p++)
+        if (*p == '/' || *p == '\\')
+            file = p + 1;
+    if (st->capture_files > 1) {
+        char n[16];
+        pin_ui_format_count(st->capture_files, n, sizeof(n));
+        snprintf(out, cap, "Saved %s files (last: %s)", n, file);
+    } else {
+        snprintf(out, cap, "Saved %s", file);
+    }
+    pin_utf8_trim_end(out);
+    return 1;
+}
+
 int pin_format_status_short(const pin_status_snapshot_t *st, int behind_hub, char *out, size_t cap)
 {
     if (!st || !out || cap == 0)
@@ -1757,10 +1852,18 @@ int pin_format_status_short(const pin_status_snapshot_t *st, int behind_hub, cha
         snprintf(out, cap, "Preparing: %s", st->detail);
     } else if (st->state == PIN_STATE_READY && st->stop_text[0] &&
                pin_ui_stop_unasked(st->stop_reason, st->stop_no_video)) {
-        /* why the last capture stopped (not after the user's own stop) and what to do to see
-         * the picture, until the next one; the preview says the same (detail) */
-        pin_ui_stop_status_text(st->stop_text, st->stop_reason, st->input, st->signal,
+        /* why the last capture stopped (not after the user's own stop) and what it saved, or without
+         * video what to do to see the picture, until the next one */
+        pin_ui_stop_status_text(st->stop_text, st->stop_reason, st->stop_no_video, st->input, st->signal,
                                 st->camera_present, st->deck, out, cap);
+        char saved[PIN_TEXT_MAX];
+        size_t n = strlen(out);
+        if (pin_format_saved_file(st, saved, sizeof(saved)) && n + 2 < cap) {
+            snprintf(out + n, cap - n, " %s", saved);
+            pin_utf8_trim_end(out);
+        }
+    } else if (st->state == PIN_STATE_READY && ST_HAS(st, saved_file) && st->saved_file[0]) {
+        pin_format_saved_file(st, out, cap);    /* after the user's own stop */
     } else if (st->state == PIN_STATE_STOPPING && file[0]) {
         /* the capture ended; the last file is being written out */
         snprintf(out, cap, "Finishing %s" ELLIPSIS, file);
@@ -1803,30 +1906,29 @@ void pin_format_retry_status(const pin_status_snapshot_t *st, char *out, size_t 
     if (st->retry_attempt > 0)
         snprintf(att, sizeof(att), "Retry %d/%d", st->retry_attempt, st->retry_attempts);
     const unsigned bad = st->retry_bad;
-    char held[32], section[32], slow[48], nbad[24] = "";
+    char held[32], section[32], slow[48], nbad[32] = "";
+    /* DV counts frames, HDV GOPs: no word for those that a user would know */
+    const char *what = st->stream_kind == PIN_KIND_HDV ? "" : bad == 1 ? " frame" : " frames";
     retry_length(st->retry_held_s, held, sizeof(held));
     retry_length(st->retry_section_s, section, sizeof(section));
     slow_text(st, " at ", ", ", slow, sizeof(slow));
     if (bad)
-        snprintf(nbad, sizeof(nbad), ", %u bad", bad);
+        snprintf(nbad, sizeof(nbad), ", %u bad%s", bad, what);
     switch (st->retry_phase) {
     case PIN_RETRY_PHASE_HOLDING:
         if (st->retry_whole_tape)
-            snprintf(out, cap, "Retry: holding %s%s, re-read at the end", held, nbad);
+            snprintf(out, cap, "Errors found: keeping %s to re-read at the end%s", held, nbad);
         else
-            snprintf(out, cap, "Retry: damage, holding %s%s", held, nbad);
+            snprintf(out, cap, "Errors found: keeping %s to re-read%s", held, nbad);
         return;
     case PIN_RETRY_PHASE_REWINDING:
-        if (bad)
-            snprintf(out, cap, "%s: rewinding%s in %s", att, nbad, section);
-        else
-            snprintf(out, cap, "%s: rewinding %s", att, section);
+        snprintf(out, cap, "%s: rewinding %s%s", att, section, nbad);
         return;
     case PIN_RETRY_PHASE_SEEKING:
         snprintf(out, cap, "%s: finding the section%s", att, slow);
         return;
     case PIN_RETRY_PHASE_REREADING:
-        snprintf(out, cap, "%s: re-reading %s%s, %u bad left", att, section, slow, bad);
+        snprintf(out, cap, "%s: re-reading %s%s, %u bad%s left", att, section, slow, bad, what);
         return;
     default:
         break;
@@ -1845,6 +1947,21 @@ void pin_format_retry_status(const pin_status_snapshot_t *st, char *out, size_t 
         n += (size_t)snprintf(out + n, cap - n, ", %llu partly", (unsigned long long)st->retry_partly);
     if (n < cap && st->retry_failed)
         n += (size_t)snprintf(out + n, cap - n, ", %llu not", (unsigned long long)st->retry_failed);
+}
+
+void pin_format_signal_tip(const pin_status_snapshot_t *st, char *out, size_t cap)
+{
+    if (!st || !out || cap == 0)
+        return;
+    char what[64];
+    pin_format_signal(st, what, sizeof(what));
+    if (!st->signal && st->input == PIN_INPUT_DV)
+        snprintf(out, cap, "No signal from the camera or deck");
+    else if (!st->signal)
+        snprintf(out, cap, "No signal on the %s input", st->input == PIN_INPUT_SVIDEO ? "S-Video" : "composite");
+    else
+        snprintf(out, cap, "Receiving %s%s", what,
+                 ST_HAS(st, video_unlocked) && st->video_unlocked ? " (no sync at the moment)" : "");
 }
 
 void pin_format_retry_tooltip(const pin_status_snapshot_t *st, char *out, size_t cap)
@@ -2008,16 +2125,6 @@ void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size
 
 static size_t add_text(char *out, size_t cap, size_t n, const char *fmt, ...);
 
-/* "41:12" / "1:02:03" */
-static void fmt_clock(double sec, char *out, size_t cap)
-{
-    long long t = sec > 0 ? (long long)sec : 0;
-    if (t >= 3600)
-        snprintf(out, cap, "%lld:%02lld:%02lld", t / 3600, t / 60 % 60, t % 60);
-    else
-        snprintf(out, cap, "%lld:%02lld", t / 60, t % 60);
-}
-
 /* why a capture ended normally, as a line of its own; NULL = nothing to say */
 static const char *normal_end_text(pin_stop_reason_t why)
 {
@@ -2046,7 +2153,7 @@ void pin_format_capture_notification(const pin_status_snapshot_t *st, char *titl
     snprintf(title, title_cap, "Capture%s%s done", of, name);
 
     char len[24], size[80] = "", bad[128] = "", n[32];
-    fmt_clock(st->stop_captured_s, len, sizeof(len));
+    pin_stop_format_duration(st->stop_captured_s, len, sizeof(len));
     if (st->capture_files > 0) {
         char b[32];
         pin_ui_format_bytes(st->total_bytes_written, b, sizeof(b));
@@ -2226,7 +2333,7 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
     /* heading: whose totals these are, and the verdict */
     if (frozen) {
         char len[24], when[16] = "";
-        fmt_clock(st->stop_captured_s, len, sizeof(len));
+        pin_stop_format_duration(st->stop_captured_s, len, sizeof(len));
         time_t et = (time_t)st->capture_end_time;
         struct tm tm;
 #ifdef _WIN32
@@ -2241,7 +2348,7 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
             n = add_text(out, cap, n, ", %u file%s", st->capture_files, st->capture_files == 1 ? "" : "s");
         n = add_text(out, cap, n, ")");
     } else {
-        fmt_clock(causes ? st->counters_age_s : st->elapsed_s, t, sizeof(t));
+        pin_stop_format_duration(causes ? st->counters_age_s : st->elapsed_s, t, sizeof(t));
         n = add_text(out, cap, n, capturing ? "Since capture start (%s)"
                                   : ST_HAS(st, counters_reset) && st->counters_reset
                                       ? "Since the counters were reset (%s)"
@@ -2340,7 +2447,10 @@ void pin_format_sizes(const pin_status_snapshot_t *st, char *out, size_t cap)
     char total[32], clip[32];
     pin_ui_format_bytes(st->total_bytes_written, total, sizeof(total));
     pin_ui_format_bytes(st->clip_bytes_written, clip, sizeof(clip));
-    snprintf(out, cap, "%s / %s", total, clip);
+    if (st->clip_bytes_written == st->total_bytes_written || !st->clip_bytes_written)
+        snprintf(out, cap, "%s", total);
+    else
+        snprintf(out, cap, "%s (%s this file)", total, clip);
 }
 
 void pin_format_storage_free(const pin_status_snapshot_t *st, char *out, size_t cap)
@@ -2369,11 +2479,12 @@ void pin_format_storage_detail(const pin_status_snapshot_t *st, char *out, size_
     pin_ui_format_bytes(st->disk_free_bytes, free_b, sizeof(free_b));
     if (st->est_seconds_left >= 0)
         pin_ui_format_time_left(st->est_seconds_left, left, sizeof(left));
-    snprintf(out, cap, "Written in this capture: %s\nWritten in the current file: %s%s%s%s%s%s",
-             total, clip,
+    int files = st->clip_bytes_written && st->clip_bytes_written != st->total_bytes_written;
+    snprintf(out, cap, "Written in this capture: %s%s%s%s%s%s%s%s%s",
+             total, files ? "\nWritten in the current file: " : "", files ? clip : "",
              st->disk_free_bytes > 0 ? "\nFree on the output volume: " : "",
              st->disk_free_bytes > 0 ? free_b : "",
-             left[0] ? "\n" : "", left,
+             left[0] ? "\n" : "", left, left[0] ? " at this format" : "",
              st->disk_low ? "\n\nLow disk space: less than 1 hour or 50 GB left" : "");
 }
 
