@@ -625,3 +625,18 @@ Tried from a stopped deck, watching the stream timecode in the status line:
 
 The deck sends DV the whole time (the timecode in the status moves), and reports the mode it was
 given, not an UNSPECIFIED code.
+
+## Slow play on an HDV tape (Sony HDR-HC1E)
+
+HDV tape, camera in tape mode, 500-USB, each mode sent from PLAY and captured for 15 s (2026-12-27).
+All modes answer IMPLEMENTED; TRANSPORT STATE shows another mode than the one asked:
+
+| mode | answer | TRANSPORT STATE | stream |
+|---|---|---|---|
+| `slow-fwd-1` (`c3 37`) | ACCEPTED | `c3 35` | stops after a few packets (one decodable frame), tape timecode stands |
+| `slow-fwd-6` (`c3 32`) | ACCEPTED | `c3 33` | nothing |
+| `slowest-fwd` (`c3 31`) | ACCEPTED | `c3 33` | nothing |
+| `slow-rev-1` (`c3 47`) | ACCEPTED, IN_TRANSITION | `c3 48` (x1 reverse) | I frames only (422 in 15 s), picture moving at about 1 x backwards |
+
+So there is no slow motion over FireWire for HDV here. `--play-mode slow` sends normal play for an HDV
+stream (checked: 45 s, no errors).
