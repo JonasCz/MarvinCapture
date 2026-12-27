@@ -574,6 +574,11 @@ PIN_API int pin_format_decoder_item(int decoder, pin_std_t std, char *out, size_
 PIN_API pin_status_t pin_set_standard(pin_session_t *s, pin_std_t std);
 PIN_API pin_status_t pin_get_control(pin_session_t *s, pin_control_t c, pin_control_info_t *out);
 PIN_API pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value);
+/* The other controls a GUI sets when the user changes control c to value (it moves their sliders, so
+ * they are applied and saved like the user's own): full-frame on gives brightness and contrast that
+ * show the blanking, off their defaults. Fills up to cap pairs; returns the count, 0 for most
+ * controls. Not for values loaded from the settings or the core. */
+PIN_API int pin_control_linked(pin_control_t c, int32_t value, pin_control_t *ctl, int32_t *val, int cap);
 /* What is measured right now that belongs in control c's tooltip, under pin_control_help(); ""
  * for none. The video gain and PIN_CTL_SW_AUTO_GAIN with the software decoder: its peak levels. */
 PIN_API void pin_control_live_text(pin_session_t *s, pin_control_t c, char *out, size_t cap);

@@ -308,6 +308,23 @@ public static unsafe partial class Native
     public static PinControlKind ControlKind(PinControl c) => pin_control_kind(c);
 
     [LibraryImport(Lib)]
+    private static unsafe partial int pin_control_linked(PinControl c, int value, PinControl* ctl, int* val, int cap);
+
+    /// <summary>The other controls to set when the user changes <paramref name="c"/> (pin_control_linked).</summary>
+    public static unsafe (PinControl Control, int Value)[] ControlLinked(PinControl c, int value)
+    {
+        const int Cap = 4;
+        PinControl* ctl = stackalloc PinControl[Cap];
+        int* val = stackalloc int[Cap];
+        var linked = new (PinControl, int)[Math.Min(pin_control_linked(c, value, ctl, val, Cap), Cap)];
+        for (int i = 0; i < linked.Length; i++)
+        {
+            linked[i] = (ctl[i], val[i]);
+        }
+        return linked;
+    }
+
+    [LibraryImport(Lib)]
     private static partial void pin_format_control_value(PinControl c, int value, byte* out_, nuint cap);
     /// <summary>"+1.5 dB", "-2 px", "Wide (1000 kHz)", "On", or the number.</summary>
     public static string FormatControlValue(PinControl c, int value)

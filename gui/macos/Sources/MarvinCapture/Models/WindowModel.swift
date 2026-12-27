@@ -781,6 +781,10 @@ final class WindowModel {
             updateDecoderTexts()
         }
         saveSetting("gui.control_\(c.rawValue)", String(value))
+        for linked in Pin.controlLinked(c, value) {
+            // comes back here: applied and saved
+            allSliders.first { $0.control == linked.control }?.value = linked.value
+        }
     }
 
     private func kindChanged(_ k: KindSettingsModel, _ field: KindSettingsModel.Field) {

@@ -100,7 +100,7 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
                               "first for DV material (a DV camera or deck on the analog input)." },
     [PIN_CTL_SW_FULL_FRAME] = { "Full frame with blanking", 0, 1, 1, 0, PIN_CTL_KIND_TOGGLE, "full-frame",
                                 "Capture full frame video with horizontal and vertical blanking included. "
-                                "The output file is 864 x 628 (PAL) or 864 x 528 (NTSC)." },
+                                "The output file is 864 x 628 (PAL) or 864 x 528 (NTSC). This will adjust brightness and contrast to render blanking visible, adjust it further as needed." },
 };
 
 static const char *const g_decoder[] = { "Hardware", "Software" };
@@ -153,6 +153,20 @@ const char *pin_controls_label(pin_control_t c, int software)
     if (software && c == PIN_CTL_VIDEO_GAIN)
         return "Manual gain";
     return d ? d->label : "";
+}
+
+int pin_controls_linked(pin_control_t c, int32_t value, pin_control_t *ctl, int32_t *val, int cap)
+{
+    if (c != PIN_CTL_SW_FULL_FRAME)
+        return 0;
+    /* the blanking is black or near it: lifted and flattened so that it can be seen */
+    const pin_control_t l[] = { PIN_CTL_BRIGHTNESS, PIN_CTL_CONTRAST };
+    const int32_t v[] = { 145, 55 };
+    for (int i = 0; i < 2 && i < cap; i++) {
+        ctl[i] = l[i];
+        val[i] = value ? v[i] : g_ctl[l[i]].def;
+    }
+    return 2;
 }
 
 int pin_controls_chroma_delay_px(int32_t tenths)

@@ -793,6 +793,10 @@ pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value)
 }
 
 pin_control_kind_t pin_control_kind(pin_control_t c) { return pin_controls_kind(c); }
+int pin_control_linked(pin_control_t c, int32_t value, pin_control_t *ctl, int32_t *val, int cap)
+{
+    return pin_controls_linked(c, value, ctl, val, cap);
+}
 
 void pin_format_control_value(pin_control_t c, int32_t value, char *out, size_t cap)
 {

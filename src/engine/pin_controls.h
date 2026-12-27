@@ -46,6 +46,9 @@ void pin_controls_value_text(pin_control_t c, int32_t value, char *out, size_t c
 /* The help and the label depend on the decoder for some controls (software = 0: hardware). */
 const char *pin_controls_help(pin_control_t c, int software);
 const char *pin_controls_label(pin_control_t c, int software);
+/* pin_control_linked(). */
+int pin_controls_linked(pin_control_t c, int32_t value, pin_control_t *ctl, int32_t *val, int cap);
+
 /* PIN_CTL_CHROMA_DELAY (tenths of a pixel) as the hardware decoder does it: whole pixels, MIN..MAX. */
 #define PIN_CHROMA_DELAY_HW_MIN (-3)
 #define PIN_CHROMA_DELAY_HW_MAX 4

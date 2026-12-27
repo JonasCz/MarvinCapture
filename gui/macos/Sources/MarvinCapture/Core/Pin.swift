@@ -229,6 +229,13 @@ enum Pin {
         return pin_control_defaults(c, &info) == PIN_OK ? info : nil
     }
 
+    /// The other controls to set when the user changes `c` (pin_control_linked).
+    static func controlLinked(_ c: pin_control_t, _ value: Int) -> [(control: pin_control_t, value: Int)] {
+        var ctl = [pin_control_t](repeating: PIN_CTL_BRIGHTNESS, count: 4)
+        var val = [Int32](repeating: 0, count: 4)
+        let n = Int(pin_control_linked(c, Int32(clamping: value), &ctl, &val, 4))
+        return (0..<min(n, 4)).map { (ctl[$0], Int(val[$0])) }
+    }
     @discardableResult
     static func setControl(_ s: Session, _ c: pin_control_t, _ value: Int) -> pin_status_t {
         pin_set_control(s, c, Int32(clamping: value))

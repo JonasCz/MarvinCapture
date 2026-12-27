@@ -105,6 +105,15 @@ int main(void)
     CHECK(pin_controls_desc(PIN_CTL_SW_FULL_FRAME)->def == 0, "full frame: off by default");
     CHECK(!*pin_controls_note(PIN_CTL_SW_FULL_FRAME), "full frame: no note");
 
+    /* full frame sets brightness and contrast to show the blanking, off puts the defaults back */
+    pin_control_t lc[2];
+    int32_t lv[2];
+    CHECK(pin_controls_linked(PIN_CTL_SW_FULL_FRAME, 1, lc, lv, 2) == 2 && lc[0] == PIN_CTL_BRIGHTNESS &&
+          lv[0] == 145 && lc[1] == PIN_CTL_CONTRAST && lv[1] == 55, "full frame on");
+    CHECK(pin_controls_linked(PIN_CTL_SW_FULL_FRAME, 0, lc, lv, 2) == 2 && lv[0] == 128 && lv[1] == 64,
+          "full frame off: defaults");
+    CHECK(pin_controls_linked(PIN_CTL_FIELD_ORDER, 1, lc, lv, 2) == 0, "no linked controls");
+
     /* the option lists of the two decoders */
     for (int sw = 0; sw < 2; sw++) {
         pin_control_t list[PIN_CTL_COUNT];

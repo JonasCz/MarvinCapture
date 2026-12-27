@@ -828,6 +828,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             RebuildDecoderOptions();
         }
         SaveSetting($"gui.control_{(int)c}", value.ToString(CultureInfo.InvariantCulture));
+        foreach (var (other, v) in Native.ControlLinked(c, value))
+        {
+            if (AllControls.FirstOrDefault(s => s.Control == other) is { } slider)
+            {
+                slider.Value = v; // comes back here: applied and saved
+            }
+        }
     }
 
     private void OnFormatChoiceChanged(string? property)
