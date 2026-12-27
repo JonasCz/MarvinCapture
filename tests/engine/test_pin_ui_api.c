@@ -448,10 +448,9 @@ static void test_counters(void)
     st.frames_error_video = st.window_frames_error_video = 2;
     st.frames_error_audio = 1;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK_STR(b, "Since the input was selected (3:05)\n1.2k frames, of which:\n"
-                 "2 with video errors (0.162 %) \xe2\x80\xa2 2 last 5 mins (0.162 %)\n"
-                 "1 with audio errors (0.081 %) \xe2\x80\xa2 0 last 5 mins (0.000 %)\n"
-                 "0 missed (computer didn't read from USB in time)", "DV tooltip, no capture");
+    CHECK_STR(b, "Since the input was selected (3:05): good\n2 of 1.2k frames have errors (0.2 %)\n\n"
+                 "Tape and deck\n  Picture errors: 2 frames \xc2\xb7 Sound errors: 1 frame\n\n"
+                 "Computer and USB\n  Nothing missed", "DV tooltip, no capture");
     /* capturing, with a file open and frames the disk refused */
     st.state = PIN_STATE_CAPTURING;
     st.counters_age_s = 2472;
@@ -460,24 +459,22 @@ static void test_counters(void)
     st.window_frames = 7500;
     st.window_frames_error = 12;
     st.frames_error_video = 45;
-    st.frames_error_audio = 9000;
+    st.frames_error_audio = 30;
     st.window_frames_error_video = 12;
-    st.window_frames_error_audio = 735;
+    st.window_frames_error_audio = 5;
     st.write_dropped = 3;
     st.scene = 3;
     st.clip_frames = 12000;
     st.clip_frames_error = 8;
     st.clip_frames_error_video = 8;
-    st.clip_frames_error_audio = 120;
+    st.clip_frames_error_audio = 2;
     st.clip_frames_dropped = 3;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK_STR(b, "Since capture start (41:12)\n61.8k frames, of which:\n"
-                 "45 with video errors (0.073 %) \xe2\x80\xa2 12 last 5 mins (0.160 %)\n"
-                 "9.0k with audio errors (14.6 %) \xe2\x80\xa2 735 last 5 mins (9.80 %)\n"
-                 "0 missed (computer didn't read from USB in time)\n"
-                 "3 not written: the disk was too slow\n\n"
-                 "This file (scene 3)\n12.0k frames, of which:\n8 with video errors (0.067 %)\n"
-                 "120 with audio errors (1.00 %)\n3 missed",
+    CHECK_STR(b, "Since capture start (41:12): good\n"
+                 "45 of 61.8k frames have errors (0.07 %), 12 in the last 5 min (0.2 %)\n\n"
+                 "Tape and deck\n  Picture errors: 45 frames \xc2\xb7 Sound errors: 30 frames\n\n"
+                 "Computer and USB\n  3 frames not written: the disk was too slow\n\n"
+                 "This file (scene 3)\n  8 of 12.0k frames have errors (0.07 %), 3 missed",
               "DV tooltip, capturing");
     pin_format_frames(&st, b, sizeof(b));
     CHECK_STR(b, "61.8k \xc2\xb7 45 err \xc2\xb7 3 missed", "DV bar, capturing");
@@ -485,17 +482,14 @@ static void test_counters(void)
     st.device_buffer_peak = 62;
     st.device_buffer_avg = 18;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK(strstr(b, "\n3 missed\n\nDevice:\n62 % peak \xc2\xb7 18 % average (device buffer, last 5 min)") != NULL,
-          "DV tooltip: the device buffer, below the file's counts");
+    CHECK(strstr(b, "too slow\n  Device buffer 62 % peak, 18 % average (last 5 min)\n\nThis file") != NULL,
+          "DV tooltip: the device buffer, with the computer's lines");
     snprintf(st.device_name, sizeof(st.device_name), "Pinnacle Studio 500-USB");
     st.usb_bytes_per_s = 3.74e6;
     pin_format_frames_detail(&st, b, sizeof(b));
-    {
-        const char *want = "\n\nPinnacle Studio 500-USB:\n62 % peak \xc2\xb7 18 % average (device buffer, last 5 min)\n"
-                           "3.7 MB/s (USB bandwidth, last 5 min)";
-        const char *at = strstr(b, want);
-        CHECK(at && strlen(at) == strlen(want), "DV tooltip: the device and its USB bandwidth come last");
-    }
+    CHECK(strstr(b, "\n\nComputer and USB (Pinnacle Studio 500-USB)\n  3 frames not written: the disk was too slow\n"
+                    "  Device buffer 62 % peak, 18 % average \xc2\xb7 3.7 MB/s (last 5 min)\n\n") != NULL,
+          "DV tooltip: the device's name and its data rate");
     /* the bad blocks per drum head, and the warning from 1 percentage point apart */
     {
         pin_status_snapshot_t h = st;
@@ -506,16 +500,20 @@ static void test_counters(void)
         h.head_bad[1][0] = 1500;
         h.head_bad[1][1] = 500;     /* exactly 1 % apart: no warning */
         pin_format_frames_detail(&h, b, sizeof(b));
-        CHECK(strstr(b, " last 5 mins (0.160 %)\n \xe2\x86\xb3 30.0k bad blocks read by head A (3.00 %)\n"
-                        " \xe2\x86\xb3 1.0k bad blocks read by head B (0.100 %)\n (\xe2\x9a\xa0 Asymmetry: ") != NULL,
-              "video heads, asymmetry");
-        CHECK(strstr(b, " last 5 mins (9.80 %)\n \xe2\x86\xb3 1.5k bad blocks read by head A (1.50 %)\n"
-                        " \xe2\x86\xb3 500 bad blocks read by head B (0.500 %)\n0 missed") != NULL, "audio heads, even");
-        h.clip_head_blocks[1][0] = h.clip_head_blocks[1][1] = 1000;
-        h.clip_head_bad[1][1] = 100;
+        CHECK(strstr(b, "Sound errors: 30 frames\n  Unreadable picture data: head A 3.0 %, head B 0.1 %\n"
+                        "  (\xe2\x9a\xa0 Asymmetry: ") != NULL, "picture heads, asymmetry");
+        h.head_bad[0][0] = 170;
+        h.head_bad[0][1] = 50;
         pin_format_frames_detail(&h, b, sizeof(b));
-        const char *f = strstr(b, "This file");
-        CHECK(f && strstr(f, "read by head B (10.0 %)\n (\xe2\x9a\xa0 Asymmetry: ") != NULL, "the file's heads");
+        CHECK(strstr(b, "\n  Unreadable picture data: head A 0.02 %, head B under 0.01 %\n\n") != NULL &&
+              strstr(b, "Asymmetry") == NULL, "heads even: the picture's, no warning");
+        h.head_bad[1][0] = 1600;    /* only the sound differs by more than 1 % */
+        pin_format_frames_detail(&h, b, sizeof(b));
+        CHECK(strstr(b, "\n  Unreadable sound data: head A 1.6 %, head B 0.5 %\n  (\xe2\x9a\xa0 Asymmetry: ") != NULL,
+              "sound heads, asymmetry");
+        memset(h.head_bad, 0, sizeof(h.head_bad));
+        pin_format_frames_detail(&h, b, sizeof(b));
+        CHECK(strstr(b, "head A") == NULL, "both heads read everything: not mentioned");
         /* the whole capture is in this file: no section of its own */
         h.clip_frames = h.frames;
         pin_format_frames_detail(&h, b, sizeof(b));
@@ -527,7 +525,7 @@ static void test_counters(void)
         CHECK(strstr(b, "sharing USB bandwidth") == NULL, "0.01 % missed: no hint");
         h.frames_dropped = 11;
         pin_format_frames_detail(&h, b, sizeof(b));
-        CHECK(strstr(b, "\n11 missed (computer didn't read from USB in time)\n(\xe2\x9a\xa0 Check that the "
+        CHECK(strstr(b, "\n  11 frames missed (computer didn't read from USB in time)\n  (\xe2\x9a\xa0 Check that the "
                         "Pinnacle Studio 500-USB is not sharing USB bandwidth") != NULL, "more: the hint");
         h.window_valid = 0;
         pin_format_frames_detail(&h, b, sizeof(b));
@@ -536,34 +534,71 @@ static void test_counters(void)
     st.usb_bytes_per_s = -1;
     st.device_buffer_avg = -1;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK(strstr(b, "\n62 % peak (device buffer, last 5 min)") != NULL, "DV tooltip: peak only");
+    CHECK(strstr(b, "\n  Device buffer 62 % peak (last 5 min)") != NULL, "DV tooltip: peak only");
     {
         pin_status_snapshot_t old = st;
         old.size = (uint32_t)offsetof(pin_status_snapshot_t, device_buffer_peak);
         pin_format_frames_detail(&old, b, sizeof(b));
-        CHECK(strstr(b, "device buffer") == NULL, "an older caller's struct: no device buffer");
+        CHECK(strstr(b, "Device buffer") == NULL, "an older caller's struct: no device buffer");
     }
     st.device_buffer_peak = -1;
     /* HDV MOV: the file counts its own errors, no window */
     st.window_valid = 0;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK(strstr(b, "\n45 with video errors (0.073 %)\n9.0k with audio errors (14.6 %)\n") != NULL &&
-          strstr(b, "last 5 min") == NULL, "no window");
+    CHECK(strstr(b, "\n45 of 61.8k frames have errors (0.07 %)\n") != NULL && strstr(b, "last 5 min") == NULL, "no window");
+    /* a window without errors, and one that is all there is */
+    {
+        pin_status_snapshot_t ws = st;
+        ws.window_valid = 1;
+        ws.window_frames_error = 0;
+        pin_format_frames_detail(&ws, b, sizeof(b));
+        CHECK(strstr(b, " have errors (0.07 %), none in the last 5 min\n") != NULL, "none lately");
+        ws.window_frames = ws.frames;
+        pin_format_frames_detail(&ws, b, sizeof(b));
+        CHECK(strstr(b, "last 5 min") == NULL, "the first 5 minutes: not said twice");
+    }
+    /* the verdict: 0.1 % and 1 % of the frames, a tenth of that for missed ones, of at least 7500 frames */
+    {
+        static const struct { uint64_t frames, err, missed, unwritten; const char *want; } V[] = {
+            { 100000, 0, 0, 0, "no problems" },    { 100000, 100, 0, 0, "good" },
+            { 100000, 101, 0, 0, "some problems" }, { 100000, 1000, 0, 0, "some problems" },
+            { 100000, 1001, 0, 0, "many problems" }, { 100000, 0, 10, 0, "good" },
+            { 100000, 0, 11, 0, "some problems" },  { 100000, 0, 0, 101, "many problems" },
+            { 100, 1, 0, 0, "good" },               { 100, 8, 0, 0, "some problems" },
+            { 100, 76, 0, 0, "many problems" },     { 0, 0, 1, 0, "some problems" },
+        };
+        pin_status_snapshot_t vs = snap(PIN_STATE_CAPTURING);
+        vs.input = PIN_INPUT_DV;
+        for (size_t i = 0; i < sizeof(V) / sizeof(V[0]); i++) {
+            vs.frames = V[i].frames;
+            vs.frames_error = vs.frames_error_video = V[i].err;
+            vs.frames_dropped = V[i].missed;
+            vs.write_dropped = V[i].unwritten;
+            pin_format_frames_detail(&vs, b, sizeof(b));
+            char want[64];
+            snprintf(want, sizeof(want), "Since capture start (0:00): %s\n", V[i].want);
+            CHECK(strncmp(b, want, strlen(want)) == 0, want);
+        }
+        vs.frames = 100000;
+        vs.frames_error = vs.frames_dropped = vs.write_dropped = 0;
+        pin_format_frames_detail(&vs, b, sizeof(b));
+        CHECK_STR(b, "Since capture start (0:00): no problems\n100k frames, none with errors\n\n"
+                     "Tape and deck\n  No errors\n\nComputer and USB\n  Nothing missed", "DV tooltip, a clean capture");
+    }
     /* the precision of the percentages, also where rounding would add a digit in front */
     {
         static const struct { uint64_t n, of; const char *want; } P[] = {
-            { 0, 7500, "(0.000 %)" }, { 812, 100000, "(0.812 %)" }, { 9994, 1000000, "(0.999 %)" },
-            { 9996, 1000000, "(1.00 %)" }, { 1, 100, "(1.00 %)" }, { 981, 10000, "(9.81 %)" },
-            { 9994, 100000, "(9.99 %)" }, { 9996, 100000, "(10.0 %)" }, { 1, 10, "(10.0 %)" },
-            { 981, 1000, "(98.1 %)" }, { 7, 7, "(100.0 %)" }, { 0, 0, "(0.000 %)" },
+            { 1, 100000, "(under 0.01 %)" }, { 10, 100000, "(0.01 %)" }, { 94, 100000, "(0.09 %)" },
+            { 96, 100000, "(0.1 %)" }, { 812, 100000, "(0.8 %)" }, { 981, 10000, "(9.8 %)" },
+            { 994, 10000, "(9.9 %)" }, { 996, 10000, "(10 %)" }, { 981, 1000, "(98 %)" }, { 7, 7, "(100 %)" },
         };
         pin_status_snapshot_t ps = st;
         for (size_t i = 0; i < sizeof(P) / sizeof(P[0]); i++) {
-            ps.frames_error_video = P[i].n;
+            ps.frames_error = P[i].n;
             ps.frames = P[i].of;
             pin_format_frames_detail(&ps, b, sizeof(b));
             char want[40];
-            snprintf(want, sizeof(want), " with video errors %s\n", P[i].want);
+            snprintf(want, sizeof(want), " errors %s\n", P[i].want);
             CHECK(strstr(b, want) != NULL, want);
         }
     }
@@ -576,12 +611,12 @@ static void test_counters(void)
     st.capture_end_time = 0;    /* the clock time is the local one: left out here */
     st.write_dropped = 0;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK_STR(b, "Last capture (41:12 long, 3 files)\n61.8k frames, of which:\n45 with video errors (0.073 %)\n"
-                 "9.0k with audio errors (14.6 %)\n"
-                 "0 missed (computer didn't read from USB in time)", "DV tooltip, frozen");
+    CHECK_STR(b, "Last capture (41:12 long, 3 files): good\n45 of 61.8k frames have errors (0.07 %)\n\n"
+                 "Tape and deck\n  Picture errors: 45 frames \xc2\xb7 Sound errors: 30 frames\n\n"
+                 "Computer and USB (Pinnacle Studio 500-USB)\n  Nothing missed", "DV tooltip, frozen");
     st.capture_end_time = 1766000000;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK(strncmp(b, "Last capture (ended ", 20) == 0 && strstr(b, ", 41:12 long, 3 files)\n"), "frozen: the end time");
+    CHECK(strncmp(b, "Last capture (ended ", 20) == 0 && strstr(b, ", 41:12 long, 3 files): good\n"), "frozen: the end time");
 
     /* analog: the bar and the tooltip by cause */
     {
@@ -600,33 +635,33 @@ static void test_counters(void)
         pin_format_frames(&a, b, sizeof(b));
         CHECK_STR(b, "61.8k \xc2\xb7 36 missed", "analog bar");
         pin_format_frames_detail(&a, b, sizeof(b));
-        CHECK_STR(b, "Since capture start (41:12)\n61.8k frames\n"
-                     "1.2k without vsync lock, passed through\n"
-                     "21 without vsync lock, previous frame repeated\n"
-                     "12 missed (computer didn't read from USB in time), previous frame repeated\n"
-                     "(\xe2\x9a\xa0 Check that the device is not sharing USB bandwidth with another device, "
+        CHECK_STR(b, "Since capture start (41:12): many problems\n1.3k of 61.8k frames have problems (2.1 %)\n\n"
+                     "Signal\n  1.2k frames without sync, kept as they came\n  21 frames without sync, frozen instead\n"
+                     "  Source speed: 0.040 % fast\n\n"
+                     "Incomplete frames\n  3 frames frozen instead (more than half of the lines missing)\n"
+                     "  45 frames repaired with lines from the frame before\n\n"
+                     "Computer and USB\n"
+                     "  12 frames missed, frozen instead (computer didn't read from USB in time)\n"
+                     "  (\xe2\x9a\xa0 Check that the device is not sharing USB bandwidth with another device, "
                      "try plugging it into a different port)\n"
-                     "3 more than half of the lines missed, previous frame repeated\n"
-                     "45 up to half of the lines missed, those lines taken from the previous frame\n\n"
-                     "0.040 % fast (source speed)\n"
-                     "28 ms of audio lost in transfer (gaps concealed)", "analog tooltip");
+                     "  28 ms of sound lost, gaps concealed", "analog tooltip");
         /* the repeat policy for unlocked video, a slow source, a short and a long silence */
         a.frames_unlocked_repeated = a.frames_unlocked;
         a.source_speed = 0.9998;
         a.audio_fill_samples = 40;
         a.audio_long_gaps = 1;
         pin_format_frames_detail(&a, b, sizeof(b));
-        CHECK(strstr(b, "\n1.2k without vsync lock, previous frame repeated\n") != NULL &&
-              strstr(b, "passed through") == NULL, "unlocked: repeated");
-        CHECK(strstr(b, "\n0.020 % slow (source speed)\n0.8 ms of audio lost in transfer") != NULL, "slow, 0.8 ms");
-        CHECK(strstr(b, "\n1 audio gap longer than 0.68 s, not filled") != NULL, "a long gap");
+        CHECK(strstr(b, "\n  1.2k frames without sync, frozen instead\n") != NULL &&
+              strstr(b, "kept as they came") == NULL, "unlocked: repeated");
+        CHECK(strstr(b, "\n  Source speed: 0.020 % slow\n") != NULL && strstr(b, "\n  0.8 ms of sound lost") != NULL, "slow, 0.8 ms");
+        CHECK(strstr(b, "\n  1 sound gap longer than 0.68 s, not filled") != NULL, "a long gap");
         a.source_speed = 0;
         a.audio_fill_samples = 48000 * 3 / 2;
         pin_format_frames_detail(&a, b, sizeof(b));
-        CHECK(strstr(b, "source speed") == NULL && strstr(b, "\n1.5 s of audio lost") != NULL, "speed unknown, 1.5 s");
+        CHECK(strstr(b, "Source speed") == NULL && strstr(b, "\n  1.5 s of sound lost") != NULL, "speed unknown, 1.5 s");
         a.audio_fill_samples = 0;
         pin_format_frames_detail(&a, b, sizeof(b));
-        CHECK(strstr(b, "\n0 ms of audio lost in transfer") != NULL && strstr(b, "concealed") == NULL, "no audio lost");
+        CHECK(strstr(b, "sound lost") == NULL, "no audio lost");
         a.audio_fill_samples = 48000 * 3 / 2;
         a.device_buffer_peak = 87;
         a.device_buffer_avg = 13;
@@ -634,12 +669,20 @@ static void test_counters(void)
         char bl[PIN_FRAMES_DETAIL_MAX];   /* the GUIs' buffer */
         pin_format_frames_detail(&a, bl, sizeof(bl));
         {
-            const char *want = "\n\nDevice:\n87 % peak \xc2\xb7 13 % average (device buffer, last 5 min)\n"
-                               "9.0 MB/s (USB bandwidth, last 5 min)";
+            const char *want = "\n  Device buffer 87 % peak, 13 % average \xc2\xb7 9.0 MB/s (last 5 min)";
             const char *at = strstr(bl, want);
-            CHECK(at && strstr(bl, "audio lost in transfer") < at && strlen(at) == strlen(want),
-                  "analog tooltip: the device, last, after the audio");
+            CHECK(at && strstr(bl, "sound lost") < at && strlen(at) == strlen(want),
+                  "analog tooltip: the device's numbers last");
         }
+        /* a clean one */
+        a = snap(PIN_STATE_CAPTURING);
+        a.input = PIN_INPUT_COMPOSITE;
+        a.frames = 61800;
+        a.source_speed = 1.0;
+        pin_format_frames_detail(&a, b, sizeof(b));
+        CHECK_STR(b, "Since capture start (0:00): no problems\n61.8k frames, none with problems\n\n"
+                     "Signal\n  No frames without sync\n  Source speed: normal\n\nIncomplete frames\n  None\n\n"
+                     "Computer and USB\n  Nothing missed", "analog tooltip, clean");
     }
     /* short counts */
     {

@@ -2415,17 +2415,21 @@ PIN_API int pin_preview_capture_info(const pin_status_snapshot_t *st, char *out,
  *             shown again in its place; the damaged ones are in the tooltip)
  * pin_format_frames_detail(): its multi-line tooltip, the same short counts. A heading "Since capture
  * start (41:12)" / "Since the input was selected (3:05)" / "Since the counters were reset (0:12)" /
- * "Last capture (ended 14:32, 41:12 long,
- * 3 files)" (counters_frozen), then the frames by cause (pin_status_snapshot_t "Frame counters by
- * cause"): DV / HDV with video errors and, on a line of their own, with audio errors ("432 with video errors
- * (98.2 %) • 432 last 5 mins (98.2 %)", the last 5 minutes while counting only), for DV each followed by the
- * bad blocks per drum head (head_bad; a warning when their percentages are more than 1 apart), missed
- * (above 0.01 % with a hint about sharing USB bandwidth), not written (only when any), and "This file" while a
- * capture has one open whose counts are not the totals (after a scene cut); analog the unlocked /
- * missed / damaged / signal gap lines, the source speed (last 5 min) and the audio silence filled in ms. Both end with
- * the unit: its name, the device buffer's peak and average over the last 5 minutes ("62 % peak · 18 %
- * average (device buffer, last 5 min)", device_buffer_peak / _avg) and "3.7 MB/s (USB bandwidth, last 5 min)"
- * (usb_bytes_per_s), each when known. Pass a PIN_FRAMES_DETAIL_MAX buffer. */
+ * "Last capture (ended 14:32, 41:12 long, 3 files)" (counters_frozen), and once there are frames a verdict:
+ * ": no problems" / ": good" / ": some problems" / ": many problems" (the last two from more than 0.1 % and
+ * 1 % of the frames bad, or 0.01 % and 0.1 % missed or not written; of at least 7500 frames). Then "45 of
+ * 61.8k frames have errors (0.07 %), 12 in the last 5 min (0.2 %)" (the last 5 minutes DV / HDV only, while
+ * counting) and the causes (pin_status_snapshot_t "Frame counters by cause") in groups:
+ *   DV / HDV  "Tape and deck": the frames with picture and with sound errors; DV: the data each drum head could
+ *             not read (head_bad), a warning when they are more than 1 percentage point apart
+ *   analog    "Signal": the frames without sync, the source speed (last 5 min); "Incomplete frames": those with
+ *             lines missing
+ *   both      "Computer and USB (<device>)": missed (above 0.01 % with a hint about sharing USB bandwidth) and
+ *             not written frames, analog the sound lost, the device buffer (device_buffer_peak / _avg) and the
+ *             data rate (usb_bytes_per_s), each when known
+ *   DV / HDV  "This file" while a capture has one open whose counts are not the totals (after a scene cut)
+ * A cause without frames is left out, a group without any says so in one line. Pass a PIN_FRAMES_DETAIL_MAX
+ * buffer. */
 #define PIN_FRAMES_DETAIL_MAX 2048
 PIN_API void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap);
 /* One line for the end of a capture: "Frames 1,234, with errors 2, missed 0; 1.5 GB in 2 files"

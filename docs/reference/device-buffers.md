@@ -6,8 +6,8 @@ reads and the decoding is a separate figure (`analog_buffer_percent`, `host_buff
 [core-runtime.md](core-runtime.md)).
 
 **Status:** options B and D below are implemented: the fill quartile in every packet header (dv, acap, araw) and dv
-register 9c (the longest PCI Retry run). The core turns them into one **device buffer** figure, `62 % peak · 18 % average
-(device buffer, last 5 min)` in the frame counter's tooltip (`pin_format_frames_detail`, status fields
+register 9c (the longest PCI Retry run). The core turns them into one **device buffer** figure, `Device buffer 62 % peak, 18 % average
+(last 5 min)` in the frame counter's tooltip (`pin_format_frames_detail`, status fields
 `device_buffer_peak` / `_avg`); per buffer in `pin_get_device_buffers` / `pin_format_device_buffers`; `fw-dv-capture` prints
 both every second. Run on hardware with dv revision 9 ([fpga-dv.md](fpga-dv.md#hardware-results)). A and C are not done.
 

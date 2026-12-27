@@ -2074,34 +2074,15 @@ void pin_format_capture_notification(const pin_status_snapshot_t *st, char *titl
              why ? why : "");
 }
 
-/* n of total in percent, about three digits: "0.812 %", "9.81 %", "98.1 %" (none: "0.000 %"). The
- * limits are where the rounded number would get another digit in front. */
+/* n of total in percent, for reading, not for measuring: "0 %", "under 0.01 %", "0.07 %", "9.8 %", "15 %".
+ * The limits are where the rounded number would get another digit. */
 static void fmt_pct(uint64_t n, uint64_t total, char *out, size_t cap)
 {
     double v = total ? 100.0 * (double)n / (double)total : 0.0;
-    snprintf(out, cap, "%.*f %%", v < 0.9995 ? 3 : v < 9.995 ? 2 : 1, v);
-}
-
-/* appends one line "<count><text>" */
-static size_t add_line(char *out, size_t cap, size_t n, uint64_t count, const char *fmt, ...)
-{
-    if (n >= cap)
-        return n;
-    char c[16];
-    pin_ui_format_count_short(count, c, sizeof(c));
-    int k = snprintf(out + n, cap - n, "%s%s", n ? "\n" : "", c);
-    if (k < 0)
-        return n;
-    n += (size_t)k;
-    if (n >= cap)
-        return cap;
-    va_list ap;
-    va_start(ap, fmt);
-    k = vsnprintf(out + n, cap - n, fmt, ap);
-    va_end(ap);
-    if (k > 0)
-        n += (size_t)k;
-    return n < cap ? n : cap;
+    if (v > 0 && v < 0.01)
+        snprintf(out, cap, "under 0.01 %%");
+    else
+        snprintf(out, cap, "%.*f %%", v == 0 ? 0 : v < 0.095 ? 2 : v < 9.95 ? 1 : 0, v);
 }
 
 static size_t add_text(char *out, size_t cap, size_t n, const char *fmt, ...)
@@ -2117,81 +2098,112 @@ static size_t add_text(char *out, size_t cap, size_t n, const char *fmt, ...)
     return n < cap ? n : cap;
 }
 
-/* "62 % peak · 18 % average (device buffer, last 5 min)" on a line of its own, when known */
-static size_t add_devbuf(const pin_status_snapshot_t *st, char *out, size_t cap, size_t n)
+/* one line of a group: "  <count> frame(s)<text>" */
+static size_t add_frames(char *out, size_t cap, size_t n, uint64_t count, const char *text)
 {
-    if (st->size < offsetof(pin_status_snapshot_t, device_buffer_avg) + sizeof(st->device_buffer_avg) ||
-        st->device_buffer_peak < 0)
-        return n;
-    n = add_text(out, cap, n, "\n%d %% peak", st->device_buffer_peak);
-    if (st->device_buffer_avg >= 0)
-        n = add_text(out, cap, n, " " MIDDOT " %d %% average", st->device_buffer_avg);
-    return add_text(out, cap, n, " (device buffer, last 5 min)");
+    char c[16];
+    pin_ui_format_count_short(count, c, sizeof(c));
+    return add_text(out, cap, n, "\n  %s frame%s%s", c, count == 1 ? "" : "s", text);
 }
-
-#define BULLET "\xe2\x80\xa2"
 
 #define WARN_SIGN "\xe2\x9a\xa0"
-#define SUB_ARROW "\xe2\x86\xb3"
 
-/* The unit's own lines, at the bottom: its name, the device buffer, the USB bandwidth; nothing when
- * neither is known. */
-static size_t add_device(const pin_status_snapshot_t *st, char *out, size_t cap, size_t n)
+/* The verdict in the tooltip's heading, from the share of bad frames (with errors; analog: without sync or
+ * repaired): up to 0.1 % "good", up to 1 % "some problems", above that "many problems". Missed frames
+ * (missed, or refused by the disk) weigh ten times as much: a good setup has none, so 0.01 % and 0.1 %.
+ * Shares are of at least 5 minutes of frames, or the first bad frame of a capture would read as "many". */
+#define VERDICT_MIN_FRAMES 7500
+static const char *frames_verdict(uint64_t bad, uint64_t missed, int other, uint64_t frames)
 {
-    double rate = ST_HAS(st, usb_bytes_per_s) ? st->usb_bytes_per_s : -1;
-    if (!(ST_HAS(st, device_buffer_avg) && st->device_buffer_peak >= 0) && rate < 0)
-        return n;
-    n = add_text(out, cap, n, "\n\n%s:", ST_HAS(st, device_name) && st->device_name[0] ? st->device_name : "Device");
-    n = add_devbuf(st, out, cap, n);
-    if (rate >= 0)
-        n = add_text(out, cap, n, "\n%.1f MB/s (USB bandwidth, last 5 min)", rate / 1e6);
-    return n;
+    uint64_t base = frames < VERDICT_MIN_FRAMES ? VERDICT_MIN_FRAMES : frames;
+    uint64_t worst = bad > missed * 10 ? bad : missed * 10;
+    return worst * 100 > base    ? "many problems"
+           : worst * 1000 > base ? "some problems"
+           : worst || other      ? "good"
+                                 : "no problems";
 }
 
-/* "3 missed (computer didn't read from USB in time)<tail>", and what to check when it is more than
- * 0.01 % of the frames. */
-static size_t add_missed(const pin_status_snapshot_t *st, char *out, size_t cap, size_t n, uint64_t missed,
-                         const char *tail)
+/* "11 of 10.8k frames have errors (0.1 %)" / "10.8k frames, none with errors" */
+static size_t add_share(char *out, size_t cap, size_t n, uint64_t bad, uint64_t frames, const char *what)
 {
-    n = add_line(out, cap, n, missed, " missed (computer didn't read from USB in time)%s", tail);
-    if ((double)missed * 10000.0 > (double)st->frames)
-        n = add_text(out, cap, n, "\n(" WARN_SIGN " Check that the %s is not sharing USB bandwidth with another "
-                     "device, try plugging it into a different port)",
-                     ST_HAS(st, device_name) && st->device_name[0] ? st->device_name : "device");
-    return n;
+    char b[16], f[16], p[24];
+    pin_ui_format_count_short(bad, b, sizeof(b));
+    pin_ui_format_count_short(frames, f, sizeof(f));
+    fmt_pct(bad, frames, p, sizeof(p));
+    if (!bad)
+        return add_text(out, cap, n, "%s frame%s, none with %s", f, frames == 1 ? "" : "s", what);
+    return add_text(out, cap, n, "%s of %s frame%s %s %s (%s)", b, f, frames == 1 ? "" : "s",
+                    bad == 1 ? "has" : "have", what, p);
 }
 
-/* DV: the bad blocks each drum head read, in % of the blocks it read (blocks, bad: [head A, head B]), and
- * a warning when the two differ by more than 1 % (percentage points). Nothing without DV blocks. */
-static size_t add_heads(char *out, size_t cap, size_t n, const uint64_t blocks[2], const uint64_t bad[2])
+/* DV: what each drum head could not read, in % of the blocks it read ([video, audio][head A, head B]), and
+ * a warning when the two differ by more than 1 percentage point. The picture's blocks, or the sound's when
+ * only those differ that much. Nothing without DV blocks or when both heads read everything. */
+static size_t add_heads(char *out, size_t cap, size_t n, const uint64_t blocks[2][2], const uint64_t bad[2][2])
 {
-    if (!blocks[0] || !blocks[1])
+    int differ[2] = { 0, 0 };
+    for (int k = 0; k < 2; k++)
+        if (blocks[k][0] && blocks[k][1])
+            differ[k] = fabs(100.0 * (double)bad[k][0] / (double)blocks[k][0] -
+                             100.0 * (double)bad[k][1] / (double)blocks[k][1]) > 1.0;
+    int k = differ[1] && !differ[0];
+    if (!blocks[k][0] || !blocks[k][1] || !(bad[k][0] || bad[k][1]))
         return n;
-    for (int h = 0; h < 2; h++) {
-        char c[16], p[24];
-        pin_ui_format_count_short(bad[h], c, sizeof(c));
-        fmt_pct(bad[h], blocks[h], p, sizeof(p));
-        n = add_text(out, cap, n, "\n " SUB_ARROW " %s bad blocks read by head %c (%s)", c, 'A' + h, p);
-    }
-    double d = 100.0 * (double)bad[0] / (double)blocks[0] - 100.0 * (double)bad[1] / (double)blocks[1];
-    if (fabs(d) > 1.0)
-        n = add_text(out, cap, n, "\n (" WARN_SIGN " Asymmetry: the original recording device or your playback "
+    char a[24], b[24];
+    fmt_pct(bad[k][0], blocks[k][0], a, sizeof(a));
+    fmt_pct(bad[k][1], blocks[k][1], b, sizeof(b));
+    n = add_text(out, cap, n, "\n  Unreadable %s data: head A %s, head B %s", k ? "sound" : "picture", a, b);
+    if (differ[k])
+        n = add_text(out, cap, n, "\n  (" WARN_SIGN " Asymmetry: the original recording device or your playback "
                      "machine may have worn or damaged heads)");
     return n;
 }
 
-/* "432 with video errors (98.2 %) • 432 last 5 mins (98.2 %)"; window 0: without that part. */
-static size_t add_errors(char *out, size_t cap, size_t n, const char *kind, uint64_t err, uint64_t frames,
-                         int window, uint64_t werr, uint64_t wframes)
+/* The group for the way from the unit to the file: missed and unwritten frames, sound lost, what to check
+ * when more than 0.01 % was missed, then the unit's buffer and data rate, each when known. */
+static size_t add_computer(const pin_status_snapshot_t *st, char *out, size_t cap, size_t n, uint64_t missed)
 {
-    char p[24], w[24], wp[24];
-    fmt_pct(err, frames, p, sizeof(p));
-    n = add_line(out, cap, n, err, " with %s errors (%s)", kind, p);
-    if (!window)
-        return n;
-    pin_ui_format_count_short(werr, w, sizeof(w));
-    fmt_pct(werr, wframes, wp, sizeof(wp));
-    return add_text(out, cap, n, " " BULLET " %s last 5 mins (%s)", w, wp);
+    const char *name = ST_HAS(st, device_name) && st->device_name[0] ? st->device_name : NULL;
+    int analog = st_is_analog(st), causes = st_has_causes(st);
+    double ms = analog && causes ? st->audio_fill_samples / 48.0 : 0;
+    uint64_t gaps = analog && causes ? st->audio_long_gaps : 0;
+
+    n = add_text(out, cap, n, "\n\nComputer and USB");
+    if (name)
+        n = add_text(out, cap, n, " (%s)", name);
+    if (missed) {
+        n = add_frames(out, cap, n, missed, analog ? " missed, frozen instead (computer didn't read from USB in time)"
+                                                   : " missed (computer didn't read from USB in time)");
+        if ((double)missed * 10000.0 > (double)st->frames)
+            n = add_text(out, cap, n, "\n  (" WARN_SIGN " Check that the %s is not sharing USB bandwidth with another "
+                         "device, try plugging it into a different port)", name ? name : "device");
+    }
+    if (st->write_dropped)
+        n = add_frames(out, cap, n, st->write_dropped, " not written: the disk was too slow");
+    if (ms >= 1000.0)
+        n = add_text(out, cap, n, "\n  %.1f s of sound lost, gaps concealed", ms / 1000.0);
+    else if (ms > 0)
+        n = add_text(out, cap, n, "\n  %.*f ms of sound lost, gaps concealed", ms < 10.0 ? 1 : 0, ms);
+    if (gaps) {
+        char c[16];
+        pin_ui_format_count_short(gaps, c, sizeof(c));
+        n = add_text(out, cap, n, "\n  %s sound gap%s longer than 0.68 s, not filled", c, gaps == 1 ? "" : "s");
+    }
+    if (!missed && !st->write_dropped && !(ms > 0) && !gaps)
+        n = add_text(out, cap, n, "\n  Nothing missed");
+
+    int buf = ST_HAS(st, device_buffer_avg) && st->device_buffer_peak >= 0;
+    double rate = ST_HAS(st, usb_bytes_per_s) ? st->usb_bytes_per_s : -1;
+    if (buf) {
+        n = add_text(out, cap, n, "\n  Device buffer %d %% peak", st->device_buffer_peak);
+        if (st->device_buffer_avg >= 0)
+            n = add_text(out, cap, n, ", %d %% average", st->device_buffer_avg);
+    }
+    if (rate >= 0)
+        n = add_text(out, cap, n, "%s%.1f MB/s", buf ? " " MIDDOT " " : "\n  ", rate / 1e6);
+    if (buf || rate >= 0)
+        n = add_text(out, cap, n, " (last 5 min)");
+    return n;
 }
 
 void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t cap)
@@ -2199,13 +2211,19 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
     if (!st || !out || cap == 0)
         return;
     out[0] = 0;
-    int causes = st_has_causes(st);
+    int causes = st_has_causes(st), analog = st_is_analog(st);
     int frozen = causes && st->counters_frozen;
     int capturing = pin_state_is_capturing(st->state);
     size_t n = 0;
     char t[24];
 
-    /* heading: whose totals these are */
+    /* analog: each frame has one cause, so they add up */
+    uint64_t unl = analog ? st_unlocked(st) : 0;
+    uint64_t torn = analog && causes ? st->frames_damaged : 0;
+    uint64_t bad = st->frames_error + unl + torn;
+    uint64_t missed = analog ? (causes ? st->frames_lost_transfer : 0) : st->frames_dropped;
+
+    /* heading: whose totals these are, and the verdict */
     if (frozen) {
         char len[24], when[16] = "";
         fmt_clock(st->stop_captured_s, len, sizeof(len));
@@ -2229,81 +2247,79 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
                                       ? "Since the counters were reset (%s)"
                                       : "Since the input was selected (%s)", t);
     }
-    n = add_line(out, cap, n, st->frames, st_is_analog(st) ? " frames" : " frames, of which:");
+    if (st->frames || missed || st->write_dropped)
+        n = add_text(out, cap, n, ": %s",
+                     frames_verdict(bad, missed + st->write_dropped,
+                                    analog && causes && (st->audio_fill_samples || st->audio_long_gaps), st->frames));
+    n = add_text(out, cap, n, "\n");
+    n = add_share(out, cap, n, bad, st->frames, analog ? "problems" : "errors");
 
-    if (st_is_analog(st)) {
-        uint64_t unl = st_unlocked(st), unl_rep = causes ? st->frames_unlocked_repeated : 0;
+    if (analog) {
+        uint64_t unl_rep = causes ? st->frames_unlocked_repeated : 0;
         uint64_t unl_pass = unl >= unl_rep ? unl - unl_rep : 0;
-        if (unl_pass || !unl_rep)
-            n = add_line(out, cap, n, unl_pass, " without vsync lock, passed through");
+        n = add_text(out, cap, n, "\n\nSignal");
+        if (unl_pass)
+            n = add_frames(out, cap, n, unl_pass, " without sync, kept as they came");
         if (unl_rep)
-            n = add_line(out, cap, n, unl_rep, " without vsync lock, previous frame repeated");
-        if (causes) {
-            n = add_missed(st, out, cap, n, st->frames_lost_transfer, ", previous frame repeated");
-            n = add_line(out, cap, n, st->frames_damaged, " more than half of the lines missed, previous frame repeated");
-            n = add_line(out, cap, n, st->frames_error, " up to half of the lines missed, those lines taken from the previous frame");
-        }
-        if (st->write_dropped)
-            n = add_line(out, cap, n, st->write_dropped, " not written: the disk was too slow");
-        if (causes) {
-            n = add_text(out, cap, n, "\n");
-            if (st->source_speed > 0) {
-                double dev = (st->source_speed - 1.0) * 100.0;
-                if (fabs(dev) < 0.0005)
-                    n = add_text(out, cap, n, "\non speed (source speed)");
-                else
-                    n = add_text(out, cap, n, "\n%.3f %% %s (source speed)", fabs(dev), dev > 0 ? "fast" : "slow");
-            }
-            double ms = st->audio_fill_samples / 48.0;
-            if (ms == 0)
-                n = add_text(out, cap, n, "\n0 ms of audio lost in transfer");
-            else if (ms >= 1000.0)
-                n = add_text(out, cap, n, "\n%.1f s of audio lost in transfer (gaps concealed)", ms / 1000.0);
-            else if (ms < 10.0)
-                n = add_text(out, cap, n, "\n%.1f ms of audio lost in transfer (gaps concealed)", ms);
+            n = add_frames(out, cap, n, unl_rep, " without sync, frozen instead");
+        if (!unl)
+            n = add_text(out, cap, n, "\n  No frames without sync");
+        if (causes && st->source_speed > 0) {
+            double dev = (st->source_speed - 1.0) * 100.0;
+            if (fabs(dev) < 0.0005)
+                n = add_text(out, cap, n, "\n  Source speed: normal");
             else
-                n = add_text(out, cap, n, "\n%.0f ms of audio lost in transfer (gaps concealed)", ms);
-            if (st->audio_long_gaps)
-                n = add_line(out, cap, n, st->audio_long_gaps, " audio gap%s longer than 0.68 s, not filled",
-                             st->audio_long_gaps == 1 ? "" : "s");
-            n = add_device(st, out, cap, n);
+                n = add_text(out, cap, n, "\n  Source speed: %.3f %% %s", fabs(dev), dev > 0 ? "fast" : "slow");
         }
+        /* a group of its own: lines are missing because of the signal or of USB, the counters do not say which */
+        n = add_text(out, cap, n, "\n\nIncomplete frames");
+        if (torn)
+            n = add_frames(out, cap, n, torn, " frozen instead (more than half of the lines missing)");
+        if (st->frames_error)
+            n = add_frames(out, cap, n, st->frames_error, " repaired with lines from the frame before");
+        if (!torn && !st->frames_error)
+            n = add_text(out, cap, n, "\n  None");
+        add_computer(st, out, cap, n, missed);
         return;
     }
 
-    /* DV / HDV */
-    int kinds = ST_HAS(st, window_frames_error_audio), heads = ST_HAS(st, clip_head_bad);
-    if (kinds) {
-        int w = st->window_valid && !frozen;
-        n = add_errors(out, cap, n, "video", st->frames_error_video, st->frames, w,
-                       st->window_frames_error_video, st->window_frames);
-        if (heads)
-            n = add_heads(out, cap, n, st->head_blocks[0], st->head_bad[0]);
-        n = add_errors(out, cap, n, "audio", st->frames_error_audio, st->frames, w,
-                       st->window_frames_error_audio, st->window_frames);
-        if (heads)
-            n = add_heads(out, cap, n, st->head_blocks[1], st->head_bad[1]);
+    /* DV / HDV: the last 5 minutes only while counting, and once they are not all there is */
+    if (bad && ST_HAS(st, window_frames_error) && st->window_valid && !frozen && st->window_frames < st->frames) {
+        char w[16], p[24];
+        pin_ui_format_count_short(st->window_frames_error, w, sizeof(w));
+        fmt_pct(st->window_frames_error, st->window_frames, p, sizeof(p));
+        if (st->window_frames_error)
+            n = add_text(out, cap, n, ", %s in the last 5 min (%s)", w, p);
+        else
+            n = add_text(out, cap, n, ", none in the last 5 min");
     }
-    n = add_missed(st, out, cap, n, st->frames_dropped, "");
-    if (st->write_dropped)
-        n = add_line(out, cap, n, st->write_dropped, " not written: the disk was too slow");
+    n = add_text(out, cap, n, "\n\nTape and deck");
+    if (bad && ST_HAS(st, window_frames_error_audio)) {
+        char v[16], a[16];
+        pin_ui_format_count_short(st->frames_error_video, v, sizeof(v));
+        pin_ui_format_count_short(st->frames_error_audio, a, sizeof(a));
+        n = add_text(out, cap, n, "\n  Picture errors: %s frame%s " MIDDOT " Sound errors: %s frame%s", v,
+                     st->frames_error_video == 1 ? "" : "s", a, st->frames_error_audio == 1 ? "" : "s");
+    } else if (!bad) {
+        n = add_text(out, cap, n, "\n  No errors");
+    }
+    if (ST_HAS(st, clip_head_bad))
+        n = add_heads(out, cap, n, st->head_blocks, st->head_bad);
+    n = add_computer(st, out, cap, n, missed);
+
     /* the open file, once it is not all there is (a scene cut, a new pass) */
     if (capturing && !frozen && st->clip_frames > 0 && st->clip_frames != st->frames) {
         n = add_text(out, cap, n, "\n\nThis file");
         if (st->scene > 0)
             n = add_text(out, cap, n, " (scene %d)", st->scene);
-        n = add_line(out, cap, n, st->clip_frames, " frames, of which:");
-        if (kinds) {
-            n = add_errors(out, cap, n, "video", st->clip_frames_error_video, st->clip_frames, 0, 0, 0);
-            if (heads)
-                n = add_heads(out, cap, n, st->clip_head_blocks[0], st->clip_head_bad[0]);
-            n = add_errors(out, cap, n, "audio", st->clip_frames_error_audio, st->clip_frames, 0, 0, 0);
-            if (heads)
-                n = add_heads(out, cap, n, st->clip_head_blocks[1], st->clip_head_bad[1]);
+        n = add_text(out, cap, n, "\n  ");
+        n = add_share(out, cap, n, st->clip_frames_error, st->clip_frames, "errors");
+        if (st->clip_frames_dropped) {
+            char m[16];
+            pin_ui_format_count_short(st->clip_frames_dropped, m, sizeof(m));
+            add_text(out, cap, n, ", %s missed", m);
         }
-        n = add_line(out, cap, n, st->clip_frames_dropped, " missed");
     }
-    n = add_device(st, out, cap, n);
 }
 
 int pin_preview_capture_info(const pin_status_snapshot_t *st, char *out, size_t cap)

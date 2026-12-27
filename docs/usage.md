@@ -334,39 +334,66 @@ The status bar shows the counts short, numbers first (`pin_format_frames`): DV /
 ("Since capture start (41:12)", "Since the input was selected (3:05)", or "Last capture (ended
 14:32, 41:12 long, 3 files)": when a capture ends its totals stay as they were, nothing more is
 counted, until the next capture or input switch). While no video comes in and no capture runs, a click on
-the counter (Windows, macOS) resets it ("Since the counters were reset (0:12)"). Then, one line per cause:
+the counter (Windows, macOS) resets it ("Since the counters were reset (0:12)"). A verdict follows it:
 
-- **DV / HDV**: frames with video errors and frames with audio errors, one line each (`432 with video errors
-  (98.2 %) • 432 last 5 mins (98.2 %)`: percent, and the last 5 minutes of frames, 7,500 PAL, 8,991
-  NTSC; not for HDV MOV / MKV or DV to H.264 / HEVC, whose files count their own), frames
-  missed (the computer did not read from USB in time), frames the disk refused (only when any), and,
-  while capturing, the same for the open file once it is not the whole capture (after a scene cut).
-  For DV each error line is followed by the bad blocks **per drum head**, in % of the blocks that head
-  read: each DIF sequence is one track on the tape and the two heads read the tracks in turn, head A
+| Verdict | Frames with errors (analog: without sync, or incomplete) | Frames missed or not written |
+|---|---|---|
+| no problems | none | none |
+| good | up to 0.1 % | up to 0.01 % |
+| some problems | up to 1 % | up to 0.1 % |
+| many problems | more | more |
+
+The worse of the two counts. The shares are of at least 7,500 frames (5 minutes), so one bad frame at the start
+of a capture is not "many problems". Example:
+
+```
+Since capture start (10:16): some problems
+11 of 10.8k frames have errors (0.1 %), none in the last 5 min
+
+Tape and deck
+  Picture errors: 11 frames · Sound errors: 1 frame
+  Unreadable picture data: head A 0.02 %, head B 0.02 %
+
+Computer and USB (Pinnacle Studio 510-USB)
+  Nothing missed
+  Device buffer 7 % peak, 7 % average · 3.7 MB/s (last 5 min)
+```
+
+The causes are grouped; one without frames is left out:
+
+- **Tape and deck** (DV / HDV): frames with picture errors and frames with sound errors. The line above has the
+  frames with either, in percent, and those in the last 5 minutes of frames (7,500 PAL, 8,991
+  NTSC; once more than that were counted; not for HDV MOV / MKV or DV to H.264 / HEVC, whose files count their own).
+  For DV also the picture data **each drum head** could not read, in % of the blocks that head
+  read (the sound's instead when only that differs between the heads): each DIF sequence is one track on the tape and the two heads read the tracks in turn, head A
   the even ones, head B the odd ones (which is which the data does not say; the same split as dvmerge).
   Bad: a video block with an STA error or concealment, an audio block with the error code or muted; blocks
   lost on the way to the computer are not counted. More than 1 percentage point between the heads gets a
   warning: a worn, dirty or damaged head in the recording device or the playback machine.
-- **Analog** (each frame has one cause): without vertical sync lock (passed through, or the
-  previous frame repeated: as "While the sync is lost" says, and also with "pass through when possible"
+- **Signal** and **Incomplete frames** (analog; each frame has one cause): without vertical sync lock (kept as they came, or
+  frozen, the previous frame repeated: as "While the sync is lost" says, and also with "pass through when possible"
   where no frame came for a frame period or more with no data lost meanwhile (the signal jumped or
-  stopped), or more than half of it was missed); missed (the computer did not read in time); more than half of
-  the lines missed (previous frame repeated); up to half (those lines from the previous
+  stopped), or more than half of it was missed); incomplete: more than half of
+  the lines missed (frozen), or up to half (those lines from the previous
   frame). Lines are missed when the computer did not read from USB in time (assumed the usual cause), or when the
   decoder loses its place in a tape's signal and cuts a field short. Every other frame is in the file, once; the file
   is constant 25 / 29.97 fps, and after a jump the audio is fitted to the picture (at most 1 %
-  faster or slower until they match again; without a jump it is copied as it is). Then the source's
-  speed against nominal (average of the last 5 minutes) and the audio lost in transfer in ms (its gaps are bridged or faded,
+  faster or slower until they match again; without a jump it is copied as it is). Signal also has the source's
+  speed against nominal (average of the last 5 minutes).
+- **Computer and USB** (with the unit's name): frames missed (the computer did not read from USB in time; analog: the
+  previous frame repeated), frames the disk refused, and for analog the sound lost in transfer (its gaps are bridged or faded,
   [analog-engine.md](reference/analog-engine.md)).
+- **This file** (DV / HDV, while capturing): the open file's frames with errors and missed, once it is not the whole
+  capture (after a scene cut).
 
 Missed frames above 0.01 % add a hint to check that the unit does not share its USB bandwidth.
 
 After a capture has ended, the message over the empty preview shows the same text below its sentence
 (`pin_preview_capture_info`) until video comes in again.
 
-Both kinds of tooltip end with the unit's name, its **USB bandwidth** (`3.7 MB/s (USB bandwidth, last 5 min)`: all it sends,
-averaged) and its own **device buffer** over the last 5 minutes of frames, e.g. `62 % peak ·
-18 % average (device buffer, last 5 min)`: analog the FPGA's record FIFO, DV / HDV the FPGA's stream
+The Computer and USB group ends with the unit's own numbers over the last 5 minutes of frames, e.g. `Device buffer 62 % peak,
+18 % average · 3.7 MB/s (last 5 min)`: how full its **device buffer** got and its **USB bandwidth** (all it sends).
+The buffer is, for analog, the FPGA's record FIFO; for DV / HDV the FPGA's stream
 FIFO and the FireWire chip's receive FIFO together. A peak near 100 % means the computer read late
 enough that the unit nearly (or at 100 %: really) had to drop data. Only with the images that report
 it (dv HDL revision 8, acap / araw 7); [device-buffers.md](reference/device-buffers.md).
