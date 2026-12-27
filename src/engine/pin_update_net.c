@@ -16,7 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pin_update_check(): downloads the published VERSION file and compares it with
+/* pin_update_net_check(): downloads the published VERSION file and compares it with
  * this build's version. Windows uses WinHTTP; macOS and Linux load libcurl at run
  * time (dlopen), so the core has no build or package dependency on it and a system
  * without it simply never sees an update. Every failure is silent: the caller gets

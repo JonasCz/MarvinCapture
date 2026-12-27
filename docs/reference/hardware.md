@@ -104,7 +104,7 @@ in the config channel (the model table marks it by its FX2 board, `PINNACLE_MODE
   bring-up with `PINNACLE_ERR_NOT_FOUND` ("replug it").
   The 500/510 boot from EEPROM and never need this.
 
-  **Bench, 2026-12-18 (hardware round 8, `build/hw-tests-2026-12-18-r8/`, vendor path only):** a
+  **Bench, 2026-12-18 (hardware round 8, vendor path only):** a
   second Deluxe unit on macOS, behind a hub (`usb:1-1.3`). Cold it enumerates as 2304:0206 with no
   product string; the `07` probe fails (`LIBUSB_ERROR_NOT_FOUND`), `fx2-marvin.bin` (4,944 bytes) goes
   down in 110 ms and the unit answers again after 1.8 s, same PID and port, iProduct "Pinnacle High
@@ -127,8 +127,7 @@ in the config channel (the model table marks it by its FX2 board, `PINNACLE_MODE
   driver ran on already holds our value; owner 2026-12-19). If the read fails the open is refused (owner 2026-12-19; no fallback to the constant)
   ([fx2-firmware.md](fx2-firmware.md#deluxe-id-eeprom-and-guid)).
 
-  **Bench, 2026-12-18 (round 9, our FX2 firmware 0.4 on the Deluxe; `build/hw-tests-2026-12-18-r9/`,
-  details in [fx2-firmware.md](fx2-firmware.md#hardware-results)):** our Deluxe
+  **Bench, 2026-12-18 (round 9, our FX2 firmware 0.4 on the Deluxe; details in [fx2-firmware.md](fx2-firmware.md#hardware-results)):** our Deluxe
   images (minimal and full) RAM-load and re-enumerate (~2 s) with descriptors byte-identical to the
   vendor's; the core's `07 00` probe gets no `07 01` from ours, so any normal bring-up RAM-loads the
   vendor firmware again (no replug needed). Board facts measured: **FX2 PE7 = FPGA nSTATUS, PE6 =

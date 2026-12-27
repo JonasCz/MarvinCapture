@@ -337,7 +337,6 @@ int pin_dvsynth_hdv_packet(pin_dvsynth_t *s, const uint8_t *ts, unsigned count, 
 /* ------------------------------------------------------------------ the rest */
 
 void pin_dvsynth_drop_iso(pin_dvsynth_t *s, unsigned n) { s->rt_drop_iso += n; }
-void pin_dvsynth_drop_usb(pin_dvsynth_t *s, unsigned n) { s->rt_drop_usb += n; }
 void pin_dvsynth_damage_next(pin_dvsynth_t *s) { s->rt_damage = 1; }
 unsigned pin_dvsynth_dbc(const pin_dvsynth_t *s) { return s->dbc; }
 const pin_dvsynth_stats_t *pin_dvsynth_stats(const pin_dvsynth_t *s) { return &s->st; }

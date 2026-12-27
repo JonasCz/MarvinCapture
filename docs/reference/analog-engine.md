@@ -302,7 +302,7 @@ The software decoder has its own flywheel for both (decode/ycdecode/README.md, "
 
 ## Raw samples
 
-`MarvinCaptureCLI --decoder software --write-raw-samples BASE` (`pin_set_raw_samples`, a developer
+`MarvinCaptureCLI --decoder software --write-raw-samples BASE` (`pin_session_set_raw_samples`, a developer
 option) writes the bytes the decoder gets (`on_raw`, so after decompression, the Y/C phase hold and the
 fill of lost records) into files, one byte per sample at the line-locked 13.5 MHz (864 samples a line
 PAL, 858 NTSC). The names carry the format, the rest follows from it and the file size: S-Video as

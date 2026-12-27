@@ -20,8 +20,11 @@ reference pages).
 - **Release not built end to end:** the Windows installer (`scripts/package-windows.ps1` downloads libwdi
   and the WDK) was not built, its contents only checked by hand; the macOS GUI changes of 2026-12-19/20 were
   not compiled (no Mac); Android is unchanged in behaviour. The release is the GUIs, MarvinCaptureCLI,
-  MarvinPlayoutDV, MarvinPlayoutAnalog and the decoder library; MarvinFpgaTool, MarvinUSBtest, anacheck, anabench and the round-13 scripts are
+  MarvinPlayoutDV, MarvinPlayoutAnalog and the decoder library; MarvinFpgaTool, MarvinUSBtest, anacheck and anabench are
   developer tools only (owner, 2026-12-20).
+- **The round-13 hardware check scripts are in the git history** (`scripts/hw/round13-*.sh`, `deluxe-ee-guard.sh`,
+  `raw-dump-packets.py`, removed 2026-12-27): get them back for the hardware checks that used them
+  (analog, app flow, 400 kHz I2C, Deluxe EEPROM compare).
 - **Behaviour without external power** (owner, 2026-12-19): the Deluxe (self-powered, descriptor 0 mA)
   dropped off USB mid-run when its supply was cut by accident. Check per model what a box does on USB power
   alone (does it enumerate, what the core reports) and when the supply goes away during a capture or a
@@ -44,9 +47,7 @@ present).
 | C15 | `CFG_TIMEOUT_MS` 2000 x `CFG_STALE_REPLIES` 4 (`pinnacle_cfg.c`): a unit that does not answer costs ~10 s in `pinnacle_read_guid`'s vendor branch; shorter identify timeout | needs the rig: identify on a cold unit |
 | E5 | Session-level bus-reset poll (`pin_session.c`, `bus_pending` / `bus_sig`: SELF_ID_COUNT every 0.5 s) though `pin_dvlink_service()` already counts resets and restores the connection; drive `bus_changed` from the link | live DV path (stop rule for a moved cable), medium-high risk; needs hardware |
 | E6 | Pluggable analog source (`pin_session_set_analog_source`, `g_asrc`, the `!s->asrc` branches and "not available in this build" texts): `pin_api.c` always registers `pin_asrc_anacap_ops()`; call it directly | pin_session.c / analog engine |
-| E8 | API without a front end: deck modes (`pin_deck_mode_*`, `pin_deck_send_mode`), `pin_set/get_sync_mode`, concealment get / set / defaults, analog stats, `pin_software_decoder_info/_benchmark`, `pin_player_info`, `pin_script_step_text`, `pin_update_check` (Android uses `pin_update_check_json`); analog playout `pin_playout_*` (CLI only since 2026-12-19, no GUI) | owner: wire into the apps or drop, per group |
-| E9 | `#if 0` dv_blank pass in `pin_session.c` and the unused `pass_index` (`pin_session_priv.h`) | pin_session.c |
-| G3 | Dead GUI interop declarations: Windows `Native.cs` (`DeckStateName`, `FormatInfo`, `FormatRetryStatus`, `FormatRetryTooltip`, `FormatTimeLeft`, `DeviceLabelClean`, `MonitorAvailable`, `SetFirmwareDir`), macOS `Pin.swift` (`deckStateName`, `formatRetryStatus`, `formatRetryTooltip`, `formatTimeLeft`), Android `Core.java` + `marvin_jni.c` (`setLogLevel`, `logFileWrite`, `formatQualityHint`, `formatRemaining`, `stateIsCapturing`, `previewEnable`) | delete when all three GUIs are next built |
+| E8 | API without a front end: analog concealment get / set / defaults and analog stats (the replay tests use them); analog playout `pin_playout_*` (CLI only since 2026-12-19, no GUI) | owner: wire into the apps or drop |
 
 ## DV capture bugs from testing
 
@@ -110,6 +111,89 @@ Hardware checks not yet done through the app ([core-runtime.md](../reference/cor
   codec option beyond the PAL / NTSC defaults (`--std` pal-n / ntsc-j / pal-60 / ntsc-443, `--output`,
   filters, `--wss` / `--cgms`, `--volume`); only the model tests in `test_pin_playout` cover them.
 
+## Cameras, tapes, drives and hosts not yet tried
+
+Seen so far: one Canon HDV camcorder (1080i/25), a few DV camcorders (25 fps), analog PAL composite / S-video
+and NTSC composite. "In code" = covered by ctest on synthetic data only.
+
+### App open path and FireWire
+
+- Open path per model: takeover without re-enumeration (500-USB, 700-USB), an open when our firmware already
+  runs, the POWER cycle before the first image load, a missing or wrong image file (the message), close and
+  reopen, a replug; how long the open takes. Android (`-d fd:N`; the Deluxe cannot be opened from a descriptor).
+- Deck control: every transport command, TIME CODE while winding.
+- Bus resets with a camera: cable moved, camera off and on, power save, tape loaded; during a capture
+  (`PIN_STOP_CAMERA_LOST`) and while waiting for the first frame.
+- Other bus layouts: two nodes (only the first that answers oMPR is taken), a source that wants an allocated
+  channel or has several output plugs, S200 / S400.
+- **Slow re-reads** (`--retry-slow`, [retry.md](../retry.md#slow-re-reads-dv)): used on two tapes (2026-12-25) and
+  changed since. Check: slow play begins before the damage (lead-in), landings within about 1.5 s with several
+  slow modes per wind, no concealed frames left (Canon MV890), the search for the best speed, the return to
+  normal speed without another wind, a refused `--slow-speed`, and on a deck that slows the sound down (Sony) the
+  delay correction, also with 32 kHz 12-bit.
+
+### HDV
+
+- **HDV MOV / MKV from a real tape** (in code; [hdv.md](../reference/hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)):
+  a clean tape and a worn one (error count against a raw `.m2t` of the stretch), the files in Resolve, CPU on a
+  slow computer and a phone (`reencode_behind`), the `aspect_hdv` setting.
+- **Scene split on a real tape**: the Canon writes a zero GOP timecode, so only the camera clock can split;
+  unknown whether it jumps at a new recording and whether recordings start on a closed GOP. Also a blank stretch
+  over 1 s, pauses and REC START.
+- The aux stream (PID `0x811`, probably recording date / time) is not read: keep a short capture, find the packs.
+- A titled raw `.m2t` in MediaInfo and an editor (the added SDT).
+- **1080i/29.97** and bottom field first (drop-frame GOP timecode `;`, TIME CODE, `--wait timecode=`);
+  **720p** (JVC): other PIDs, GOP timecode at 50 / 60; **24p / 25F / 30F**: `repeat_first_field` is not read, so
+  rate, length, split and MOV / MKV timing are probably wrong.
+- PAT / PMT are parsed from single packets (`hdv_scan_pat_pmt()`): a section split over two packets (possible on
+  other makers' cameras) is cut short. HDV audio at 44.1 / 32 kHz or mono has no test.
+
+### DV
+
+- Error counts on a worn live tape against what is visible (the Sony and Samsung quirks in `dv_error.c` come from
+  files); frames lost at a real dropout.
+- 16:9 DV and a 4:3 / 16:9 change mid-tape; 32 kHz 12-bit and 4-channel audio, an audio mode change mid-tape
+  (keep a short NTSC 12-bit recording as `tests/data/dv-ntsc-32k.dv`); 24p / 24pA tapes (DVX100, Canon 24F);
+  DVCAM, DVCPRO25, Digital8 (also as decks).
+- **Tapes that mix DV and HDV, or PAL and NTSC** (in code): what the camera or deck sends at the switch (bus
+  reset, gap, garbage, plug / format change timing), then set MarvinPlayoutDV's format-switch defaults to match
+  ([playout.md](../reference/playout.md#tapes-that-mix-formats)); the same for an HDV format or PID change.
+
+### Other makers' cameras and decks
+
+- Never tried: Sony HDV, JVC, Panasonic HDV, dedicated decks. Record per device in
+  [deck-control.md](../reference/deck-control.md): UNIT INFO, SUBUNIT INFO, transport-state bytes per mode, TIME
+  CODE answers in camera and VCR mode, oMPR / oPCR, an AV/C `--debug` log, a short capture.
+- Code assumptions to watch: the tape subunit is at `0x20` (SUBUNIT INFO is never sent), camera vs VCR mode is
+  not detected, absolute track number is not used, and there is no "deck not responding" status.
+
+### Analog
+
+- NTSC S-video, PAL-M, PAL-N, NTSC-J and SECAM sources; weak or jittery sources with `--std auto`.
+- The standard changing during a capture (the restart happens only while READY).
+- A capture of an hour or more with a real signal, audio checked to the end.
+
+### Drives, hosts and GUIs
+
+- FAT32 stick (the detection itself is untested; analog stops at 4 GiB), a nearly full, slow, network or pulled
+  drive (also analog AVI / FFV1), an 8-hour capture per OS, a DV AVI over 1 GiB in an editor.
+- Android on a phone (never run with the box): permission and attach intent, unplug, thermal, Android 11-16,
+  16 KB pages, the MediaCodec encoder, HDV MOV / MKV. Windows on Arm, Intel macOS, AMD / ASMedia / Renesas USB
+  controllers, hubs, a live capture with each hardware encoder, the CLI when its console closes or at logoff.
+- Sleep, resume and USB autosuspend are not handled.
+- GUIs: aspect / title / scene-split enable states and tooltips; Windows logoff / shutdown during a capture; the
+  stop dialog when a file cannot be finished (all three).
+- **Live sound buffer** (`pin_monbuf.c`, 2026-12-25): listen on all three GUIs, stable and unstable tape, analog
+  and DV: no crackle, `audio monitor: N gap(s)` only when the source stops, lip sync.
+
+### Test gaps and open decisions
+
+- No scripted AV/C / bus-reset seam for the session's deck code; no USB seam for libusb; CI runs only on manual
+  dispatch and has no sanitizer builds.
+- Decide: split a zero-timecode HDV tape by the aux stream's date? Detect 24p (and remove pulldown)? A
+  12-bit <-> 16-bit audio change starting a new file, and format cuts counting as scene numbers: wanted? An
+  analog standard change mid-capture: new file, stop or carry on? Sleep: stop with "device lost"?
+
 ## DV playout
 
 [playout.md](../reference/playout.md):
@@ -156,13 +240,6 @@ the background.
 - Optional A/B: hold the codec or SAA7113 in reset while dv runs (BIT_CLK pad 93 sits next to the PCI clock
   pad 92).
 - The 48 MHz bulk ceiling (~40 MB/s) is a figure in principle; never measured.
-- Untracked dev images left in `fpga/*/out` (`acap_fdslow`, `acap_fd16`, `acap_sda24`, `acap_diag_fdslow`,
-  `acap_diag_fd16`, `aplay_vpo24`, `dv_pci16`, `dv_rev2`, `dv_rev3`): their drive-table entries are gone;
-  delete them? The removed 30 MHz images (`acap30*`, `araw30*`, `acap_diag30*`, `aplay30*`)
-  likewise.
-- Stale comments: `scripts/re/drive-table.txt` header (still describes the bitstream check and 24 mA for
-  unlisted pads), the `pin_fpkt.h` REG_FX2 comment (disagrees with `regs_common.v`), build.sh "lint on the
-  Mac".
 
 ### dv and dvout, host 1394 ([fpga-dv.md](../reference/fpga-dv.md), [host-1394.md](../reference/host-1394.md))
 

@@ -5,8 +5,8 @@ Two lossless coders: the one for raw analog samples (the FPGA coder in the `araw
 [Decoder speed](#decoder-speed) and its study) and [coder A](#coder-a-acap) for acap's BT.656 lines. Reference model
 and decoder: `src/engine/pin_codec.{c,h}` (in `pinnacle_engine_pure`; test `tests/engine/test_pin_codec.c`);
 record level: `pin_acap` (`pin_acap_code_raw`, the reference encoder for whole records) and `pin_rawdec`
-(multi-threaded decode). Tools: `decode/codec/` (`codec_bench`, golden vectors;
-[README](../../decode/codec/README.md)).
+(multi-threaded decode). The benchmark tools (`codec_bench`, `acap_line_bench.py`) are in the git history under
+`decode/codec/`.
 
 **Normative:** the lane-line format, prediction, adaptive state and entropy coder, encoder rules and the
 interleaved lanes below. `pin_codec.c` and this page must agree; the golden-vector test in
@@ -322,7 +322,7 @@ anything else is a damaged line. The worst case is n x 20 bits (every byte an es
 
 ### Coder A ratios
 
-Measured with the reference encoder (`python -I decode/codec/acap_line_bench.py FILE`) on PAL composite
+Measured with the reference encoder (`acap_line_bench.py`, git history under `decode/codec/`) on PAL composite
 recorded through the SAA7113 on a 510-USB; the image codes the same bytes. One tape only; not covered: NTSC,
 S-Video, worn tapes, tuner snow.
 

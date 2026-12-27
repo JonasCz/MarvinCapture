@@ -151,8 +151,6 @@ MJ_FN(jint, setFirmwareDir)(JNIEnv *env, jclass c, jstring dir)
 
 MJ_FN(jint, encodersProbe)(JNIEnv *env, jclass c) { (void)env; (void)c; return pin_encoders_probe(); }
 MJ_FN(void, setCpuKeepBusy)(JNIEnv *env, jclass c, jint mode) { (void)env; (void)c; pin_set_cpu_keep_busy(mode); }
-MJ_FN(void, setLogLevel)(JNIEnv *env, jclass c, jint level) { (void)env; (void)c; pin_set_log_level(level); }
-
 /* The core's log file in dir (the app's cache directory, which Android clears when space runs
  * low; the core deletes ours after 7 days): its path, or null. */
 MJ_FN(jstring, logFileStart)(JNIEnv *env, jclass c, jstring dir)
@@ -163,14 +161,6 @@ MJ_FN(jstring, logFileStart)(JNIEnv *env, jclass c, jstring dir)
     if (pin_log_file_start(d, "MarvinCapture", path, sizeof(path)) != PIN_OK)
         return NULL;
     return mj_string(env, path);
-}
-
-MJ_FN(void, logFileWrite)(JNIEnv *env, jclass c, jstring line)
-{
-    (void)c;
-    char l[1024];
-    mj_utf8(env, line, l, sizeof(l));
-    pin_log_file_write(l);
 }
 
 MJ_FN(void, uiHeartbeat)(JNIEnv *env, jclass c, jboolean alive) { (void)env; (void)c; pin_ui_heartbeat(alive ? 1 : 0); }
@@ -453,27 +443,11 @@ MJ_FN(jobjectArray, formatOptionTexts)(JNIEnv *env, jclass c, jint f)
     return r;
 }
 
-MJ_FN(jstring, formatQualityHint)(JNIEnv *env, jclass c, jint f, jint q, jint deint, jboolean is60)
-{
-    (void)c;
-    char h[256];
-    pin_format_quality_hint((pin_format_t)f, q, deint, is60 ? 1 : 0, h, sizeof(h));
-    return mj_string(env, h);
-}
-
 MJ_FN(jstring, formatBytes)(JNIEnv *env, jclass c, jlong bytes)
 {
     (void)c;
     char b[64];
     pin_format_bytes((uint64_t)bytes, b, sizeof(b));
-    return mj_string(env, b);
-}
-
-MJ_FN(jstring, formatRemaining)(JNIEnv *env, jclass c, jdouble seconds)
-{
-    (void)c;
-    char b[64];
-    pin_format_remaining(seconds, b, sizeof(b));
     return mj_string(env, b);
 }
 
@@ -500,12 +474,6 @@ MJ_FN(jboolean, stopReasonAbnormal)(JNIEnv *env, jclass c, jint r)
 {
     (void)env; (void)c;
     return pin_stop_reason_abnormal((pin_stop_reason_t)r) != 0;
-}
-
-MJ_FN(jboolean, stateIsCapturing)(JNIEnv *env, jclass c, jint st)
-{
-    (void)env; (void)c;
-    return pin_state_is_capturing((pin_state_t)st) != 0;
 }
 
 static void log_event(const pin_event_t *e)
@@ -566,7 +534,6 @@ MJ_FN(jstring, inputUnavailable)(JNIEnv *env, jclass c, jint in)
 MJ_FN(jint, setStandard)(JNIEnv *env, jclass c, jlong s, jint std) { (void)env; (void)c; return (jint)pin_set_standard(S(s), (pin_std_t)std); }
 MJ_FN(jint, setControl)(JNIEnv *env, jclass c, jlong s, jint ctl, jint v) { (void)env; (void)c; return (jint)pin_set_control(S(s), (pin_control_t)ctl, v); }
 MJ_FN(void, setAspect)(JNIEnv *env, jclass c, jlong s, jint a) { (void)env; (void)c; pin_set_aspect(S(s), (pin_aspect_t)a); }
-MJ_FN(void, previewEnable)(JNIEnv *env, jclass c, jlong s, jboolean on) { (void)env; (void)c; pin_preview_enable(S(s), on ? 1 : 0); }
 MJ_FN(void, monitorEnable)(JNIEnv *env, jclass c, jlong s, jboolean on) { (void)env; (void)c; pin_monitor_enable(S(s), on ? 1 : 0); }
 /* cmd = pin_deck_cmd_t (Core.DECK_*). Non-blocking. */
 MJ_FN(jint, deck)(JNIEnv *env, jclass c, jlong s, jint cmd)

@@ -49,7 +49,7 @@ Options (settings, [cli.md](../cli.md)): `-i composite|svideo`,
 default, finds PAL, NTSC, NTSC 4.43 or PAL-60 from the signal, see "Auto standard" below), `--brightness`,
 `--contrast`, `--saturation`, `--hue`, `--sharpness`, `--audio-gain`,
 `--sync-mode vtr|tv` (the decoder's line-sync timing: `vtr`, the default, for tapes; `tv`,
-fast locking, for stable sources; API `pin_set_sync_mode()`, see "Worn tapes" below). The GUIs
+fast locking, for stable sources; script option in the engine (`pin_session_set_sync_mode()`), see "Worn tapes" below). The GUIs
 have no control for the sync mode; one started with a command line that has steps applies it
 (the script runner sets it). `--debug` shows the bring-up steps and the detected standard.
 

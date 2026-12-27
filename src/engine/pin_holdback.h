@@ -88,9 +88,6 @@ void pin_holdback_init(pin_holdback_t *q, void (*commit)(void *, const uint8_t *
 void pin_holdback_push(pin_holdback_t *q, const uint8_t *data, size_t len, long frame_index,
                        unsigned flags);
 
-/* Commits the oldest units until at most n are held. */
-void pin_holdback_keep_last(pin_holdback_t *q, size_t n);
-
 /* Commits the units from the head whose frame_index < frame_index (stops at
  * the first one that is not, so the order stays). */
 void pin_holdback_release_before(pin_holdback_t *q, long frame_index);

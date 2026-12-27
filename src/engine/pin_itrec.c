@@ -652,11 +652,6 @@ size_t pin_itrec_model_queued(const pin_itrec_model_t *m)
     return m ? (m->qlen[0] - m->qoff[0]) + (m->qlen[1] - m->qoff[1]) : 0;
 }
 
-unsigned pin_itrec_model_ring_used(const pin_itrec_model_t *m)
-{
-    return m ? 4u * ring_used_q(m) : 0;
-}
-
 static int is_empty_len(unsigned len)
 {
     return len <= PIN_ITREC_CIP;   /* h_nq <= 2 in the HDL: 0 or 8 bytes */

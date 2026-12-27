@@ -19,7 +19,7 @@
  * FX2 firmware (the fw-* commands): take the unit over, load an image (after the identity and lint
  * gates), read and write the image registers, receive the packet stream from EP 0x82 + EP 0x86
  * (docs/reference/stream-format.md) with per-stream statistics, the analog / DV capture and playout
- * tests; the boot-EEPROM dump (ee-dump) and the offline decoders (parse, dv-raw).
+ * tests; the boot-EEPROM dump (ee-dump) and the offline decoder (parse).
  *
  * The USB thread runs pinnacle_fpkt_read_loop() and only reaps, copies and resubmits; the loop's
  * worker thread (cfg ring_bytes, --ring-mb) feeds pin_fpkt (CRC, merge, records) and writes the
@@ -74,7 +74,6 @@
 #define EXIT_CHECK 4   /* ran, but the data was not as expected (CRC errors, loss, bad test records) */
 
 static volatile int g_stop;
-static const char *g_script;   /* fw-stream --script FILE */
 static int g_debug;
 static const char *g_argv0;
 
@@ -132,38 +131,28 @@ static void usage(void)
 "                 --full --yes first; I2C_READ a0 with one address byte, 8 x 16 bytes), read twice,\n"
 "                 checked (C0/C2 2304/0206 header, GUID 74-7f = the unit's); --i2c-speed 100|400 first\n"
 "Our own FX2 firmware (fx2fw/, docs/reference/fx2-firmware.md; RAM only, a replug restores the vendor's):\n"
-"  fw-desc-check [--minimal|--full] [--ihx FILE]\n"
-"                 read-only: the image's descriptors (PID / power patched from the device) against\n"
-"                 what the device returns for GET_DESCRIPTOR\n"
 "  fw-load [--minimal|--full] [--ihx FILE] [--alt N] [--no-guid] [--reload] --yes\n"
 "                 takeover: vendor probe, GUID read (--no-guid: not), descriptor compare (refused on\n"
 "                 a difference), hold / write / read back / release, SET_CONFIGURATION +\n"
 "                 SET_INTERFACE N (default 0), probe. Default: the embedded minimal image.\n"
 "                 --reload over our firmware: the GUID comes from its info block (refused if that\n"
 "                 has none, unless --no-guid); an all-zero GUID is never stashed\n"
-"      --chunk N       fw-load / fw-desc-check: bytes per 0xA0 transfer (even, 2..4096, default 512)\n"
+"      --chunk N       fw-load: bytes per 0xA0 transfer (even, 2..4096, default 512)\n"
 "  fw-probe       which firmware runs (f8): the vendor's or ours, with our probe fields\n"
 "  fw-info        the host info block (GUID / PID / state stashed at the load)\n"
-"  fw-echo BYTE.. EP1 round trip\n"
-"  fw-ports       PORT_READ (IOA IOD OEA OED IOE OEE IOC)\n"
-"  fw-port-write PORT MASK VALUE [..]   hex triples; port 0 IOA 1 IOD 2 OEA 3 OED (policy: board.h)\n"
-"  fw-line LINE LEVEL                   LINE saa-ce|enc-rst|prst|codec-rst|fpga-blk or 0-4,\n"
-"                                       LEVEL low|high|float (aplay: codec-rst only with reg 20 b4 = 0)\n"
-"  fw-ifclk 30|48 [--invert]            (48 only while PRST# is held; PRST# never released at 48)\n"
-"  fw-fifo-reset\n"
 "  fw-i2c-wr ADDR BYTE..  /  fw-i2c-rd ADDR N [WBYTE..]   ADDR 4a, 54 or f0 (8-bit), hex; the first\n"
-"                 byte written is the sub-address / register. aplay interlocks as i2c-wr / wr. f0: refused\n"
+"                 byte written is the sub-address / register (aplay interlocks apply). f0: refused\n"
 "                 unless an image of ours runs (CONF_DONE, register 00 = 4d), of the design\n"
 "                 --expect-design NAME (or the script's expect-design) names; --any-design: no check\n"
 "  fw-i2c-speed 100|400\n"
-"  fw-stream [--secs N] [--ctrl HEX] [--dump N] [--out FILE] [--raw FILE] [--script FILE] --alt 3 --pa3-low\n"
+"  fw-stream [--secs N] [--ctrl HEX] [--dump N] [--out FILE] [--raw FILE] --alt 3 --pa3-low\n"
 "                 receive packets from the running image: per-stream counters, records (registers through\n"
 "                 our firmware). --secs N: stop after N seconds (default: Ctrl-C); --ctrl HEX: register 04\n"
 "                 while streaming (default 01: streams on); --dump N: the first N records of each stream\n"
 "                 (hex); --out FILE: every record (u8 stream, u8 record type, u16 LE length, payload);\n"
 "                 --raw FILE: every transfer (u8 endpoint 0x82 / 0x86 / 0x81 (audio packets of an\n"
 "                 fw-acap-capture; its replies are left out), 3 zero bytes, u32 LE length, the\n"
-"                 bytes; input for parse); --script FILE: tunnel commands while the streams run (dv)\n"
+"                 bytes; input for parse)\n"
 "  fw-aplay-out [--fill pad|lines] [--secs N] [--ctrl HEX] [--ep2-only] [--raw-video] [--transfers N] --alt 2\n"
 "               --pa3-low\n"
 "                 aplay OUT stream test (alt 2): pad records only (SLRD sweep) or generated lines + tone\n"
@@ -199,7 +188,6 @@ static void usage(void)
 "                 (dv*, dvout*, acap*, aplay*, araw*, usbtest*) gives the image (hex ids: 1 dv, 2 acap,\n"
 "                 3 aplay, 4 araw, 5 dvout, 6 usbtest)\n"
 "  fw-fpga-status / fw-fpga-abort\n"
-"  fw-alt N       SET_INTERFACE N (lasts only until the next tool invocation opens the unit)\n"
 "  fw-1394 up | rom NODE [--len N] | avc NODE BYTE.. | idle SECS | reset | reg OFF [VAL]\n"
 "                 the host 1394 stack over the dv image, in this one process: alt 3, PA3 low, streams on\n"
 "                 (the IR data), link_init (GUID into PCI config 70/74), self-IDs and\n"
@@ -209,7 +197,7 @@ static void usage(void)
 "                 then read back). NODE 0-62, ffcN or other. Link, layer, streams off\n"
 "                 at the end. Needs dv loaded (fw-fpga-load) and our full firmware\n"
 "  fw-dv-capture [IMAGE.rbf] [--out PATH] [--secs N] [--play] [--node NODE] [--channel N] [--pause-ms N]\n"
-"                [--transfers N] [--raw FILE] [--dump N] [--bus-reset-at SECS]\n"
+"                [--transfers N] [--dump N] [--bus-reset-at SECS]\n"
 "                 DV / HDV capture with the dv image (phase 2, IR) in one process: loads IMAGE (or uses the\n"
 "                 running dv; another image running: the shipped dv is loaded, said so), link up as\n"
 "                 fw-1394 up, the source (the first other node with an oMPR, or --node) connected on its\n"
@@ -220,13 +208,11 @@ static void usage(void)
 "                 skipped, framing overhead, throughput. IR restarted by itself (bounded) on a lasting\n"
 "                 desync or a silent context. Reads queued: 256 x 512 bytes per endpoint (~70 ms of DV).\n"
 "                 --pause-ms N: the USB reads pause N ms once a second (stall test; 4 transfers queued\n"
-"                 unless --transfers). --raw FILE: the image's raw IR mode instead (register 98 b2; --secs\n"
-"                 default 0.2; with --pause-ms: an overflow dumped raw): every FW3226 write quadlet to FILE\n"
-"                 and decoded (header / trailer layout, byte order, event codes, overflow fill; --dump N).\n"
+"                 unless --transfers).\n"
 "                 --bus-reset-at SECS: a bus reset from this process SECS after the start (the connection\n"
 "                 is restored as after any reset; a second process opening the box would reset the image)\n"
 "  fw-dv-out FILE... [--secs N] [--play] [--channel N] [--speed s100|s200|s400] [--stall-ms N] [--queue-ms N] [--zero-len]\n"
-"            [--no-debt] [--no-cycle-match] [--no-fcp-batch] [--image PATH] [--dev-image]\n"
+"            [--no-debt] [--no-cycle-match] [--image PATH] [--dev-image]\n"
 "                 DV / HDV playout + virtual deck with the dvout image (phase 3, IT) in one process: loads\n"
 "                 PATH (default fpga/dvout/out/dvout.rbf; 30 MHz, PRST# released), alt 2 (EP 0x02 + 0x06 OUT),\n"
 "                 PA3 low, identity 01 = 5 / 'DO', 04 = 01, 55 = 06; link up over the tunnel with the I2C event\n"
@@ -239,8 +225,7 @@ static void usage(void)
 "                 Test knobs: --stall-ms N (the OUT writer pauses N ms once a second: forced underruns),\n"
 "                 --queue-ms N (OUT data queued, 10-500, default 500; with --stall-ms alone a short queue),\n"
 "                 --zero-len (underruns as zero-length packets), --no-debt, --no-cycle-match (start at once).\n"
-"                 FCP batching (default): up to 5 tunnel entries per I2C write to the queue port;\n"
-"                 --no-fcp-batch: one entry per write (the A/B of round-13 step 2ab). The engine is the\n"
+"                 The engine is the\n"
 "                 app's too (pin_dvplay_*, MarvinPlayoutDV). Threads: the link (drain, AV/C,\n"
 "                 the per-second IT status) is pumped about every 1 ms beside the stream, the stream\n"
 "                 never waits for it. A bus reset stops the stream; the virtual deck keeps running (frames\n"
@@ -250,10 +235,9 @@ static void usage(void)
 "                 target retries (3d). Fatal: the FW3226 writes no IT status (phase3 open question 3)\n"
 "                 RESULT OK: no framing error, no block overrun, first data writeback = S, no underruns\n"
 "                 (unless --stall-ms), writebacks clean; NO DATA (exit 5): nothing was transmitted\n"
-"  dv-raw FILE [--dump N]  offline: decode a fw-dv-capture --raw dump\n"
 "  fw-script FILE fw-* commands, one per line, in one process (no PA3 / image reset in between): fw-1394\n"
 "                 lines share one link; `sleep MS` serves the bus while it is up; a line ending in ' !' goes\n"
-"                 on after a failure. Not in a script: fw-load / -desc-check / -probe / -stream / -aplay-out /\n"
+"                 on after a failure. Not in a script: fw-load / -probe / -stream / -aplay-out /\n"
 "                 -acap-capture / -dv-capture. `expect-design NAME` (dv, acap, aplay, araw, dvout, ...): the\n"
 "                 running image is checked at once (refused: what runs, what is needed, how to load it) and\n"
 "                 again before the next f0 line after fw-fpga-load / fw-power / fw-fpga-abort\n"
@@ -265,10 +249,10 @@ static void usage(void)
 "                 FPGA and the analog section without a replug (the FPGA is unconfigured afterwards)\n"
 "  Each invocation opens the unit with SET_CONFIGURATION: it starts in alt 0, and with our full\n"
 "  firmware (0.3) PA3 is raised (FPGA I2C block held: no 0xf0 access; aplay clears RUN / PIXOE /\n"
-"  AC-link). Only `fw-line fpga-blk low` and --pa3-low lower PA3 (vendor firmware: release f0 and\n"
+"  AC-link). Only --pa3-low lowers PA3 (vendor firmware: release f0 and\n"
 "  its alt 2 / 3). For the fw-* commands that need our firmware:\n"
 "      --alt N         SET_INTERFACE N right after the open, before the command\n"
-"      --pa3-low       then LINE fpga-blk low (PA3 low), before the command\n"
+"      --pa3-low       then PA3 low (LINE fpga-blk), before the command\n"
 "      --any-design    no running-image check before image register access (fw-i2c-* f0, fw-aplay-out,\n"
 "                      fw-dv-capture, fw-stream): generic register access on any image\n"
 "      --expect-design NAME  fw-i2c-rd / -wr f0, fw-stream: refuse unless that design runs\n"
@@ -350,11 +334,11 @@ typedef struct {
     int alt;
     const char *fill;             /* fw-aplay-out --fill */
     int yes;
-    unsigned chunk;               /* fw-load / fw-desc-check: bytes per 0xA0 transfer */
+    unsigned chunk;               /* fw-load: bytes per 0xA0 transfer */
     /* fw-* (our own FX2 firmware) */
     int fw_variant;               /* -1 default (minimal), 0 --minimal, 1 --full */
     const char *ihx;
-    int no_guid, reload, use_ep2, invert, alt_given, have_clocks, have_pulse, desc_only;
+    int no_guid, reload, use_ep2, alt_given, have_clocks, have_pulse;
     int pa3_low;                  /* fw-*: LINE fpga-blk low after the open (and after --alt) */
     int any_design;               /* --any-design: no running-image check before image register access */
     unsigned expect_design;       /* --expect-design NAME: fw-i2c-rd / -wr f0 need that design (0: any of ours) */
@@ -428,7 +412,6 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
             }
         }
         else if (!strcmp(a, "--ep2")) o->use_ep2 = 1;
-        else if (!strcmp(a, "--invert")) o->invert = 1;
         else if (!strcmp(a, "--clocks")) { NEEDV(); o->clocks = (unsigned)atoi(v); o->have_clocks = 1; }
         else if (!strcmp(a, "--pulse")) { NEEDV(); o->pulse = (unsigned)atoi(v); o->have_pulse = 1; }
         else if (!strcmp(a, "--off-ms")) { NEEDV(); o->off_ms = (unsigned)atoi(v); }
@@ -485,7 +468,6 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         }
         else if (!strcmp(a, "--yuv")) o->yuv = 1;
         else if (!strcmp(a, "--fill")) { NEEDV(); o->fill = v; }
-        else if (!strcmp(a, "--script")) { NEEDV(); g_script = v; }
         else if (!strcmp(a, "--yes")) o->yes = 1;
         else if (!strcmp(a, "--chunk")) {
             NEEDV();
@@ -987,139 +969,6 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     return code;
 }
 
-/* ------------------------------------------------------------------ fw-stream --script (dv tunnel) */
-
-/* A script run while the streams are on (fw-stream --script FILE), one command per line ('#' comments):
- *   w REG B..            I2C write to 0xf0 from REG
- *   r REG N              I2C read, printed
- *   s MS                 sleep
- *   e OP B1 FL ADDR DATA one tunnel entry through the queue port a0 (tag automatic); waits for the
- *                        reply in the event drain, prints it; stops the script on a status != 0 unless the
- *                        line ends with '!'
- *   q OP B1 FL ADDR DATA [; OP ...]  up to 5 entries in one write to the queue port; waits for their replies
- *   poll ADDR MASK VAL MS   memory read (op 1, BE f, cmd 6) of ADDR until (data & MASK) == VAL or MS passed
- * Hex everywhere. */
-static int g_script_done;
-static p1394_tunnel_i2c_io_t g_sc;       /* the entry protocol's state (replies through the event drain) */
-
-/* One entry; the reply fields as bytes: tag, status, retries, lat, data LE. 0, -1. */
-static int sc_entry(uint8_t op, uint8_t b1, uint8_t fl, uint32_t addr, uint32_t data, pin_pci_reply_t *r, int quiet)
-{
-    pin_pci_entry_t e = { .op = op, .be = b1 >> 4, .cmd = b1 & 0xf, .flags = fl, .addr = addr, .data = data };
-    memset(r, 0, sizeof(*r));
-    int rc = p1394_tunnel_i2c_run(&g_sc, &e, 1, r);
-    if (!quiet)
-        printf("  entry op %x %02x fl %02x addr %08x data %08x -> %s tag %02x status %u retries %u lat %02x data %08x\n",
-               op, b1, fl, addr, data, rc ? "NO REPLY" : "", r->tag, r->status, r->retries, r->lat, r->data);
-    return rc;
-}
-
-static int sc_run(devctx_t *d)
-{
-    FILE *fp = fopen(g_script, "r");
-    if (!fp) { perror(g_script); return -1; }
-    p1394_tunnel_i2c_t bus;
-    p1394_tunnel_io_t io;
-    p1394_tunnel_i2c_fx2fw(&bus, d->fw);
-    p1394_tunnel_io_i2c(&io, &g_sc, &bus);
-    char line[512];
-    int rc = 0;
-    while (!rc && !g_stop && fgets(line, sizeof(line), fp)) {
-        char *h = strchr(line, '#');
-        if (h) *h = 0;
-        char *tok[80];
-        int n = 0;
-        for (char *t = strtok(line, " \t\r\n"); t && n < 80; t = strtok(NULL, " \t\r\n"))
-            tok[n++] = t;
-        if (!n) continue;
-        unsigned long v[80];
-        int force = 0;
-        for (int i = 1; i < n; i++) {
-            if (!strcmp(tok[i], "!")) { force = 1; v[i] = 0; continue; }
-            v[i] = strtoul(tok[i], NULL, 16);
-        }
-        if (!strcmp(tok[0], "w") && n >= 3) {
-            uint8_t b[64];
-            for (int i = 1; i < n && i < 64; i++) b[i - 1] = (uint8_t)v[i];
-            int acked = 0;
-            pinnacle_fx2fw_i2c_write(d->fw, PINNACLE_FPKT_I2C, b, n - 1, &acked);
-            printf("w %02lx: %d of %d acked\n", v[1], acked, n - 1);
-            if (acked != n - 1) rc = -1;
-        } else if (!strcmp(tok[0], "r") && n == 3) {
-            uint8_t b[64];
-            if (rs_rd(d, (uint8_t)v[1], b, (unsigned)v[2]) != 0) { rc = -1; break; }
-            printf("r %02lx:", v[1]);
-            for (unsigned long i = 0; i < v[2]; i++) printf(" %02x", b[i]);
-            printf("\n");
-        } else if (!strcmp(tok[0], "s") && n == 2) {
-            sleep_ms((unsigned)v[1]);
-        } else if (!strcmp(tok[0], "e") && n >= 6) {
-            pin_pci_reply_t rep;
-            int r = sc_entry((uint8_t)v[1], (uint8_t)v[2], (uint8_t)v[3], (uint32_t)v[4], (uint32_t)v[5], &rep, 0);
-            if (r || (rep.status && !force)) rc = -1;
-        } else if (!strcmp(tok[0], "q")) {
-            pin_pci_entry_t e[P1394_I2C_BATCH_MAX];
-            pin_pci_reply_t rep[P1394_I2C_BATCH_MAX];
-            unsigned ne = 0;
-            int i = 1;
-            memset(rep, 0, sizeof(rep));
-            while (i + 4 < n && ne < P1394_I2C_BATCH_MAX) {
-                e[ne++] = (pin_pci_entry_t){ .op = (uint8_t)v[i], .be = (uint8_t)v[i + 1] >> 4, .cmd = v[i + 1] & 0xf,
-                                             .flags = (uint8_t)v[i + 2], .addr = (uint32_t)v[i + 3], .data = (uint32_t)v[i + 4] };
-                i += 5;
-                if (i < n && !strcmp(tok[i], ";")) i++;
-            }
-            int r = p1394_tunnel_i2c_run(&g_sc, e, ne, rep);
-            uint8_t st[3] = { 0, 0, 0 };
-            rs_rd(d, 0x30, st, 3);
-            printf("q: %u entries in one write: %s, 30 = %02x 31 = %02x 32 = %02x\n", ne, r ? "NOT all replied" : "all replied",
-                   st[0], st[1], st[2]);
-            for (unsigned k = 0; k < ne && !r; k++)
-                printf("  tag %02x status %u data %08x\n", rep[k].tag, rep[k].status, rep[k].data);
-            if (r) rc = -1;
-        } else if (!strcmp(tok[0], "poll") && n >= 5) {
-            uint64_t t0 = mono_ms();
-            pin_pci_reply_t rep;
-            uint32_t dv = 0;
-            int ok = 0, tries = 0;
-            while (mono_ms() - t0 < v[4]) {
-                tries++;
-                if (sc_entry(1, 0xf6, 0, (uint32_t)v[1], 0, &rep, 1) || rep.status) break;
-                dv = rep.data;
-                if ((dv & v[2]) == v[3]) { ok = 1; break; }
-                sleep_ms(5);
-            }
-            printf("poll %08lx & %08lx == %08lx: %s after %d reads (%llu ms), last %08x\n", v[1], v[2], v[3],
-                   ok ? "yes" : "NO", tries, (unsigned long long)(mono_ms() - t0), dv);
-            if (!ok && !force) rc = -1;
-        } else {
-            printf("script: bad line '%s'\n", tok[0]);
-            rc = -1;
-        }
-        fflush(stdout);
-    }
-    fclose(fp);
-    if (rc) printf("script stopped (rc %d)\n", rc);
-    return rc;
-}
-
-static int sc_poll(devctx_t *d, sctx_t *c, double t, int second)
-{
-    (void)c; (void)second;
-    if (g_script_done)
-        return t > g_script_done + 1.0;
-    if (t < 0.3)
-        return 0;
-    int rc = sc_run(d);
-    /* switch the layer off whatever happened (control 0 through the tunnel, then 3b) */
-    pin_pci_reply_t rep;
-    sc_entry(3, 0, 0, 0, 0, &rep, 1);
-    rs_wr(d, 0x3b, 0);
-    printf("script end: layer off%s\n", rc ? " (after an error)" : "");
-    g_script_done = (int)t + 1;
-    return 0;
-}
-
 static int cmd_stream(devctx_t *d, const opts_t *o)
 {
     sctx_t c;
@@ -1128,7 +977,7 @@ static int cmd_stream(devctx_t *d, const opts_t *o)
     if (o->out && !(c.out = fopen(o->out, "wb"))) { perror(o->out); return EXIT_USAGE; }
     if (o->raw && !(c.raw = fopen(o->raw, "wb"))) { perror(o->raw); return EXIT_USAGE; }
     int bad = 0;
-    int code = run_stream(d, o, &c, (uint8_t)(o->ctrl ? o->ctrl : PIN_FPKT_CTRL_STREAMS), &bad, g_script ? sc_poll : NULL);
+    int code = run_stream(d, o, &c, (uint8_t)(o->ctrl ? o->ctrl : PIN_FPKT_CTRL_STREAMS), &bad, NULL);
     if (c.out)
         fclose(c.out);
     if (c.raw)
@@ -1541,13 +1390,6 @@ static const char *fw_board_name(int b)
     return b == PINNACLE_FX2FW_BOARD_MARVIN56 ? "500/510/700/710" : b == PINNACLE_FX2FW_BOARD_DELUXE ? "Deluxe" : "?";
 }
 
-static void fw_print_ports(const uint8_t *p)
-{
-    printf("Ports: IOA %02x IOD %02x OEA %02x OED %02x IOE %02x OEE %02x IOC %02x  (PRST# PD2 %s)\n", p[0], p[1],
-           p[2], p[3], p[4], p[5], p[6],
-           !(p[3] & 0x04) ? "not driven" : (p[1] & 0x04) ? "high = released" : "low = held");
-}
-
 static void fw_print_probe(const pinnacle_fx2fw_probe_t *p)
 {
     printf("Firmware: ours (MCFW), protocol %u.%u, firmware %u.%u, %s, board %s\n", p->proto_major, p->proto_minor,
@@ -1563,7 +1405,7 @@ static void fw_print_probe(const pinnacle_fx2fw_probe_t *p)
         printf("  FPGA / analog power (PA1): %s\n", pinnacle_fx2fw_power_name(p->power));
 }
 
-/* The image for fw-load / fw-desc-check: --ihx FILE, else the embedded one for the unit's board. */
+/* The image for fw-load: --ihx FILE, else the embedded one for the unit's board. */
 static pinnacle_fx2ram_image_t *fw_image(const devctx_t *d, const opts_t *o, int board, int *image_board)
 {
     uint16_t code_end = board == PINNACLE_FX2FW_BOARD_DELUXE ? PINNACLE_FX2RAM_CODE_END_FX2 : PINNACLE_FX2RAM_CODE_END_LP;
@@ -1602,7 +1444,7 @@ static pinnacle_fx2ram_image_t *fw_image(const devctx_t *d, const opts_t *o, int
     return img;
 }
 
-static int fw_takeover(devctx_t *d, const opts_t *o, int compare_only)
+static int fw_takeover(devctx_t *d, const opts_t *o)
 {
     int board = pinnacle_fx2fw_board_for_model(d->dev.model), image_board;
     pinnacle_fx2ram_image_t *img = fw_image(d, o, board, &image_board);
@@ -1624,11 +1466,9 @@ static int fw_takeover(devctx_t *d, const opts_t *o, int compare_only)
     to.pid = d->dev.model ? d->dev.model->pid : 0;
     to.read_guid = !o->no_guid;
     to.want_alt = o->alt_given ? o->alt : 0;
-    to.compare_only = compare_only;
     to.reload = o->reload;
-    if (!compare_only)
-        printf("Loading our FX2 firmware into RAM: this REPLACES the running FX2 firmware until the unit is\n"
-               "replugged (RAM only; the boot EEPROM is not written).\n");
+    printf("Loading our FX2 firmware into RAM: this REPLACES the running FX2 firmware until the unit is\n"
+           "replugged (RAM only; the boot EEPROM is not written).\n");
     pinnacle_fx2fw_takeover_report_t r;
     pinnacle_fx2fw_err_t e = pinnacle_fx2fw_takeover(&c, &ram, &hio, img, &to, &r);
     free(img);
@@ -1652,7 +1492,7 @@ static int fw_takeover(devctx_t *d, const opts_t *o, int compare_only)
                r.power_unexpected ? " (not the values expected for this model: used anyway)" : "");
         printf("Descriptors: %s (%u bytes compared)\n", r.desc_ok ? "identical" : "DIFFERENT", r.desc_bytes);
     }
-    int loaded = !compare_only && (!r.ours_before || to.reload);
+    int loaded = !r.ours_before || to.reload;
     if (r.stage >= PINNACLE_FX2FW_STAGE_LOAD && loaded) {
         fx2_print_report(&r.load);
         printf("CPUCS = 0 %s\n", r.load.released ? "written: our firmware runs from 0000" : "NOT written");
@@ -1885,22 +1725,6 @@ static int fw_autoload(devctx_t *d, pinnacle_fx2fw_t *c, unsigned design, const 
     return fw_fpga_load(d, c, &o);
 }
 
-/* LINE names / numbers 0-4. Line 5 (aux, PA1) is gone since firmware 0.3 / protocol 1.2: PA1 is
- * the FPGA / analog power enable (fw-power), the firmware answers it BAD_ARG; refused here before
- * anything is sent. */
-static int fw_line_id(const char *s, unsigned *v)
-{
-    static const char *names[] = { "saa-ce", "enc-rst", "prst", "codec-rst", "fpga-blk" };
-    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++)
-        if (!strcmp(s, names[i])) {
-            *v = i;
-            return 0;
-        }
-    if (parse_hex(s, FX2FW_LINE_COUNT - 1, v) != 0 || *v == FX2FW_LINE_AUX)
-        return -1;
-    return 0;
-}
-
 /* ------------------------------------------------------------------ aplay interlocks (pin_aplay_guard_*) */
 
 /* Which image runs decides whether the interlocks apply, so the readbacks go through this context:
@@ -1983,15 +1807,14 @@ static int ap_read_ctrl20(void *user, uint8_t *v)
     return ap_i2c_rd(a, PINNACLE_FPKT_I2C, PIN_APLAY_REG_CTRL, v);
 }
 
-/* kind 0: FPGA write (reg, data), 1: SAA7113 write (sub, data), 2: codec reset line. Returns 0 to
+/* kind 0: FPGA write (reg, data), 1: SAA7113 write (sub, data). Returns 0 to
  * go on; prints the reason and returns -1 when refused. */
 static int aplay_guard(aplay_ctx_t *a, int kind, uint8_t reg, const uint8_t *b, unsigned n)
 {
     pin_aplay_guard_io_t io = { ap_read_saa11, ap_read_ctrl20, a };
     char why[400];
     int r = kind == 0 ? pin_aplay_guard_fpga_write(reg, b, n, &io, why, sizeof(why))
-          : kind == 1 ? pin_aplay_guard_saa_write(reg, b, n, &io, why, sizeof(why))
-          : pin_aplay_guard_codec_reset(&io, why, sizeof(why));
+                      : pin_aplay_guard_saa_write(reg, b, n, &io, why, sizeof(why));
     if (r == PIN_APLAY_GUARD_OK) {
         if (a->state)
             pin_logf(PIN_LOG_DEBUG, "aplay interlock: checked (%s)\n", a->state == 1 ? "aplay runs" : a->note);
@@ -2277,7 +2100,7 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
         int r = fw_running(c, PIN_FPKT_DESIGN_APLAY, NULL, why, sizeof(why));
         if (r != PIN_RUNNING_OK)
             return fw_refuse("fw-aplay-out", r, why, PIN_FPKT_DESIGN_APLAY,
-                             ", then set the player up (round13-lib.sh r13_playout_config) and run it with --pa3-low");
+                             ", then set the player up and run it with --pa3-low");
     }
     int lines = o->fill && !strcmp(o->fill, "lines");
     uint8_t ctrl = (uint8_t)(o->ctrl & ~PIN_APLAY_CTRL_RUN) | (lines ? PIN_APLAY_CTRL_RUN : 0);
@@ -3400,7 +3223,6 @@ static struct {
      * USB read set-up (0 = fw-1394's 64 x 512 bytes), the final pin_fpkt counters (kept at streams off) */
     pin_fpkt_record_fn iso_fn;
     void *iso_user;
-    void (*on_async_loss)(void);
     unsigned transfers, stall_ms, stall_every_ms;
     pin_fpkt_stats_t last_stats;
     int have_last_stats;
@@ -3416,7 +3238,7 @@ static void f1394_on_record(void *ctx, unsigned stream, unsigned rtype, const ui
     }
 }
 
-/* p1394_tunnel_io_t.poll: the event drain; lost events are also reported to fw-dv-capture --raw */
+/* p1394_tunnel_io_t.poll: the event drain */
 static int f1394_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
 {
     int n = p1394_tunnel_i2c_drain_poll(user, l, timeout_ms);
@@ -3424,8 +3246,6 @@ static int f1394_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
     if (lost != F.lost_seen) {
         printf("fw-1394: event records lost (%llu so far): resynchronising\n", (unsigned long long)lost);
         F.lost_seen = lost;
-        if (F.on_async_loss)
-            F.on_async_loss();
     }
     return n > 0 ? n : g_stop ? -1 : n;
 }
@@ -3878,9 +3698,7 @@ static int f1394_cmd(const opts_t *o, const char **pos, int npos)
  * on USB (pin_fpkt lost / FPGA-dropped / framing) is reported to pin_dvrec before the next record.
  * The main thread serves the bus (pump, owed responses, bus resets, keep-alive) and once a second
  * reads the parser's status (99 desync, 9a) and the IR ContextControl (dead / not running: the
- * context is restarted, pin_dvrec reset). --raw: register 98 b2 instead; the FW3226's raw writes come
- * back as events (over I2C: far slower than DV, so the first packets, then gaps), p1394_tunnel_t.ir_raw_fn hands each quadlet to the dump file and the
- * decoder (pin_dvcap_raw). Ctrl-C ends the capture cleanly (its own flag: the bus stays served). */
+ * context is restarted, pin_dvrec reset). Ctrl-C ends the capture cleanly (its own flag: the bus stays served). */
 
 typedef struct {
     pin_dvrec_t *rec;
@@ -3893,10 +3711,6 @@ typedef struct {
     uint64_t first_ms, last_ms;   /* first / last stream-1 record */
     unsigned printed;
     uint64_t t0;
-    /* raw mode (main thread) */
-    pin_dvcap_raw_t *raw;
-    FILE *fraw;
-    unsigned dump, odd_printed;
 } dvcap_t;
 
 static dvcap_t *g_dvc;
@@ -4019,38 +3833,6 @@ static void dvc_on_iso(void *user, unsigned stream, unsigned rtype, const uint8_
     pin_dvrec_on_record(x->rec, stream, rtype, p, len);
 }
 
-/* raw mode: main thread (the pump) */
-static void dvc_raw_packet(void *user, const pin_dvcap_raw_packet_t *p)
-{
-    dvcap_t *x = user;
-    int odd = p->truncated || p->event != 0x11 || !p->run || p->header_swapped ||
-              (p->len > 8 && p->cip_rc != 0) || p->fill_at >= 0;
-    if (!p->truncated && p->index < x->dump) {
-        pin_dvcap_raw_packet_print(stdout, p);
-    } else if (odd && x->odd_printed < 12) {
-        x->odd_printed++;
-        pin_dvcap_raw_packet_print(stdout, p);
-    }
-}
-
-static void dvc_raw_fn(void *user, uint32_t off, uint32_t data)
-{
-    dvcap_t *x = user;
-    if (x->fraw)
-        pin_dvcap_dump_quadlet(x->fraw, off, data);
-    pin_dvcap_raw_feed(x->raw, off, data);
-}
-
-static void dvc_async_loss(void)
-{
-    dvcap_t *x = g_dvc;
-    if (x && x->raw) {
-        if (x->fraw)
-            pin_dvcap_dump_gap(x->fraw);
-        pin_dvcap_raw_gap(x->raw);
-    }
-}
-
 static void dvc_print_opcr(const char *what, uint32_t v)
 {
     printf("fw-dv-capture: %s %08x (on-line %u, broadcast %u, point-to-point %u, channel %u, rate S%u, payload %u "
@@ -4163,8 +3945,8 @@ static void dvc_bus_reset(uint16_t *node, int *connected)
 
 static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
 {
-    int code = EXIT_OK, raw = o->raw != NULL, started = 0, connected = 0, have_opcr = 0;
-    double secs = o->have_secs ? o->secs : raw ? 0.2 : 10.0;
+    int code = EXIT_OK, started = 0, connected = 0, have_opcr = 0;
+    double secs = o->have_secs ? o->secs : 10.0;
     uint16_t node = 0;
     uint32_t opcr = 0;
     pin_dvcap_wd_t wd;
@@ -4185,8 +3967,7 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     if (!x)
         return EXIT_DEVICE;
     x->fmt = -1;
-    x->dump = o->dump ? o->dump : raw ? 8 : 0;
-    if (o->out && !raw) {
+    if (o->out) {
         snprintf(x->base, sizeof(x->base), "%s", o->out);
         size_t bl = strlen(x->base);
         static const char *const ext[] = { ".dv", ".m2t", ".ts" };
@@ -4210,7 +3991,6 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     g_dvc_stop = 0;
     F.iso_fn = dvc_on_iso;
     F.iso_user = x;
-    F.on_async_loss = dvc_async_loss;
     if (o->pause_ms) {
         F.stall_ms = o->pause_ms;
         F.stall_every_ms = 1000;
@@ -4236,7 +4016,7 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         goto done;
     }
     pthread_mutex_lock(&F.sc.mu);
-    F.sc.dump = raw ? 0 : o->dump;
+    F.sc.dump = o->dump;
     pthread_mutex_unlock(&F.sc.mu);
 
     /* 3. the source and the channel */
@@ -4250,34 +4030,7 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     if (o->play && !node)
         printf("fw-dv-capture: --play: no source node: no AV/C\n");
 
-    /* 4. raw mode set-up: the dump, the decoder, the transport's raw hook; PLAY first (the tape runs
-     * when the short window opens) */
-    if (raw) {
-        if (!(x->fraw = pin_fs_fopen(o->raw, "w"))) {
-            perror(o->raw);
-            code = EXIT_USAGE;
-            goto stop;   /* the connection is released there */
-        }
-        fprintf(x->fraw, "# MarvinFpgaTool fw-dv-capture --raw: dv image raw IR mode (register 98 b2), channel %u, "
-                "dv HDL revision %u\n# one line per FW3226 write quadlet into region 2 + 0xF000: OFFSET DATA (hex, "
-                "AD[7:0] = the low byte); \"gap\" = events lost. Decode: MarvinFpgaTool dv-raw FILE\n", ch,
-                d->f.revision);
-        x->raw = malloc(sizeof(*x->raw));
-        if (!x->raw) {
-            code = EXIT_DEVICE;
-            goto stop;
-        }
-        pin_dvcap_raw_init(x->raw, dvc_raw_packet, x);
-        F.t.cfg.ir_raw = 1;
-        F.t.ir_raw_fn = dvc_raw_fn;
-        F.t.ir_raw_user = x;
-        if (o->play && node) {
-            dvc_deck(node, PIN_DECK_CMD_PLAY, "PLAY");
-            f1394_service(2000);   /* the tape up to speed before the window opens */
-        }
-    } else {
-        F.t.cfg.ir_raw = 0;
-    }
+    F.t.cfg.ir_raw = 0;
 
     /* 5. IR on */
     if (p1394_ir_start(&F.l, ch) != 0) {
@@ -4292,14 +4045,14 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     {
         uint8_t s99 = 0, p9a = 0;
         p1394_tunnel_ir_status(&F.l, &s99, &p9a);
-        printf("fw-dv-capture: IR context %u on channel %u%s: ContextControl %08x, 99 = %02x, 9a = %02x\n",
-               F.t.cfg.ir_context, ch, raw ? " (raw mode)" : "", F.t.ir_ctl_read, s99, p9a);
+        printf("fw-dv-capture: IR context %u on channel %u: ContextControl %08x, 99 = %02x, 9a = %02x\n",
+               F.t.cfg.ir_context, ch, F.t.ir_ctl_read, s99, p9a);
     }
-    if (!raw && o->play && node)
+    if (o->play && node)
         dvc_deck(node, PIN_DECK_CMD_PLAY, "PLAY");
 
-    /* 6. receive: serve the bus; the parser's status every DVC_POLL_MS, a status line a second (parsed
-     * mode). Revision 4 resyncs by itself after a FW3226 IR FIFO overflow (9b counts it); the restart
+    /* 6. receive: serve the bus; the parser's status every DVC_POLL_MS, a status line a second.
+     * Revision 4 resyncs by itself after a FW3226 IR FIFO overflow (9b counts it); the restart
      * decision (a lasting desync, a dead or a silent context; bounded) is pin_dvcap_wd's. */
     uint64_t tl = mono_ms(), tp = tl, rec_l = 0, data_l = 0, fq_l[4] = { 0, 0, 0, 0 };
     unsigned bp_max = 0;
@@ -4308,13 +4061,12 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         pin_dvcap_wd_in_t w0;
         memset(&w0, 0, sizeof(w0));
         w0.now_ms = tl;
-        if (!raw)
-            w0.regs_ok = p1394_tunnel_ir_status3(&F.l, &w0.s99, &w0.p9a, &w0.r9b) == 0;
+        w0.regs_ok = p1394_tunnel_ir_status3(&F.l, &w0.s99, &w0.p9a, &w0.r9b) == 0;
         pin_dvcap_wd_poll(&wd, &w0, NULL);
     }
     int bus_reset_sent = 0;
     while (!g_dvc_stop && !g_stop && mono_ms() - t_start < (uint64_t)(secs * 1000)) {
-        if (p1394_pump(&F.l, raw ? 5 : 20) < 0 && g_stop)
+        if (p1394_pump(&F.l, 20) < 0 && g_stop)
             break;
         if (F.l.n_owed)
             p1394_answer_owed(&F.l);
@@ -4333,7 +4085,7 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
             break;
         }
         uint64_t now = mono_ms();
-        if (raw || now - tp < DVC_POLL_MS)
+        if (now - tp < DVC_POLL_MS)
             continue;
         tp = now;
         pthread_mutex_lock(&F.sc.mu);
@@ -4416,13 +4168,6 @@ stop:
     }
     if (o->play && node)
         dvc_deck(node, PIN_DECK_CMD_STOP, "STOP (WIND stop)");
-    if (raw) {
-        uint64_t t0 = mono_ms();
-        while (mono_ms() - t0 < 200)
-            p1394_pump(&F.l, 10);
-        F.t.ir_raw_fn = NULL;
-        F.t.cfg.ir_raw = 0;
-    }
     if (connected) {
         uint32_t v = 0;
         if (p1394_disconnect(&F.l, node, &v) == 0)
@@ -4433,7 +4178,6 @@ stop:
 done:
     f1394_end();
     F.iso_fn = NULL;
-    F.on_async_loss = NULL;
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     pin_dvrec_flush(x->rec);
@@ -4442,17 +4186,7 @@ done:
     if (x->fts && fclose(x->fts) != 0)
         x->write_error = 1;
 
-    if (raw && x->raw) {
-        pin_dvcap_raw_finish(x->raw);
-        if (x->fraw && fclose(x->fraw) != 0)
-            x->write_error = 1;
-        x->fraw = NULL;
-        printf("fw-dv-capture: %lu raw quadlets from the transport, dump %s\n", F.t.ir_raw_quadlets, o->raw);
-        int ok = pin_dvcap_raw_report(stdout, &x->raw->st);
-        printf("RESULT: %s\n", code != EXIT_OK ? "FAILED" : ok ? "raw layout as assumed" : "CHECK (see the answers above)");
-        if (code == EXIT_OK && !ok)
-            code = EXIT_CHECK;
-    } else if (started || t_end) {
+    if (started || t_end) {
         pin_dvcap_sum_in_t in;
         memset(&in, 0, sizeof(in));
         in.ir_resyncs = wd.resyncs;
@@ -4505,49 +4239,10 @@ done:
             code = EXIT_CHECK;
     }
     g_dvc = NULL;
-    free(x->raw);
     pin_dvrec_free(x->rec);
     free(x);
     F.transfers = F.stall_ms = F.stall_every_ms = 0;
     return code;
-}
-
-/* dv-raw FILE: a --raw dump decoded offline */
-static int cmd_dv_raw(const char *path, const opts_t *o)
-{
-    FILE *fp = pin_fs_fopen(path, "r");
-    if (!fp) {
-        perror(path);
-        return EXIT_USAGE;
-    }
-    dvcap_t x;
-    memset(&x, 0, sizeof(x));
-    x.dump = o->dump ? o->dump : 8;
-    pin_dvcap_raw_t *d = malloc(sizeof(*d));
-    if (!d) {
-        fclose(fp);
-        return EXIT_DEVICE;
-    }
-    pin_dvcap_raw_init(d, dvc_raw_packet, &x);
-    char line[256];
-    unsigned long bad = 0, ln = 0;
-    while (fgets(line, sizeof line, fp)) {
-        uint32_t off, q;
-        ln++;
-        int k = pin_dvcap_dump_parse(line, &off, &q);
-        if (k == 1)
-            pin_dvcap_raw_feed(d, off, q);
-        else if (k == 2)
-            pin_dvcap_raw_gap(d);
-        else if (k < 0 && bad++ < 3)
-            fprintf(stderr, "%s:%lu: not a dump line\n", path, ln);
-    }
-    fclose(fp);
-    pin_dvcap_raw_finish(d);
-    int ok = pin_dvcap_raw_report(stdout, &d->st);
-    free(d);
-    printf("RESULT: %s\n", ok ? "raw layout as assumed" : "CHECK (see the answers above)");
-    return ok ? EXIT_OK : EXIT_CHECK;
 }
 
 /* the fw-* arguments, checked before the device is opened (also per line of fw-script) */
@@ -4573,26 +4268,11 @@ static int fw_args(const char *cmd, opts_t *o, const char **pos, int npos, fw_ar
         }
         if (o->alt_given && (o->alt < 0 || o->alt > 3)) { fprintf(stderr, "error: --alt 0..3\n"); return EXIT_USAGE; }
         need_ours = 0;
-    } else if (!strcmp(cmd, "fw-desc-check") || !strcmp(cmd, "fw-probe")) {
+    } else if (!strcmp(cmd, "fw-probe")) {
         if (npos) { fprintf(stderr, "error: %s takes no arguments\n", cmd); return EXIT_USAGE; }
         need_ours = 0;
-    } else if (!strcmp(cmd, "fw-info") || !strcmp(cmd, "fw-ports") || !strcmp(cmd, "fw-fifo-reset") ||
-               !strcmp(cmd, "fw-fpga-status") || !strcmp(cmd, "fw-fpga-abort")) {
+    } else if (!strcmp(cmd, "fw-info") || !strcmp(cmd, "fw-fpga-status") || !strcmp(cmd, "fw-fpga-abort")) {
         if (npos) { fprintf(stderr, "error: %s takes no arguments\n", cmd); return EXIT_USAGE; }
-    } else if (!strcmp(cmd, "fw-echo")) {
-        if ((nb = fw_hex_list(pos, 0, npos, bytes, 61)) < 0) return EXIT_USAGE;
-    } else if (!strcmp(cmd, "fw-port-write")) {
-        if (npos < 3 || npos % 3 || npos > 60) { fprintf(stderr, "error: fw-port-write PORT MASK VALUE [..] (hex)\n"); return EXIT_USAGE; }
-        if ((nb = fw_hex_list(pos, 0, npos, bytes, 60)) < 0) return EXIT_USAGE;
-    } else if (!strcmp(cmd, "fw-line")) {
-        if (npos != 2 || fw_line_id(pos[0], &a)) { fprintf(stderr, "error: fw-line LINE LEVEL\n"); return EXIT_USAGE; }
-        if (!strcmp(pos[1], "low") || !strcmp(pos[1], "0")) b = FX2FW_LEVEL_LOW;
-        else if (!strcmp(pos[1], "high") || !strcmp(pos[1], "1")) b = FX2FW_LEVEL_HIGH;
-        else if (!strcmp(pos[1], "float") || !strcmp(pos[1], "2")) b = FX2FW_LEVEL_FLOAT;
-        else { fprintf(stderr, "error: LEVEL low|high|float\n"); return EXIT_USAGE; }
-    } else if (!strcmp(cmd, "fw-ifclk")) {
-        if (npos != 1 || (strcmp(pos[0], "30") && strcmp(pos[0], "48"))) { fprintf(stderr, "error: fw-ifclk 30|48 [--invert]\n"); return EXIT_USAGE; }
-        a = (!strcmp(pos[0], "48") ? FX2FW_IFCLK_48MHZ : 0) | (o->invert ? FX2FW_IFCLK_INVERT : 0);
     } else if (!strcmp(cmd, "fw-i2c-wr")) {
         if (npos < 1 || parse_hex(pos[0], 0xff, &a) || (nb = fw_hex_list(pos, 1, npos, bytes, 61)) < 0) {
             fprintf(stderr, "error: fw-i2c-wr ADDR BYTE.. (hex)\n");
@@ -4607,8 +4287,6 @@ static int fw_args(const char *cmd, opts_t *o, const char **pos, int npos, fw_ar
     } else if (!strcmp(cmd, "fw-i2c-speed")) {
         if (npos != 1 || (strcmp(pos[0], "100") && strcmp(pos[0], "400"))) { fprintf(stderr, "error: fw-i2c-speed 100|400\n"); return EXIT_USAGE; }
         a = !strcmp(pos[0], "400");
-    } else if (!strcmp(cmd, "fw-alt")) {
-        if (npos != 1 || parse_hex(pos[0], 3, &a)) { fprintf(stderr, "error: fw-alt N (0..3)\n"); return EXIT_USAGE; }
     } else if (!strcmp(cmd, "fw-power")) {
         if (npos != 1 || fw_power_arg(pos[0]) < 0) {
             fprintf(stderr, "error: fw-power up|down|status|cycle [--off-ms N]\n");
@@ -4673,8 +4351,8 @@ static int fw_args(const char *cmd, opts_t *o, const char **pos, int npos, fw_ar
             fprintf(stderr, "error: fw-dv-capture selects alt 3 and lowers PA3 itself\n");
             return EXIT_USAGE;
         }
-        if (o->raw && o->out) {
-            fprintf(stderr, "error: --raw FILE is the raw IR dump: not with --out\n");
+        if (o->raw) {
+            fprintf(stderr, "error: fw-dv-capture has no --raw (--out PATH)\n");
             return EXIT_USAGE;
         }
         if (o->have_secs && (o->secs <= 0 || o->secs > 86400)) { fprintf(stderr, "error: --secs 0..86400\n"); return EXIT_USAGE; }
@@ -4702,7 +4380,7 @@ static int fw_args(const char *cmd, opts_t *o, const char **pos, int npos, fw_ar
     /* every open sends SET_CONFIGURATION: alt 0, and (fw 0.3 full) PA3 high. --alt N / --pa3-low
      * put the state back for this invocation, before the command */
     if (strcmp(cmd, "fw-load")) {
-        if ((o->alt_given || o->pa3_low) && (!need_ours || !strcmp(cmd, "fw-alt"))) {
+        if ((o->alt_given || o->pa3_low) && !need_ours) {
             fprintf(stderr, "error: --alt / --pa3-low only with the fw-* commands that need our firmware (not %s)\n", cmd);
             return EXIT_USAGE;
         }
@@ -4745,7 +4423,7 @@ static int fw_pre(devctx_t *d, pinnacle_fx2fw_t *c, const opts_t *o)
 static int fw_exec(devctx_t *d, pinnacle_fx2fw_t *c, const char *cmd, opts_t *o, const char **pos, int npos,
                    const fw_args_t *x)
 {
-    uint8_t bytes[64], buf[64], ports[7];
+    uint8_t bytes[64], buf[64];
     memcpy(bytes, x->bytes, sizeof(bytes));
     int nb = x->nb, code = EXIT_OK;
     unsigned a = x->a, b = x->b;
@@ -4759,8 +4437,7 @@ static int fw_exec(devctx_t *d, pinnacle_fx2fw_t *c, const char *cmd, opts_t *o,
     if (!strcmp(cmd, "fw-fpga-load") || !strcmp(cmd, "fw-power") || !strcmp(cmd, "fw-fpga-abort") ||
         !strcmp(cmd, "fw-acap-capture") || !strcmp(cmd, "fw-dv-capture"))
         G_img.checked = 0;
-    if ((!strcmp(cmd, "fw-line") && a == FX2FW_LINE_CODEC_RST && aplay_guard(&ap, 2, 0, NULL, 0) != 0) ||
-        (!strcmp(cmd, "fw-i2c-wr") && nb >= 1 && a == PINNACLE_FPKT_I2C &&
+    if ((!strcmp(cmd, "fw-i2c-wr") && nb >= 1 && a == PINNACLE_FPKT_I2C &&
          aplay_guard(&ap, 0, bytes[0], bytes + 1, (unsigned)nb - 1) != 0) ||
         (!strcmp(cmd, "fw-i2c-wr") && nb >= 1 && a == 0x4a &&
          aplay_guard(&ap, 1, bytes[0], bytes + 1, (unsigned)nb - 1) != 0)) {
@@ -4778,25 +4455,6 @@ static int fw_exec(devctx_t *d, pinnacle_fx2fw_t *c, const char *cmd, opts_t *o,
             printf("GUID: %02x%02x%02x%02x%02x%02x%02x%02x (S/N %s), PID %04x\n", g[0], g[1], g[2], g[3], g[4], g[5],
                    g[6], g[7], sn_stored(g, snb, sizeof(snb)), buf[FX2FW_INFO_OFF_PID] | buf[FX2FW_INFO_OFF_PID + 1] << 8);
         }
-    } else if (!strcmp(cmd, "fw-echo")) {
-        e = pinnacle_fx2fw_echo(c, bytes, nb, buf);
-        if (!e)
-            printf("Echo: %d bytes back, identical\n", nb);
-    } else if (!strcmp(cmd, "fw-ports")) {
-        if (!(e = pinnacle_fx2fw_port_read(c, ports)))
-            fw_print_ports(ports);
-    } else if (!strcmp(cmd, "fw-port-write")) {
-        if (!(e = pinnacle_fx2fw_port_write(c, bytes, nb / 3, ports)))
-            fw_print_ports(ports);
-    } else if (!strcmp(cmd, "fw-line")) {
-        if (!(e = pinnacle_fx2fw_line(c, (uint8_t)a, (uint8_t)b, ports)))
-            fw_print_ports(ports);
-    } else if (!strcmp(cmd, "fw-ifclk")) {
-        uint8_t ifc;
-        if (!(e = pinnacle_fx2fw_ifclk(c, (uint8_t)a, &ifc)))
-            printf("IFCONFIG %02x (%s MHz%s)\n", ifc, (ifc & 0x40) ? "48" : "30", (ifc & 0x10) ? ", inverted" : "");
-    } else if (!strcmp(cmd, "fw-fifo-reset")) {
-        e = pinnacle_fx2fw_fifo_reset(c);
     } else if (!strcmp(cmd, "fw-i2c-wr")) {
         int acked = 0;
         e = pinnacle_fx2fw_i2c_write(c, (uint8_t)a, bytes, nb, &acked);
@@ -4832,10 +4490,6 @@ static int fw_exec(devctx_t *d, pinnacle_fx2fw_t *c, const char *cmd, opts_t *o,
                                   : pinnacle_fx2fw_power(c, FX2FW_PWR_STATUS, &ps))) {
             fw_print_power(&ps);
         }
-    } else if (!strcmp(cmd, "fw-alt")) {
-        int rc = libusb_set_interface_alt_setting(d->dev.handle, PINNACLE_INTERFACE_NUM, (int)a);
-        printf("SET_INTERFACE %u: %s\n", a, rc ? libusb_error_name(rc) : "OK");
-        e = rc ? PINNACLE_FX2FW_ERR_IO : PINNACLE_FX2FW_OK;
     } else if (!strcmp(cmd, "fw-stream")) {
         uint8_t id[4] = { 0 };
         int rd = pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) == PINNACLE_FX2FW_OK;
@@ -4875,10 +4529,10 @@ static void opts_default(opts_t *o);
 /* fw-script FILE: fw-* commands, one per line, in this one process (# comments; the "fw-" prefix may be
  * left out; a line ending in " !" goes on after a failure). Also: sleep MS (serves the bus while the
  * link is up); expect-design NAME (the design the script's f0 lines are for: checked at once, and again
- * after a line that can change the image; without it an f0 line needs any image of ours). Not in a script: fw-load, fw-desc-check, fw-probe, fw-stream, fw-aplay-out, fw-acap-capture,
+ * after a line that can change the image; without it an f0 line needs any image of ours). Not in a script: fw-load, fw-probe, fw-stream, fw-aplay-out, fw-acap-capture,
  * fw-dv-capture, fw-script.
  * fw-1394 lines share one link (brought up by the first); any other line except fw-i2c-rd / -wr,
- * fw-info / -ports / -echo / -fpga-status takes the link and the streams down first. */
+ * fw-info / -fpga-status takes the link and the streams down first. */
 static int fw_script(devctx_t *d, pinnacle_fx2fw_t *c, const char *file)
 {
     FILE *fp = fopen(file, "r");
@@ -4886,10 +4540,9 @@ static int fw_script(devctx_t *d, pinnacle_fx2fw_t *c, const char *file)
         perror(file);
         return EXIT_USAGE;
     }
-    static const char *const refused[] = { "fw-load", "fw-desc-check", "fw-probe", "fw-stream", "fw-aplay-out",
+    static const char *const refused[] = { "fw-load", "fw-probe", "fw-stream", "fw-aplay-out",
                                            "fw-acap-capture", "fw-dv-capture", "fw-script" };
-    static const char *const keep[] = { "fw-1394", "fw-i2c-rd", "fw-i2c-wr", "fw-info", "fw-ports", "fw-echo",
-                                        "fw-fpga-status" };
+    static const char *const keep[] = { "fw-1394", "fw-i2c-rd", "fw-i2c-wr", "fw-info", "fw-fpga-status" };
     char line[1024], cmdbuf[64];
     int code = EXIT_OK, lineno = 0;
     while (code == EXIT_OK && !g_stop && fgets(line, sizeof(line), fp)) {
@@ -5005,8 +4658,8 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
     pinnacle_fx2fw_t c;
     pinnacle_fx2fw_attach(&c, &d.dev);
     pinnacle_fx2fw_probe_t p;
-    if (!strcmp(cmd, "fw-load") || !strcmp(cmd, "fw-desc-check")) {
-        code = fw_takeover(&d, o, cmd[3] == 'd');
+    if (!strcmp(cmd, "fw-load")) {
+        code = fw_takeover(&d, o);
         dev_close(&d);
         return code;
     }
@@ -5072,7 +4725,7 @@ static int fw_dv_out_load(void *user)
 static int fw_dv_out_main(const char *device, int argc, char **argv)
 {
     /* line-buffered: the tool's lines (stdout) and the core's log lines (stderr: the per-command AV/C
-     * latency lines) stay in order when both go to one file (the round-13 scripts: > FILE 2>&1) */
+     * latency lines) stay in order when both go to one file (> FILE 2>&1) */
     setvbuf(stdout, NULL, _IOLBF, 0);
     for (int k = 0; k < argc; k++) {   /* -d and --debug may also come after the command */
         if (!strcmp(argv[k], "-d") && k + 1 < argc) {
@@ -5189,10 +4842,6 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "parse")) {
         if (npos != 1) { fprintf(stderr, "error: parse RAWFILE\n"); return EXIT_USAGE; }
         return cmd_parse(pos[0], &o);
-    }
-    if (!strcmp(cmd, "dv-raw")) {
-        if (npos != 1) { fprintf(stderr, "error: dv-raw FILE [--dump N]\n"); return EXIT_USAGE; }
-        return cmd_dv_raw(pos[0], &o);
     }
 
     if (!strncmp(cmd, "fw-", 3))

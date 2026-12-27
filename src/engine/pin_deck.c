@@ -282,20 +282,6 @@ pin_status_t pin_deck_cmd_sync(pinnacle_1394_t *link, uint16_t node, pin_deck_cm
     return PIN_OK;
 }
 
-pin_status_t pin_deck_query_state_sync(pinnacle_1394_t *link, uint16_t node,
-                                        pin_deck_state_t *out)
-{
-    *out = PIN_DECK_UNKNOWN;
-    if (!node)
-        return PIN_ERR_NO_CAMERA;
-    uint8_t resp[512];
-    int rl = p1394_avc(link, node, CMD_STATE, sizeof(CMD_STATE), resp, sizeof(resp), 3000);
-    if (rl < 4 || resp[1] != 0x20)
-        return PIN_ERR_DECK;
-    *out = pin_deck_state_from_avc(resp[2], resp[3]);
-    return PIN_OK;
-}
-
 int pin_deck_parse_timecode(const uint8_t *resp, int rl, pin_deck_timecode_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -327,17 +313,6 @@ void pin_deck_format_timecode(char *out, size_t cap, int hour, int minute, int s
         return;
     snprintf(out, cap, "%02d:%02d:%02d%c%02d", hour, minute, second,
              drop_frame && ntsc_rate ? ';' : ':', frame);
-}
-
-pin_status_t pin_deck_query_timecode_sync(pinnacle_1394_t *link, uint16_t node,
-                                           pin_deck_timecode_t *out)
-{
-    memset(out, 0, sizeof(*out));
-    if (!node)
-        return PIN_ERR_NO_CAMERA;
-    uint8_t resp[512];
-    int rl = p1394_avc(link, node, CMD_TIMECODE, sizeof(CMD_TIMECODE), resp, sizeof(resp), 3000);
-    return pin_deck_parse_timecode(resp, rl, out) == 0 ? PIN_OK : PIN_ERR_DECK;
 }
 
 /* --- async ---------------------------------------------------------------- */
@@ -390,20 +365,6 @@ pin_deck_answer_t pin_deck_judge_answer_n(const uint8_t *cmd, unsigned cmd_len, 
         return attempt < limit ? PIN_DECK_ANSWER_RETRY : PIN_DECK_ANSWER_FAILED;
     }
     return PIN_DECK_ANSWER_DONE;
-}
-
-void pin_deck_async_start(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,
-                           pin_deck_cmd_t cmd, double now_s)
-{
-    memset(a, 0, sizeof(*a));
-    a->link = link;
-    a->node = node;
-    a->cmd_len = pin_deck_build_cmd(cmd, a->cmd);
-    a->attempt = 0;
-    a->next_send_at = now_s;
-    a->status = PIN_DECK_ASYNC_RUNNING;
-    if (!node || !a->cmd_len)
-        a->status = PIN_DECK_ASYNC_FAILED;
 }
 
 void pin_deck_async_start_bytes(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,

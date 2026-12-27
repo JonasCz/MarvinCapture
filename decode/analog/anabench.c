@@ -20,7 +20,7 @@
  * Windows and, with decode/analog/build-android.sh, as an Android arm64 executable to run with
  * adb. The parse path runs on one thread; the araw decompressor (pin_rawdec) on --threads workers.
  *
- * Source: VHS-like synthetic S-Video pictures (decode/codec/codec_synth.h, PAL, sync, burst, tape
+ * Source: VHS-like synthetic S-Video pictures (codec_synth.h, PAL, sync, burst, tape
  * noise), or a rawcap capture (--u8 FILE). Coded as the araw image does (MED on Y where its
  * reference is there, 1-D restart every 64 records; LS4 PAL on C; 32-sample blocks; 432-pair
  * records; their audio samples in the 64-byte packets of EP 0x81), cut into the 512-byte packets of both endpoints. Then timed:
@@ -47,7 +47,7 @@
 #include "pin_fpkt.h"
 #include "pin_rawdec.h"
 
-#include "../codec/codec_synth.h"
+#include "codec_synth.h"
 #include "anacap_synth.h"
 
 #include <stdio.h>

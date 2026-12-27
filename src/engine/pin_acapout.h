@@ -93,8 +93,6 @@ pin_acapout_raw_t *pin_acapout_raw_new(FILE *f, size_t hold_max);
 /* One record as pin_acap delivers it (flags PIN_ACAP_RAW_*). */
 void pin_acapout_raw_record(pin_acapout_raw_t *w, uint64_t record, unsigned flags, const uint8_t *data,
                             unsigned len);
-/* A pin_acap_raw_fn: user = the writer. */
-void pin_acapout_on_raw(void *user, uint64_t record, unsigned flags, const uint8_t *data, unsigned len);
 /* Writes what is still held (as it came if the phase was never known) and flushes. 0 or -1. */
 int pin_acapout_raw_finish(pin_acapout_raw_t *w);
 const pin_acapout_raw_stats_t *pin_acapout_raw_stats(const pin_acapout_raw_t *w);

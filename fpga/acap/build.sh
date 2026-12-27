@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the analog capture images with Quartus II 11.0 on the Linux build host (scripts/fpga-remote.sh),
-# then runs the safety lint on the Mac (scripts/re/lint_rbf.py; on PASS it
+# then runs the safety lint here (on the calling host) (scripts/re/lint_rbf.py; on PASS it
 # writes out/<image>.rbf.lint). One source (acap.v), two designs (owner, 2026-12-18):
 #   fpga/acap/build.sh          -> out/acap.rbf     design 2: BT.656 + line coder A + audio + test generator, 48 MHz
 #   fpga/acap/build.sh raw      -> out/araw.rbf     design 4: raw mode + line coder (MED + LS4) + audio, 48 MHz

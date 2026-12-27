@@ -51,12 +51,9 @@ automated code tests (`ctest`, replay tests), which need no device; see the
 
 - **Linux host** `jonas@192.168.0.103` (skill linux-host-device): a **500** (61702907) and a **700**
   (60200246), the 700's S-Video, composite and audio out into the 500, and
-  FireWire between them. Driven from Windows or the Mac with `scripts/linux-remote.sh`; the round-13
-  scripts take `TOOL=` / `CLI=` / `ANACHECK=` pointing at the Linux build and device roles from
-  `scripts/hw/round13-lib.sh` (`PLAYOUT=`, `CAPTURE=`, `DV_TX=` / `DV_RX=`); every script has `--dry-run`.
+  FireWire between them. Driven from Windows or the Mac with `scripts/linux-remote.sh`.
 - **Rig lock:** one agent or person drives the Linux boxes at a time: `scripts/hw/rig-lock.sh take|try|release|who
-  NAME` (`take` waits on the host: run it in the background). Never steal the lock; ask the lead. Parallel
-  agents share a brief in `build/agents/COMMON.md` (git-ignored).
+  NAME` (`take` waits on the host: run it in the background). Never steal the lock; ask the lead.
 - **Windows PC** (the lead): two 510s on WinUSB, usb:2-1 (03502862, the test unit) and usb:1-8
   (82338660, the owner's VCR / VHS box, composite). The lint and other scripts call `python3 -I` and need
   numpy: from Git Bash a shim `build/tools/bin/python3` points at `C:\Python310`.
@@ -119,7 +116,7 @@ target there (cmake as in docs/building.md; also pincli, pinanalog, pinlist;
 pinctl is in `3614da4~1`), details in docs/usage.md (Diagnostics); the log shows
 the traffic of the normal commands (the 1 Hz state/timecode poll appears as two
 lines per second). For the raw USB stream and the image's registers use the
-developer tool (docs/reference/fpga-tool.md: `fw-dv-capture --raw`, `fw-1394 reg`,
+developer tool (docs/reference/fpga-tool.md: `fw-stream --raw`, `fw-1394 reg`,
 `fw-i2c-rd`). Test hooks that remain: `PIN_REPLAY=<file>` (virtual replay device, no
 hardware).
 

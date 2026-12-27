@@ -193,7 +193,7 @@ Everything goes through `src/api/pin_api.h`; the GUIs only call it.
 | `pin_input_available(input, why, cap)` | whether S-Video / Composite can be used, with the reason |
 | `pin_capture_image_available(PIN_CAPTURE_IMAGE_ACAP / _ARAW, why, cap)` | whether the hardware / software decoder choice exists here (araw: desktop only) |
 | `pin_get/set_analog_conceal`, `pin_analog_conceal_defaults` | concealment policy ([below](#concealment-and-counters)) |
-| `pin_get_analog_stats`, `pin_format_analog_stats` | analog counters, one-line text |
+| `pin_get_analog_stats` | analog counters |
 | `pin_playout_*` | analog playout ([below](#analog-playout-in-the-app)) |
 | `pin_dvplay_*`, `pin_dvplay_parse_args`, `pin_dvplay_help` | DV playout ([playout.md](playout.md)) |
 | `pin_device_pick_initial` | the GUIs' start-up unit: the asked-for (`--device`) or remembered unit; when it is absent or in use the info bar says so and names the unit opened instead; an unknown `last_device` value is forgotten silently |

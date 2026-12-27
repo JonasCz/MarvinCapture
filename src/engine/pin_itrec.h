@@ -252,8 +252,6 @@ size_t pin_itrec_model_queued(const pin_itrec_model_t *m);
 void pin_itrec_model_cycle(pin_itrec_model_t *m, pin_itrec_wire_t *out);
 /* The register block 60..81 as the FPGA would return it. */
 void pin_itrec_model_regs(const pin_itrec_model_t *m, uint8_t regs[PIN_ITREC_STATUS_BYTES]);
-/* Ring bytes in use (packets + their header quadlets + wrap waste). */
-unsigned pin_itrec_model_ring_used(const pin_itrec_model_t *m);
 
 #ifdef __cplusplus
 }

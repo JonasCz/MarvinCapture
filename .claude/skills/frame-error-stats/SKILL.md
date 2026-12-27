@@ -30,7 +30,7 @@ Traps (all learned the hard way):
 - All-zero audio blocks are normal (silence, unused second channel pair of
   32 kHz/4-channel recordings: 34-40 of 45 blocks in a camera's recording). Only a
   PARTIAL zero pattern in the first half of the sequences counts (Sony mute).
-- A raw USB dump of a real camera (`fw-dv-capture --raw`) contains real losses: its frames
+- A raw USB dump of a real camera (`fw-stream --raw`) contains real losses: its frames
   can be "with error"; do not assert zero errors on one. The fixtures the suite generates
   (tests/data/README.md: the `.dv` files, `hdv.ts`, and the `dvusb-*.bin` dv image USB dumps
   `make_dvusb` wraps around them) are clean and are asserted to be.

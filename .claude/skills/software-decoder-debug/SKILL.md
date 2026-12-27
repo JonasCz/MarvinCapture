@@ -48,8 +48,8 @@ $B/MarvinCaptureCLI.exe -d <serial> -i composite --decoder software --write-raw-
 - Before blaming the decoder for an empty or rolling capture, check the source: a hardware run
   `MarvinCaptureCLI -d <serial> -i composite --wait wallclock=5s` that says `no signal` means the
   source stopped (a DVD at its end).
-- Older captures in `decode/captures/` are one interleaved `cap.u8` from `MarvinFpgaTool
-  fw-acap-capture` (docs/reference/fpga-tool.md); ycdec still reads them (`--composite`).
+- ycdec also reads one interleaved `cap.u8` from `MarvinFpgaTool fw-acap-capture`
+  (docs/reference/fpga-tool.md), with `--composite`.
 
 ## 2. Offline decode with ycdec
 
@@ -94,7 +94,6 @@ meaningless; use the white.
 
 ## Findings so far (2026-12-20, composite PAL, QR DVD, 510-USB ...8660)
 
-Folder `decode/captures/composite-pal-510-8660-flicker/` (its README has the numbers).
 - The source's blanking DC falls by ~3-4 codes over the first ~100 lines of each field (coupling
   tilt after the vertical interval), differently in the two fields, and moves with the picture.
 - The sync tip and the white differ between the two fields by ~0.4 / ~1 code in the raw signal.

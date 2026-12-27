@@ -143,7 +143,6 @@ int pin_dvsynth_hdv_packet(pin_dvsynth_t *s, const uint8_t *ts, unsigned count, 
 /* Faults from now on (on top of the configured ones): the next n data packets are lost on 1394;
  * the next n USB packets made are not output; the next data packet is damaged. */
 void pin_dvsynth_drop_iso(pin_dvsynth_t *s, unsigned n);
-void pin_dvsynth_drop_usb(pin_dvsynth_t *s, unsigned n);
 void pin_dvsynth_damage_next(pin_dvsynth_t *s);
 
 /* The image's idle padding: the open packet (if any) is padded with 0x00 and made. */

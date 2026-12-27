@@ -1066,31 +1066,6 @@ static void test_analog_api(void)
     CHECK_STR(item, "Software (selected standard not supported)", "and says why");
     CHECK(pin_format_decoder_item(0, PIN_STD_PAL_M, item, sizeof(item)) == 1, "hardware stays");
 
-    pin_analog_stats_t st;
-    memset(&st, 0, sizeof(st));
-    st.size = sizeof(st);
-    char line[256] = "x";
-    pin_format_analog_stats(&st, line, sizeof(line));
-    CHECK_STR(line, "", "no stream: empty");
-    st.valid = 1;
-    st.image = PIN_CAPTURE_IMAGE_ACAP;
-    st.slots = 1500;
-    st.slots_patched = 3;
-    st.rows_patched = 120;
-    st.slots_repeated = 2;
-    st.sync_losses = 1;
-    pin_format_analog_stats(&st, line, sizeof(line));
-    CHECK_STR(line, "acap: 1500 frames, 3 concealed (120 rows patched), 2 repeated, 0 black; 1 sync loss; "
-              "0 USB packets lost", "the counters' line");
-    st.image = PIN_CAPTURE_IMAGE_ARAW;
-    st.audio_fill = 48;
-    st.packets_lost = 1;
-    pin_format_analog_stats(&st, line, sizeof(line));
-    CHECK(strncmp(line, "araw: ", 6) == 0 && strstr(line, "1 USB packet lost") &&
-          strstr(line, "48 audio samples lost and concealed"), "araw, losses");
-    pin_format_analog_stats(&st, line, 8);
-    CHECK(strlen(line) == 7, "truncated to the buffer");
-
     /* the unit's buffers (pin_devbuf, docs/reference/device-buffers.md): the tooltip text */
     pin_device_buffers_t db;
     memset(&db, 0, sizeof(db));

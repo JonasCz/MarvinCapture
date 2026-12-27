@@ -285,7 +285,6 @@ MarvinCaptureCLI            ──┘                   src/api/pin_api.h)
 |---|---|
 | [docs/building.md](docs/building.md) | Build script, output layout, FPGA images, tests, installers, repository layout |
 | [docs/ci.md](docs/ci.md) | GitHub Actions build: installers for all platforms, releases |
-| [docs/testing-required.md](docs/testing-required.md) | What still needs testing |
 | [docs/reference/](docs/reference/) | How the device works: hardware, start-up, deck control, HDV, analog, and pages about the earlier version on Pinnacle's FPGA designs |
 | [docs/handoff/](docs/handoff/) | `open-items.md` (everything still open, in one list) and `fpga-re-data/` (the 500's measured PCI AD map) |
 

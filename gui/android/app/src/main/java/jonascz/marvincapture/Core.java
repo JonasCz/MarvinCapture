@@ -125,11 +125,8 @@ final class Core {
     static native int setFirmwareDir(String dir);
     static native int encodersProbe();
     static native void setCpuKeepBusy(int mode);
-    static native void setLogLevel(int level);
     /** The core's log file in dir (pin_log_file_start): its path, or null. */
     static native String logFileStart(String dir);
-    /** A line of ours (not a core log line) for the log file. */
-    static native void logFileWrite(String line);
     /** From the main thread's tick: the core logs when the main thread stops coming back (pin_ui_heartbeat). */
     static native void uiHeartbeat(boolean alive);
     static native void setReplayFile(String path);
@@ -162,14 +159,11 @@ final class Core {
     static native String formatSceneSplitHelp(int format);
     static native int[] formatOptionInts(int format);
     static native String[] formatOptionTexts(int format);
-    static native String formatQualityHint(int format, int quality, int deinterlace, boolean is60hz);
     static native String formatBytes(long bytes);
-    static native String formatRemaining(double seconds);
     static native int nextFileNumber(String path);
     /** The core's check of a typed file name (no folder, no drive): "" if usable, else the reason. */
     static native String validateOutputName(String name);
     static native boolean stopReasonAbnormal(int reason);
-    static native boolean stateIsCapturing(int state);
     static native void drainProcessLog();
 
     // ---- session ---------------------------------------------------------------------------
@@ -186,7 +180,6 @@ final class Core {
     static native String controlLabel(long s, int control);
     static native int setControl(long s, int control, int value);
     static native void setAspect(long s, int aspect);
-    static native void previewEnable(long s, boolean on);
     static native void monitorEnable(long s, boolean on);
     static native int checkOutput(long s, String path, String title, int[] opts, long[] nums, String[] strs);
     static native int setOutputHint(long s, String path, String title, int[] opts);

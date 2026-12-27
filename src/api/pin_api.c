@@ -107,11 +107,6 @@ const char *pin_app_about(void)
            "It runs on its own USB controller firmware and FPGA images.";
 }
 
-pin_status_t pin_update_check(pin_update_info_t *info, uint32_t timeout_ms)
-{
-    return pin_update_net_check(info, timeout_ms);
-}
-
 void pin_format_update(const pin_update_info_t *info, char *out, size_t cap)
 {
     pin_update_format(info, out, cap);
@@ -546,34 +541,6 @@ pin_status_t pin_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out)
     WATCHED(pin_status_t, pin_session_get_analog_stats(s, out));
 }
 
-void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap)
-{
-    if (!out || !cap)
-        return;
-    out[0] = 0;
-    if (!st || !st->valid)
-        return;
-    uint64_t lost = 0;
-    int n = snprintf(out, cap, "%s: %llu frame%s, %llu concealed (%llu row%s patched), %llu repeated, %llu black; "
-                     "%llu sync loss%s",
-                     st->image == PIN_CAPTURE_IMAGE_ARAW ? "araw" : "acap", (unsigned long long)st->slots,
-                     st->slots == 1 ? "" : "s", (unsigned long long)st->slots_patched,
-                     (unsigned long long)st->rows_patched, st->rows_patched == 1 ? "" : "s",
-                     (unsigned long long)st->slots_repeated, (unsigned long long)st->slots_black,
-                     (unsigned long long)st->sync_losses, st->sync_losses == 1 ? "" : "es");
-    lost = st->packets_lost;
-    if (n > 0 && (size_t)n < cap)
-        n += snprintf(out + n, cap - (size_t)n, "; %llu USB packet%s lost", (unsigned long long)lost,
-                      lost == 1 ? "" : "s");
-    if (n > 0 && (size_t)n < cap && st->audio_fill)
-        n += snprintf(out + n, cap - (size_t)n, "; %llu audio sample%s lost and concealed",
-                      (unsigned long long)st->audio_fill, st->audio_fill == 1 ? "" : "s");
-    if (n > 0 && (size_t)n < cap && st->size >= sizeof(*st) && (st->host_lag_max_ms >= 1000 || st->host_lost))
-        snprintf(out + n, cap - (size_t)n, "; decoding %.1f s behind at most (host buffer %llu of %llu MB)%s",
-                 st->host_lag_max_ms / 1000.0, (unsigned long long)(st->host_buffer_max >> 20),
-                 (unsigned long long)(st->host_buffer_size >> 20), st->host_lost ? ", data lost" : "");
-}
-
 pin_status_t pin_get_device_buffers(pin_session_t *s, pin_device_buffers_t *out)
 {
     WATCHED(pin_status_t, pin_session_get_device_buffers(s, out));
@@ -661,11 +628,6 @@ const char *pin_playout_help(void) { return pin_aplayout_help_text(); }
 int pin_playout_exit_code(const pin_playout_status_t *st, int cancelled)
 {
     return pin_aplayout_exit_code_of(st, cancelled);
-}
-
-int pin_dvplay_available(const char *device_id, char *why, size_t why_cap)
-{
-    return pin_dvplay_engine_available(device_id, why, why_cap);
 }
 
 pin_status_t pin_dvplay_start(const char *device_id, const pin_dvplay_opts_t *o, pin_dvplay_t **out)
@@ -862,25 +824,6 @@ const char *pin_control_note(pin_control_t c) { return pin_controls_note(c); }
 
 const char *pin_control_disabled_text(pin_control_t c) { return pin_controls_disabled_text(c); }
 
-int pin_software_decoder_info(char *out, size_t cap)
-{
-    char why[512];
-    const pin_swdec_t *lib = pin_session_swdec(why, sizeof(why));
-    if (out && cap) {
-        if (lib)
-            snprintf(out, cap, "%s (%s)", lib->cpu_level(), lib->path);
-        else
-            snprintf(out, cap, "%s", why);
-    }
-    return lib != NULL;
-}
-
-double pin_software_decoder_benchmark(double seconds)
-{
-    const pin_swdec_t *lib = pin_session_swdec(NULL, 0);
-    return lib ? lib->benchmark(seconds) : -1.0;
-}
-
 pin_status_t pin_control_defaults(pin_control_t c, pin_control_info_t *out)
 {
     const pin_control_desc_t *d = pin_controls_desc(c);
@@ -897,16 +840,6 @@ pin_status_t pin_control_defaults(pin_control_t c, pin_control_info_t *out)
     return PIN_OK;
 }
 
-pin_status_t pin_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode)
-{
-    WATCHED(pin_status_t, pin_session_set_sync_mode(s, mode));
-}
-
-pin_sync_mode_t pin_get_sync_mode(pin_session_t *s)
-{
-    WATCHED(pin_sync_mode_t, pin_session_get_sync_mode(s));
-}
-
 /* ========================================================================
  * deck
  * ==================================================================== */
@@ -916,15 +849,7 @@ pin_status_t pin_deck(pin_session_t *s, pin_deck_cmd_t cmd)
     WATCHED(pin_status_t, pin_session_deck(s, cmd));
 }
 
-int pin_deck_mode_count(void) { return pin_deck_modes_count(); }
-const pin_deck_mode_t *pin_deck_mode_at(int i) { return pin_deck_modes_at(i); }
-const pin_deck_mode_t *pin_deck_mode_find(const char *name) { return pin_deck_modes_find(name); }
-const pin_deck_mode_t *pin_deck_mode_by_code(uint8_t opcode, uint8_t operand)
-{
-    return pin_deck_modes_by_code(opcode, operand);
-}
-
-pin_status_t pin_deck_send_mode(pin_session_t *s, uint8_t opcode, uint8_t operand)
+static pin_status_t deck_send_mode(pin_session_t *s, uint8_t opcode, uint8_t operand)
 {
     if (opcode != 0xc3 && opcode != 0xc4)
         return PIN_ERR_ARG;
@@ -939,7 +864,7 @@ int pin_deck_speed_starts_group(int i) { return pin_deck_speeds_starts_group(i);
 pin_status_t pin_deck_speed(pin_session_t *s, int i)
 {
     int operand = pin_deck_speeds_operand(i);
-    return operand < 0 ? PIN_ERR_ARG : pin_deck_send_mode(s, 0xc3, (uint8_t)operand);
+    return operand < 0 ? PIN_ERR_ARG : deck_send_mode(s, 0xc3, (uint8_t)operand);
 }
 
 /* ========================================================================
@@ -3077,15 +3002,6 @@ pin_status_t pin_player_open(const char *utf8_path, pin_player_t **out)
 
 void pin_player_close(pin_player_t *p) { WATCHED_VOID(pin_playback_close(p)); }
 
-pin_status_t pin_player_info(pin_player_t *p, pin_media_info_t *out)
-{
-    if (!p || !out)
-        return PIN_ERR_ARG;
-    if (out->size != sizeof(*out))
-        return PIN_ERR_ABI;
-    return pin_playback_info(p, out);
-}
-
 void pin_player_play(pin_player_t *p) { pin_playback_play(p); }
 void pin_player_pause(pin_player_t *p) { pin_playback_pause(p); }
 void pin_player_seek(pin_player_t *p, double seconds) { pin_playback_seek(p, seconds); }
@@ -3123,9 +3039,6 @@ int pin_player_audio_read(pin_player_t *p, int16_t *out, int max_frames, double 
 void pin_preview_enable(pin_session_t *s, int enabled) { if (s) pin_previewer_enable(s->preview, enabled); }
 
 void pin_set_aspect(pin_session_t *s, pin_aspect_t aspect) { WATCHED_VOID(pin_session_set_aspect(s, aspect)); }
-
-
-pin_status_t pin_set_raw_samples(pin_session_t *s, const char *base) { WATCHED(pin_status_t, pin_session_set_raw_samples(s, base)); }
 
 void pin_fit_rect(int dar_num, int dar_den, int w, int h, int *x, int *y, int *rw, int *rh)
 {
@@ -3321,11 +3234,6 @@ int pin_script_debug(const pin_script_t *sc) { return sc && sc->debug; }
 int pin_script_exit_when_done(const pin_script_t *sc) { return sc && sc->exit_when_done; }
 
 int pin_script_step_count(const pin_script_t *sc) { return sc ? sc->nsteps : 0; }
-
-pin_status_t pin_script_step_text(const pin_script_t *sc, int index, char *out, size_t cap)
-{
-    return pin_script_step_description(sc, index, out, cap);
-}
 
 int pin_script_needs_session(const pin_script_t *sc) { return sc && sc->nsteps > 0; }
 

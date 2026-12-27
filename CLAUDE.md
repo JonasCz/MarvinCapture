@@ -22,8 +22,8 @@ HEAD:main`. If the app made the worktree with a session branch, still push only 
   `src/cli` MarvinCaptureCLI.
 - `gui/windows` (C#, WinUI 3), `gui/macos` (Swift), `gui/android` (Java + JNI); each has a README.
 - `decode` the software decoder for raw analog captures (our `araw` image, `docs/reference/fpga-acap.md`, `codec.md`): `ycdecode`
-  (Rust decoder library + `ycdec`), `analog` (anacheck, anabench), `codec` (araw compression bench),
-  `tools`; `decode/captures` holds local test captures (only their READMEs are in git).
+  (Rust decoder library + `ycdec`), `analog` (anacheck, anabench), 
+  `tools`; `decode/captures` holds local test captures (not in git, except its README).
 - `tests` ctest suite (`tests/engine` unit tests, replay tests); `scripts` build, packaging and release.
 - `docs` user docs (usage, CLI, retry, building); `docs/README.md` is the index. `docs/reference` holds the current
   truth per area: hardware, `fx2-firmware`, `fpga-images` + `stream-format` + one page per image (`fpga-dv`,

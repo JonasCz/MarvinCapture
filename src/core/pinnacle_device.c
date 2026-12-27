@@ -598,17 +598,6 @@ pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, 
     return PINNACLE_OK;
 }
 
-pinnacle_status_t pinnacle_identify_guid(const char *device_id, uint32_t *guid_hi, uint32_t *guid_lo)
-{
-    pinnacle_device_t dev;
-    pinnacle_status_t st = pinnacle_open_by_id_passive(&dev, device_id);
-    if (st != PINNACLE_OK)
-        return st;
-    st = pinnacle_read_guid(&dev, guid_hi, guid_lo);
-    pinnacle_close(&dev);
-    return st;
-}
-
 static void fx2_drop_handle(pinnacle_device_t *dev)
 {
     if (!dev->handle)

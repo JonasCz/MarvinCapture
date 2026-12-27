@@ -88,12 +88,6 @@ void pin_holdback_push(pin_holdback_t *q, const uint8_t *data, size_t len, long 
         pop_commit(q);
 }
 
-void pin_holdback_keep_last(pin_holdback_t *q, size_t n)
-{
-    while (q->count > n)
-        pop_commit(q);
-}
-
 void pin_holdback_release_before(pin_holdback_t *q, long frame_index)
 {
     while (q->count && at(q, 0)->frame_index < frame_index)

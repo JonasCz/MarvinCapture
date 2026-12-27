@@ -329,11 +329,6 @@ void pin_acapout_raw_record(pin_acapout_raw_t *w, uint64_t rec, unsigned flags, 
     emit_vpo(w, vpo, len, 1);
 }
 
-void pin_acapout_on_raw(void *user, uint64_t record, unsigned flags, const uint8_t *data, unsigned len)
-{
-    pin_acapout_raw_record(user, record, flags, data, len);
-}
-
 int pin_acapout_raw_finish(pin_acapout_raw_t *w)
 {
     if (!w)

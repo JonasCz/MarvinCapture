@@ -81,9 +81,7 @@ No camera is attached, so only bring-up can be tested. Quick checks from `~/marv
 
 The app and MarvinFpgaTool now load our own FX2 firmware into the FX2's RAM on
 every model (`pinnacle_bringup_open`; the boot EEPROM is never written), the
-510-USB included (it works). The round-13 scripts still want their first-contact step
-on each 510 (`scripts/hw/round13-analog.sh first510`, which writes `first510.ok`;
-`R13_510_OK=1` skips it).
+510-USB included (it works).
 
 ## Vendor driver decompilation on the host
 

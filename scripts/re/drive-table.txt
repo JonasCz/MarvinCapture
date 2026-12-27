@@ -1,6 +1,6 @@
 # Output drive strength and slew rate per bus and per image: the one source for the .qsf assignments
 # (fpga/*/build.sh appends `drive_table.py qsf IMAGE` to the image's .qsf) and for the lint
-# (lint_rbf.py --drive IMAGE checks the fit report and the bitstream against it).
+# (lint_rbf.py --drive IMAGE checks the fit report against it).
 # Why these values: docs/reference/fpga-images.md#what-the-vendor-images-use, #drive-strength-and-slew (owner's decision 2026-12-19: the
 # vendor-backed per-bus table on every board).
 #
@@ -11,7 +11,7 @@
 #   DRIVE 4mA 8mA 12mA 16mA 24mA (3.3-V LVTTL; 4mA = Quartus "MINIMUM CURRENT"); SLEW fast or slow.
 #   PARENT: inherit the parent's entries, then override. A bus not listed is not driven by the image.
 # Rule (lint): every output / bidir pad of an image must have exactly the drive and slew its table
-# gives; a driven pad that no bus of the image lists must be at the Quartus default (24mA fast).
+# gives; a driven pad that no bus of the image lists fails.
 # A variant (A/B image) is built with DRIVE=<name> fpga/<dir>/build.sh ...; build.sh checks that the
 # variant descends from the image it builds.
 

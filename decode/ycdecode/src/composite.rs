@@ -597,7 +597,7 @@ fn fit(obs: &[(Obs, f64)]) -> Fit {
 /// The tape comb's thresholds: conditioning (where it starts, its ramp), residual against the
 /// correction (start, ramp), the noise floor (codes^2), the chroma's own phase error from line to
 /// line (fraction) and floor (codes) below which an H is not taken as luma, and the outer lines'
-/// prediction gain (start, ramp). Tuned on the synthetic set (tools/compare, README).
+/// prediction gain (start, ramp). Tuned on the synthetic set (README).
 const CK: (f64, f64) = (0.05, 0.15);
 const CR: (f64, f64) = (0.25, 0.5);
 const NF: f64 = 4.0;

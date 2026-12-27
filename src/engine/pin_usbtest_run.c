@@ -496,11 +496,6 @@ const pin_usbtest_info_t *pin_usbtest_run_info(const pin_usbtest_run_t *h)
     return &h->info;
 }
 
-int pin_usbtest_run_direct(const pin_usbtest_run_t *h)
-{
-    return h->direct;
-}
-
 double pin_usbtest_run_cover_ms(const pin_usbtest_run_t *h, double wire_mbs)
 {
     const pin_usbtest_opts_t *o = h->cfg.opts;

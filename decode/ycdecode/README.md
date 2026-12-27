@@ -96,7 +96,7 @@ much better; a colour edge whose step H took up: no better); else the 1-D answer
 line). Luma = composite - band-pass + H modulated again (not the comb's chroma modulated again: a
 tape's chroma phase errs by degrees from line to line, which would stay in the luma), and H only where
 it stands clear of 0.1 x the chroma. (Our own formulation, no code from elsewhere.) Measured on the
-synthetic VCR composite set (tools/compare, 500 frames, full-bandwidth luma, carrier on its own clock,
+synthetic VCR composite set (tools/compare, in the git history; 500 frames, full-bandwidth luma, carrier on its own clock,
 line jitter): multiburst 3 / 4 / 4.8 MHz -4.3 / -24.1 / -25.1 dB -> -2.3 / -2.6 / -5.2 dB,
 cross-colour (burst) 17.4 -> 11.0, zone 27.3 -> 26.7 (vertical detail: falls back), luma PSNR burst
 19.2 -> 22.9 dB, edges 30.6 -> 31.4, real 33.2 -> 33.4, chroma PSNR +0.1..4 dB, xlum unchanged
@@ -116,7 +116,7 @@ gated to chroma by lines two apart): 30 lines in a row that put the frequency on
 there. The picture's measure only for a source with a time base error (burst phase jitter > 0.2 rad:
 a stable source has ~0.03, a VHS tape 0.25-1); a stable source's carrier is locked to its lines.
 Lines whose length is off by > 3 samples (head switch, skew) neither vote on the V switch nor move
-the FLL. On the 3rd-generation VHS copy (build/hw-tests-vcr-2026-12-19) the colour carrier sat +0.22 %
+the FLL. On a 3rd-generation VHS copy (2026-12-19) the colour carrier sat +0.22 %
 (10 kHz) off in the sample clock: before, hues turned along the line (up to 47 degrees); now the
 bars are right from the first frame of colour. Tests: `tests/colour.rs` (off-frequency jittered
 carrier, both inputs; a carrier swinging +-0.4 % in 1200 lines; composite thread invariance).
@@ -124,7 +124,7 @@ carrier, both inputs; a carrier swinging +-0.4 % in 1200 lines; composite thread
 *The band of wrong hue after the dropout at 14.01 s (source frames 541-544), root cause* (2026-12-20):
 the FLL's turn was the one nearest the picture's *last* measure, kept through blanking and grey
 pictures; the tape's carrier (measured from the picture's chroma, a Hilbert transform of the bars:
-`decode/tools/compare/carrier_freq.py`) sat 50-80 degrees a line from that stale measure, crossed 90, the FLL
+`carrier_freq.py`) sat 50-80 degrees a line from that stale measure, crossed 90, the FLL
 slipped to the next turn and the V switch vote followed it (frames 541, 542). After the dropout the
 VCR's own colour loop swung the carrier by +0.4 % (18 kHz) within ~600 lines with the line length
 steady; the FLL's gain on jittery bursts (0.01) lagged that ramp by ~70 degrees a line and slipped
@@ -137,11 +137,10 @@ set (edges chroma -0.17 dB). Left: at the start of the recording at 12.7 s the c
 from -2.5 % to -5 % and back to +0.3 % within 0.3 s (frames 315-324 wrong in every version, outside
 the FLL's +-1 % and the picture measure's range).
 
-Measured (synthetic 500 frames, `tools/compare`): composite Transform vs 1-D: multiburst
+Measured (synthetic 500 frames; the comparison scripts are in the git history under `decode/tools/compare/`): composite Transform vs 1-D: multiburst
 cross-colour 1.2 vs 16.7, flat to 4 MHz (-0.4 dB) vs -28 dB at 4 MHz; real pictures luma PSNR
 39.0 / chroma 42.8 / SSIM 0.962 (S-Video 41.1 / 44.1 / 0.967). Saturation 1.004 (burst window now
-80..104; was 1.067). On the VCR tape against the original by QR number (`tools/compare/
-tape_compare.py`, 24 bars and ~70 QR frames each): bars luma SSIM araw 0.519 / acap 0.488, chroma
+80..104; was 1.067). On the VCR tape against the original by QR number (`tape_compare.py`, 24 bars and ~70 QR frames each): bars luma SSIM araw 0.519 / acap 0.488, chroma
 PSNR 22.6 / 21.8 dB, hue spread 24.5 / 27.9 degrees, hue error -0.9 / -1.0; QR frames luma PSNR
 17.1 / 17.4, SSIM 0.677 / 0.685 (the tape's softness dominates; araw has straight vertical edges
 where acap wobbles and echoes, see the PNGs). (An earlier "araw 1.6 % narrower" was the tool's
@@ -150,9 +149,8 @@ scale fit, a phase correlation of the whole frame, locking on the picture's bord
 QR code 379 / 380 / 377 pixels wide in araw / acap / the original. No width error.)
 
 **Sync on damaged tapes** (`decoder.rs`; measured on the 3rd-generation VHS copy,
-build/hw-tests-vcr-2026-12-19/vcr-araw.u8, 60 s: VCR start in snow, a blank stretch between
-recordings, dropouts over the vertical sync; build/agents/vsync-report.md has what the SAA7113
-does there):
+a 60 s araw capture of 2026-12-19: VCR start in snow, a blank stretch between
+recordings, dropouts over the vertical sync):
 
 - **Lines:** an hsync must look like one (low for its 4.7 us, front and back porch at blanking): in
   snow the nearest falling edge to a prediction was always close, so the flywheel "locked" to
@@ -225,7 +223,7 @@ cross-colour 49.0 / 10.2 / 1.7, burst cross-colour 37.4 / 16.5 / 1.9 (the 2-D fi
 the multiburst in the chroma than PAL's: NTSC's carrier at 3.58 MHz sits between its 3 and 4 MHz
 packets), saturation 0.992, hue -0.25 degrees. Tests: `tests/ntsc.rs` (bars as PAL decodes them,
 both inputs; a tape-like carrier 0.15 % off and jittery; thread invariance), `Synth::ntsc`.
-On hardware (the 700's aplay 75 % bars in NTSC into the 500, araw, 2026-12-20; build/hw-tests-comb-2026-12-20):
+On hardware (the 700's aplay 75 % bars in NTSC into the 500, araw, 2026-12-20):
 composite bars within 1-2 codes of BT.601 (hue -0.5 degrees, saturation 1.002), S-Video -0.4 degrees,
 0.985; the PAL run the same way +0.4 degrees, 0.990. The core now takes araw for NTSC-M too
 (`pin_asrc_use_raw`; PAL-M, PAL-N, NTSC-J and SECAM stay on acap: the decoder does not do them; before,

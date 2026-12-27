@@ -27,7 +27,6 @@ add_library(pinnacle_engine_pure STATIC
     pin_sndalign.c
     hdv_aux.c
     dv_error.c
-    dv_blank.c
     hdv_error.c
     pin_estimate.c
     pin_freeprobe.c

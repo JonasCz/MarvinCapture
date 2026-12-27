@@ -66,8 +66,6 @@ typedef struct pin_usbtest_run pin_usbtest_run_t;
 int pin_usbtest_run_open(pin_usbtest_run_t **out, const pin_usbtest_run_cfg_t *cfg, char *why, size_t cap);
 /* The report's header; thread_boost is known after the first step. No serial numbers. */
 const pin_usbtest_info_t *pin_usbtest_run_info(const pin_usbtest_run_t *h);
-/* 1: the audio takes the direct route (EP 0x86). */
-int pin_usbtest_run_direct(const pin_usbtest_run_t *h);
 /* What the queued reads hold at wire_mbs (pin_usbtest_cover_ms), and one line about them. */
 double pin_usbtest_run_cover_ms(const pin_usbtest_run_t *h, double wire_mbs);
 void pin_usbtest_run_queue_text(const pin_usbtest_run_t *h, char *buf, size_t cap);

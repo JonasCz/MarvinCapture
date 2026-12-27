@@ -331,7 +331,7 @@ workflow `.github/workflows/build.yml` runs these scripts for all six desktop pl
 
 ## Tests
 
-`tests/` has three kinds:
+`tests/` has two kinds:
 
 - `tests/engine/`, `tests/test_lock.c`, `tests/sinks/test_analog_sinks.c`: plain
   unit tests.
@@ -339,13 +339,11 @@ workflow `.github/workflows/build.yml` runs these scripts for all six desktop pl
   engine through `pin_api.h` against the **replay device** (`PIN_REPLAY=<file>`,
   a virtual device that plays a recording back), covering DV/HDV formats, scene
   splitting, multi-pass, preview frames and output checks.
-- `tests/replay_reassembler.c` (`reassembler_ep88_*`): the DV reassembler must turn a
-  raw EP 0x88 dump back into the DV it carries, byte for byte.
 
 The recordings these tests run on are not committed: ctest makes them at test time
 (about a second, into `build/<os>-<arch>/core/tests/data/`) with the ffmpeg
-command-line tool and `tests/make_ep88.c`, which wraps DV into the device's EP 0x88
-framing. Configure finds ffmpeg on PATH and warns when there is none; then the tests
+command-line tool and `tests/make_dvusb.c`, which wraps DV and HDV into the USB stream
+of our `dv` image. Configure finds ffmpeg on PATH and warns when there is none; then the tests
 that need the recordings skip themselves, except when the environment variable `CI` is
 set: then they fail. See [../tests/data/README.md](../tests/data/README.md), also for
 the one optional camera recording (12-bit DV audio) that ffmpeg cannot make.

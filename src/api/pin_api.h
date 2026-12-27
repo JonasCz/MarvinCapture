@@ -270,7 +270,7 @@ typedef enum {
     PIN_STATE_CAPTURING,
     PIN_STATE_STOPPING,     /* finalising files (may take a moment) */
     PIN_STATE_REWINDING,    /* rewinding to the start of the tape before a capture */
-    PIN_STATE_ERROR,        /* see last_error; close and reopen, or pin_prepare() again */
+    PIN_STATE_ERROR,        /* see last_error; close and reopen */
 } pin_state_t;
 
 typedef enum {
@@ -443,10 +443,6 @@ typedef struct {
 } pin_analog_stats_t;
 
 PIN_API pin_status_t pin_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out);
-/* One line for a status / log: "acap: 1500 frames, 3 concealed (120 rows patched), 2 repeated, 0
- * black; 1 sync loss; 0 USB packets lost" (no stream yet: ""), then "; N audio samples lost and
- * concealed" when there are any. */
-PIN_API void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap);
 
 /* How full the unit's own buffers got over the last 5 minutes, counted in frames (7,500 at 25 fps,
  * 8,991 at 29.97; docs/reference/device-buffers.md). The unit reports no fill levels today, only
@@ -607,14 +603,6 @@ PIN_API const char *pin_control_note(pin_control_t c);
 /* Why control c may be greyed out (pin_control_info_t.enabled 0), for a GUI to show under it while
  * it is; "" for controls whose reason is plain from the label. */
 PIN_API const char *pin_control_disabled_text(pin_control_t c);
-/* Whether the software decoder library can be loaded here: 1 yes (out: its CPU level and file),
- * 0 no (out: why). */
-PIN_API int pin_software_decoder_info(char *out, size_t cap);
-/* Decodes `seconds` of generated video with the software decoder (made on the fly, nothing
- * bundled) and returns its speed as a multiple of real time (with the threads a capture uses);
- * < 0 if it cannot run.
- * Takes about seconds / speed; call it off the UI thread. */
-PIN_API double pin_software_decoder_benchmark(double seconds);
 
 /* Control c's label, range and default without a session (value = def, enabled = 1), so a GUI
  * can show its controls before a device is open. out->size must be set, like for pin_get_control. */
@@ -629,9 +617,6 @@ typedef enum {
     PIN_SYNC_TV,
     PIN_SYNC_COUNT
 } pin_sync_mode_t;
-
-PIN_API pin_status_t pin_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode);
-PIN_API pin_sync_mode_t pin_get_sync_mode(pin_session_t *s);
 
 /* ---- deck control (DV input) ------------------------------------------ */
 
@@ -673,20 +658,6 @@ typedef struct {
     int8_t direction;       /* 1 the tape runs forward, -1 backward, 0 it stands (pause, stop) */
 } pin_deck_mode_t;
 
-/* The table, in operand order (PLAY first). NULL for an index out of range. */
-PIN_API int pin_deck_mode_count(void);
-PIN_API const pin_deck_mode_t *pin_deck_mode_at(int i);
-/* By name (case does not matter), or NULL. */
-PIN_API const pin_deck_mode_t *pin_deck_mode_find(const char *name);
-/* By opcode and operand, or NULL for one the spec does not define. */
-PIN_API const pin_deck_mode_t *pin_deck_mode_by_code(uint8_t opcode, uint8_t operand);
-
-/* Sends PLAY (opcode 0xc3) or WIND (0xc4) with any operand ("00 20 c3 47"), like pin_deck():
- * non-blocking, refused (PIN_ERR_STATE) while a capture runs or the deck rewinds for one and
- * before an input is up; PIN_ERR_ARG for another opcode. The deck may refuse a mode it does
- * not have (the status's deck state stays as it was). */
-PIN_API pin_status_t pin_deck_send_mode(pin_session_t *s, uint8_t opcode, uint8_t operand);
-
 /* The playback speed menu of the GUIs (the "..." button next to Eject): normal speed, then every fast
  * forward and every slow play mode of PLAY, then the same in reverse. The names are the AV/C ones: how fast a
  * mode is depends on the deck, and a deck may run several at the same speed. Index 0 .. count - 1;
@@ -694,7 +665,7 @@ PIN_API pin_status_t pin_deck_send_mode(pin_session_t *s, uint8_t opcode, uint8_
 PIN_API int pin_deck_speed_count(void);
 PIN_API const char *pin_deck_speed_label(int i);        /* "Fast forward 2" */
 PIN_API int pin_deck_speed_starts_group(int i);         /* 1: a separator goes above this item */
-/* Plays the tape at that speed: pin_deck_send_mode() with its PLAY operand. A capture with
+/* Plays the tape at that speed: PLAY with that AV/C operand. A capture with
  * pin_capture_opts_t.slow_play makes a normal-speed file of a slow play speed chosen here, and its
  * retries play at that speed too. */
 PIN_API pin_status_t pin_deck_speed(pin_session_t *s, int i);
@@ -1791,15 +1762,6 @@ PIN_API void pin_preview_enable(pin_session_t *s, int enabled);
  * resolves to). The files take theirs from pin_capture_opts_t (aspect, aspect_hdv). */
 PIN_API void pin_set_aspect(pin_session_t *s, pin_aspect_t aspect);
 
-/* Raw samples (developer option, MarvinCaptureCLI --write-raw-samples BASE): with the software
- * decoder (araw), the bytes the decoder gets are also written, one byte per sample at the
- * line-locked 13.5 MHz: BASE.pal.y.u8 + BASE.pal.c.u8 (S-Video) or BASE.pal.cvbs.u8 (composite);
- * "ntsc" in place of "pal" for NTSC. ycdec (decode/ycdecode) decodes them
- * offline. Takes effect when the analog input is next opened; with the hardware decoder nothing is
- * written (the log says so). Files that are there already are never written over. base NULL / ""
- * turns it off. PIN_ERR_STATE once the files are open (until pin_close). */
-PIN_API pin_status_t pin_set_raw_samples(pin_session_t *s, const char *base);
-
 /* Letterbox helper: the largest rectangle with display aspect dar inside a
  * w x h surface, centred. */
 PIN_API void pin_fit_rect(int dar_num, int dar_den, int w, int h,
@@ -2005,9 +1967,6 @@ typedef struct {
     uint64_t underruns_frames;  /* ... of them while frames were queued: frames were late on the bus */
 } pin_dvplay_status_t;
 
-/* Whether the unit (device_id as pin_open's; NULL or "first": the first free unit) can play DV out:
- * 1 yes, 0 no with the reason in why (in use, no driver, ...). */
-PIN_API int pin_dvplay_available(const char *device_id, char *why, size_t why_cap);
 /* Non-blocking: checks the file (PIN_ERR_CODEC with the reason in the log when it is no DV / HDV
  * recording, PIN_ERR_IO when it cannot be read) and starts the playout's threads (state PREPARING,
  * then WAITING / PLAYING). PIN_ERR_ARG for bad options, PIN_ERR_NOT_FOUND / PIN_ERR_BUSY for the unit. */
@@ -2099,8 +2058,6 @@ PIN_API pin_status_t pin_player_open(const char *utf8_path, pin_player_t **out);
 /* Stop the renderer and the audio output from calling in first (as with pin_close()); p is gone
  * when this returns. Safe with NULL. */
 PIN_API void pin_player_close(pin_player_t *p);
-
-PIN_API pin_status_t pin_player_info(pin_player_t *p, pin_media_info_t *out);
 
 /* Non-blocking. play at the end of the file starts again from the beginning. */
 PIN_API void pin_player_play(pin_player_t *p);
@@ -2211,9 +2168,6 @@ PIN_API int pin_script_debug(const pin_script_t *sc);
 PIN_API int pin_script_exit_when_done(const pin_script_t *sc);
 /* Number of steps (actions). */
 PIN_API int pin_script_step_count(const pin_script_t *sc);
-/* Printable description of step i, e.g. "rew", "wait-any idle=00:01:00,nosignal=00:01:00",
- * "capture tape01.avi". PIN_ERR_ARG for an index out of range. */
-PIN_API pin_status_t pin_script_step_text(const pin_script_t *sc, int index, char *out, size_t cap);
 /* 1 if running the script needs an open session (it has at least one step). */
 PIN_API int pin_script_needs_session(const pin_script_t *sc);
 
@@ -2251,7 +2205,7 @@ PIN_API pin_status_t pin_script_settings(const pin_script_t *sc, pin_script_sett
  * session must be open: the runner applies the input (pin_set_input, if the
  * script names one or the session was never brought up; then waits for READY),
  * the analog standard and controls, and performs the steps in order.
- *   - PIN_EVT_STEP (a = step index, text = pin_script_step_text) as each step starts.
+ *   - PIN_EVT_STEP (a = step index, text = the step's description) as each step starts.
  *   - PIN_EVT_DONE at the end: a = the exit code (0 ok, 1 usage-type error found
  *     at run time, e.g. an existing file without --overwrite or --capture - which is
  *     not supported yet, 2 device or bring-up error, 3 deck error, 4 a capture ended
@@ -2619,12 +2573,6 @@ typedef struct {
     char notes[PIN_UPDATE_NOTES_MAX];   /* release notes, plain text, may contain '
 ' */
 } pin_update_info_t;
-
-/* Blocking (network): call it off the UI thread. timeout_ms bounds the whole fetch
- * (0 = 5000). PIN_OK when the published file was read and parsed, whether or not it
- * is newer (see `available`); any other status means the check could not be done and
- * should be ignored silently (offline, repository not reachable, malformed file). */
-PIN_API pin_status_t pin_update_check(pin_update_info_t *info, uint32_t timeout_ms);
 
 /* The one-line notice for an available update: "MarvinCapture 1.1 is available (you
  * have 1.0)." "" when info->available is 0. */

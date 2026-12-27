@@ -32,9 +32,6 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial nint pin_strerror(PinStatus s);
 
-    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
-    private static partial PinStatus pin_set_firmware_dir(string utf8Dir);
-
     public static uint ApiVersion() => pin_api_version();
     public static string VersionString() => PtrToUtf8(pin_version_string());
     public static string StrError(PinStatus s) => PtrToUtf8(pin_strerror(s));
@@ -43,8 +40,6 @@ public static unsafe partial class Native
     private static partial nint pin_error_text(PinStatus s);
     /// <summary>The error as whole sentences for the user, with what to do (StrError is for logs and the command line).</summary>
     public static string ErrorText(PinStatus s) => PtrToUtf8(pin_error_text(s));
-    public static PinStatus SetFirmwareDir(string dir) => pin_set_firmware_dir(dir);
-
     private static string PtrToUtf8(nint p) => p == 0 ? string.Empty : (Marshal.PtrToStringUTF8(p) ?? string.Empty);
 
     [LibraryImport(Lib)]
@@ -442,14 +437,6 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
-    private static partial PinStatus pin_format_info(PinFormat f, ref PinFormatInfo out_);
-    public static PinStatus FormatInfo(PinFormat f, out PinFormatInfo info)
-    {
-        info = PinFormatInfo.Create();
-        return pin_format_info(f, ref info);
-    }
-
-    [LibraryImport(Lib)]
     private static partial int pin_encoders_probe();
 
     /// <summary>
@@ -662,46 +649,6 @@ public static unsafe partial class Native
         }
     }
 
-    [LibraryImport(Lib)]
-    private static partial void pin_format_retry_status(in PinStatusSnapshot st, byte* out_, nuint cap);
-
-    [LibraryImport(Lib)]
-    private static partial void pin_format_retry_tooltip(in PinStatusSnapshot st, byte* out_, nuint cap);
-
-    /// <summary>The retry in one line ("Retry 2/3: re-reading 14 s at slow 2 (0.33x), 5 bad left"), "" when the capture does not retry.</summary>
-    public static string FormatRetryStatus(in PinStatusSnapshot st)
-    {
-        const int cap = PinLimits.TextMax;
-        byte* buf = stackalloc byte[cap];
-        buf[0] = 0;
-        try
-        {
-            pin_format_retry_status(in st, buf, (nuint)cap);
-        }
-        catch (EntryPointNotFoundException)
-        {
-            return string.Empty;
-        }
-        return Utf8Fixed.Get(buf, cap);
-    }
-
-    /// <summary>The retry counts, the learned wind speed and the camera's name, several lines (tooltip).</summary>
-    public static string FormatRetryTooltip(in PinStatusSnapshot st)
-    {
-        const int cap = 1024;
-        byte* buf = stackalloc byte[cap];
-        buf[0] = 0;
-        try
-        {
-            pin_format_retry_tooltip(in st, buf, (nuint)cap);
-        }
-        catch (EntryPointNotFoundException)
-        {
-            return string.Empty;
-        }
-        return Utf8Fixed.Get(buf, cap);
-    }
-
     public static PinCaptureOpts CaptureOptsDefaults()
     {
         var o = PinCaptureOpts.Create();
@@ -825,43 +772,10 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
-    private static partial PinStatus pin_get_device_buffers(SafeHandle s, ref PinDeviceBuffers out_);
-    /// <summary>How full the unit's own buffers got over the last 5 minutes (pin_get_device_buffers).</summary>
-    public static PinStatus GetDeviceBuffers(SafeHandle s, out PinDeviceBuffers d)
-    {
-        d = PinDeviceBuffers.Create();
-        return pin_get_device_buffers(s, ref d);
-    }
-
-    [LibraryImport(Lib)]
-    private static partial void pin_format_device_buffers(in PinDeviceBuffers d, byte* out_, nuint cap);
-
-    /// <summary>The core's tooltip text for the unit's buffers ("" before a stream).</summary>
-    public static string FormatDeviceBuffers(in PinDeviceBuffers d)
-    {
-        const int cap = 512;
-        byte* buf = stackalloc byte[cap];
-        pin_format_device_buffers(in d, buf, (nuint)cap);
-        return Utf8Fixed.Get(buf, cap);
-    }
-
-    [LibraryImport(Lib)]
     private static partial int pin_stop_reason_abnormal(PinStopReason reason);
 
     /// <summary>The core's rule: a capture that ended this way failed or lost something (dialog), else it ended normally (status bar).</summary>
     public static bool StopReasonAbnormal(PinStopReason reason) => pin_stop_reason_abnormal(reason) != 0;
-
-    [LibraryImport(Lib)]
-    private static partial void pin_format_remaining(double seconds, byte* out_, nuint cap);
-
-    /// <summary>"5m30s" for a stop countdown (formatted by the core so every GUI agrees).</summary>
-    public static string FormatRemaining(double seconds)
-    {
-        const int cap = 32;
-        byte* buf = stackalloc byte[cap];
-        pin_format_remaining(seconds, buf, (nuint)cap);
-        return Utf8Fixed.Get(buf, cap);
-    }
 
     [LibraryImport(Lib)]
     private static partial int pin_format_stop_countdown(in PinStatusSnapshot st, byte* out_, nuint cap);
@@ -911,30 +825,6 @@ public static unsafe partial class Native
 
     // ---- ready-made texts and enable rules ----------------------------------------
 
-    [LibraryImport(Lib)]
-    private static partial void pin_format_bytes(ulong bytes, byte* out_, nuint cap);
-
-    /// <summary>"123 B" / "1.5 GB".</summary>
-    public static string FormatBytes(ulong bytes)
-    {
-        const int cap = 32;
-        byte* buf = stackalloc byte[cap];
-        pin_format_bytes(bytes, buf, (nuint)cap);
-        return Utf8Fixed.Get(buf, cap);
-    }
-
-    [LibraryImport(Lib)]
-    private static partial void pin_format_time_left(double seconds, byte* out_, nuint cap);
-
-    /// <summary>"12 h left" (10 h and more) / "2 h 05 min left" / "45 min left".</summary>
-    public static string FormatTimeLeft(double seconds)
-    {
-        const int cap = 48;
-        byte* buf = stackalloc byte[cap];
-        pin_format_time_left(seconds, buf, (nuint)cap);
-        return Utf8Fixed.Get(buf, cap);
-    }
-
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     private static partial uint pin_next_file_number(string path);
 
@@ -962,10 +852,6 @@ public static unsafe partial class Native
         byte* buf = stackalloc byte[cap];
         return pin_check_text_lengths(path, title, buf, (nuint)cap) != 0 ? null : Utf8Fixed.Get(buf, cap);
     }
-
-    [LibraryImport(Lib)]
-    private static partial nint pin_deck_state_name(PinDeckState s);
-    public static string DeckStateName(PinDeckState s) => PtrToUtf8(pin_deck_state_name(s));
 
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     private static partial void pin_format_deck_state(PinDeckState s, string? camera, byte* out_, nuint cap);
@@ -1352,18 +1238,6 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
-    private static partial void pin_device_label_clean(string label, byte* out_, nuint cap);
-
-    /// <summary>The label as it would be stored (control characters to spaces, trimmed, cut to the limit).</summary>
-    public static string DeviceLabelClean(string label)
-    {
-        const int cap = 256;
-        byte* buf = stackalloc byte[cap];
-        pin_device_label_clean(label, buf, (nuint)cap);
-        return Utf8Fixed.Get(buf, cap);
-    }
-
-    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     private static partial PinStatus pin_device_label_set(string serial, string id, string label);
 
     /// <summary>Stores the device's label (cleaned; "" or the serial removes it).</summary>
@@ -1610,10 +1484,6 @@ public static unsafe partial class Native
             return pin_monitor_read(s, p, maxFrames);
         }
     }
-
-    [LibraryImport(Lib)]
-    private static partial int pin_monitor_available(SafeHandle s);
-    public static int MonitorAvailable(SafeHandle s) => pin_monitor_available(s);
 
     // ---- settings ---------------------------------------------------------------------
 

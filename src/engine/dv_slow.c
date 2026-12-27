@@ -91,11 +91,6 @@ static int same_frame(const uint8_t *a, int tca, const uint8_t *b, int tcb, size
     return video_same(a, b, len) >= 50;
 }
 
-int dv_slow_same_frame(const uint8_t *a, const uint8_t *b, size_t len)
-{
-    return same_frame(a, timecode_of(a, len), b, timecode_of(b, len), len);
-}
-
 /* The error code into one audio block, in the frame's sample size. */
 static void block_mark_error(uint8_t *b, int bits)
 {

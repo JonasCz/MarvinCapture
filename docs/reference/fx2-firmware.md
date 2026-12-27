@@ -439,7 +439,7 @@ part ST M24C01-W, "ST 24C01W6", DS9398 Rev 8, 400 kHz at 2.5-5.5 V; `docs/datash
 The Deluxe at 400 kHz is **not yet run on hardware** (at 100 kHz the dv tunnel's config ROM reads took 2.7 s
 against 1.3 s on the 500 at 400 kHz; the tunnel is I2C bound). If anything fails there: the fallback setting,
 repeat to separate speed from other causes, scope the SCL / SDA rise time; a changed EEPROM byte stops
-everything (`scripts/hw/deluxe-ee-guard.sh` dumps and compares all 128 bytes around every Deluxe script step).
+everything (`deluxe-ee-guard.sh`, in the git history, dumps and compares all 128 bytes around every Deluxe script step).
 
 ### Deluxe ID-EEPROM read
 

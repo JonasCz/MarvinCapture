@@ -36,7 +36,7 @@ core (`pin_dvplay_parse_args`, `pin_dvplay_help`; test `test_pin_dvplay`).
 
 The developer tool `MarvinFpgaTool fw-dv-out FILE...` runs the same engine with more options: several
 files as one tape, `--secs`, `--stall-ms` (forced underruns), `--queue-ms`, `--zero-len`, `--no-debt`,
-`--no-cycle-match`, `--no-fcp-batch` ([fpga-tool.md](fpga-tool.md)).
+`--no-cycle-match` ([fpga-tool.md](fpga-tool.md)).
 
 ## What it does
 
@@ -75,7 +75,7 @@ its progress into `pin_dvplay_status_t`.
    only for IT reset / start / stop and a bus reset's re-scan. Why: when the producer took the link lock
    every period, the FCP answer of an AV/C STOP (~60 ms) blocked it longer than the ~49 ms of DV queued
    ahead, and the image sent ~90 underruns while frames were queued.
-3. **FCP batching** (default on): up to 5 tunnel queue-port entries per I2C write (our firmware takes 61
+3. **FCP batching:** up to 5 tunnel queue-port entries per I2C write (our firmware takes 61
    bytes = 5 x 12 per write). Measured: AV/C answers mean 52.5 ms, max 58 ms, none over 100 ms (unbatched:
    mean 76 ms, max 85 ms).
 4. **OUT stream:** 16 KiB chunks (32 x 512-byte packets, register 61 = 1f) alternated between EP 0x02 and
@@ -198,7 +198,7 @@ From the switch on, the OUTPUT PLUG SIGNAL FORMAT answer and the oPCR payload fo
 dvout the new format's template record goes before its first packet. Bandwidth and packet sizes of a mixed
 tape are sized for HDV (584-byte packets) up front, so the IRM allocation does not change mid-stream.
 Tests: `test_pout_switch`, `test_pout_session`. Real-camera behaviour to check:
-[testing-required.md](../testing-required.md#3-tapes-that-mix-dv-and-hdv-or-pal-and-ntsc).
+[open-items.md](../handoff/open-items.md#cameras-tapes-drives-and-hosts-not-yet-tried).
 
 ## What is a guess
 
@@ -250,5 +250,5 @@ that still hold:
 2. A PC as the controller (Windows MSDV, WinDV, Linux dvgrab): node found, plug connected, PLAY / STOP /
    FF / REW / timecode search.
 3. HDV to a real HDV camcorder.
-4. A mixed tape against a capture program, compared with a real camera ([testing-required.md](../testing-required.md#31-dv-and-hdv-on-one-tape)).
+4. A mixed tape against a capture program, compared with a real camera ([open-items.md](../handoff/open-items.md#cameras-tapes-drives-and-hosts-not-yet-tried)).
 5. Recording to tape: AV/C RECORD to the camcorder while playing ("export to tape").

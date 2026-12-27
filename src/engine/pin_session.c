@@ -548,31 +548,6 @@ static const char *image_source_dir(void)
 #endif
 }
 
-pin_status_t pin_session_image_path(const pinnacle_model_t *model, pinnacle_mode_t mode, char *out, size_t out_size,
-                                    char *why, size_t why_size)
-{
-    char reason[PIN_TEXT_MAX];
-    const pin_image_entry_t *e = pinnacle_mode_image(model, mode, reason, sizeof(reason));
-    if (!e) {
-        if (why && why_size)
-            snprintf(why, why_size, "%s", reason);
-        return PIN_ERR_FIRMWARE;
-    }
-    char dirs[PIN_IMAGE_DIRS][PIN_PATH_MAX];
-    const char *dp[PIN_IMAGE_DIRS];
-    unsigned n = image_dirs(dirs);
-    for (unsigned i = 0; i < n; i++)
-        dp[i] = dirs[i];
-    if (pinnacle_mode_find_file(e, dp, n, image_source_dir(), out, out_size) == 0)
-        return PIN_OK;
-    if (why && why_size) {
-        int len = snprintf(why, why_size, "FPGA image %s not found. Looked in:", e->name);
-        for (unsigned i = 0; i < n && len > 0 && (size_t)len < why_size; i++)
-            len += snprintf(why + len, why_size - (size_t)len, "%s %s", i ? ";" : "", dirs[i]);
-    }
-    return PIN_ERR_FIRMWARE;
-}
-
 /* The USB stream queue of a mode (pinnacle_mode_usbq: the core's table), with the settings'
  * overrides [USB] <mode>_transfer_bytes and <mode>_queued_ms (0 / absent: the table's): the DV link,
  * the analog source (pin_asrc) and the analog playout (pin_aplayout). */
@@ -2338,8 +2313,6 @@ static void dv_reasm_restart(dv_ctx_t *ctx)
     if (ctx->units)
         pin_dvunits_restart(ctx->units);
     slow_flush(ctx, 1);
-    /* black+silent frames still held are no part of the file that ends (dv_blank.h) */
-    dv_blank_gate_reset(&ctx->s->blank_gate);
 }
 
 /* The same after a capture that ended some other way (a user's Stop, an error): the held
@@ -2349,7 +2322,6 @@ static void dv_reasm_discard(dv_ctx_t *ctx)
 {
     if (ctx->units)
         pin_dvunits_discard(ctx->units);
-    dv_blank_gate_reset(&ctx->s->blank_gate);
 }
 
 /* The capture makes normal-speed DV of a tape that plays in slow motion (dv_slow.h). Caller holds
@@ -2714,7 +2686,6 @@ static void dv_on_loss(unsigned long blocks, unsigned long frames, void *user)
         pin_retry_lost(s->retry, frames);
     pin_session_unlock(s);
 }
-
 
 /* A unit goes into the capture: format watch, counters, the file. begin: the unit that made the
  * stream kind known (it opens the capture, whose counters restart before it is counted).
@@ -3221,62 +3192,6 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
     pin_session_unlock(s);
 }
 
-#if 0 /* DISABLED for now: black picture + no sound = no signal (dv_blank.h). The camera's "black"
-       * is not digital 0 (Y ~20, audio noise ~-57 dBFS), so the detector is not reliable yet. */
-/* A held black+silent DV frame goes on after all (dv_blank.h): as it would have at once. */
-static void dv_blank_pass(void *user, const uint8_t *data, size_t len)
-{
-    dv_unit_arrived(PIN_DVUNITS_FMT_DV, data, len, user);
-}
-
-/* pin_dvunits_out_t.on_unit: every frame / picture. A DV frame with a black picture and no sound is
- * "no signal" (dv_blank.h): once a short run of them confirms it, they are dropped as if nothing
- * arrived, so the file, preview, timecode, no-signal stop and retry engine all see no signal. */
-static void dv_on_unit_blank_gate(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, void *user)
-{
-    dv_ctx_t *ctx = user;
-    pin_session_t *s = ctx->s;
-    ctx->units_out++;
-    if (fmt != PIN_DVUNITS_FMT_DV) {
-        dv_blank_gate_flush(&s->blank_gate, dv_blank_pass, ctx);
-        if (s->blank_gate.blank) {
-            dv_blank_gate_reset(&s->blank_gate);
-            pin_logf(PIN_LOG_INFO, "session: the picture and sound are back (HDV)\n");
-        }
-        dv_unit_arrived(fmt, data, len, ctx);
-        return;
-    }
-    dv_blank_info_t bi;
-    int blank = dv_blank_check(data, len, &bi);
-    switch (dv_blank_gate_feed(&s->blank_gate, data, len, blank, dv_blank_pass, ctx)) {
-    case DV_BLANK_BACK:
-        pin_logf(PIN_LOG_INFO, "session: the picture and sound are back (luma DC %d, audio peak %d)\n",
-                 bi.luma_dc_max, bi.audio_peak);
-        /* fall through */
-    case DV_BLANK_GO:
-        dv_unit_arrived(fmt, data, len, ctx);
-        break;
-    case DV_BLANK_ENTERED:
-        pin_logf(PIN_LOG_INFO,
-                 "session: black picture and no sound (luma DC %d, chroma DC %d, audio peak %d): "
-                 "treated as no signal\n", bi.luma_dc_max, bi.chroma_dc_max, bi.audio_peak);
-        pin_session_lock(s);
-        /* no signal from here (not only once dv_tick()'s 1 s without data ran out), and no
-         * timecode or recording date for frames that count as none */
-        s->signal = 0;
-        s->hdv_tc_live = 0;
-        s->timecode[0] = 0;
-        s->rec_datetime[0] = 0;
-        pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
-        pin_session_unlock(s);
-        break;
-    case DV_BLANK_HELD:
-    case DV_BLANK_DROPPED:
-        break;
-    }
-}
-#endif
-
 static void slow_try_act(pin_session_t *s, pin_slowtry_action_t a);
 
 /* dv_slow_out_fn: a frame of the tape. */
@@ -3390,7 +3305,7 @@ static void dv_flush_pending(pin_session_t *s)
 }
 
 /* Sends one deck command through the async state machine. Always use this
- * instead of calling pin_deck_async_start() directly: the state machine only
+ * instead of starting s->deck_async directly: the state machine only
  * advances while s->deck_busy is set, and the 1 Hz status poll reuses
  * s->deck_async, so a command started without deck_busy was silently
  * overwritten by the next poll and never sent. If something is in flight, a
@@ -5016,7 +4931,7 @@ static void dv_tick(void *user)
                          s->elapsed_s > s->capture_opts.max_duration_minutes * 60.0;
     int idle_stop = s->capture_opts.idle_stop_minutes > 0 && s->idle_s > idle_limit_s(s);
     /* a capture that pressed PLAY itself and still waits for its first frame (black tape,
-     * dv_blank.h, or none at all) gives up after the same no-signal timeout */
+     * or none at all) gives up after the same no-signal timeout */
     if (waiting_first_frame(s) && idle_stop) {
         char mins[32], detail[PIN_TEXT_MAX];
         minutes_text((int)(idle_limit_s(s) / 60), mins, sizeof(mins));
@@ -6304,7 +6219,6 @@ static void do_run_analog_any(pin_session_t *s, pin_input_t input, int reuse)
     }
 }
 
-
 /* ========================================================================
  * replay (virtual device)
  * ==================================================================== */
@@ -7186,7 +7100,6 @@ void pin_session_close(pin_session_t *s)
     pin_closer_destroy(s->closer); /* before the event queue it reports to goes */
     pin_holdback_free(&s->hold);
     pin_split_free(&s->split);
-    dv_blank_gate_free(&s->blank_gate);
     /* the worker is gone: the DV link and the analog source off, the image's outputs held (PA3) */
     if (s->dvlink) {
         pin_dvlink_free(s->dvlink);   /* down first */
@@ -7619,15 +7532,6 @@ pin_status_t pin_session_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode)
     }
     pin_session_unlock(s);
     return PIN_OK;
-}
-
-pin_sync_mode_t pin_session_get_sync_mode(pin_session_t *s)
-{
-    if (!s) return PIN_SYNC_VTR;
-    pin_session_lock(s);
-    pin_sync_mode_t m = s->want_picture.fast_lock ? PIN_SYNC_TV : PIN_SYNC_VTR;
-    pin_session_unlock(s);
-    return m;
 }
 
 pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd)

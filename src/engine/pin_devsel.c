@@ -88,7 +88,7 @@ void pin_devsel_set_prober(pin_devsel_prober_fn fn)
     pthread_mutex_unlock(&g_guid_cache_mtx);
 }
 
-/* Asks a free unit for its GUID, passively (pinnacle_identify_guid: no SET_CONFIGURATION to a
+/* Asks a free unit for its GUID, passively (pinnacle_read_guid: no SET_CONFIGURATION to a
  * configured unit, no PA3 or port change, no SET_INTERFACE: a unit another process left running,
  * e.g. an aplay image playing bars, keeps running). 1 GUID read, 0 asked but no GUID, -1 not
  * asked: its lock or its USB interface is held elsewhere, -2 not asked: the open failed. */
@@ -107,7 +107,7 @@ static int identify_unit(const char *id, uint32_t *ghi, uint32_t *glo)
         pin_handover_end(id);
         return lst == PINNACLE_ERR_BUSY ? -1 : -2;
     }
-    /* pinnacle_identify_guid's steps, apart so a failed open (not asked) is told from a unit
+    /* The steps, apart so a failed open (not asked) is told from a unit
      * that answered without a GUID */
     pinnacle_device_t dev;
     int r;

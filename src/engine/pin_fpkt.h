@@ -79,7 +79,7 @@ enum {
     PIN_FPKT_REG_VERSION = 0x02,
     PIN_FPKT_REG_REVISION = 0x03,
     PIN_FPKT_REG_CTRL = 0x04,       /* b0 streams on, b1 test source on */
-    PIN_FPKT_REG_FX2 = 0x05,        /* b1:0 full flag, b2 flags low, b3 strobes low, b4 EP2 only */
+    PIN_FPKT_REG_FX2 = 0x05,        /* b1:0 full flag, b4 EP2 only; other bits read 0 */
     PIN_FPKT_REG_FLAGS = 0x06,      /* b0-3 FLAGA..D, b4 overflow since last read */
     PIN_FPKT_REG_TEST_LEN = 0x07,   /* payload 4n bytes (0: 4) */
     PIN_FPKT_REG_TEST_RATE = 0x08,  /* 0 = flat out, n = one record every n us */

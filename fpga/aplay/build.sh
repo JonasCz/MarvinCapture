@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds aplay.rbf with Quartus II 11.0 on the Linux build host
 # (scripts/fpga-remote.sh), runs the slow- and fast-model timing analyses (out/<img>.sta.rpt,
-# out/<img>_fast.sta.rpt) and then the safety lint on the Mac (scripts/re/lint_rbf.py; on PASS it
+# out/<img>_fast.sta.rpt) and then the safety lint here (on the calling host) (scripts/re/lint_rbf.py; on PASS it
 # writes out/<img>.rbf.lint).
 #   fpga/aplay/build.sh            -> out/aplay.rbf     IFCLK 48 MHz, SLRD from the PLL (SLRD_PS in aplay.v)
 #   fpga/aplay/build.sh si         -> out/aplay_si.rbf  + STATUS_IN = 1 (status records on an IN FIFO,

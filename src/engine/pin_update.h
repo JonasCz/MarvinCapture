@@ -16,7 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Hardware-free half of the update check (pin_update_check() in pin_api.h): parsing
+/* Hardware-free half of the update check (pin_update_check_json() in pin_api.h): parsing
  * the published VERSION file, comparing versions and the notice text. The download
  * is pin_update_net.c. */
 
@@ -64,7 +64,7 @@ const char *pin_update_address(void);
 #define PIN_UPDATE_INTERVAL_S (7 * 24 * 60 * 60)
 int pin_update_interval_elapsed(int64_t last, int64_t now);
 
-/* pin_update_check(), in pin_update_net.c (part of pinnacle_engine, not the pure
+/* The check itself, in pin_update_net.c (part of pinnacle_engine, not the pure
  * library). */
 pin_status_t pin_update_net_check(pin_update_info_t *info, uint32_t timeout_ms);
 

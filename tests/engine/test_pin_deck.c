@@ -231,7 +231,7 @@ int main(void)
         for (int i = 0; i < n; i++) {
             int op = pin_deck_speeds_operand(i), asked = 0;
             CHECK(pin_deck_speed_label(i)[0] != '\0', "speed label");
-            CHECK(pin_deck_mode_by_code(0xc3, (uint8_t)op) != NULL, "speed is a PLAY mode");
+            CHECK(pin_deck_modes_by_code(0xc3, (uint8_t)op) != NULL, "speed is a PLAY mode");
             groups += pin_deck_speed_starts_group(i);
             for (int k = 0; k < pin_deck_probe_count(); k++) {
                 const pin_deck_probe_t *p = pin_deck_probe(k);
@@ -267,29 +267,29 @@ int main(void)
 
     /* every PLAY / WIND mode by name (--play-mode, --list-play-modes) */
     {
-        int n = pin_deck_mode_count();
+        int n = pin_deck_modes_count();
         CHECK(n == 40, "36 PLAY + 4 WIND modes");
         int play = 0;
         for (int i = 0; i < n; i++) {
-            const pin_deck_mode_t *m = pin_deck_mode_at(i);
+            const pin_deck_mode_t *m = pin_deck_modes_at(i);
             CHECK(m && m->name && m->label, "entry");
             if (!m) continue;
-            CHECK(pin_deck_mode_find(m->name) == m, "name -> mode");
-            CHECK(pin_deck_mode_by_code(m->opcode, m->operand) == m, "code -> mode");
+            CHECK(pin_deck_modes_find(m->name) == m, "name -> mode");
+            CHECK(pin_deck_modes_by_code(m->opcode, m->operand) == m, "code -> mode");
             for (int k = 0; k < i; k++)
-                CHECK(strcmp(pin_deck_mode_at(k)->name, m->name) != 0, "names unique");
+                CHECK(strcmp(pin_deck_modes_at(k)->name, m->name) != 0, "names unique");
             if (m->opcode == 0xc3) play++;
             else CHECK(m->opcode == 0xc4, "PLAY or WIND");
         }
         CHECK(play == 36, "PLAY operands 30-4f, 65 6d 75 7d");
-        CHECK(pin_deck_mode_at(n) == NULL && pin_deck_mode_at(-1) == NULL, "out of range");
+        CHECK(pin_deck_modes_at(n) == NULL && pin_deck_modes_at(-1) == NULL, "out of range");
         /* the spec's PLAY operands (AV/C Tape Recorder/Player 4.15) */
         for (int op = 0x30; op <= 0x4f; op++)
-            CHECK(pin_deck_mode_by_code(0xc3, (uint8_t)op) != NULL, "30-4f all named");
-        CHECK(pin_deck_mode_find("Slow-Rev-1") == pin_deck_mode_find("slow-rev-1"), "case does not matter");
-        CHECK(pin_deck_mode_find("slow-rev") == NULL && pin_deck_mode_find("") == NULL &&
-              pin_deck_mode_find(NULL) == NULL, "unknown names");
-        CHECK(pin_deck_mode_by_code(0xc3, 0x50) == NULL && pin_deck_mode_by_code(0xc2, 0x75) == NULL,
+            CHECK(pin_deck_modes_by_code(0xc3, (uint8_t)op) != NULL, "30-4f all named");
+        CHECK(pin_deck_modes_find("Slow-Rev-1") == pin_deck_modes_find("slow-rev-1"), "case does not matter");
+        CHECK(pin_deck_modes_find("slow-rev") == NULL && pin_deck_modes_find("") == NULL &&
+              pin_deck_modes_find(NULL) == NULL, "unknown names");
+        CHECK(pin_deck_modes_by_code(0xc3, 0x50) == NULL && pin_deck_modes_by_code(0xc2, 0x75) == NULL,
               "undefined codes");
         const uint8_t acc[4] = { 0x09, 0x20, 0xc3, 0x41 }, rej[4] = { 0x0a, 0x20, 0xc3, 0x41 };
         const uint8_t ni[4] = { 0x08, 0x20, 0xc3, 0x41 }, impl[4] = { 0x0c, 0x20, 0xc3, 0x41 };

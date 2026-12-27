@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the dvout image (design id 5, phase 3 playout) with Quartus II 11.0 on the Linux build host
-# (scripts/fpga-remote.sh), then runs the safety lint on the Mac
+# (scripts/fpga-remote.sh), then runs the safety lint here (on the calling host)
 # (scripts/re/lint_rbf.py: fit report + build log, --tristate on the PCI pads; on PASS it writes out/<image>.rbf.lint).
 #   fpga/dvout/build.sh            -> out/dvout.rbf (IFCLK 30 MHz: the FW3226's PCI clock)
 #   SEED=n fpga/dvout/build.sh     overrides the fitter seed of dvout.qsf for this build

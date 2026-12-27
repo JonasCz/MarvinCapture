@@ -20,8 +20,6 @@
   ([building.md#fpga-images](building.md#fpga-images)), tests, installers, repo layout.
 - [ci.md](ci.md): the GitHub Actions build (installers for all platforms, releases).
 - [windows-size.md](windows-size.md): why the Windows installer is big, the trimming setup and how to test it.
-- [testing-required.md](testing-required.md): what still needs testing, grouped by the input that
-  tests it (cameras and decks, tapes, a FireWire PC, analog sources, drives, hosts, code).
 - [../src/engine/README.md](../src/engine/README.md): the hardware-free engine modules.
 - [../third_party/README.md](../third_party/README.md): the vendored FFmpeg.
 

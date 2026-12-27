@@ -102,9 +102,6 @@ void dv_slow_restart_speed(dv_slow_t *h);
 /* 1 while frames come more than once. */
 int dv_slow_now(const dv_slow_t *h);
 
-/* Whether two frames as they arrived are copies of one tape frame. */
-int dv_slow_same_frame(const uint8_t *a, const uint8_t *b, size_t len);
-
 #ifdef __cplusplus
 }
 #endif

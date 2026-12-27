@@ -338,8 +338,8 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
 
 - **One AV/C transaction at a time, through `pin_deck_async_t`.** It only
   advances while `deck_busy` is set, and the 1 Hz TRANSPORT STATE poll reuses
-  the same struct. Always send commands with `deck_send()`, never with a bare
-  `pin_deck_async_start()`: that was why "Automatic rewind & capture" never
+  the same struct. Always send commands with `deck_send()`, never by starting the
+  struct directly: that was why "Automatic rewind & capture" never
   sent PLAY and why Stop was lost when a capture ended (the next poll
   overwrote the command before it was sent). `deck_send()` drops an in-flight
   status query, or queues behind an in-flight command.
@@ -429,16 +429,6 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   (`waiting_first_frame()`, `idle_since()`) and ends it with `PIN_STOP_NO_SIGNAL`; without it the
   wait has no limit (the user may still have to press play). Reasoned from the code, not tried on
   a deck: the replay has no deck.
-- **Black picture and no sound is no signal** (DV, `dv_blank.h`). Some cameras and decks
-  send valid DV frames with a black picture and quiet noise for sound over unrecorded tape (or a
-  recording with the lens cap on). `dv_on_unit()` holds such frames; after 10 in a row (0.4 s
-  PAL) they are dropped as if nothing arrived: no file is written (or a running one gets
-  nothing), `signal` goes to 0 at once so the preview shows its no-signal screen, the timecode
-  and recording date are cleared, the no-signal timeout runs, and the retry engine sees the
-  signal end there (no re-reads of black tape). A shorter black run (a fade) goes on in order.
-  Thresholds: every luma block Y <= 32, chroma within 8 of neutral, audio peak below -50 dBFS.
-  Its tests were removed with the feature switched off; a real 2005 tape's black section
-  (Y 20, sound peak -57 dBFS) is detected in every frame. Not tried live on a camera.
 - Not yet verified on hardware: `pin_capture_stop_ex` variants (GUI only) and
   bus reset / camera loss during a capture.
 - The deck's own timecode while winding is described under "Timecode while

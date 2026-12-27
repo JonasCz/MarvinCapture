@@ -69,12 +69,6 @@ unsigned pin_deck_build_cmd(pin_deck_cmd_t cmd, uint8_t *out);
 pin_status_t pin_deck_cmd_sync(pinnacle_1394_t *link, uint16_t node, pin_deck_cmd_t cmd,
                                 uint8_t *resp, unsigned resp_max, int *resp_len);
 
-/* TRANSPORT STATE / timecode queries, same retry rule, blocking. */
-pin_status_t pin_deck_query_state_sync(pinnacle_1394_t *link, uint16_t node,
-                                        pin_deck_state_t *out);
-pin_status_t pin_deck_query_timecode_sync(pinnacle_1394_t *link, uint16_t node,
-                                           pin_deck_timecode_t *out);
-
 /* Parses a TIME CODE status response (0c/0b 20 51 71 FF SS MM HH, BCD).
  * Returns 0 with *out filled (valid = 1), -1 if it is not a usable answer
  * (wrong response, or the deck has no readable time code right now). */
@@ -204,16 +198,11 @@ int pin_deck_is_state_query(const uint8_t *cmd, unsigned cmd_len);
  * run (log it), -n when an answer ends a run of n failures (log the recovery with n), else 0. */
 int pin_deck_pollfail_note(pin_deck_pollfail_t *p, int failed);
 
-/* now_s: caller's monotonic clock (seconds), so this file needs no time.h
- * porting concerns of its own. */
-void pin_deck_async_start(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,
-                           pin_deck_cmd_t cmd, double now_s);
-
 /* Call every tick (after the stream loop has fed new EP 0x84 bytes into
  * link via p1394_parse_ep84()). Advances the retry state machine; returns
  * the current status. Once DONE or FAILED, a->resp/resp_len holds the last
  * response (if any) and the caller should not poll again until the next
- * pin_deck_async_start(). */
+ * command is started. */
 pin_deck_async_status_t pin_deck_async_poll(pin_deck_async_t *a, double now_s);
 
 #ifdef __cplusplus

@@ -57,7 +57,6 @@
 #include "pin_audio_resample.h"
 #include "pin_monbuf.h"
 #include "pin_closer.h"
-#include "dv_blank.h"
 #include "dv_slow.h"
 #include "pin_slowtry.h"
 
@@ -304,7 +303,6 @@ struct pin_session {
     pin_closer_t *closer;         /* finishes the files handed over (pin_closer.h) */
     pin_format_t active_format;
     unsigned scene_index;         /* 1-based */
-    unsigned pass_index;          /* 1-based */
     uint64_t unit_index;
     pin_scene_detector_t scene_det;
     int scene_det_ready;
@@ -328,9 +326,6 @@ struct pin_session {
     /* not yet committed raw units (DV frames, HDV pictures, PAT/PMT), so a confirmed scene cut
      * can be back-dated to its first frame (pin_holdback.h; zeroed = not initialised) */
     pin_holdback_t hold;
-    /* DV black picture + no sound = no signal (dv_blank.h): held / dropped frames. Only the
-     * thread that delivers the units (dv_on_unit()) touches it; zeroed = nothing held. */
-    dv_blank_gate_t blank_gate;
     hdv_psi_t hdv_psi_out;   /* HDV with retry: the latest PAT/PMT committed (the order the file
                                 gets units in; units arrive up to minutes earlier, pin_retry.h) */
     hdv_psi_t hdv_psi;       /* HDV: the latest PAT/PMT the stream sent (dv_write_cb()), to start

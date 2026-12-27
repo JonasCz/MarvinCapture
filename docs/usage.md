@@ -5,7 +5,7 @@
 - **DV and HDV capture** over FireWire with deck control (rewind, play, stop, retry of bad
   sections, timecode) on every model. It runs on our own FX2 firmware and our own FPGA image
   (`dv`); no Pinnacle firmware or FPGA design is used or shipped. What has not run against a real
-  camcorder yet: [testing-required.md](testing-required.md#0-our-firmware-and-images-in-the-app-2026-12-19).
+  camcorder yet: [handoff/open-items.md](handoff/open-items.md#app-integration).
 - **Analog capture** (S-Video, composite) on our own analog images: `acap` (the decoder chip's
   picture) by default, `araw` (raw samples decoded by this program) when "Software" is chosen as
   the decoder (desktop only; phones have acap; PAL, NTSC, NTSC 4.43 and PAL-60, S-Video and composite). The software decoder

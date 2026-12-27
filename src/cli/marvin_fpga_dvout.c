@@ -45,10 +45,6 @@ int fw_dv_out_parse(int argc, char **argv, fw_dv_out_opts_t *o)
             o->run.no_cycle_match = 1;
         } else if (!strcmp(a, "--dev-image")) {
             o->dev_image = 1;
-        } else if (!strcmp(a, "--fcp-batch")) {
-            o->run.fcp_unbatched = 0;     /* the default since 2026-12-19; kept for old scripts */
-        } else if (!strcmp(a, "--no-fcp-batch")) {
-            o->run.fcp_unbatched = 1;
         } else if (!strcmp(a, "--secs") || !strcmp(a, "--channel") || !strcmp(a, "--speed") ||
                    !strcmp(a, "--stall-ms") || !strcmp(a, "--queue-ms") || !strcmp(a, "--image")) {
             if (!v) {
@@ -107,7 +103,7 @@ int fw_dv_out_parse(int argc, char **argv, fw_dv_out_opts_t *o)
     }
     if (!o->run.nfiles) {
         fprintf(stderr, "error: fw-dv-out FILE... [--secs N] [--play] [--channel N] [--speed s100|s200|s400] "
-                        "[--stall-ms N] [--queue-ms N] [--zero-len] [--no-debt] [--no-cycle-match] [--no-fcp-batch] [--image PATH]\n");
+                        "[--stall-ms N] [--queue-ms N] [--zero-len] [--no-debt] [--no-cycle-match] [--image PATH]\n");
         return 1;
     }
     return 0;

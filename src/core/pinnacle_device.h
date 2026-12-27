@@ -147,7 +147,7 @@ void pinnacle_progress(pinnacle_device_t *dev, const char *step, int percent);
 pinnacle_status_t pinnacle_open_by_id(pinnacle_device_t *dev, const char *device_id);
 
 /* pinnacle_open_by_id() to identify the unit only (its GUID for a device list or a lookup by
- * serial: pinnacle_identify_guid), PASSIVE: a unit that is configured already gets no
+ * serial: pinnacle_open_by_id_passive + pinnacle_read_guid), PASSIVE: a unit that is configured already gets no
  * SET_CONFIGURATION (Linux and Windows send one on the wire even for the same value, and our
  * firmware raises PA3 on it, which stops a running image: hardware 2026-12-19); nothing else is
  * sent either (claiming the interface sends no SET_INTERFACE). An unconfigured unit is configured
@@ -216,12 +216,6 @@ pinnacle_status_t pinnacle_reopen_at_port(pinnacle_device_t *dev, const char *id
  * (pinnacle_open_by_id); the caller should hold the device's pinnacle_lock
  * so this never runs under another process's capture. */
 pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, uint32_t *guid_lo);
-
-/* Identifies a unit without disturbing it: pinnacle_open_by_id_passive, pinnacle_read_guid,
- * pinnacle_close. With our firmware the read is PROBE + INFO on EP1 (neither moves a pin), with the
- * vendor firmware its config-memory read 80 03 08. The caller holds the unit's pinnacle_lock.
- * PINNACLE_ERR_BUSY / PINNACLE_ERR_USB_CLAIM: open elsewhere. */
-pinnacle_status_t pinnacle_identify_guid(const char *device_id, uint32_t *guid_hi, uint32_t *guid_lo);
 
 /* MovieBox Deluxe: the per-unit GUID is in its C0 ID EEPROM (7-bit I2C 0x50, 24C01, 1-byte
  * addressing; docs/reference/fx2-firmware.md#deluxe-id-eeprom-read): 0x74-0x77 the GUID's low word,

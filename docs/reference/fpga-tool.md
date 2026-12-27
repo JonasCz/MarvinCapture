@@ -5,7 +5,7 @@ it takes the unit over with our own FX2 firmware (`fw-load`), loads one of our i
 its registers and receives its USB packet stream ([stream-format.md](stream-format.md)).
 Not part of the GUIs. It is built with the core (`scripts/build.sh`, `scripts\build.ps1`) and lands in
 `build/<os>-<arch>/dist` next to MarvinCaptureCLI. Every command works through our firmware (`fw-*`)
-except `ee-dump` (the vendor firmware's EEPROM read) and the offline `parse` / `dv-raw`. The commands
+except `ee-dump` (the vendor firmware's EEPROM read) and the offline `parse`. The commands
 that worked through the vendor firmware (`load`, `image-check`, `regs`, `rd`, `wr`, `stream`, `rate`,
 `reset`, `release`, `i2c-wr` / `i2c-rd`, `fifo-probe`, `cold-check`, `pinmon`, `trace`, `pci*`,
 `fx2-verify`, `fx2-dump`, `fx2-load`, `fx2-restore-vendor`) were removed on 2026-12-20 with the pin
@@ -73,22 +73,17 @@ other tools. `MarvinFpgaTool --help` lists everything.
 | Command | What it does |
 |---|---|
 | `ee-dump FILE` | **Read-only** dump of the FX2 boot EEPROM (24LC64, 7-bit I2C 0x51, 8 KB) of a 500 / 510 / 700 / 710, through the **vendor firmware's own EEPROM read**, config op `80 02 hi lo 16` (`pinnacle_bootee.[ch]`; the firmware sends the two word-address bytes and reads, no data byte, so no write cycle; the host builds no I2C bytes). Run it right after a replug, before any takeover. Refused unless the unit's PID is 0212 / 0213 / 0223 / 0224 and the vendor firmware answers the probe with `f8 65` (our firmware: "replug"; another vendor version: refused, its op 80 is not verified). Reads 0x0000-0x1FFF twice (512 reads of 16 bytes each), the two must agree; then the check: C2 header, VID 2304, the unit's PID, last record CPUCS = 0, GUID at 0x1FE8 = what the core reads (`80 03 08` from the vendor firmware). Only then FILE is written (via a temp name of its own, `FILE.<time>-<clock>.tmp`, refused if that exists; an existing FILE is never overwritten). On a 510 / 710 (no known dump: `f8 65` is their only identity) the vendor code op 80 runs (0x045E-0x04F1, 0x05A6-0x06AD, 0x0F6A-0x1054, 0x1299-0x12CC, 0x1460-0x1483) is first read with 0xA0 control reads **with the 8051 held in reset** (CPUCS = 1, then released: the vendor firmware restarts and re-enumerates the unit, ee-dump follows it to the re-opened handle and `f8` must answer `65` again; any FPGA image is lost) and compared with ee700.bin's C2 records, before the first `80 02`; any difference, or no ee700.bin, refuses (on a 500 / 700 the check runs when ee700.bin is found). An fd-opened unit (Android) cannot be followed through the re-enumeration: the check is refused there. **MovieBox Deluxe:** its 128-byte ID EEPROM (ST M24C01-W, 7-bit 0x50) through **our** full firmware's one read-only EEPROM exception (`I2C_READ a0` with exactly one address byte, 8 reads of 16 bytes; no write path exists); `fw-load --full --yes` first; read twice and compared, checked (header C0 / C2, VID 2304, PID 0206, GUID at 0x74-0x7F valid and = what the core reads), `--i2c-speed 100|400` sets the bus first (else the current speed, printed). Keep it as `docs/datasheets/fx2-eeprom/deluxe-<serial>.bin`. On a 500 / 700 it is compared with `docs/datasheets/fx2-eeprom/ee500.bin` / `ee700.bin` when found (`Known dump: IDENTICAL`). Exit 0 ok; 4 reads differ, check failed, or differs from the known dump (another unit of the model also differs in its serial / GUID); 2 device error or refused. Review checklist and history below. |
-| `fw-desc-check [--minimal\|--full] [--ihx FILE]` | **Read-only.** The own-firmware image's descriptor block (0x0060-0x01AF) with the PID and HS bmAttributes / bMaxPower patched from the device's own descriptors, compared byte for byte with what the device returns for GET_DESCRIPTOR (device, qualifier, both configurations, strings). Nothing is written. The first hardware step for our firmware. |
 | `fw-load [--minimal\|--full] [--ihx FILE] [--alt N] [--no-guid] [--reload] --yes` | Our own FX2 firmware, takeover without re-enumeration (fx2-firmware.md#load-procedure): the vendor answers `f8` (2 bytes), the GUID is read with the vendor firmware into the image's info block (`--no-guid`: not), PID / power patched from the live descriptors, the descriptor compare (**refused on any difference**), CPUCS = 1, write, read back, CPUCS = 0, SET_CONFIGURATION 1 + SET_INTERFACE N (default 0), stale EP1 replies drained, our PROBE must answer `MCFW` for the right board. `--reload` (load again over our own firmware): there is no vendor firmware to ask for the GUID, so it is taken from the running firmware's info block and stashed again; if that block holds none, the reload is **refused** (replug and load from the vendor state, or `--no-guid` to load without one). An all-zero GUID is never taken as one (it means "none"). The reload also works over **another build of ours** whose PROBE is not this host's protocol (e.g. fw 0.3's 23-byte reply under a protocol 1.3 host): a reply with our magic `MCFW`, status OK and at least the versions (11 bytes) is taken as "ours" for the reload only (the GUID from its INFO block, unchanged since 1.0); without `--reload` it is refused ("load ours again with --reload"), and every other command treats it as malformed (no backward compatibility). Default image: the embedded minimal one for the unit's board; `--full`, or a file with `--ihx`. On any failure after the first RAM write: replug the unit (the EEPROM is never written). On the Deluxe our firmware re-enumerates: run `fw-probe` again after ~2 s. Exit 4 for a descriptor / model mismatch. |
 | `fw-probe` | Which firmware answers `f8`: the vendor's (its version byte) or ours (protocol, variant, board, USB state, alt, features, FPGA loader state, IFCONFIG, I2CTL, CPUCS, REVID). Changes nothing (opening claims the interface and sends SET_CONFIGURATION, as every command). |
 | `fw-info` | Our firmware's host info block: magic, configuration / alt at load time, the GUID and PID stashed by `fw-load`. |
-| `fw-echo BYTE...`, `fw-ports`, `fw-fifo-reset` | EP1 round trip; PORT_READ (IOA IOD OEA OED IOE OEE IOC, and what PRST# is doing); FIFORESET. |
-| `fw-port-write PORT MASK VALUE...`, `fw-line LINE LEVEL` | Port writes (hex triples, port 0 IOA, 1 IOD, 2 OEA, 3 OED) and named lines (`saa-ce`, `enc-rst`, `prst`, `codec-rst`, `fpga-blk` or 0-4; `low`, `high`, `float`; `aux` / 5 is gone since firmware 0.3 / protocol 1.2: PA1 is the FPGA / analog power enable, `fw-power`) under the firmware's policy (fx2fw/src/board.h), checked on the host first: a refused request is not sent. PD6 (nCONFIG) and the FPGA config pins are never writable here. |
-| `fw-ifclk 30\|48 [--invert]` | IFCLK op. Interlock (firmware and host): 48 MHz only while PRST# (PD2) is driven low; PRST# is never released at 48 MHz. Firmware 1.1 accepts the op only while the FPGA is unconfigured; the normal way is `fw-fpga-load`. |
 | `fw-i2c-wr ADDR BYTE...`, `fw-i2c-rd ADDR N [WBYTE...]`, `fw-i2c-speed 100\|400` | I2C through our firmware, 8-bit addresses `4a`, `54`, `f0` only (0xA0-0xAF and everything else refused on the host and in the firmware); write: the bytes as given (first byte = sub-address); read: up to 8 bytes written, then N (1..3d) read. `f0`: only when an image of ours runs (`--expect-design NAME`: that design; `--any-design`: no check), see "The running image is checked first". |
 | `fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force] [--dev-image]` | Load an FPGA image with our firmware's PS loader, after the manifest and lint gates (Safety; dv / dvout: the `.lint` within their PCI pads, `pin_pci_lint_dv_ok`). Per image (design from `--design` or the file name `dv*`, `dvout*`, `acap*`, `aplay*`, `araw*`): PRST# asserted, then FPGA_BEGIN with the image's IFCLK (switched while nCONFIG is low: dv / dvout 30 MHz, acap / aplay / araw 48 MHz), the data over EP1 (62 bytes per round trip) or `--ep2` (EP 0x02, alt 0, high speed), FPGA_END with N extra DCLKs (default 300, guess), and PRST# released only for dv. Unknown design: 30 MHz, PRST# held. The IFCLK and the PRST# release come from the image's manifest entry (per image, not per design; an unlisted `--dev-image` at 30 MHz when a part of its name (split at `_`, `-`, `.`) ends in `30`, e.g. `araw30_cvbs.rbf`, or its `.lint`'s `drive=` entry does). A cold unit (vendor boot: PA1 = 1, FPGA unpowered) is powered up first (firmware 0.4 POWER op, `fw-power`). |
 | `fw-power up\|down\|status\|cycle [--off-ms N]` | FPGA / analog power (FX2 PA1, active low; 500/510/700/710, protocol 1.3; the Deluxe has none). `up` = the vendor `0c 01` (resets and nCONFIG held, PA1 = 0, 250 ms settle, PD0 / PD1 released), `down` = `0c 00` (PRST# held, nCONFIG low, IFCLK off, outputs off, then PA1 = 1); both refused in a streaming alt or during a load. `cycle` = down, N ms off (default 500, a guess), up: a hardware reset of the FPGA and the analog section without a replug (the FPGA is unconfigured afterwards). fx2-firmware.md#fpga-and-analog-power-pa1. |
-| `fw-fpga-status`, `fw-fpga-abort`, `fw-alt N` | Loader state (nSTATUS, CONF_DONE, remaining, shifted); stop the loader (never touches nCONFIG); SET_INTERFACE N (lasts until the next invocation's open: use `--alt N` on the command that needs it). |
-| `fw-stream [--secs N] [--ctrl HEX] [--dump N] [--out FILE] [--raw FILE] [stream options] [--script FILE] --alt 3 --pa3-low` | Receive the running image's stream with register 04 = HEX (default 01), the registers through our firmware's I2C op (05 and 04 written, FIFORESET op): a status line per second, then per-stream counters. `--dump N` prints the first N records of each stream; `--out` writes every record as `u8 stream, u8 record type, u16 LE length, payload`; `--raw` writes every transfer as `u8 endpoint (0x82 / 0x86, or 0x81: a 64-byte audio packet of `fw-acap-capture`; EP1 replies are left out), 3 zero bytes, u32 LE length, data` for `parse`. `--transfer-kb 0` = 512-byte reads (a slow stream's packets arrive at once). `--script FILE`: run once the streams are on, one command per line (hex): `w REG B..`, `r REG N`, `s MS`, `e OP B1 FLAGS ADDR DATA` (one dv tunnel entry through 24, reply from 30-3a; a status other than 0 stops the script unless the line ends with `!`), `q E ; E ..` (up to 5 entries in one write to the queue port a0), `poll ADDR MASK VAL MS` (memory reads until the masked value matches); at the end the dv layer is switched off (control 0, 3b). |
+| `fw-fpga-status`, `fw-fpga-abort` | Loader state (nSTATUS, CONF_DONE, remaining, shifted); stop the loader (never touches nCONFIG). |
+| `fw-stream [--secs N] [--ctrl HEX] [--dump N] [--out FILE] [--raw FILE] [stream options] --alt 3 --pa3-low` | Receive the running image's stream with register 04 = HEX (default 01), the registers through our firmware's I2C op (05 and 04 written, FIFORESET op): a status line per second, then per-stream counters. `--dump N` prints the first N records of each stream; `--out` writes every record as `u8 stream, u8 record type, u16 LE length, payload`; `--raw` writes every transfer as `u8 endpoint (0x82 / 0x86, or 0x81: a 64-byte audio packet of `fw-acap-capture`; EP1 replies are left out), 3 zero bytes, u32 LE length, data` for `parse`. `--transfer-kb 0` = 512-byte reads (a slow stream's packets arrive at once). |
 | `fw-acap-capture [IMAGE.rbf] [--input composite\|svideo] [--std pal\|ntsc] [--coder on\|off] [--audio-direct] [--gain DB\|agc] [--secs N] [--out BASE] [--yuv] [--test-pattern] [--transfers N] [A/B and diag options]` | Analog capture with the `acap` or `araw` image in one process ([fpga-acap.md](fpga-acap.md#host-capture-sequence)): IMAGE loaded as `fw-fpga-load` does (manifest and lint gates, only design 2 / 4; without IMAGE the running image is used; one of another build, by its format version, is refused), alt 3, PA3 low, the SAA7113 reset (CE) and set up over I2C as the vendor bring-up (`pinnacle_analog_decoder_regs`; araw: 0x11 VIPB + OEYC, ADC bypass), the image registers (`pin_acapout_image_regs`; araw composite decimated), the codec out of reset (PD3) and set up through 2c-2f, then the stream (as `fw-stream`, default 10 s) through `pin_ajoin` (records + audio packets) and `pin_acap`. Audio route: through the FX2 to EP 0x81 where its firmware has op AUDIO; `--audio-direct` (or `--ep2-only`, or a Deluxe) takes it direct on EP 0x86 with the video on EP 0x82 alone (register 05 b4). acap's lines are always coded; `--coder` is araw's (acap: ignored with a note). araw S-Video: coder off at the start, register 2a = `pin_acap_coder_reg(3, ntsc, phase)` as soon as the host knows the Y / C phase (after 0.5 s without one: Y taken as the 1st byte). araw composite (decimated, one lane): register 2a = `03` at the start (no phase needed) if the image codes one-lane records (register 3d b5, `pin_acap_coder_lanes`; fpga-acap.md#composite-coding), else uncoded. Outputs with `--out BASE`: acap `BASE.avi` (YUY2 + audio; `--yuv`: `BASE.yuv`, raw UYVY frames) and `BASE.wav`; araw `BASE.u8` (the rawcap format, Y first, lost records filled with the last pair), `BASE.wav`, `BASE.txt`. Summary: records, the audio packets (lost samples and gaps, late, records that waited for their audio), the FX2's audio ring peak (CPU route, of 116 packets), lines per field, VDROP / SYNTH, coded and undecodable lines, audio fill, coder ratio and phase, line flags incl. rev 4's CLK (b7: time base restarted after a PLL1 lock loss) and raw SLIP (b3: the slip guard skipped a byte), register 35 (PLL1 lock drops / LLC-side restarts, rev 4), the SAA7113 status (register 1f: lock, 50 / 60 Hz) at the start and the end, the slot grid (acap: aligned to the first frame start, slot-0 sample, lead-in restarts after a gap), araw: the raw samples' min / max and sync tips (samples below 0x30; records with 8 or more); exit 4 on loss, malformed or undecodable records, and on **no input** (araw: no record with a sync tip; acap: the SAA7113 not locked at the start or the end, except with `--test-pattern`): a no-input capture never reports RESULT OK. araw S-Video: the lane bit of 2a follows the Y / C phase once it is known; later changes are followed only after a CLK record, at most one rewrite per CLK event (counted). **`--gain DB\|agc`** (araw): the SAA7113's fixed gain, default -3 dB; `agc` = the vendor AGC. **`--transfers N`**: reads queued on the stream endpoint. **A/B and LONG-line options** (fpga-acap.md#long-line-diagnostics), for every image: `--video-off` (stubs only, the FD bus nearly idle), `--aclink-off` (AC-link gate closed during the stream: no SYNC / SDATA_OUT edges, no audio), `--codec-hold` (codec RESET# low while streaming, BIT_CLK stopped; PD3 stays low after the run, the next capture resets the codec), `--i2c-speed 100\|400` (FX2 I2C clock for the session), `--i2c-load N` (N 8-byte register reads every 100 ms during the stream, I2C as an aggressor; default 0 = no I2C while streaming). Only with the `acap_diag` image (register 3d b4; load with `--dev-image`): `--diag-inject 0..3\|off` (FD injector pattern: 0 all bits each idle cycle, 1 every 2nd, 2 FD0 / pad 7, 3 FD7 / pad 144), `--diag-thresh N` (step-detector threshold, register 39), `--diag-trace FILE` (the trace ring around the first detection); the run prints the per-line evidence and statistics. A stream with no records for 300 ms ends the capture with RESULT CHECK. |
 | `fw-1394 up\|rom NODE [--len N]\|avc NODE BYTE..\|idle SECS\|reset\|reg OFF [VAL]` | The host 1394 stack (`src/core/pinnacle_1394.c`) over the dv image's PCI tunnel (`p1394_transport_tunnel.c`), in this one process: alt 3, PA3 low, the dv image checked (00-01), register 55 = 06 (fault and INTA# notices), streams on with 64 x 512-byte reads; tunnel entries go through the EP1 I2C op (`p1394_tunnel_i2c_fx2fw`), replies and the FW3226's DMA writes come back through the image's event drain. Then `p1394_link_init` (latency timer 0, BAR0, the GUID into PCI config 70/74, OHCI bring-up, PHY, bus reset) and the topology (self-IDs per node, root, IRM). `up`: only that. `rom`: NODE's config ROM by quadlet reads (default 38 = our ROM's size), compared with `p1394_config_rom_build` for the GUID it carries, and `p1394_read_identity`. `avc`: one FCP command (`p1394_avc`, 1 s), the response bytes or a timeout with the FCP write's xferStatus. `idle`: serves the bus for SECS (incoming requests printed, owed write responses, bus resets with the new topology, the keep-alive; counters every 5 s). `reset`: a bus reset (IBR) and the new topology. `reg`: one OHCI register (hex offset in BAR0): read it, or write VAL and read it back (the INTA# checks of fpga-dv.md#inta-interrupts: IntMaskSet 088, IntEventSet 080 / Clear 084). The INTA# handling (interrupts serviced, the bits) is printed with the counters. NODE: 0-62, `ffcN`, or `other` (the first node that is not us). At the end: link off (linkEnable, LPS), the layer off (control 0, 3b), streams off, the stream counters. Below: "fw-1394 and fw-script". |
-| `fw-dv-capture [IMAGE.rbf] [--out PATH] [--secs N] [--play] [--node NODE] [--channel N] [--pause-ms N] [--transfers N] [--raw FILE] [--dump N]` | DV / HDV capture with the dv image's IR path (HDL revision 3; 4 resyncs by itself, [fpga-dv.md](fpga-dv.md#isochronous-receive)) in one process: IMAGE loaded as `fw-fpga-load` does (design 1 only; without IMAGE the running dv is used, revision < 3 refused), the link as `fw-1394 up`, the source (the first other node answering an oMPR read, or `--node`) and its identity, our point-to-point connection on its oPCR[0] (released at the end), IR on the oPCR's channel (off-line or no oPCR: 63; `--channel` overrides), `--play`: AV/C PLAY (`pin_deck`) after the start and STOP at the end. Below: "fw-dv-capture". |
-| `dv-raw FILE [--dump N]` | Offline, no device: decodes a `fw-dv-capture --raw` dump (the open questions' answers, the first N packets). |
+| `fw-dv-capture [IMAGE.rbf] [--out PATH] [--secs N] [--play] [--node NODE] [--channel N] [--pause-ms N] [--transfers N] [--dump N]` | DV / HDV capture with the dv image's IR path (HDL revision 3; 4 resyncs by itself, [fpga-dv.md](fpga-dv.md#isochronous-receive)) in one process: IMAGE loaded as `fw-fpga-load` does (design 1 only; without IMAGE the running dv is used, revision < 3 refused), the link as `fw-1394 up`, the source (the first other node answering an oMPR read, or `--node`) and its identity, our point-to-point connection on its oPCR[0] (released at the end), IR on the oPCR's channel (off-line or no oPCR: 63; `--channel` overrides), `--play`: AV/C PLAY (`pin_deck`) after the start and STOP at the end. Below: "fw-dv-capture". |
 | `fw-script FILE` | `fw-*` commands, one per line, in one process: no SET_CONFIGURATION, PA3 or image reset between them. Below. |
 | `fw-aplay-out [--fill pad\|lines] [--secs N] [--ctrl HEX] [--ep2-only] [--raw-video] [--transfers N] --alt 2 --pa3-low` | aplay OUT stream test: 16 KB chunks alternately on EP 0x02 / 0x06 (`pin_aplay` writer). `pad`: pad records only (the SLRD sweep, fpga-aplay.md#not-yet-tested-on-hardware). `lines`: one line record per timeline line (generated picture + 1 kHz tone; video lines coded as in the app, fpga-aplay.md#video-line-coding, `--raw-video` uncoded for an A/B; the summary gives the video bytes and the ratio), RUN plus the `--ctrl` bits of register 20 (02 PIXOE, 10 AC-link; the interlocks apply). The status block is polled every 200 ms (16-bit counters extended on the host); OK = the FPGA read exactly the packets the host sent and no framing error. Register 20 and 04 are cleared at the end. |
 | `parse RAWFILE [--dump N] [--out FILE] [--ep2-only]` | Offline, no device: runs a `--raw` file through the parser and prints the counters; for an analog dump also the audio packets' line (as `fw-acap-capture`'s summary). |
@@ -204,11 +199,9 @@ src/core/pinnacle_bootee.[ch]):
   stashed at the load. FILE is written only then, never over anything.
 - Where to keep it: **`docs/datasheets/fx2-eeprom/deluxe-<serial>.bin`** (serial = the label's last 8 digits,
   e.g. `deluxe-42523646.bin` for the owner's unit; docs/datasheets is git-ignored: keep a copy on the
-  MediaArchive share with ee500 / ee700). The round-13 scripts take it as `DELUXE_EE_REF=FILE` and compare
-  every dump with it.
+  MediaArchive share with ee500 / ee700).
 - The vendor Deluxe firmware (no longer shipped: firmware/ was removed with the core switch) also had a safe
-  read, op `02 a0 08 01 <sub>` (one sub-address byte, 8 bytes per reply; round 10's dump,
-  `build/hw-tests-2026-12-18-r10/deluxe-c0-eeprom.txt`, was made with it). ee-dump does not use it.
+  read, op `02 a0 08 01 <sub>` (one sub-address byte, 8 bytes per reply; round 10's dump was made with it). ee-dump does not use it.
 - Tests: test_bootee (the dump over a fake 24C01 with the round-10 content, wrap at 128, every check case, the
   host guard for exactly these reads), test_fx2fw_client_b1 (over the fake firmware: 8 EEPROM reads, the
   content), _b0 (the 500/700 build: refused before any read).
@@ -263,18 +256,18 @@ The host side is `src/core/pinnacle_fx2fw.[ch]` (EP1 client, takeover), the 1394
 `src/core/p1394_transport_i2c_fx2fw.[ch]`, tests `tests/test_fx2fw_client.c` (built per board, the fake
 device uses the firmware's own `fx2fw/src/policy.c`). The `fw-*` commands list the units without the
 GUID probe `ee-dump` does (that probe sends vendor config ops, which our firmware answers
-UNKNOWN_OP). Every command but `fw-load`, `fw-desc-check` and `fw-probe` needs our firmware running.
+UNKNOWN_OP). Every command but `fw-load` and `fw-probe` needs our firmware running.
 
 **State at the start of every invocation.** Each tool run opens the unit, and the open sends
 SET_CONFIGURATION: the interface is in **alt 0**, and our full firmware (0.3) drives **PA3 high**
 (FPGA I2C block held in reset: no answer at 0xf0; aplay clears RUN / PIXOE / AC-link, the dv layer goes
-off; fx2-firmware.md#pa3-policy). Nothing from an earlier run's `fw-alt` survives; PRST#, PD3 and the
-other line levels do (the alts never move pins). PA3 is lowered only by `fw-line fpga-blk low` (or the
-option below) with our firmware, and by the vendor's alt 2 / 3 handlers with the vendor firmware.
+off; fx2-firmware.md#pa3-policy). No alt setting survives a run; PRST#, PD3 and the
+other line levels do (the alts never move pins). PA3 is lowered only by the `--pa3-low` option below
+with our firmware, and by the vendor's alt 2 / 3 handlers with the vendor firmware.
 The `fw-*` commands that need our firmware take:
 
 - `--alt N` (0..3): SET_INTERFACE N right after the open, before the command;
-- `--pa3-low`: then `LINE fpga-blk low`, before the command (e.g. `fw-i2c-rd f0 4 00 --alt 3 --pa3-low`).
+- `--pa3-low`: then PA3 low (the firmware's LINE op, `fpga-blk`), before the command (e.g. `fw-i2c-rd f0 4 00 --alt 3 --pa3-low`).
 
 **The running image is checked first** (owner 2026-12-19: a diagnostic `fw-script` read aplay's registers
 from the dvout image an earlier DV test had left loaded, 40-42 = dv's `00 48 3f`, and nothing said so).
@@ -305,12 +298,11 @@ the f0 check runs once and holds until a line that can change the image. The app
 mode start (`pinnacle_bringup_ensure`, docs/reference/core-runtime.md): it reads registers 00-03 and loads
 the mode's image when another one runs, with a log line naming both.
 
-**aplay interlocks** with our firmware: `fw-i2c-wr f0 20 ..` (PIXOE), `fw-i2c-wr 4a 11 ..` (VPO) and
-`fw-line codec-rst ..` go through the interlocks (`pin_aplay_guard_*`).
+**aplay interlocks** with our firmware: `fw-i2c-wr f0 20 ..` (PIXOE) and `fw-i2c-wr 4a 11 ..` (VPO) go
+through the interlocks (`pin_aplay_guard_*`).
 Whether aplay runs is read first (FPGA status CONF_DONE, 0xf0 registers 00/01); with PA3 driven high the
 image holds those reg 20 bits clear, so nothing is refused then; an image that is loaded but does not
-answer with PA3 low is refused (cannot be checked). The codec reset line (PD3) changes, either way, only
-while register 20 b4 (AC-link) reads 0.
+answer with PA3 low is refused (cannot be checked).
 
 Images: the four generated C arrays in `src/core/fx2fw_images/` are committed (owner, 2026-12-18) and
 built into the core (`cmake/fx2fw_images.cmake`); `scripts/fx2fw-embed.sh` regenerates them from
@@ -359,23 +351,9 @@ firmware, the dv image (revision 4, the manifest's `dv`; revision 3 still works)
   stall); 4 x 512-byte reads stay queued (~0.5 ms of DV) unless `--transfers N`.
   1 ms must be lossless, 5 / 20 ms give counted DBC breaks and partial frames, never misalignment
   (round 8: mostly lossless, sometimes a FW3226 overflow with a cut packet; revision 4 resyncs at once).
-- **`--raw FILE`** (`--secs` default 0.2): register 98 b2: the image sends the FW3226's unparsed IR writes
-  (header, payload, trailer quadlets) as events over I2C (far slower than DV: the first packets, then gaps); the transport hands each to `ir_raw_fn`,
-  which writes `OFF DATA` lines (hex; `gap` where events were lost) to FILE and feeds the
-  decoder (`pin_dvcap_raw`). The report answers the open questions: Q1 header / trailer layout (a
-  header value with tcode a, trailer xferStatus with run), Q2 payload byte order (CIPs and DIF IDs as
-  written vs byte-reversed per quadlet), Q3 the xferStatus event codes, Q5 descriptor re-reads (packets
-  at offset 0 vs packed across the 4 KB buffer end), plus DBC / cycle continuity; `--dump N` packets
-  (default 8) and up to 12 odd ones are printed. `RESULT: raw layout as assumed` or `CHECK`. With
-  `--play`, PLAY goes out 2 s before the window opens. `dv-raw FILE` decodes a dump again offline.
-  `--raw` with `--pause-ms` (give `--secs` 3 or more: a pause once a second) dumps an overflow: Q4 in
-  the report = packets cut and filled with a repeated xferStatus-like quadlet (`CUT+FILL at byte N`).
-
 ```
-MarvinFpgaTool fw-dv-capture fpga/dv/out/dv.rbf --raw dvraw.txt --play       # bring-up (step 4)
 MarvinFpgaTool fw-dv-capture --play --secs 60 --out tape1                    # tape1.dv (step 5)
 MarvinFpgaTool fw-dv-capture --play --secs 20 --pause-ms 5 --out stall5      # back-pressure (step 6)
-MarvinFpgaTool fw-dv-capture --play --secs 5 --pause-ms 20 --raw ovf.txt     # an overflow, raw (Q4)
 ```
 
 ### fw-dv-out
@@ -386,8 +364,7 @@ a virtual deck. The engine is `src/engine/pin_dvout.c`, which the app runs too (
 and the report on stdout (a line a second: deck, IT counters, drain, AV/C latency, ContextControl; a summary
 and `RESULT: OK / FAIL (why) / NO DATA / FAILED`).
 
-- FCP batching is on (5 queue-port entries per I2C write); `--no-fcp-batch` turns it off for the A/B
-  (round 13 step 2ab); `--fcp-batch` is accepted and changes nothing.
+- AV/C responses are batched (up to 5 queue-port entries per I2C write).
 - The stream never waits for the link: the pump thread serves the tunnel (drain, AV/C, plug locks) every
   ~1 ms, publishes the connection / bus resets for the producer and reads the IT status once a second.
 - A bus reset stops the IT context; the virtual deck keeps running (like a real deck), and when the
@@ -412,9 +389,8 @@ comment, `sleep MS` waits (and serves the bus while the link is up: owed write r
 keep-alive), `expect-design NAME` names the image the script's f0 lines are written for (checked at once:
 a script for aplay should start with `expect-design aplay`, as `r13_playout_config`'s does; without it an
 f0 line needs any image of ours; above). A failing line stops the script unless it ends with ` !`. All `fw-1394` lines share one link
-(the first one brings it up). Any other line except `fw-i2c-rd`, `fw-i2c-wr`, `fw-info`, `fw-ports`,
-`fw-echo`, `fw-fpga-status` takes the link and the streams down first (`fw-power`, `fw-fpga-load`,
-`fw-alt`, ...). Not in a script: `fw-load`, `fw-desc-check`, `fw-probe`, `fw-stream`, `fw-aplay-out`,
+(the first one brings it up). Any other line except `fw-i2c-rd`, `fw-i2c-wr`, `fw-info`,
+`fw-fpga-status` takes the link and the streams down first (`fw-power`, `fw-fpga-load`, ...). Not in a script: `fw-load`, `fw-probe`, `fw-stream`, `fw-aplay-out`,
 `fw-acap-capture`, `fw-dv-capture`.
 `--alt N` / `--pa3-low` work per line. At the end (or Ctrl-C) the link, the layer and the streams go off.
 
@@ -446,12 +422,10 @@ First hardware run (500/700, minimal image, nothing else open on the unit):
 
 ```
 MarvinFpgaTool --debug fw-probe                  # Firmware: vendor (f8 answers 65)
-MarvinFpgaTool --debug fw-desc-check             # Descriptors: identical (... bytes compared), RESULT: OK
-MarvinFpgaTool --debug fw-load --minimal --yes   # ... CPUCS = 0 written, SET_CONFIGURATION 1 + SET_INTERFACE 0: OK,
+MarvinFpgaTool --debug fw-load --minimal --yes   # Descriptors: identical ..., CPUCS = 0 written, SET_CONFIGURATION 1 + SET_INTERFACE 0: OK,
                                                  # Firmware: ours (MCFW) ... minimal ..., RESULT: OK
 MarvinFpgaTool --debug fw-probe                  # again, from a new process: ours, configuration 1, alt 0
 MarvinFpgaTool --debug fw-info                   # MCIB, the GUID read before the load
-MarvinFpgaTool --debug fw-echo 01 02 03          # Echo: 3 bytes back, identical
 ```
 
 Then replug and run `fw-probe` once more: the vendor firmware is back.

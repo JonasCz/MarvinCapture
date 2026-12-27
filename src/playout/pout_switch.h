@@ -21,7 +21,7 @@
  * NTSC, HDV 1080i with 720p (a tape with mixed recordings, pout_tape.h). EVERYTHING HERE IS A
  * GUESS. Nobody has yet observed what a real camera sends over FireWire when its tape switches
  * format, so the whole behaviour sits in one small table, one entry per kind of switch, that is
- * easy to change once a camera has been seen (docs/testing-required.md 3.1 asks for exactly that):
+ * easy to change once a camera has been seen (docs/handoff/open-items.md asks for exactly that):
  *
  *   gap_s          time with NO isochronous packets at all (the stream stops). The deck keeps
  *                  playing meanwhile: the tape frames under the head in that time are lost.

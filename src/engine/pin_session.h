@@ -72,7 +72,6 @@ void pin_session_bringup_init(pinnacle_bringup_t *bu, pinnacle_device_t *dev, pi
 /* The USB stream queue of a mode: the core's table (pinnacle_mode_usbq) with the settings' [USB]
  * <mode>_transfer_bytes / <mode>_queued_ms overrides; logged. */
 void pin_session_usbq(pinnacle_mode_t mode, pinnacle_usbq_t *q);
-pin_sync_mode_t pin_session_get_sync_mode(pin_session_t *s);
 
 pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd);
 /* A transport command (00 20 c3|c4 xx) or a SPECIFIC INQUIRY (02 20 ...) as AV/C bytes (len <= 8),
@@ -110,7 +109,13 @@ int pin_session_capture_busy(pin_session_t *s);
 void pin_session_set_aspect(pin_session_t *s, pin_aspect_t aspect);
 void pin_session_set_slow_play(pin_session_t *s, int on);
 
-/* pin_set_raw_samples (pin_api.h). */
+/* Raw samples (developer option, MarvinCaptureCLI --write-raw-samples BASE): with the software
+ * decoder (araw), the bytes the decoder gets are also written, one byte per sample at the
+ * line-locked 13.5 MHz: BASE.pal.y.u8 + BASE.pal.c.u8 (S-Video) or BASE.pal.cvbs.u8 (composite);
+ * "ntsc" in place of "pal" for NTSC. ycdec (decode/ycdecode) decodes them offline. Takes effect
+ * when the analog input is next opened; with the hardware decoder nothing is written (the log says
+ * so). Files that are there already are never written over. base NULL / "" turns it off.
+ * PIN_ERR_STATE once the files are open (until pin_close). */
 pin_status_t pin_session_set_raw_samples(pin_session_t *s, const char *base);
 
 void pin_session_monitor_enable(pin_session_t *s, int enabled);
@@ -134,15 +139,6 @@ pin_status_t pin_session_set_app_dirs(const char *config_dir, const char *runtim
  * cannot be loaded (why says so). */
 struct pin_swdec;
 const struct pin_swdec *pin_session_swdec(char *why, size_t why_cap);
-
-/* Finds the file of the FPGA image the mode takes on the model (pinnacle_mode.h) in, in order: the
- * pin_set_firmware_dir() dir, the settings key Paths/firmware_dir, firmware/ next to the core
- * library, firmware/ next to the executable, and in a development build the source tree. PIN_OK:
- * *out is an existing file (its identity is checked against the manifest when it is loaded).
- * PIN_ERR_FIRMWARE: *why (optional) says what is wrong (no such image for the model / in this
- * build, or which directories were searched). */
-pin_status_t pin_session_image_path(const pinnacle_model_t *model, pinnacle_mode_t mode, char *out, size_t out_size,
-                                    char *why, size_t why_size);
 
 /* Global (not per-session): the replay (virtual device) source file, see
  * pin_api.h's pin_set_replay_file(). NULL/"" clears it. The getter returns

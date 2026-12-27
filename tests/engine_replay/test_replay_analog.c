@@ -413,10 +413,6 @@ int main(void)
     CHECK(peak.lines_missing >= 1 && peak.slots_damaged + peak.slots_repeated >= 2);
     CHECK(peak.slots_black == 0);
     CHECK(as.slots_unlocked == 0 && as.unlocks == 0 && as.fields_vcut == 0 && as.fields_dead == 0);
-    char line[512];
-    pin_format_analog_stats(&as, line, sizeof(line));
-    printf("%s\n", line);
-    CHECK(strncmp(line, "acap: ", 6) == 0);
 
     /* the decoder choice set right before a capture start (the CLI's -i svideo --decoder software
      * --capture): the other image comes up first, then the capture (it started on the old one and

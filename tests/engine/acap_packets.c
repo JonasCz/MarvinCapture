@@ -17,7 +17,7 @@
 
 /* acap_packets: reads a packet file as the HDL simulation writes it ("P <ep 2|6> <cycle> <1024 hex
  * digits>" per USB packet, "A <cycle> <128 hex digits>" per audio packet of EP 0x81 (the CPU route; on the
- * direct route they are in the P 6 packets), "N" = new stream session; scripts/hw/raw-dump-packets.py makes one from a
+ * direct route they are in the P 6 packets), "N" = new stream session; raw-dump-packets.py, in the git history, makes one from a
  * fw-acap-capture --raw dump) and prints what pin_acap reconstructs from it (fpga/sim/run_acap.sh).
  * Not a ctest: the HDL benches' checker. Options before the path: --ntsc, --line-len N, --max-bad N,
  * --raw-pairs N, --line-pairs N (2-D reference distance of coded raw records), --design N (2 acap,

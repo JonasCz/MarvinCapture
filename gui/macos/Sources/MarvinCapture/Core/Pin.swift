@@ -282,7 +282,6 @@ enum Pin {
 
     @discardableResult
     static func deck(_ s: Session, _ cmd: pin_deck_cmd_t) -> pin_status_t { pin_deck(s, cmd) }
-    static func deckStateName(_ d: pin_deck_state_t) -> String { String(cString: pin_deck_state_name(d)) }
     /// "Sony DCR-TRV900 — Stopped"; the state alone without a camera name.
     static func deckStateText(_ d: pin_deck_state_t, camera: String) -> String {
         format { pin_format_deck_state(d, camera, $0, $1) }
@@ -444,16 +443,6 @@ enum Pin {
         return String(cString: p)
     }
 
-    /// The retry in one line ("Retry 2/3: re-reading 14 s (5 bad left)"), "" when the capture does not retry.
-    static func formatRetryStatus(_ st: pin_status_snapshot_t) -> String {
-        withStatus(st) { p in format { pin_format_retry_status(p, $0, $1) } }
-    }
-
-    /// The retry counts, the learned wind speed and the camera's name, several lines (tooltip).
-    static func formatRetryTooltip(_ st: pin_status_snapshot_t) -> String {
-        withStatus(st) { p in format(capacity: 1024) { pin_format_retry_tooltip(p, $0, $1) } }
-    }
-
     static func nextFileNumber(path: String) -> UInt32 { pin_next_file_number(path) }
 
     /// The core's check of a typed file name (no folder, no drive): nil if usable, else the reason to show.
@@ -566,8 +555,6 @@ enum Pin {
     static func formatWindowTitle(_ st: pin_status_snapshot_t, deviceName: String?) -> String {
         withStatus(st) { p in format { pin_format_window_title(p, deviceName, $0, $1) } }
     }
-    static func formatBytes(_ bytes: UInt64) -> String { format { pin_format_bytes(bytes, $0, $1) } }
-    static func formatTimeLeft(_ seconds: Double) -> String { format { pin_format_time_left(seconds, $0, $1) } }
     /// "Stopping capture in 1m30s" while the no-signal countdown runs, else "".
     static func formatStopCountdown(_ st: pin_status_snapshot_t) -> String {
         withStatus(st) { p in format { _ = pin_format_stop_countdown(p, $0, $1) } }
@@ -580,8 +567,6 @@ enum Pin {
     static func stopMinutesHelp(_ which: Int, analog: Bool) -> String {
         String(cString: pin_stop_minutes_help(Int32(which), analog ? 1 : 0))
     }
-    static func formatRemaining(_ seconds: Double) -> String { format { pin_format_remaining(seconds, $0, $1) } }
-
     /// What a dock / taskbar progress indicator shows (mode and 0...1 fraction).
     static func statusProgress(_ st: pin_status_snapshot_t, idleTotalS: Double,
                                durationTotalS: Double) -> (mode: pin_progress_mode_t, fraction: Double) {
