@@ -1293,6 +1293,7 @@ const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c)
     s->field_parity = a->field_parity;
     s->fields_vcut = a->fields_vcut;
     s->fields_moved = a->fields_moved - s->fields_unmoved;
+    s->fields_timed = a->fields_timed;
     s->fields_dead = a->fields_dead;
     s->unlocks = a->unlocks;
     s->vperiods_bad = a->vperiods_bad;
@@ -1423,7 +1424,7 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
     const pin_anacap_stats_t *s = pin_anacap_stats(c);
     snprintf(buf, cap,
              "%s %s: slots %llu (good %llu, damaged %llu, repeated %llu, black %llu, no video %llu, "
-             "decoder unlocked %llu); V sync: unlocked %llu time(s), fields started at V %llu, moved %llu (too late %llu), dead %llu; LONG %llu, SHORT %llu, missing lines %llu, sync losses %llu, CLK %llu, Y/C slips %llu; "
+             "decoder unlocked %llu); V sync: unlocked %llu time(s), fields started at V %llu, moved %llu (too late %llu), by own timing %llu, dead %llu; LONG %llu, SHORT %llu, missing lines %llu, sync losses %llu, CLK %llu, Y/C slips %llu; "
              "audio %llu (fill %llu in %llu gaps, jumps %llu); packets lost %llu; "
              "edges (not losses): lead-in %llu samples, tail %llu, part frames %llu, packets cut at the stop %llu; "
              "%s%llu; audio fitted for %llu frame(s) (%llu cut(s)), off by %.2f ms at most, now %.2f; %llu part frame(s) dropped",
@@ -1433,7 +1434,8 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
              (unsigned long long)s->slots_black, (unsigned long long)s->slots_novideo,
              (unsigned long long)s->slots_unlocked, (unsigned long long)s->unlocks,
              (unsigned long long)s->fields_vcut, (unsigned long long)s->fields_moved,
-             (unsigned long long)s->fields_unmoved, (unsigned long long)s->fields_dead,
+             (unsigned long long)s->fields_unmoved, (unsigned long long)s->fields_timed,
+             (unsigned long long)s->fields_dead,
              (unsigned long long)(s->lines_long + s->raw_long), (unsigned long long)(s->lines_short + s->raw_short),
              (unsigned long long)s->lines_missing, (unsigned long long)s->sync_losses,
              (unsigned long long)s->clk_restarts, (unsigned long long)s->yc_slips,

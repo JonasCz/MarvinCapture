@@ -34,6 +34,13 @@
 #define ABUF 256           /* received samples handled at a time */
 #define CAD_MAX 16         /* cadence: fields remembered while V is off it */
 #define CAD_NEW 6          /* ... V periods in a row that make another cadence the source's */
+#define FW_RING 32         /* own field timing: the V blankings looked at */
+#define FW_NEAR 2          /* ... lines off the timing that are only the decoder's jitter */
+#define FW_STEADY 200      /* ... V blankings in a row on the timing that end it */
+#define FW_LOST 80         /* ... V blankings after which FW_HITS must have come near it */
+#define FW_HITS 3
+#define FW_HOLD 10         /* ... windows of FW_LOST without, that end it */
+#define FW_ALT 30          /* ... V blankings in a row on another timing that end it */
 #define REC_GAP 8          /* a record index this far past the last one: records are missing (a line has ~3) */
 
 typedef struct {
@@ -95,6 +102,20 @@ struct pin_acap {
     cadf_t cad_last;           /* the field at the last end of V */
     cadf_t cad[CAD_MAX];       /* off it: [0] the last field before, then every one since */
     unsigned cad_n;
+    /* own field timing (on_move) */
+    uint64_t fw_v[FW_RING];    /* off: the last ends of V blanking (host lines), and the chip's F there */
+    uint8_t fw_f[FW_RING];
+    unsigned fw_n;
+    int fw_on;
+    unsigned fw_p;             /* the current field: parity, */
+    uint64_t fw_q;             /* ... host line where its V blanking ends */
+    unsigned fw_seen, fw_near; /* V blankings in this window, those near the timing */
+    unsigned fw_lost;          /* windows in a row without FW_HITS: the timing is unconfirmed */
+    unsigned fw_run;           /* V blankings in a row near the timing */
+    unsigned fw_exact;         /* V blankings in a row on the timing */
+    int fw_side;               /* > 0 / < 0: so many in a row late / early */
+    uint64_t fw_alt;           /* the last end of V that was not near, those in a row that agree */
+    unsigned fw_alt_n;
     uint64_t fid;              /* the current field's id */
     unsigned par_miss;         /* field starts in a row whose F was not the alternation's */
     /* a field start waiting for the end of its V blanking */
@@ -647,6 +668,12 @@ static void lock_period(pin_acap_t *a, uint64_t per, int64_t x)
     s->vperiods++;
     if (!c->lock_max)
         return;
+    if (a->fw_on && !a->fw_lost) {   /* the fields do not depend on the chip's V: not unlocked */
+        s->vperiods_bad += per < c->lock_min || per > c->lock_max;
+        a->bad_run = a->good_run = 0;
+        s->unlocked = 0;
+        return;
+    }
     int64_t mid = field_mid(a, x);
     if (per < c->lock_min || per > c->lock_max) {
         s->vperiods_bad++;
@@ -695,6 +722,10 @@ static void begin_pending(pin_acap_t *a, int vend)
 {
     const pin_acap_config_t *c = &a->c;
     unsigned F = a->pend_F;
+    if (a->fw_on) {   /* fields begin by their own timing */
+        a->pend_fs = 0;
+        return;
+    }
     if (a->have_field && !a->fld_dead && !a->st.unlocked && F != (a->cur_F ^ 1) && ++a->par_miss < PAR_FOLLOW) {
         a->st.parity_alt++;
         F = a->cur_F ^ 1;
@@ -735,6 +766,8 @@ static void cad_reset(pin_acap_t *a)
     a->cad_per = 0;
     a->cad_n = 0;
     memset(&a->cad_last, 0, sizeof(a->cad_last));
+    a->fw_on = 0;
+    a->fw_n = 0;
 }
 
 /* the V period of a field of parity p (PAL 313 / 312, NTSC 263 / 262) */
@@ -857,10 +890,135 @@ static void cadence(pin_acap_t *a, uint64_t per, int64_t qx)
     a->cad_last.F = a->cur_F;
 }
 
+/* ------------------------------------------------------------------ own field timing */
+
+/* the lattice of a steady source: host line where V blanking ends k fields after (before, k < 0) the one at
+ * line q of a field of parity p */
+static int64_t fw_line(const pin_acap_t *a, int64_t q, unsigned p, int k)
+{
+    int64_t v0 = cad_period(a, p), v1 = cad_period(a, p ^ 1);
+    int odd = k & 1;
+    int64_t pairs = (k - odd) / 2;
+    return q + pairs * (v0 + v1) + (odd ? v0 : 0);
+}
+
+/* Off: does the decoder's V jitter around a steady timing? The last FW_RING ends of V nearly all near one, but
+ * several of those not on it. Then the fields begin by it from now on. */
+static void fw_try(pin_acap_t *a)
+{
+    const pin_acap_config_t *c = &a->c;
+    unsigned last = (a->fw_n - 1) % FW_RING;
+    if (a->fw_n < FW_RING || !a->have_field || a->fld_dead || a->cad_st == CAD_OFF)
+        return;
+    int64_t now = (int64_t)a->fw_v[last], two = (int64_t)cad_period(a, 0) + cad_period(a, 1);
+    unsigned p = a->cur_F, f_ok = 0, best = 0, near_ = 0;
+    int64_t bq = now;
+    for (int d = -FW_NEAR; d <= FW_NEAR; d++) {
+        unsigned on = 0, nr = 0, fo = 0;
+        for (unsigned i = 0; i < FW_RING; i++) {
+            int64_t v = (int64_t)a->fw_v[i];
+            int k = -(int)((2 * (now - v) + two / 2) / two);   /* fields before the last */
+            int64_t off = v - fw_line(a, now + d, p, k);
+            on += off == 0;
+            nr += off >= -FW_NEAR && off <= FW_NEAR;
+            fo += a->fw_f[i] == (p ^ (unsigned)(k & 1));
+        }
+        if (on > best) {   /* a tie: the earlier (a damaged vertical sync is seen late) */
+            best = on;
+            near_ = nr;
+            f_ok = fo;
+            bq = now + d;
+        }
+    }
+    if (near_ < FW_RING - 6 || near_ - best < 6 || f_ok < FW_RING * 5 / 8)
+        return;
+    a->fw_on = 1;
+    a->fw_p = p;
+    a->fw_q = (uint64_t)bq;
+    a->fw_seen = a->fw_near = a->fw_alt_n = a->fw_exact = a->fw_lost = a->fw_run = 0;
+    a->fw_side = 0;
+    a->row0 = a->fw_q + c->v_skip[p];
+    a->cad_st = CAD_NONE;
+    a->cad_n = 0;
+    a->cad_per = 0;
+}
+
+/* V blanking ended (the field that begins there, if any, has begun) */
+static void fw_vend(pin_acap_t *a, unsigned F)
+{
+    if (!a->c.on_every || !a->c.on_move || a->lead)
+        return;
+    if (!a->fw_on) {
+        a->fw_v[a->fw_n % FW_RING] = a->aln;
+        a->fw_f[a->fw_n % FW_RING] = (uint8_t)F;
+        a->fw_n++;
+        if (a->fw_n >= 2 * FW_RING)
+            a->fw_n -= FW_RING;
+        fw_try(a);
+        return;
+    }
+    int64_t off = (int64_t)(a->aln - a->fw_q), v = cad_period(a, a->fw_p);
+    if (off > v / 2)
+        off -= v;
+    int near_ = off >= -FW_NEAR && off <= FW_NEAR;
+    a->fw_seen++;
+    a->fw_near += (unsigned)near_;
+    a->fw_run = near_ ? a->fw_run + 1 : 0;
+    if (a->fw_run >= 8)
+        a->fw_lost = 0;
+    a->fw_exact = off == 0 ? a->fw_exact + 1 : 0;
+    if (near_) {
+        a->fw_alt_n = 0;
+        a->fw_side = off == 0 ? 0 : off > 0 ? (a->fw_side > 0 ? a->fw_side + 1 : 1)
+                                            : (a->fw_side < 0 ? a->fw_side - 1 : -1);
+        if (a->fw_side >= 25 || a->fw_side <= -25) {
+            /* never on it any more: the source's timing is a line later / earlier */
+            a->fw_q += a->fw_side > 0 ? 1 : (uint64_t)-1;
+            a->fw_side = 0;
+        }
+    } else {
+        /* A steady timing elsewhere: another recording. In noise the decoder finds one too, but for
+         * a dozen fields or so at a time (14 measured). */
+        int64_t per = (int64_t)(a->aln - a->fw_alt), lo = cad_period(a, 0), hi = cad_period(a, 1);
+        if (lo > hi) {
+            int64_t t = lo;
+            lo = hi;
+            hi = t;
+        }
+        a->fw_alt_n = a->fw_alt_n && per >= lo - 1 && per <= hi + 1 ? a->fw_alt_n + 1 : 1;
+        a->fw_alt = a->aln;
+    }
+    if (a->fw_seen >= FW_LOST) {
+        a->fw_lost = a->fw_near < FW_HITS ? a->fw_lost + 1 : 0;
+        a->fw_seen = a->fw_near = 0;
+    }
+    if (a->fw_lost >= FW_HOLD || a->fw_alt_n >= FW_ALT || a->fw_exact >= FW_STEADY) {
+        a->fw_on = 0;   /* by V again */
+        a->fw_n = 0;
+    }
+}
+
+/* The next field by the own timing, a few lines before its V blanking ends */
+static void fw_field(pin_acap_t *a, int64_t qx)
+{
+    const pin_acap_config_t *c = &a->c;
+    int64_t lx = (int64_t)c->pairs_per_line * c->pps_den;
+    for (;;) {
+        uint64_t q = a->fw_q + cad_period(a, a->fw_p);
+        if (a->aln + 3 < q)
+            return;
+        a->fw_q = q;
+        a->fw_p ^= 1;
+        uint64_t row0 = q + c->v_skip[a->fw_p], l0 = row0 - c->field_first[a->fw_p];
+        a->st.fields_timed++;
+        field_begin(a, a->fw_p, a->cur_fc + 1, qx - ((int64_t)a->aln - (int64_t)l0) * lx, 1, l0, row0);
+    }
+}
+
 /* The end of V blanking (the first V = 0 line after V = 1) at host line aln, sample x qx: the V
  * period since the last one; a pending field start begins here, or a field the decoder did not
  * start (F stuck) does. */
-static void vblank_end(pin_acap_t *a, int64_t qx)
+static void vblank_end(pin_acap_t *a, unsigned hwF, int64_t qx)
 {
     pin_acap_stats_t *s = &a->st;
     const pin_acap_config_t *c = &a->c;
@@ -869,7 +1027,7 @@ static void vblank_end(pin_acap_t *a, int64_t qx)
         lock_period(a, per, a->vs_x);
     if (a->pend_fs) {
         begin_pending(a, 1);
-    } else if (a->have_vs && !a->fs_since_vs && a->have_field && c->vcut && per >= c->vcut_min &&
+    } else if (!a->fw_on && a->have_vs && !a->fs_since_vs && a->have_field && c->vcut && per >= c->vcut_min &&
                per <= c->vcut_max) {
         unsigned F = a->cur_F ^ 1;
         s->fields_vcut++;
@@ -877,7 +1035,9 @@ static void vblank_end(pin_acap_t *a, int64_t qx)
         int64_t startx = qx - (int64_t)(c->field_first[F] - c->v_skip[F]) * c->pairs_per_line * c->pps_den;
         field_begin(a, F, a->cur_fc + 1, startx, 0, row0 - c->field_first[F], row0);
     }
-    cadence(a, per, qx);
+    if (!a->fw_on)
+        cadence(a, per, qx);
+    fw_vend(a, hwF);
     a->have_vs = 1;
     a->vs_aln = a->aln;
     a->vs_x = qx;
@@ -909,6 +1069,17 @@ static void hw_field(pin_acap_t *a, unsigned F, unsigned fc5, unsigned li, uint3
         begin_pending(a, 0);
 }
 
+/* A line of mostly zeros: what the SAA7113 sends as video on the lines of its vertical interval that its
+ * data slicer has (a few header and data bytes, the rest 0), when its field timing is off. BT.656
+ * video has no 0. */
+static int line_is_filler(const uint8_t *video, unsigned len)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < len; i++)
+        n += video[i] == 0;
+    return n >= len / 2;
+}
+
 /* A BT.656 record (validated), q = sample position of its first sample; video: its line_len bytes, NULL =
  * none (badcode: it had some, but they could not be decoded). */
 static void on_line(pin_acap_t *a, const uint8_t *p, const uint8_t *video, int badcode, uint64_t q)
@@ -921,6 +1092,8 @@ static void on_line(pin_acap_t *a, const uint8_t *p, const uint8_t *video, int b
     unsigned w = rd16(p + 1);
     unsigned li = w & 0x7ff, fc5 = w >> 11;
     unsigned flags = p[6];
+    if (video && !flags && line_is_filler(video, c->line_len))
+        video = NULL;
     int payload = video != NULL;
     int64_t qx = (int64_t)q * c->pps_num;
     int64_t lx = (int64_t)c->pairs_per_line * c->pps_den;   /* one line in x */
@@ -1017,12 +1190,14 @@ static void on_line(pin_acap_t *a, const uint8_t *p, const uint8_t *video, int b
             a->hw_sat = 1;
     }
 
+    if (a->fw_on)
+        fw_field(a, qx);
     /* V blanking: its end is where a field begins (the decoder's, or one it did not start) */
     if (V) {
         a->in_v = 1;
     } else if (a->in_v) {
         a->in_v = 0;
-        vblank_end(a, qx);
+        vblank_end(a, F, qx);
     } else if (a->pend_fs) {
         begin_pending(a, 0);   /* a field start on an active line: no V blanking to wait for */
     }

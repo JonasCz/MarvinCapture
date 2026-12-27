@@ -163,8 +163,9 @@ does there):
   counter stays on the frame grid through any stretch without sync.
 - **Fields:** a flywheel. The counter coasts at 312 / 313 lines with the parity alternating; a
   vertical sync where it predicts confirms it; one elsewhere (a dropout's dark band, a damaged
-  interval) is believed only when the next field's agrees with it; one or two lines off (or the
-  other parity one line off: the tape's interlace changing) is taken at once; after sync was lost
+  interval) is believed only when the next field's agrees with it; one or two lines off when the
+  next one agrees or three in a row say so (noise moves a sync by that much); the other parity
+  one line off (the tape's interlace changing) is taken at once while the syncs are readable; after sync was lost
   the first one is taken and trusted once the next agrees. The field and its line 0 come from the
   vertical interval's pulse pattern, read from the samples a few lines later: pulses classified by
   width, the equalizing pulses' timing against the hsyncs before and after the broad pulses (half
@@ -173,6 +174,13 @@ does there):
   of classifying the pulses and reading the field from their pattern, and of snapping to a sync
   only near the previous field's prediction, is ld-decode's / vhs-decode's (and tape-decode-rs's
   line-0 fallback, GPLv3): re-implemented here for a streaming decoder, no code taken.
+- **Line count and time:** in noise over the vertical interval (tracking) the line flywheel follows
+  edges that are none and is back on the grid a line or two early or late. The samples are line-locked
+  (`g.line` a line on average), so the lines' lengths are added up and a whole line gained or lost is put
+  right once lines follow again (`follow_time`). On an NTSC tape with hardly any readable vertical sync
+  (2026-12-27, 40 s, 2381 of 2424 fields coasted) the field start wandered by -4 to +6 lines before, now it stays
+  within 0.75; fields a line off against the one before: 218 -> 79 (nearly all a 6 Hz shake of the camera), more: 5 -> 0
+  (after the first frame).
 - **Unlocked:** a field is a picture when at least half its lines had their sync where expected and
   its timing came from a vertical sync since sync was last lost. Otherwise its frame carries
   `FRAME_UNLOCKED` (C: `MCD_FRAME_UNLOCKED`): snow, a blank stretch, the first field after sync

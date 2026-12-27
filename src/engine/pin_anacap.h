@@ -302,6 +302,7 @@ typedef struct {
     uint64_t fields_vcut;      /* fields started at the end of V blanking (the decoder's F stuck) */
     uint64_t fields_moved;     /* fields the decoder had put in the wrong place, moved back (whole lines) */
     uint64_t fields_unmoved;   /* ... shown before that was known, or their frame was not shown */
+    uint64_t fields_timed;     /* fields begun by the host's own timing (the decoder's V jitters) */
     uint64_t fields_dead;      /* fields without a start for too long: their slots no video */
     uint64_t unlocks;          /* times the decoder was taken as vertically unlocked (V periods) */
     uint64_t vperiods_bad;     /* V periods outside the locked range */

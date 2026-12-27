@@ -99,6 +99,56 @@ fn coasts_through_missing_vertical_syncs() {
     }
 }
 
+/// By how many lines each field of `b` is off against `a`: the best match over the picture's lower part.
+fn field_shift(a: &[u8], b: &[u8]) -> [i32; 2] {
+    let w = 1440;
+    [0, 1].map(|p| {
+        let cost = |k: i32| -> f64 {
+            (30..270)
+                .map(|r: i32| {
+                    let ra = (2 * r as usize + p) * w;
+                    let rb = (2 * (r + k) as usize + p) * w;
+                    luma_diff(&a[ra..ra + w], &b[rb..rb + w])
+                })
+                .sum()
+        };
+        (-4..=4)
+            .min_by(|&x, &y| cost(x).total_cmp(&cost(y)))
+            .unwrap()
+    })
+}
+
+/// Tracking noise over the vertical interval, field after field (a VHS tape, 2026-12-27): the line
+/// flywheel follows edges in it that are none and comes out a line early or late now and then;
+/// the fields must stay where they are.
+#[test]
+fn fields_stay_through_noise_over_the_vertical_interval() {
+    let clean = synth(90);
+    let mut bad = clean.clone();
+    let mut x = 12345u32;
+    for f in 8..88 {
+        for (a, b) in [(0, 14), (310, 327), (622, 625)] {
+            // (slow enough for dips that look like syncs)
+            for v in bad[f * FRAME + a * N..f * FRAME + b * N].chunks_mut(50) {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                v.fill((x >> 8) as u8 % 165);
+            }
+        }
+    }
+    let a = decode(&clean);
+    let b = decode(&bad);
+    assert!(b.fields_coasted >= 100, "coasted {}", b.fields_coasted);
+    let moved: Vec<u64> = (10..88)
+        .filter(|&i| {
+            let fa = by_index(&a, i).expect("clean frame");
+            by_index(&b, i).is_none_or(|fb| field_shift(&fa.2, &fb.2) != [0, 0])
+        })
+        .collect();
+    assert!(moved.len() <= 1, "frames moved: {moved:?}");
+}
+
 #[test]
 fn false_vertical_sync_is_not_believed() {
     let clean = synth(24);

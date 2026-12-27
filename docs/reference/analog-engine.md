@@ -228,7 +228,48 @@ Measured (anacheck): the example: 3 fields moved, 2 frames patched, 0 unlocked, 
 -> 0.3 and 0.2. The worn tape above: one field moved by 8 lines and one by 1, the snow, the gap and the pull-in as before. 5
 minutes without an event: nothing touched. Test: `test_acap_vsync_loss`.
 
-The software decoder has its own flywheel for this (decode/ycdecode/README.md, "Fields").
+### Own field timing (noise over the vertical interval)
+
+Found on an NTSC VHS tape with the tracking set so that its noise lies over the vertical interval (510, composite,
+2026-12-27, 60 s). The SAA7113 reports "locked" all the time, but its V ends a line late or early in about half of the
+fields, 9-10 lines late now and then, and for 1.5 s anywhere (up to 14 fields in a row 6 lines late). The tape's lines keep
+the 263 / 262 rhythm throughout: after the 60 s, and after that stretch, V is on the same timing.
+
+pin_acap (`fw_*`, only with `on_move`) then times the fields by its own line count:
+
+- **On**: of the last 32 ends of V at least 26 are within 2 lines of one 263 / 262 (313 / 312) timing, but at least 6 of
+  those not on it. A steady decoder never gets there, so those tapes go the ways described above, unchanged.
+- **While on**: fields begin by the count (`fields_timed`), with the parity alternating; V and F are only watched. Lines
+  the chip called blanking are missing and patched. Fields count as unlocked ("no sync") only once fewer than 3 of 80 V came
+  near the timing, until 8 in a row do; they are still placed by it.
+- **Off** (V is followed again): V keeps another timing for 30 fields (a new recording; until then its picture is rolled,
+  0.5 s), or hardly comes near this one for 800 fields (13 s of snow), or is exactly on it 200 times in a row (steady again).
+  25 in a row late (or early): the timing moves by a line.
+
+These are that patient because the chip is that wrong: in 4 minutes of the tape it lost V several times, for up to 9 s, ran at
+271 lines a field or stayed on wrong places for up to 14 fields in a row, and came back to the old timing (within a line) each
+time.
+
+Lines of mostly zeros (the data slicer's, sent as video when the chip's field timing is off; green rows) count as missing.
+
+Measured (anacheck; displacement of each field against the one before of the same parity, best match):
+
+| | V followed | own timing |
+|---|---|---|
+| 60 s: fields a line off | 1084 of 3642 | 31 of 3592 (10 before it starts, 20 the camera's own shake) |
+| 2 lines or more | 56 | 0 |
+| slots good / damaged / repeated / unlocked | 1557 / 234 / 30 / 21 | 1635 / 157 / 5 / 0 |
+| 4 minutes: slots good / damaged / repeated or black / unlocked | 5760 / 1192 / 207 / 603 | 4939 / 2203 / 52 / 193 |
+| 40 s of these with the 9 s loss: fields a line off / more | 439 / 535 of 2398 | 91 / 23 (the camera moves) |
+
+(Damaged: frames with patched rows. More of them than before because rows the chip blanked, or sent as filler, now show
+as missing in a picture that is in place.) The two fields' rows are half a line apart as they should be (measured to a quarter
+of a line in all recordings).
+
+The PAL recordings we have (three from a steady deck, the worn tape) come out byte for byte as before (the 5-minute one:
+by its counters). Test: `test_acap_vsync_noise`.
+
+The software decoder has its own flywheel for both (decode/ycdecode/README.md, "Fields").
 
 ## araw specifics
 

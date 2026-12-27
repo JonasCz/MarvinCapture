@@ -424,6 +424,14 @@ pub struct Decoder {
     vtrust: bool,
     /// A vertical sync not believed yet: its field and the line its field starts on.
     vcand: Option<(usize, i64)>,
+    /// Ones that said the same field is a line or two off: by how many lines, and how many in a row.
+    vnear: (i64, u32),
+    /// The field before had a vertical sync that was taken.
+    prev_vsync: bool,
+    /// Lines the time says have passed and the count does not have (`follow_time`), and the lines
+    /// put right so far.
+    slip: f64,
+    line_adj: i64,
     /// This field: lines, lines whose sync came where expected, a vertical sync seen.
     fld_lines: u32,
     fld_hits: u32,
@@ -588,6 +596,10 @@ impl Decoder {
             broad_start_line: 0,
             vtrust: false,
             vcand: None,
+            vnear: (0, 0),
+            prev_vsync: false,
+            slip: 0.0,
+            line_adj: 0,
             fld_lines: 0,
             fld_hits: 0,
             fld_vsync: false,
@@ -1251,10 +1263,48 @@ impl Decoder {
         let cur = self.cur;
         self.process_line(cur, nxt, measured);
         self.cur = start_next.unwrap_or(nxt);
+        self.follow_time(self.cur - cur);
         if start_next.is_some() {
             self.stats.jumps += 1;
         }
         self.stats.lines += 1;
+    }
+
+    /// The line count follows the time through a disturbance. The samples are line-locked, so a line
+    /// takes `g.line` of them on average whatever the sync looks like; but in noise (a tape's
+    /// tracking noise over the vertical interval) the line flywheel follows edges that are none, up
+    /// to `w` away each, and after a few of them it is back on the line grid a line or two early
+    /// or late. Without readable vertical syncs that stayed, and added up. So the lines' lengths
+    /// (`len`) are added up, and once lines follow again whole lines gained or lost are put right.
+    /// All lines count, also those with a steady sync: after a head switch the chip's PLL takes the
+    /// skew back over many lines, each a few samples long or short.
+    fn follow_time(&mut self, len: f64) {
+        if !self.vtrust {
+            self.slip = 0.0;
+            return;
+        }
+        self.slip += len / self.g.line - 1.0;
+        if self.hit_run < 4 || self.slip.abs() < 0.75 {
+            return;
+        }
+        let k = self.slip.round();
+        let to = self.fline + k as i32;
+        if to < 0 || to >= self.g.field_len[self.field] {
+            return; // (at a field's edge: a few lines on)
+        }
+        if self.vdebug {
+            eprintln!(
+                "{:11.6} s {:+} line(s) by the time (field {} line {})",
+                self.cur / 13.5e6,
+                k,
+                self.field,
+                self.fline
+            );
+        }
+        self.slip -= k;
+        self.line_adj += k as i64;
+        self.fline = to;
+        self.prev_valid = false;
     }
 
     fn process_line(&mut self, cur: f64, nxt: f64, measured: bool) {
@@ -1579,7 +1629,7 @@ impl Decoder {
         self.vpulse = pulses;
         if self.vdebug && res.is_none() {
             eprintln!(
-                "{:9.4} s vertical sync pulses not readable: the half-line guess {:?}",
+                "{:11.6} s vertical sync pulses not readable: the half-line guess {:?}",
                 self.cur / 13.5e6,
                 self.vpulse
                     .iter()
@@ -1595,6 +1645,8 @@ impl Decoder {
     /// carried over a loss of sync, which shows a rolled picture).
     fn end_field(&mut self) {
         let n = self.fld_lines;
+        // (what a time base that really moved leaves is forgotten over some seconds)
+        self.slip *= 0.99;
         if n < 20 {
             // a field start moved by a line or two: what it had counts with the next
             return;
@@ -1618,7 +1670,7 @@ impl Decoder {
         }
         if self.vdebug {
             eprintln!(
-                "{:9.4} s field {} lines {:3} hits {:3} vsync {} {}{}",
+                "{:11.6} s field {} lines {:3} hits {:3} vsync {} {}{}",
                 self.cur / 13.5e6,
                 self.field,
                 n,
@@ -1634,6 +1686,7 @@ impl Decoder {
         }
         self.fld_lines = 0;
         self.fld_hits = 0;
+        self.prev_vsync = self.fld_vsync;
         self.fld_vsync = false;
     }
 
@@ -1660,7 +1713,7 @@ impl Decoder {
     /// Another colour system on the same lines, from this field on.
     fn set_system(&mut self, std: Standard) {
         if self.debug || self.vdebug {
-            eprintln!("{:9.4} s colour system {:?} -> {:?}", self.cur / 13.5e6, self.std, std);
+            eprintln!("{:11.6} s colour system {:?} -> {:?}", self.cur / 13.5e6, self.std, std);
         }
         self.g = geometry(std);
         self.std = std;
@@ -1762,15 +1815,31 @@ impl Decoder {
             self.vmiss = 0;
             self.vbad = 0;
             self.vcand = None;
+            self.vnear = (0, 0);
             return;
         }
         // the line (counted from the stream start) where this sync's field starts, and where the
         // counter has the current field start
-        let start = self.line_no as i64 - fline as i64;
-        let cur_start = self.line_no as i64 - self.fline as i64;
-        // one line off with the other parity: the interlace changed; up to two lines off with the
-        // same: lines miscounted through a disturbance (a head switch's skew) or a tape's speed
-        let near = (start - cur_start).abs() <= if field != self.field { 1 } else { 2 };
+        let now = self.line_no as i64 + self.line_adj;
+        let start = now - fline as i64;
+        let cur_start = now - self.fline as i64;
+        let off = start - cur_start;
+        // one line off with the other parity: the interlace changed (believed at once only while the
+        // syncs are readable); up to two lines off with the same: a tape's timing, once the next
+        // field's sync agrees or three in a row say so, however many fields without a readable one
+        // are between them (noise moves a sync by a line or two)
+        self.vnear = if field != self.field || off.abs() > 2 {
+            (0, 0)
+        } else if self.vnear.0 == off {
+            (off, self.vnear.1 + 1)
+        } else {
+            (off, 1)
+        };
+        let near = if field != self.field {
+            off.abs() <= 1 && (self.prev_vsync || !self.vtrust)
+        } else {
+            off.abs() <= 2 && (self.vnear.1 >= 3 || !self.vtrust)
+        };
         let confirmed = match self.vcand {
             Some((f, s)) => f ^ 1 == field && (start - (s + self.g.field_len[f] as i64)).abs() <= 1,
             None => false,
@@ -1779,7 +1848,7 @@ impl Decoder {
         if near || confirmed || (!self.vtrust && self.hlock) {
             if self.vdebug {
                 eprintln!(
-                    "{:9.4} s vsync field {} line {} taken (was field {} line {}{})",
+                    "{:11.6} s vsync field {} line {} taken (was field {} line {}{})",
                     self.cur / 13.5e6,
                     field,
                     fline,
@@ -1801,6 +1870,8 @@ impl Decoder {
             // there are syncs anywhere)
             self.vtrust = confirmed || (near && self.vtrust);
             self.vcand = None;
+            self.vnear = (0, 0);
+            self.slip = 0.0;
             self.stats.vsync_moves += 1;
             self.h_epoch += 1;
             self.set_field(field, fline);
@@ -1808,7 +1879,7 @@ impl Decoder {
         } else {
             if self.vdebug {
                 eprintln!(
-                    "{:9.4} s vsync field {} line {} not believed (field {} line {})",
+                    "{:11.6} s vsync field {} line {} not believed (field {} line {})",
                     self.cur / 13.5e6,
                     field,
                     fline,

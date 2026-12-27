@@ -578,7 +578,8 @@ static void test_acap_vcr_fields(void)
 /* ---- a short loss of vertical sync (recorded 2026-12-26, a VHS tape on a 510): the source's lines go on as
  * ever, but the decoder ends its V blanking some lines off and its F comes late or not at all. ---- */
 
-#define VL_MAX 24
+#define VL_MAX 200
+#define VL_AWAY 24
 #define VL_STUCK 9999
 
 typedef struct {
@@ -596,6 +597,9 @@ typedef struct {
     uint32_t fc;
     /* what comes out */
     unsigned slots, bad_rows, patched, unlocked, repeated;
+    unsigned check_from;       /* bad_rows from this slot on */
+    unsigned last_bad;         /* those of the last slot */
+    unsigned next_from, bad_next; /* from this slot on: the picture not where V has it (40 lines on) */
 } vl_t;
 
 static int64_t vl_field_line(const vl_t *v, int64_t f)   /* the line a field starts at, from field 0 */
@@ -677,13 +681,21 @@ static void vl_slot(void *user, const pin_anacap_slot_t *s)
     v->slots++;
     v->unlocked += (s->flags & PIN_ANACAP_V_UNLOCKED) != 0;
     v->repeated += (s->flags & (PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_BLACK)) != 0;
+    v->last_bad = 0;
+    if (s->slot < v->check_from)
+        return;
+    if (v->next_from && s->slot >= v->next_from) {
+        /* the picture's row 2 + 80 is on row 2 now */
+        const uint8_t *p = s->video + (size_t)2 * s->stride;
+        v->bad_next += (unsigned)(p[4] | p[5] << 8) != 82;
+    }
     for (unsigned r = 0; r < s->height; r++) {
         const uint8_t *p = s->video + (size_t)r * s->stride;
         int patched = s->rows && s->rows[r] == PIN_ANACAP_ROW_PATCHED;
         v->patched += patched;
         /* the row of this place in the picture, of this frame (patched: of one before) */
         if ((unsigned)(p[4] | p[5] << 8) != r || (patched ? rd32(p) >= s->slot : rd32(p) != s->slot))
-            v->bad_rows++;
+            v->bad_rows++, v->last_bad++;
     }
 }
 
@@ -712,7 +724,7 @@ static void test_acap_vsync_loss(int ntsc)
     static const struct {
         const char *name;
         unsigned n;
-        struct { int v, f; } e[VL_MAX];
+        struct { int v, f; } e[8];
         unsigned moved, patched[2]; /* PAL, NTSC (its V blanking ends 1-2 lines before the first row) */
     } cases[] = {
         { "none", 0, { { 0, 0 } }, 0, { 0, 0 } },
@@ -729,7 +741,7 @@ static void test_acap_vsync_loss(int ntsc)
             memset(&v, 0, sizeof(v));
             v.from = 20 + odd;
             v.n = cases[i].n;
-            memcpy(v.e, cases[i].e, sizeof(v.e));
+            memcpy(v.e, cases[i].e, sizeof(cases[i].e));
             vl_run(&v, ntsc, 30.2);
             const pin_anacap_stats_t *st = pin_anacap_stats(v.c);
             printf("  %s: moved %llu, too late %llu, patched %u, misplaced rows %u, unlocked %u\n", m,
@@ -751,13 +763,53 @@ static void test_acap_vsync_loss(int ntsc)
     vl_t v;
     memset(&v, 0, sizeof(v));
     v.from = 20;
-    v.n = VL_MAX;
-    for (unsigned i = 0; i < VL_MAX; i++)
+    v.n = VL_AWAY;
+    for (unsigned i = 0; i < VL_AWAY; i++)
         v.e[i].v = v.e[i].f = 20;
     vl_run(&v, ntsc, 30.2);
     CHECKEQ(pin_anacap_stats(v.c)->fields_moved, 0, "V elsewhere for good: nothing moved");
     CHECKEQ(v.repeated, 0, "V elsewhere for good: every frame");
     pin_anacap_free(v.c);
+}
+
+/* Tracking noise over the vertical interval (a VHS tape, 2026-12-27): V ends a line late every other field or
+ * so, now and then 9 lines, and in one stretch anywhere. The fields stay where the source has them. Then
+ * the same, but V settles elsewhere (the next recording): followed. */
+static void test_acap_vsync_noise(int ntsc)
+{
+    const char *m = ntsc ? "vsync noise NTSC" : "vsync noise PAL";
+    for (int next = 0; next < 2; next++) {
+        vl_t v;
+        memset(&v, 0, sizeof(v));
+        v.from = 10;
+        v.n = next ? 200 : 180;
+        uint32_t x = 4711;
+        for (unsigned i = 0; i < v.n; i++) {
+            x = x * 1103515245u + 12345u;
+            v.e[i].v = i % 37 == 36 ? 9 : (int)(x >> 16 & 1);
+            v.e[i].f = i % 5 == 4 ? VL_STUCK : 0;
+            if (i >= 100 && i < 120)
+                v.e[i].v = 9 * (int)(i - 99);   /* no vertical sync: the decoder's own rate */
+            if (next && i >= 100)
+                v.e[i].v = v.e[i].f = 40;   /* to the end */
+        }
+        v.check_from = 30;   /* the jitter is known after 32 fields */
+        v.next_from = next ? 76 : 0;   /* 30 fields after it moved */
+        vl_run(&v, ntsc, 98.2);
+        const pin_anacap_stats_t *st = pin_anacap_stats(v.c);
+        printf("  %s%s: by own timing %llu, misplaced rows %u (last slot %u), patched %u, unlocked %u, repeated %u\n", m,
+               next ? ", next recording" : "", (unsigned long long)st->fields_timed, v.bad_rows, v.last_bad, v.patched,
+               v.unlocked, v.repeated);
+        CHECKEQ(st->fields_timed > 0, 1, m);
+        if (next) {
+            CHECKEQ(v.bad_next, 0, "next recording: V followed again");
+        } else {
+            CHECKEQ(v.bad_rows, 0, m);
+            CHECKEQ(v.unlocked + v.repeated, 0, m);
+        }
+        CHECK(v.slots >= 96, m);
+        pin_anacap_free(v.c);
+    }
 }
 
 /* ---- start and stop edges (hardware 2026-12-19: anacheck's audio_fill 2 and repeated 1 on a clean
@@ -2119,6 +2171,8 @@ int main(int argc, char **argv)
     test_acap_vcr_fields();
     test_acap_vsync_loss(0);
     test_acap_vsync_loss(1);
+    test_acap_vsync_noise(0);
+    test_acap_vsync_noise(1);
     test_acap_offspeed();
     test_acap_edges(0, 1, 180, 0.3);    /* stop in the first field (was: the last slot repeated) */
     test_acap_edges(0, 1, 400, 0.01);   /* start in the second field, stop in the blanking */

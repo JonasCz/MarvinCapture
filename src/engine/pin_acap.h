@@ -96,6 +96,14 @@
  *   changed: every field of the stretch that was placed elsewhere is moved (on_move, by whole lines),
  *   and its unlocked marks are taken back. If V settles on another cadence (CAD_NEW periods) or on
  *   none (CAD_MAX fields), nothing is moved: a new recording, snow, a gap.
+ * - Own timing (on_move set): where the vertical interval is noise (tracking), the decoder's V ends a
+ *   line early or late every few fields, now and then 9 lines, and for stretches anywhere, while the
+ *   lines keep the source's field_total rhythm. Once nearly all of the last 32 ends of V were near one
+ *   such timing but several not on it, fields begin by it (the host's line count); V and F are only
+ *   watched. Fields count as unlocked only after 80 of them with hardly any V near the timing. V is
+ *   followed again when it keeps another timing for 30 fields, hardly ever comes near this one for 800,
+ *   or is exactly on it 200 times in a row. 25 in a row late, or early: the timing moves a line. A
+ *   decoder that is steady never gets here.
  *
  * Not thread-safe: one context is used from one thread at a time. One context per stream session
  * (after a stream restart make a new one: the sample index and the counters restart). */
@@ -394,6 +402,7 @@ typedef struct {
     uint64_t fields_unlocked;  /* fields taken as unlocked (net of those a relock gave back) */
     int unlocked;              /* the decoder is taken as vertically unlocked now */
     uint64_t fields_moved;     /* fields moved back to the source's cadence (on_move) */
+    uint64_t fields_timed;      /* fields begun by the host's own timing ("Own timing" above) */
     /* frames */
     uint64_t frames;           /* closed (good or not) */
     uint64_t frames_good;      /* every row present, flags 0 */
