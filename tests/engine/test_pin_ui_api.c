@@ -1438,6 +1438,12 @@ static void test_capture_notification(void)
     CHECK_STR(t, "Capture for Holiday 1998 finished", "notification: title");
     CHECK_STR(b, "41m12s \xc2\xb7 1.5 GB in 1 file \xc2\xb7 no errors\nEnd of the tape", "notification: clean");
 
+    st.frames = 127000;
+    st.frames_error = 18;
+    pin_format_capture_notification(&st, t, sizeof(t), b, sizeof(b));
+    CHECK_STR(b, "41m12s \xc2\xb7 1.5 GB in 1 file \xc2\xb7 good\nEnd of the tape", "notification: few errors");
+    st.frames = 0;
+
     st.stop_reason = PIN_STOP_USER;
     st.capture_files = 2;
     st.frames_error = 1234;

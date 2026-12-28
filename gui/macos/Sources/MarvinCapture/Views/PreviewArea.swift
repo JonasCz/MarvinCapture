@@ -58,10 +58,17 @@ struct PreviewMessageBox: View {
         VStack(spacing: 6) {
             MarvinIdleView(size: CGSize(width: 108, height: 90))   // animated only while this box shows
             VStack(spacing: 8) {
-                Text(model.noVideoText)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-                    .textSelection(.enabled)
+                // centred on one line, left-aligned when it wraps
+                ViewThatFits(in: .horizontal) {
+                    Text(model.noVideoText)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(model.noVideoText)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .textSelection(.enabled)
                 if model.progressVisible {
                     Group {
                         if model.progressIndeterminate { ProgressView().progressViewStyle(.linear) }
@@ -82,15 +89,14 @@ struct PreviewMessageBox: View {
             }
             .frame(width: 360, height: 80)   // the text area: its content centred
             if !model.captureInfoText.isEmpty, !model.savedFileText.isEmpty {
-                // centred like the text above
-                VStack(spacing: 10) {
+                // left-aligned, like the counts below
+                VStack(alignment: .leading, spacing: 10) {
                     Text(model.savedFileText)
-                        .fontWeight(.semibold)
                         .lineLimit(1).truncationMode(.middle)
                         .help(model.savedFilePath)
                     Button("Show in Finder") { WindowModel.showInFinder(model.savedFilePath) }
                 }
-                .frame(width: 360)
+                .frame(width: 360, alignment: .leading)
             }
             if !model.captureInfoText.isEmpty {
                 Divider().frame(width: 360).padding(.top, 14).padding(.bottom, 8)

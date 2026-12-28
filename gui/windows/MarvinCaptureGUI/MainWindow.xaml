@@ -679,7 +679,7 @@
                             <controls:MarvinIdle x:Name="NoVideoMarvin" Width="108" Height="90" HorizontalAlignment="Center" />
                             <Grid Grid.Row="1" Height="80" Margin="0,6,0,0">  <!-- the text area: its content centred -->
                                 <StackPanel Spacing="8" VerticalAlignment="Center">
-                                    <TextBlock Text="{x:Bind VM.NoVideoText, Mode=OneWay}" HorizontalAlignment="Center"
+                                    <TextBlock Text="{x:Bind VM.NoVideoText, Mode=OneWay}" SizeChanged="NoVideoText_SizeChanged"
                                                TextAlignment="Center" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"
                                                Style="{StaticResource BodyTextBlockStyle}" />
                                     <ProgressBar Width="240" HorizontalAlignment="Center"
@@ -698,14 +698,14 @@
                                     </StackPanel>
                                 </StackPanel>
                             </Grid>
-                            <!-- after a capture that saved something: the file, and where it is; centred like the text above -->
-                            <StackPanel Grid.Row="2" Spacing="10" Margin="0,4,0,0" HorizontalAlignment="Center"
+                            <!-- after a capture that saved something: the file, and where it is; left-aligned like the counts below -->
+                            <StackPanel Grid.Row="2" Spacing="10" Margin="0,4,0,0"
                                         Visibility="{x:Bind VM.SavedFileVisible, Mode=OneWay}">
-                                <TextBlock Text="{x:Bind VM.SavedFileText, Mode=OneWay}" HorizontalAlignment="Center"
+                                <TextBlock Text="{x:Bind VM.SavedFileText, Mode=OneWay}"
                                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                           Style="{StaticResource BodyStrongTextBlockStyle}"
+                                           Style="{StaticResource BodyTextBlockStyle}"
                                            ToolTipService.ToolTip="{x:Bind VM.SavedFilePath, Mode=OneWay}" />
-                                <Button Content="Show in folder" HorizontalAlignment="Center" Click="ShowSavedFile_Click" />
+                                <Button Content="Show in folder" HorizontalAlignment="Left" Click="ShowSavedFile_Click" />
                             </StackPanel>
                             <!-- after a capture, until video comes in again: its counts (pin_preview_capture_info), below a
                                  divider; scrolls when the preview is too low for them -->

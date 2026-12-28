@@ -947,6 +947,14 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    // The preview box's text: centred on one line, left-aligned when it wraps. BaselineOffset follows
+    // the text scale, and two of them are more than one line and less than two.
+    private void NoVideoText_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var text = (TextBlock)sender;
+        text.TextAlignment = e.NewSize.Height > 2 * text.BaselineOffset ? TextAlignment.Left : TextAlignment.Center;
+    }
+
     private void ShowSavedFile_Click(object sender, RoutedEventArgs e) => ShowInFolder(VM.SavedFilePath);
 
     /// <summary>The storage item: the output folder, with the saved file selected if there is one.</summary>

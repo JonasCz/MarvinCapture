@@ -2425,7 +2425,8 @@ PIN_API void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_
 PIN_API void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size_t cap);
 /* The desktop notification for a capture that ended; st from pin_get_capture_end_status().
  *   normal end    "Capture for Holiday 1998 finished"
- *                 "41m12s · 8.9 GB in 2 files · 12 frames with errors, 3 missed" (or "no errors"),
+ *                 "41m12s · 8.9 GB in 2 files · 12 frames with errors, 3 missed" (or "no errors", or "good"
+ *                 for few enough, as in pin_format_frames_detail's heading),
  *                 and on a second line why it ended ("End of the tape", "Time limit reached", ...)
  *   abnormal end  "Capture for Holiday 1998 stopped" and stop_text
  *   no video      "Capture for Holiday 1998: no video received" and stop_text

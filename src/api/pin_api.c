@@ -2097,6 +2097,8 @@ static const char *normal_end_text(pin_stop_reason_t why)
     }
 }
 
+static const char *status_verdict(const pin_status_snapshot_t *st);
+
 void pin_format_capture_notification(const pin_status_snapshot_t *st, char *title, size_t title_cap,
                                      char *body, size_t body_cap)
 {
@@ -2136,6 +2138,9 @@ void pin_format_capture_notification(const pin_status_snapshot_t *st, char *titl
         k = add_text(bad, sizeof(bad), k, "%s%s%s without sync", k ? ", " : "", n,
                      k ? "" : st_unlocked(st) == 1 ? " frame" : " frames");
     }
+    const char *verdict = status_verdict(st);
+    if (!strcmp(verdict, "good"))   /* few enough not to matter: no counts */
+        k = add_text(bad, sizeof(bad), 0, "%s", verdict);
     const char *why = normal_end_text(st->stop_reason);
     snprintf(body, body_cap, "%s%s " MIDDOT " %s%s%s", len, size, k ? bad : "no errors", why ? "\n" : "",
              why ? why : "");
@@ -2188,6 +2193,16 @@ static const char *frames_verdict(uint64_t bad, uint64_t missed, int other, uint
            : worst * 1000 > base ? "some problems"
            : worst || other      ? "good"
                                  : "no problems";
+}
+
+/* The verdict on a snapshot's counts, for the tooltip's heading and the notification. */
+static const char *status_verdict(const pin_status_snapshot_t *st)
+{
+    int causes = st_has_causes(st), analog = st_is_analog(st);
+    uint64_t bad = st->frames_error + (analog ? st_unlocked(st) + (causes ? st->frames_damaged : 0) : 0);
+    uint64_t missed = analog ? (causes ? st->frames_lost_transfer : 0) : st->frames_dropped;
+    return frames_verdict(bad, missed + st->write_dropped,
+                          analog && causes && (st->audio_fill_samples || st->audio_long_gaps), st->frames);
 }
 
 /* "11 of 10.8k frames have errors (0.1 %)" / "10.8k frames, none with errors" */
@@ -2315,9 +2330,7 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
                                       : "Since the input was selected (%s)", t);
     }
     if (st->frames || missed || st->write_dropped)
-        n = add_text(out, cap, n, ": %s",
-                     frames_verdict(bad, missed + st->write_dropped,
-                                    analog && causes && (st->audio_fill_samples || st->audio_long_gaps), st->frames));
+        n = add_text(out, cap, n, ": %s", status_verdict(st));
     n = add_text(out, cap, n, "\n");
     n = add_share(out, cap, n, bad, st->frames, analog ? "problems" : "errors");
 
