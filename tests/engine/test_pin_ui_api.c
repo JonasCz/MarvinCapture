@@ -522,7 +522,7 @@ static void test_counters(void)
         h.head_bad[1][1] = 500;     /* exactly 1 % apart: no warning */
         pin_format_frames_detail(&h, b, sizeof(b));
         CHECK(strstr(b, "Sound errors: 30 frames\n  Unreadable picture data: head A 3.0 %, head B 0.1 %\n"
-                        "  (\xe2\x9a\xa0 Asymmetry: ") != NULL, "picture heads, asymmetry");
+                        "  (\xe2\x9a\xa0\xef\xb8\x8e Asymmetry: ") != NULL, "picture heads, asymmetry");
         h.head_bad[0][0] = 170;
         h.head_bad[0][1] = 50;
         pin_format_frames_detail(&h, b, sizeof(b));
@@ -530,7 +530,7 @@ static void test_counters(void)
               strstr(b, "Asymmetry") == NULL, "heads even: the picture's, no warning");
         h.head_bad[1][0] = 1600;    /* only the sound differs by more than 1 % */
         pin_format_frames_detail(&h, b, sizeof(b));
-        CHECK(strstr(b, "\n  Unreadable sound data: head A 1.6 %, head B 0.5 %\n  (\xe2\x9a\xa0 Asymmetry: ") != NULL,
+        CHECK(strstr(b, "\n  Unreadable sound data: head A 1.6 %, head B 0.5 %\n  (\xe2\x9a\xa0\xef\xb8\x8e Asymmetry: ") != NULL,
               "sound heads, asymmetry");
         memset(h.head_bad, 0, sizeof(h.head_bad));
         pin_format_frames_detail(&h, b, sizeof(b));
@@ -541,16 +541,36 @@ static void test_counters(void)
         CHECK(strstr(b, "This file") == NULL, "no scene cut yet: no file section");
         /* missed frames: the hint above 0.01 % */
         h.frames = 100000;
-        h.frames_dropped = 10;
+        h.frames_dropped = h.frames_lost_transfer = 10;
         pin_format_frames_detail(&h, b, sizeof(b));
         CHECK(strstr(b, "sharing USB bandwidth") == NULL, "0.01 % missed: no hint");
-        h.frames_dropped = 11;
+        h.frames_dropped = h.frames_lost_transfer = 11;
         pin_format_frames_detail(&h, b, sizeof(b));
-        CHECK(strstr(b, "\n  11 frames missed (computer didn't read from USB in time)\n  (\xe2\x9a\xa0 Check that the "
+        CHECK(strstr(b, "\n  11 frames missed (computer didn't read from USB in time)\n  (\xe2\x9a\xa0\xef\xb8\x8e Check that the "
                         "Pinnacle Studio 500-USB is not sharing USB bandwidth") != NULL, "more: the hint");
         h.window_valid = 0;
         pin_format_frames_detail(&h, b, sizeof(b));
         CHECK(strstr(b, "sharing USB bandwidth") != NULL, "a file that counts its own errors: the hint too");
+        /* with retry: what a re-read got, and what it could not */
+        h.frames_lost_retry = 1;
+        h.frames_lost_mended = 42;
+        pin_format_frames_detail(&h, b, sizeof(b));
+        CHECK(strstr(b, "\n  42 frames missed and recovered by retry (computer didn't read from USB in time)\n"
+                        "  11 frames missed, not recovered by retry (computer didn't read from USB in time)\n  (") != NULL,
+              "missed frames, recovered and not");
+        h.frames_dropped = h.frames_lost_transfer = 0;
+        pin_format_frames_detail(&h, b, sizeof(b));
+        CHECK(strstr(b, "\n  42 frames missed and recovered by retry (computer didn't read from USB in time)\n  (") != NULL &&
+              !strstr(b, "not recovered") && !strstr(b, "Nothing missed"), "all recovered");
+        /* pictures a dropout took are the tape's, not USB's */
+        h.frames_lost_mended = 0;
+        h.stream_kind = PIN_KIND_HDV;
+        h.frames_dropped = 45;
+        h.frames_repeated_lost = 42;
+        pin_format_frames_detail(&h, b, sizeof(b));
+        CHECK(strstr(b, "\n  42 frames without a readable picture, filled with the one next to it\n"
+                        "  3 frames unreadable or incomplete, lost\n\nComputer and USB") != NULL && !strstr(b, "in time"),
+              "frames repeated for lost pictures: under the tape");
     }
     st.usb_bytes_per_s = -1;
     st.device_buffer_avg = -1;
@@ -663,7 +683,7 @@ static void test_counters(void)
                      "  45 frames repaired with lines from the frame before\n\n"
                      "Computer and USB\n"
                      "  12 frames missed, frozen instead (computer didn't read from USB in time)\n"
-                     "  (\xe2\x9a\xa0 Check that the device is not sharing USB bandwidth with another device, "
+                     "  (\xe2\x9a\xa0\xef\xb8\x8e Check that the device is not sharing USB bandwidth with another device, "
                      "try plugging it into a different port)\n"
                      "  28 ms of sound lost, gaps concealed", "analog tooltip");
         /* the repeat policy for unlocked video, a slow source, a short and a long silence */

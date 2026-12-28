@@ -1748,7 +1748,9 @@ static void reset_frame_counters(pin_session_t *s)
     memset(s->clip_head_bad, 0, sizeof(s->clip_head_bad));
     s->clip_frames = s->clip_frames_error = s->clip_frames_dropped = s->clip_write_dropped = 0;
     s->frames_unlocked = s->clip_frames_unlocked = 0;
-    s->frames_unlocked_rep = s->frames_lost_transfer = 0;
+    s->frames_unlocked_rep = s->frames_lost_transfer = s->hdv_lost = 0;
+    s->test_units = 0;
+    s->rescue_path[0] = 0;
     s->audio_fill_total = s->audio_jumps_total = 0;
     s->counters_frozen = s->counters_reset = 0;
     s->counters_t0 = pin_session_now();
@@ -2627,6 +2629,10 @@ static void dv_on_loss(unsigned long blocks, unsigned long frames, void *user)
     dv_ctx_t *ctx = user;
     pin_session_t *s = ctx->s;
     pin_session_lock(s);
+    if (s->finishing) {
+        pin_session_unlock(s);
+        return;
+    }
     if (slow_on(s) && s->slow_speed > 0 && s->slow_speed < 0.75 && frames) {
         /* every tape frame comes several times: as long as one copy arrives it is not lost (with
          * slowed sound dv_slow.h marks its audio) */
@@ -2777,6 +2783,15 @@ static void retry_release(void *user, uint8_t *data, size_t len, const void *met
         if (s->retry_cc)
             pin_retry_cc_fix_apply(s->retry_cc, data, len / HDV_TS_PACKET_SIZE, read);
         hdv_psi_scan(&s->hdv_psi_out, data, len / HDV_TS_PACKET_SIZE);
+    }
+    if (s->rescue) {
+        if (fwrite(data, 1, len, s->rescue) != len)
+            s->rescue_failed = 1;
+        else if (!m.aux)
+            s->rescue_units++;
+        return;
+    }
+    if (m.kind == PIN_KIND_HDV) {
         if (m.aux) {
             if (s->sink && !hdv_gate_now(s, data, len))
                 hold_push(s, data, len, s->unit_seq, 0);
@@ -2816,6 +2831,9 @@ static void retry_release(void *user, uint8_t *data, size_t len, const void *met
     unit_commit(s, data, len, &m, 0);
 }
 
+/* About 5 s of HDV: well below what sink_hdvmux.c fails at (6 s of frames waiting for a repair, 64 MB for the check). */
+#define RETRY_SINK_MAX ((size_t)16 << 20)
+
 /* How much the retry engine may let go now: the writer queue must not overflow when a held
  * section of up to minutes of tape goes at once. Caller holds the lock. */
 static void retry_budget(pin_session_t *s)
@@ -2826,6 +2844,13 @@ static void retry_budget(pin_session_t *s)
     if (s->writer) {
         pin_writer_stats_t wst;
         pin_writer_get_stats(s->writer, &wst);
+        /* and what the sink has taken but not written yet: HDV to MOV / MKV decodes every picture to check it, slower than
+         * the writer hands them over, and fails when it falls too far behind (sink_hdvmux.c) */
+        pin_sink_status_t sst;
+        memset(&sst, 0, sizeof(sst));
+        if (s->sink && s->sink->get_status)
+            s->sink->get_status(s->sink, &sst);
+        const size_t sink_room = sst.bytes_queued >= RETRY_SINK_MAX ? 0 : RETRY_SINK_MAX - (size_t)sst.bytes_queued;
         /* a quarter of the queue: a full queue ends the capture (DISK_SLOW) */
         const size_t full = s->writer_cap ? s->writer_cap : PIN_WRITER_DEFAULT_CAPACITY;
         const size_t cap = full / 4;
@@ -2834,6 +2859,8 @@ static void retry_budget(pin_session_t *s)
          * queue), or such a unit would never go */
         if (wst.backlog_bytes == 0 && room < full / 2)
             room = full / 2;
+        if (room > sink_room)
+            room = sink_room;
     }
     pin_retry_set_release_budget(s->retry, room);
 }
@@ -2909,6 +2936,23 @@ static void dv_show(pin_session_t *s, const uint8_t *data, size_t len, int is_pa
 }
 
 static void deck_play(pin_session_t *s, uint16_t node, int slow);
+
+/* Test seam PIN_TEST_RETRY_DAMAGE="FROM-TO[,FROM-TO...]" (seconds of the capture): the pictures in there count as damaged by a
+ * loss in transit when they are first read, so a retry can be tried on a deck with a clean HDV tape. */
+static int test_damage(uint64_t unit, double fps)
+{
+    const char *v = getenv("PIN_TEST_RETRY_DAMAGE");
+    const double t = fps > 1 ? (double)unit / fps : 0;
+    while (v && v[0]) {
+        double a = 0, b = 0;
+        if (sscanf(v, "%lf-%lf", &a, &b) == 2 && t >= a && t < b)
+            return 1;
+        v = strchr(v, ',');
+        v = v ? v + 1 : NULL;
+    }
+    return 0;
+}
+
 _Static_assert(PIN_RETRY_SLOW_MODES == PIN_SLOWTRY_MODES, "the same slow modes");
 
 static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, void *user)
@@ -2917,6 +2961,10 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
     pin_session_t *s = ctx->s;
 
     pin_session_lock(s);
+    if (s->finishing) {     /* the capture has ended (finish_file()) */
+        pin_session_unlock(s);
+        return;
+    }
     pin_kind_t kind = fmt == PIN_DVUNITS_FMT_HDV ? PIN_KIND_HDV : PIN_KIND_DV;
     int kind_newly_known = !s->stream_kind_known;
     int signal_back = !s->signal;
@@ -3129,6 +3177,17 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
             rec.ts = herr.dts;
         }
     }
+
+    if (kind == PIN_KIND_HDV && ru.picture && s->sink && !(s->retry && pin_retry_busy(s->retry))) {
+        if (test_damage(s->test_units++, ru.fps)) {
+            pin_logf(PIN_LOG_DEBUG, "session: test: picture %llu (%.2f fps) counts as damaged\n",
+                     (unsigned long long)s->test_units, ru.fps);
+            ru.damaged = 1;
+            ru.lost_before = hdv_loss = 1;
+        }
+    }
+    if (hdv_loss && counting(s) && !(s->retry && pin_retry_busy(s->retry)))
+        s->hdv_lost++;
 
     unit_meta_t m;
     memset(&m, 0, sizeof(m));
@@ -3587,6 +3646,12 @@ static void build_stop_text(const pin_session_t *s, pin_stop_reason_t why, const
     if (s->close_failed && !to_stdout)
         pin_stop_append_close_failure(out, cap, file_name_of(s->close_fail_path), s->close_failed > 1,
                                       pin_strerror(s->close_fail_status));
+    if (s->rescue_path[0]) {
+        size_t n = strlen(out);
+        snprintf(out + n, cap - n, " The rest of the tape read so far is in %s%s.",
+                 short_form ? file_name_of(s->rescue_path) : s->rescue_path, s->rescue_failed ? " (incomplete)" : "");
+        pin_utf8_trim_end(out);
+    }
 }
 
 /* Records why the capture ended and tells the GUI (PIN_EVT_CAPTURE_ENDED).
@@ -3607,13 +3672,17 @@ static void capture_report_end(pin_session_t *s, pin_stop_reason_t why, const ch
         why = PIN_STOP_DISK_SLOW;
         detail = NULL;
     }
+    if (!pin_stop_abnormal(why) && s->rescue_path[0]) {
+        why = PIN_STOP_WRITE_ERROR;     /* the file failed as the held tape went into it (rescue_open()) */
+        detail = NULL;
+    }
     s->open_fail_pending = 0;
     s->stop_reason = why;
     s->stop_captured_s = captured_seconds(s);
     s->counters_frozen = 1;     /* the totals stay the capture's until the next capture / input */
     s->capture_end_time = (int64_t)time(NULL);
     /* no unit reached any file (they are closed by now): there is nothing to keep */
-    s->stop_no_video = s->units_total == 0;
+    s->stop_no_video = s->units_total == 0 && !s->rescue_path[0];
     pin_closer_take_saved(s->closer, s->saved_file, sizeof(s->saved_file));
     if (pin_path_is_stdout(s->capture_opts.path))
         s->saved_file[0] = 0;
@@ -3797,6 +3866,49 @@ static void retry_end(pin_session_t *s)
     s->retry = NULL;
 }
 
+/* The output file cannot be written any more, and tape held for a retry has not gone into it: it goes raw into a file of its
+ * own beside it, NAME-rest.m2t / .dv, rather than nowhere. Returns 0 when there is such a file now. Caller holds the lock. */
+static int rescue_open(pin_session_t *s)
+{
+    char base[PIN_PATH_MAX];
+    snprintf(base, sizeof(base), "%s", s->current_file);
+    char *name = strrchr(base, '/'), *bs = strrchr(base, '\\');
+    if (!name || (bs && bs > name))
+        name = bs;
+    char *dot = strrchr(name ? name : base, '.');
+    if (dot)
+        *dot = 0;
+    s->rescue_units = 0;
+    s->rescue_failed = 0;
+    for (int i = 1; i < 10 && !s->rescue; i++) {
+        char no[8] = "";
+        if (i > 1)
+            snprintf(no, sizeof(no), "-%d", i);
+        if (snprintf(s->rescue_path, sizeof(s->rescue_path), "%s-rest%s.%s", base, no,
+                     s->file_kind == PIN_KIND_HDV ? "m2t" : "dv") >= (int)sizeof(s->rescue_path))
+            break;
+        s->rescue = pin_fs_fopen(s->rescue_path, "wbx");    /* never over another file */
+    }
+    if (!s->rescue)
+        s->rescue_path[0] = 0;
+    return s->rescue ? 0 : -1;
+}
+
+static void rescue_close(pin_session_t *s)
+{
+    if (!s->rescue)
+        return;
+    if (fclose(s->rescue) != 0)
+        s->rescue_failed = 1;
+    s->rescue = NULL;
+    pin_logf(PIN_LOG_WARN, "session: the output file failed: the tape still held for a retry, %llu frame(s), is in %s%s\n",
+             (unsigned long long)s->rescue_units, s->rescue_path, s->rescue_failed ? " (incomplete)" : "");
+    if (!s->rescue_units) {
+        pin_fs_remove(s->rescue_path);
+        s->rescue_path[0] = 0;
+    }
+}
+
 /* Finishes the open file (pending units first): hands it to the closer,
  * which reports it closed (PIN_EVT_FILE_CLOSED). */
 /* An analog file ends with both streams the same length (pin_av_level.h): the shorter one is
@@ -3840,7 +3952,9 @@ static void finish_file(pin_session_t *s)
         /* What the retry holds goes into the file first, best so far: up to its whole window (or
          * the whole tape), more than the writer queue takes at once, so in pieces as the disk takes
          * them (the writer thread needs no lock). A drive that takes nothing for 10 s ends it: the
-         * rest goes at once and the queue counts what it cannot take. */
+         * rest goes at once and the queue counts what it cannot take. Minutes of tape take a while: the lock is
+         * released in between, as in closer_drain_unlocked(), or every status call of the GUI would wait. */
+        s->finishing = 1;
         double stuck_since = pin_session_now();
         int left = -1;
         uint64_t frames_before = s->frames;
@@ -3860,11 +3974,17 @@ static void finish_file(pin_session_t *s)
             if (s->writer)
                 pin_writer_get_stats(s->writer, &wst);
             if (!s->writer || wst.failed || pin_session_now() - stuck_since > 10.0) {
+                rescue_open(s);
                 pin_retry_flush(s->retry);
+                rescue_close(s);
                 break;
             }
+            set_state(s, PIN_STATE_STOPPING);
+            pin_session_unlock(s);
             sleep_ms(5);
+            pin_session_lock(s);
         }
+        s->finishing = 0;
         pin_logf(PIN_LOG_DEBUG, "session: retry: %llu frame(s) went to the file at the end\n",
                  (unsigned long long)(s->frames - frames_before));
     }
@@ -4479,6 +4599,8 @@ static void retry_tick(pin_session_t *s, uint16_t node, double now)
     dk.at_start = s->retry_rew_s > 0 &&
                   pin_deck_rewind_finished(s->deck, s->deck_busy || s->deck_q_valid,
                                            s->deck_cmd_done_s, s->retry_rew_s, now);
+    /* (polled once a second; right after the command it can still be the state before it) */
+    dk.winding = s->retry_rew_s > 0 && now - s->retry_rew_s > 1.5 && s->deck == PIN_DECK_REWINDING;
     dk.cmd_failed = s->retry_cmd_failed;
     s->retry_cmd_failed = 0;
     dk.can_send = !s->deck_q_valid && !s->retry_cmd_inflight;
@@ -8027,6 +8149,7 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         out->clip_frames_error_video += fst.frames_error_video;
         out->clip_frames_error_audio += fst.frames_error_audio;
         out->clip_frames_dropped += fst.frames_repeated;
+        out->frames_repeated_lost = s->sinkf_repeated + fst.frames_repeated;
     }
     out->err_video_blocks = s->err_video_blocks;
     out->err_audio_blocks = s->err_audio_blocks;
@@ -8057,6 +8180,13 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         out->retry_partly = rs.sections_partly;
         out->retry_failed = rs.sections_failed;
         out->retry_mended = rs.frames_mended;
+        if (s->input == PIN_INPUT_DV) {
+            /* lost on the way, and what a re-read brought after all */
+            const uint64_t mended = s->drops.mended + rs.lost_mended, n = s->drops.n[PIN_DROP_TRANSIT] + s->hdv_lost;
+            out->frames_lost_mended = mended < n ? mended : n;
+            out->frames_lost_transfer = n - out->frames_lost_mended;
+            out->frames_lost_retry = n && rs.sections > 0;
+        }
         out->retry_rewinds = rs.rewinds;
         out->retry_wind_speed = rs.rew_rate > 0 ? rs.rew_rate : s->retry_rate;
         out->retry_whole_tape = s->retry ? rs.whole : 0;

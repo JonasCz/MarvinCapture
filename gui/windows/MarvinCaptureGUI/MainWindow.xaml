@@ -713,7 +713,7 @@
                                     BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                                     Visibility="{x:Bind VM.CaptureInfoVisible, Mode=OneWay}">
                                 <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                    <TextBlock Text="{x:Bind VM.CaptureInfoText, Mode=OneWay}" TextWrapping="Wrap"
+                                    <TextBlock Text="{x:Bind VM.CaptureInfoText, Mode=OneWay}" TextWrapping="Wrap" IsColorFontEnabled="False"
                                                IsTextSelectionEnabled="True" Style="{StaticResource CaptionTextBlockStyle}"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </ScrollViewer>
@@ -836,7 +836,10 @@
                     <StackPanel Style="{StaticResource StatusItemStyle}" Background="Transparent" Tapped="StatusFrames_Tapped"
                                 AutomationProperties.Name="{x:Bind VM.FramesTip, Mode=OneWay}">
                         <ToolTipService.ToolTip>
-                            <ToolTip Content="{x:Bind VM.FramesTip, Mode=OneWay}" />
+                            <!-- no colour font: the warning sign in it as an outline, not the yellow emoji -->
+                            <ToolTip>
+                                <TextBlock Text="{x:Bind VM.FramesTip, Mode=OneWay}" TextWrapping="Wrap" IsColorFontEnabled="False" />
+                            </ToolTip>
                         </ToolTipService.ToolTip>
                         <FontIcon Glyph="&#xE8B2;" Style="{StaticResource StatusIconStyle}" />
                         <TextBlock Text="{x:Bind VM.FramesTotalText, Mode=OneWay}" Style="{StaticResource StatusTextStyle}" />

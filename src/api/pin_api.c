@@ -2178,7 +2178,8 @@ static size_t add_frames(char *out, size_t cap, size_t n, uint64_t count, const 
     return add_text(out, cap, n, "\n  %s frame%s%s", c, count == 1 ? "" : "s", text);
 }
 
-#define WARN_SIGN "\xe2\x9a\xa0"
+/* U+FE0E asks for the outline (text) form of the sign: without it Windows draws the yellow emoji */
+#define WARN_SIGN "\xe2\x9a\xa0\xef\xb8\x8e"
 
 /* The verdict in the tooltip's heading, from the share of bad frames (with errors; analog: without sync or
  * repaired): up to 0.1 % "good", up to 1 % "some problems", above that "many problems". Missed frames
@@ -2249,19 +2250,27 @@ static size_t add_computer(const pin_status_snapshot_t *st, char *out, size_t ca
     int analog = st_is_analog(st), causes = st_has_causes(st);
     double ms = analog && causes ? st->audio_fill_samples / 48.0 : 0;
     uint64_t gaps = analog && causes ? st->audio_long_gaps : 0;
+    uint64_t mended = !analog && ST_HAS(st, frames_lost_mended) ? st->frames_lost_mended : 0;
+    int retried = !analog && ST_HAS(st, frames_lost_retry) && st->frames_lost_retry;
 
     n = add_text(out, cap, n, "\n\nComputer and USB");
     if (name)
         n = add_text(out, cap, n, " (%s)", name);
-    if (missed) {
+    if (mended)
+        n = add_frames(out, cap, n, mended, " missed and recovered by retry (computer didn't read from USB in time)");
+    if (missed)
         n = add_frames(out, cap, n, missed, analog ? " missed, frozen instead (computer didn't read from USB in time)"
-                                                   : " missed (computer didn't read from USB in time)");
-        if ((double)missed * 10000.0 > (double)st->frames)
+                                    : retried ? " missed, not recovered by retry (computer didn't read from USB in time)"
+                                              : " missed (computer didn't read from USB in time)");
+    if (missed + mended) {
+        if ((double)(missed + mended) * 10000.0 > (double)st->frames)
             n = add_text(out, cap, n, "\n  (" WARN_SIGN " Check that the %s is not sharing USB bandwidth with another "
                          "device, try plugging it into a different port)", name ? name : "device");
     }
     if (st->write_dropped)
-        n = add_frames(out, cap, n, st->write_dropped, " not written: the disk was too slow");
+        n = add_frames(out, cap, n, st->write_dropped,
+                       causes && st->counters_frozen && st->stop_reason != PIN_STOP_DISK_SLOW
+                           ? " not written: the file could not be completed" : " not written: the disk was too slow");
     if (ms >= 1000.0)
         n = add_text(out, cap, n, "\n  %.1f s of sound lost, gaps concealed", ms / 1000.0);
     else if (ms > 0)
@@ -2271,7 +2280,7 @@ static size_t add_computer(const pin_status_snapshot_t *st, char *out, size_t ca
         pin_ui_format_count_short(gaps, c, sizeof(c));
         n = add_text(out, cap, n, "\n  %s sound gap%s longer than 0.68 s, not filled", c, gaps == 1 ? "" : "s");
     }
-    if (!missed && !st->write_dropped && !(ms > 0) && !gaps)
+    if (!missed && !mended && !st->write_dropped && !(ms > 0) && !gaps)
         n = add_text(out, cap, n, "\n  Nothing missed");
 
     int buf = ST_HAS(st, device_buffer_avg) && st->device_buffer_peak >= 0;
@@ -2303,7 +2312,7 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
     uint64_t unl = analog ? st_unlocked(st) : 0;
     uint64_t torn = analog && causes ? st->frames_damaged : 0;
     uint64_t bad = st->frames_error + unl + torn;
-    uint64_t missed = analog ? (causes ? st->frames_lost_transfer : 0) : st->frames_dropped;
+    uint64_t missed = causes ? st->frames_lost_transfer : analog ? 0 : st->frames_dropped;
 
     /* heading: whose totals these are, and the verdict */
     if (frozen) {
@@ -2329,7 +2338,7 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
                                       ? "Since the counters were reset (%s)"
                                       : "Since the input was selected (%s)", t);
     }
-    if (st->frames || missed || st->write_dropped)
+    if (st->frames || missed || st->frames_dropped || st->write_dropped)
         n = add_text(out, cap, n, ": %s", status_verdict(st));
     n = add_text(out, cap, n, "\n");
     n = add_share(out, cap, n, bad, st->frames, analog ? "problems" : "errors");
@@ -2385,6 +2394,14 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
     }
     if (ST_HAS(st, clip_head_bad))
         n = add_heads(out, cap, n, st->head_blocks, st->head_bad);
+    if (causes) {
+        uint64_t rep = ST_HAS(st, frames_repeated_lost) ? st->frames_repeated_lost : 0;
+        uint64_t on_the_way = st->stream_kind == PIN_KIND_HDV ? 0 : missed;     /* HDV: not in frames_dropped */
+        if (rep)
+            n = add_frames(out, cap, n, rep, " without a readable picture, filled with the one next to it");
+        if (st->frames_dropped > rep + on_the_way)
+            n = add_frames(out, cap, n, st->frames_dropped - rep - on_the_way, " unreadable or incomplete, lost");
+    }
     n = add_computer(st, out, cap, n, missed);
 
     /* the open file, once it is not all there is (a scene cut, a new pass) */

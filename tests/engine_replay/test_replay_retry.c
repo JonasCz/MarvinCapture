@@ -144,6 +144,46 @@ static void compare(const char *src, int hdv, const char *ext)
     printf("OK: %s through the retry engine is the same file\n", ext);
 }
 
+/* The output file fails while the tape held for a retry goes into it: what is left is saved raw beside it. */
+static void rescue(const char *src)
+{
+    remove("rt_bad-0001.mov");
+    remove("rt_bad-0001-rest.m2t");
+    pin_test_setenv("PIN_TEST_RETRY_REPLAY", "1");
+    pin_test_setenv("PIN_TEST_RETRY_DAMAGE", "0.1-0.2");
+    pin_test_setenv("PIN_TEST_WRITE_FAIL_AFTER", "300000");
+    pin_test_setenv("PIN_TEST_WRITER_QUEUE", "2000000");   /* or all of it is queued before the file fails */
+    pin_test_setenv("PIN_REPLAY_FAST", "");
+    pin_session_t *s = pin_test_open_replay(src);
+    pin_test_prepare_dv(s);
+    CHECK_EQ_I(pin_deck(s, PIN_DECK_CMD_PLAY), PIN_OK);
+    pin_capture_opts_t o;
+    pin_capture_opts_defaults(&o);
+    snprintf(o.path, sizeof(o.path), "rt_bad");
+    o.format_hdv = PIN_FMT_HDV_MOV;
+    o.retry = 1;
+    o.retry_mode = PIN_RETRY_WHOLE_TAPE;
+    o.retry_ignore_s = 0;
+    CHECK_EQ_I(pin_capture_start(s, &o, 1), PIN_OK);
+    pin_status_snapshot_t snap = { .size = sizeof(snap) };
+    for (int i = 0; i < 3000; i++) {
+        pin_test_sleep_ms(20);
+        pin_get_status(s, &snap);
+        if (snap.stop_reason != PIN_STOP_NONE && snap.state == PIN_STATE_READY)
+            break;
+    }
+    printf("rescue: %s\n", snap.stop_text);
+    CHECK_EQ_I(snap.stop_reason, PIN_STOP_WRITE_ERROR);
+    CHECK(strstr(snap.stop_text, "-rest.m2t") != NULL);
+    CHECK(file_size("rt_bad-0001-rest.m2t") > 100000);
+    pin_close(s);
+    pin_test_setenv("PIN_TEST_RETRY_DAMAGE", "");
+    pin_test_setenv("PIN_TEST_WRITE_FAIL_AFTER", "");
+    pin_test_setenv("PIN_TEST_WRITER_QUEUE", "");
+    remove("rt_bad-0001.mov");
+    remove("rt_bad-0001-rest.m2t");
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 3);
@@ -151,6 +191,7 @@ int main(int argc, char **argv)
     pin_test_require_fixture(argv[2]);
     compare(argv[1], 0, "dv");
     compare(argv[2], 1, "m2t");
+    rescue(argv[2]);
     pin_test_setenv("PIN_TEST_RETRY_REPLAY", "");
     pin_test_setenv("PIN_REPLAY_FAST", "");
     return 0;

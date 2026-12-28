@@ -161,6 +161,14 @@ struct pin_session {
     /* analog, why a slot shows the frame before (pin_status_snapshot_t, "Frame counters by cause") */
     uint64_t frames_unlocked_rep;   /* the frame before repeated: policy, or no usable frame (in frames_unlocked) */
     uint64_t frames_lost_transfer;  /* no frame for the slot, data was lost on the way meanwhile */
+    uint64_t hdv_lost;              /* HDV: pictures data was lost of on the way (DV: drops.n[PIN_DROP_TRANSIT]) */
+    FILE *rescue;                   /* the output file failed with tape still held for a retry: that goes here (rescue_open()) */
+    char rescue_path[PIN_PATH_MAX]; /* ... "" none in this capture */
+    uint64_t rescue_units;
+    int rescue_failed;
+    int finishing;                  /* finish_file() lets the held tape go with the lock released in between:
+                                       nothing that arrives now belongs to the capture any more */
+    uint64_t test_units;            /* test seam PIN_TEST_RETRY_DAMAGE: pictures the capture got so far */
     uint64_t audio_fill_total;      /* audio samples filled for lost records */
     uint64_t audio_jumps_total;     /* audio gaps too long to fill */
     uint64_t ana_seen_fill, ana_seen_jumps; /* the stream's counters at the last tick */

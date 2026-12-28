@@ -270,6 +270,7 @@ typedef struct {
     int tc_valid;           /* the deck's TIME CODE poll answered recently (tc_frames) */
     int64_t tc_frames;      /* that answer as frames (pin_retry_tc_frames()) */
     int at_start;           /* stopped at the tape start (BOT) after a REW */
+    int winding;            /* since the last wind command the deck's TRANSPORT STATE says that it rewinds or searches back */
     int cmd_failed;         /* the last REW / PLAY was refused or not answered */
     int can_send;           /* nothing in flight: a command can go out */
     int slow_now;           /* the pictures say that it plays slowly, since the last command for it */
@@ -289,6 +290,7 @@ typedef struct {
     uint64_t sections_partly;   /* ... some mended, some left */
     uint64_t sections_failed;   /* ... nothing mended */
     uint64_t frames_mended; /* DV frames / HDV GOPs made better by a re-read */
+    uint64_t lost_mended;   /* HDV: units with lost_before set whose GOP a re-read replaced by a whole one */
     uint64_t rewinds;       /* REW commands sent */
     double rew_rate;        /* learned REW speed (x real time), 0 = not known yet */
     double cycle_s;         /* learned cost of one retry cycle (seconds), 0 = not known */

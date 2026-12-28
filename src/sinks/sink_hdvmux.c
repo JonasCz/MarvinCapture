@@ -1510,7 +1510,8 @@ static void hdvmux_get_status(pin_sink_t *s, pin_sink_status_t *out)
     hdvmux_t *m = s->priv;
     pthread_mutex_lock(&m->lock);
     *out = m->st;
-    out->bytes_queued = (uint64_t)m->gq_bytes + m->pend_shared;
+    /* the frames of repairs not encoded yet too, at about HDV's size of a frame */
+    out->bytes_queued = (uint64_t)m->gq_bytes + m->pend_shared + (uint64_t)(m->frames_held > 0 ? m->frames_held : 0) * 100000;
     pthread_mutex_unlock(&m->lock);
 }
 

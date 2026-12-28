@@ -1468,7 +1468,8 @@ typedef struct {
      *                               more than half of it damaged), the rest passed through as the
      *                               decoder made them
      *   frames_lost_transfer        no frame for the slot, and data was lost on the way meanwhile (the
-     *                               computer did not read in time): the frame before repeated
+     *                               computer did not read in time): the frame before repeated. (DV / HDV: see
+     *                               frames_lost_mended)
      *   frames_damaged              more than half of the frame's lines missed (not received, or flagged): repeated
      *   frames_error                up to half missed: those lines from the frame before
      *   frames_dropped              every repeated frame (the sum of the repeat causes above)
@@ -1552,6 +1553,15 @@ typedef struct {
      * capture, an input switch or pin_reset_counters(). "" when it saved none (or wrote to standard
      * output). For "Show in folder"; pin_format_saved_file() is its text. */
     char saved_file[PIN_PATH_MAX];
+    /* Appended. DV / HDV: frames data was lost of between the deck and the computer (USB or FireWire). frames_lost_transfer
+     * (above) those still missing (DV: in frames_dropped; HDV: the damaged pictures, in frames_error), frames_lost_mended
+     * those a retry read again: they are in the file, and in none of the counts of bad frames. frames_lost_retry 1 when
+     * a retry has run in this capture, so that what is still missing is what it could not get. */
+    uint64_t frames_lost_mended;
+    int frames_lost_retry;
+    /* Appended. Of frames_dropped: frames of an HDV MOV / MKV (or DV to H.264 / HEVC) that repeat a neighbour because
+     * their own picture could not be decoded, as in a dropout of the tape. */
+    uint64_t frames_repeated_lost;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -2408,11 +2418,12 @@ PIN_API int pin_preview_capture_info(const pin_status_snapshot_t *st, char *out,
  * 61.8k frames have errors (0.07 %), 12 in the last 5 min (0.2 %)" (the last 5 minutes DV / HDV only, while
  * counting) and the causes (pin_status_snapshot_t "Frame counters by cause") in groups:
  *   DV / HDV  "Tape and deck": the frames with picture and with sound errors; DV: the data each drum head could
- *             not read (head_bad), a warning when they are more than 1 percentage point apart
+ *             not read (head_bad), a warning when they are more than 1 percentage point apart; frames without a
+ *             picture of their own (frames_repeated_lost and other dropped ones that were not lost on the way)
  *   analog    "Signal": the frames without sync, the source speed (last 5 min); "Incomplete frames": those with
  *             lines missing
  *   both      "Computer and USB (<device>)": missed (above 0.01 % with a hint about sharing USB bandwidth) and
- *             not written frames, analog the sound lost, the device buffer (device_buffer_peak / _avg) and the
+ *             not written frames, DV / HDV those a retry recovered, analog the sound lost, the device buffer (device_buffer_peak / _avg) and the
  *             data rate (usb_bytes_per_s), each when known
  *   DV / HDV  "This file" while a capture has one open whose counts are not the totals (after a scene cut)
  * A cause without frames is left out, a group without any says so in one line. Pass a PIN_FRAMES_DETAIL_MAX

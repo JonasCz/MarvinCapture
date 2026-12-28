@@ -441,6 +441,11 @@ public unsafe struct PinStatusSnapshot
     public fixed byte DeviceNameBuf[PinLimits.NameMax];
     // Appended later: the last file the last capture saved (whole path), "" for none; Native.FormatSavedFile is its text.
     public fixed byte SavedFileBuf[PinLimits.PathMax];
+    // Appended later: DV / HDV frames lost on the way that a retry recovered, whether one ran, frames repeated for a
+    // lost picture. pin_format_frames_detail() shows them.
+    public ulong FramesLostMended;
+    public int FramesLostRetry;
+    public ulong FramesRepeatedLost;
 
     public string SavedFile { get { fixed (byte* p = SavedFileBuf) return Utf8Fixed.Get(p, PinLimits.PathMax); } }
 

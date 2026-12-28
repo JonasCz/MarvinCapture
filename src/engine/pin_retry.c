@@ -87,12 +87,16 @@
 #define PREROLL_REW_S 6.0     /* learned preroll before a landing was measured: REW ... */
 #define PREROLL_SEARCH_S 3.0  /* ... reverse search (DV pictures show where it is) */
 #define DENSE_GUESS_S 10.0    /* sections closer than this (or the measured retry cycle) are dense */
+#define WHOLE_CLEAN_S 120.0   /* AUTO turned to the whole tape: after this much clean tape it was only a bad stretch */
 #define WHOLE_STREAK 3        /* AUTO: this many dense sections at the longest join gap: whole tape */
 #define NOSIG_TRIGGER_S 2.0   /* a section open when the signal ends is retried after this */
 #define NOSIG_WHOLE_S 15.0    /* WHOLE: the end of the recording (blank tape) */
 #define REREAD_NOSIG_S 5.0    /* a re-read that stops delivering ends its attempt */
 #define MAX_REW_S 180.0       /* a wind longer than this is not right: play */
 #define MAX_RESEEKS 3         /* re-winds of one attempt after landing too late / too early */
+#define LATE_WIND_S 1.5       /* HDV: after a landing too late the next wind is longer by this (twice, 3 times this) */
+#define SEARCH_PICS_S 8.0     /* HDV: search pictures come for so long after PLAY at most (HDR-HC1E about 1 s, HV10 up to 6) ... */
+#define SEARCH_PICS_MAX_S 30.0 /* ... with proof that the tape was wound back */
 #define NEAR_S 600.0          /* keys further apart are not the same recording */
 #define BREAK_JUMP_S 1.0      /* a key / clock off by more than this from the run: a scene change */
 #define BREAK_HOLE_S 10.0     /* ... unless frames were lost in transit there (that far ahead) */
@@ -125,6 +129,7 @@ typedef struct {
     int grade;              /* DV worst grade */
     int pics, damaged;      /* HDV pictures, damaged ones */
     int hole;               /* data lost in transit before / in it */
+    unsigned lost;          /* HDV: how many of its units say so (pin_retry_unit_t.lost_before) */
     int complete;           /* HDV: closed by the next GOP */
     int ldts_valid;         /* HDV: the DTS of its last picture */
     int64_t ldts;
@@ -324,8 +329,18 @@ struct pin_retry {
     int deck_tc_valid;
     unsigned long lost_pending;
 
-    int tail_dts_valid;     /* HDV: the DTS of the newest picture held */
+    int tail_dts_valid;     /* HDV: the DTS of the newest picture held (or left out since, see tail_cut()) */
     int64_t tail_dts;
+    int wind_seen;          /* the deck's TRANSPORT STATE said that it winds back, since the last wind */
+    int cut_due;            /* HDV: ... and goes once it is known that the deck wound back */
+    double way_t;           /* the re-read was last seen to come nearer to the section, 0 not in this wind */
+    double cut_pos;         /* HDV: what is held from here on came after the wind was asked for */
+    unsigned long long not_tape;    /* HDV, for the log: GOPs not taken for the tape in this wind (not_there_yet()) */
+    int skip_valid;         /* given up with the deck somewhere before the held tape's end: what it plays until it has
+                               passed this key was read already */
+    int64_t skip_key;
+    double skip_pos;        /* its tape position */
+    double skip_s;          /* ... and how much was left out */
     uint8_t *prev;          /* the previous DV frame of the running read (block grades) */
     size_t prev_len, prev_cap;
     uint8_t *mapbuf;        /* block grades of the frame being graded */
@@ -336,6 +351,7 @@ struct pin_retry {
     double last_sec_end;    /* tape position where the previous section ended */
     int have_last_sec;
     int dense_streak;
+    double last_span;       /* from the first to the last damage of the previous section (s of tape) */
     int whole;              /* holding from the first damage to the end of the recording */
     double rew_from;
     /* edges of recordings (cfg.ignore_s): the capture's start, the signal ending or coming back,
@@ -1306,7 +1322,7 @@ static void release_ready(pin_retry_t *r)
     int k = 0;
     while (k < limit) {
         slot_t *s = r->s[k];
-        if (!slot_judged(r, s))
+        if (!slot_judged(r, s) && k == r->n - 1)     /* (one with others after it does not grow any more) */
             break;
         if (r->phase == PIN_RETRY_IDLE && s->pos + s->dur > newest - ANCHOR_S)
             break;
@@ -1454,7 +1470,7 @@ static void section_reset(pin_retry_t *r)
     r->phase = PIN_RETRY_IDLE;
     r->attempt = 0;
     r->act = PIN_RETRY_ACT_NONE;
-    r->matched = 0;
+    r->matched = r->cut_due = 0;
     r->cursor = -1;
     r->ext = r->bonus = r->join_pass = r->settling = r->coast = r->from_cursor = 0;
     r->lead_in = r->probing = 0;
@@ -1559,6 +1575,10 @@ static void wind_back(pin_retry_t *r, double now, double at, int tail)
     r->dist_s = base + preroll_for(r, -1);     /* to choose the way by */
     r->wind_op = choose_wind(r);
     r->preroll = preroll_for(r, r->wind_op);
+    /* The wind before landed too late: the same again would as well. A deck may take seconds to begin (and say meanwhile that
+     * it winds): each further one is LATE_WIND_S longer. */
+    if (r->hdv && r->reseeks > 0)
+        r->preroll += r->reseeks * LATE_WIND_S * wind_rate(r);
     r->dist_s = base + r->preroll;
     r->st.preroll_s = r->preroll;
     r->act = r->wind_op >= 0 ? PIN_RETRY_ACT_SEARCH : PIN_RETRY_ACT_REW;
@@ -1581,7 +1601,12 @@ static void wind_back(pin_retry_t *r, double now, double at, int tail)
     r->moving_t = 0;
     r->rew_t = r->play_t = r->wind_start_t = 0;
     r->rew_from = r->pos;
-    r->tc_seen = 0;
+    r->tc_seen = r->wind_seen = 0;
+    r->not_tape = 0;
+    if (!r->cut_due)        /* (else from the wind before on, which showed nothing) */
+        r->cut_pos = r->n && !r->s[r->n - 1]->complete ? r->s[r->n - 1]->pos : r->pos;
+    r->cut_due = r->hdv;
+    r->way_t = 0;
     r->wtc_valid = 0;
     r->seek_tail = 0;
     r->gated = 0;
@@ -1899,6 +1924,7 @@ static void section_trigger(pin_retry_t *r, double now, const char *why)
         section_close(r);
         return;
     }
+    r->last_span = r->s[r->last_bad]->pos - r->s[r->first_bad]->pos;
     keys_repair(r);
     r->st.sections++;
     r->trigger_t = now;
@@ -2491,8 +2517,9 @@ static void judge_slot(pin_retry_t *r, int i, double now)
             double dense = dense_gap(r);
             if (gap < dense) {
                 r->join = r->join * 2 > join_max(r) ? join_max(r) : r->join * 2;
+                /* (a lone spot or two between long clean stretches is no very poor tape, however soon it came) */
                 if (r->join >= join_max(r))
-                    r->dense_streak++;
+                    r->dense_streak = r->last_span > join_max(r) ? r->dense_streak + 1 : 0;
             } else {
                 r->dense_streak = 0;
                 while (gap > 4 * dense && r->join > JOIN_MIN_S) {
@@ -2527,8 +2554,16 @@ static void holding_check(pin_retry_t *r, double now, double nosig)
     r->sec_end = r->n - 1;
     if (r->whole) {
         /* everything to the end of the recording, then the passes */
-        if (nosig >= NOSIG_WHOLE_S)
+        if (nosig >= NOSIG_WHOLE_S) {
             section_trigger(r, now, "the recording ended");
+        } else if (r->cfg.mode == PIN_RETRY_MODE_AUTO) {
+            const slot_t *b = r->s[r->last_bad];
+            if (r->pos - (b->pos + b->dur) >= WHOLE_CLEAN_S) {
+                r->whole = 0;
+                r->dense_streak = 0;
+                section_trigger(r, now, "a long clean stretch followed: section by section again");
+            }
+        }
         return;
     }
     slot_t *lb = r->s[r->last_bad];
@@ -2781,6 +2816,7 @@ static slot_t *make_slot(pin_retry_t *r, const pin_retry_unit_t *u, double now, 
     }
     s->read = r->read;
     s->hole = u->lost_before ? 1 : 0;
+    s->lost = r->hdv && u->lost_before;
     if (r->hdv) {
         s->ldts_valid = u->dts_valid;
         s->ldts = u->dts;
@@ -2830,6 +2866,7 @@ static void append_live(pin_retry_t *r, const pin_retry_unit_t *u, double now)
             }
             if (u->damaged) cur->damaged++;
             if (u->lost_before || hole) cur->hole = 1;
+            cur->lost += u->lost_before != 0;
             if (u->dts_valid) {
                 cur->ldts_valid = 1;
                 cur->ldts = u->dts;
@@ -2996,6 +3033,8 @@ static void merge_into(pin_retry_t *r, int i, slot_t *n)
             better = 1;
         if (better) {
             /* swap the contents, keep the place */
+            if (!n->hole)
+                r->st.lost_mended += s->lost;
             slot_t tmp = *s;
             double pos = s->pos;
             int retried = s->retried, was = s->mended, edge = s->edge;
@@ -3110,6 +3149,8 @@ static void hole_check(pin_retry_t *r, int i)
     double step = p->dur > 0 ? p->dur : 1.0 / r->fps;
     if (d > 0 && d < step + 0.5 / r->fps + (r->fps > 27 && !r->hdv ? 2.0 / 30 : 0)) {
         r->s[i]->hole = 0;
+        r->st.lost_mended += r->s[i]->lost;
+        r->s[i]->lost = 0;
         if (!slot_bad(r, r->s[i]))
             count_mended(r, r->s[i]);
     }
@@ -3178,6 +3219,50 @@ static void survey(pin_retry_t *r)
     r->replay = r->act == PIN_RETRY_ACT_PLAY;
 }
 
+/* The deck was seen winding back in this wind. */
+static int going_back(const pin_retry_t *r)
+{
+    return r->tc_seen || r->wind_seen;
+}
+
+/* HDV: the deck winds back. What came since it was told to can be search pictures: some decks send them with a clock
+ * that runs on from the last picture played, so they look like the next ones of the tape. They go, and so does the GOP
+ * the wind cut short: the re-read brings that tape again, after the section. (Only now: a deck that does not wind plays on,
+ * and then they are the tape.) */
+static void tail_cut(pin_retry_t *r)
+{
+    if (!r->hdv || !r->cut_due)
+        return;
+    r->tail_ok = r->cut_due = 0;
+    while (r->n - 1 > r->sec_start && r->s[r->n - 1]->pos >= r->cut_pos - 1e-6) {
+        slot_t *s = r->s[--r->n];
+        r->pos = s->pos;
+        r->held_bytes -= s->bytes;
+        slot_free(s);
+    }
+    r->sec_end = r->n - 1;
+    r->last_bad = r->last_bad > r->sec_end ? r->sec_end : r->last_bad;
+    r->first_bad = r->first_bad > r->sec_end ? r->sec_end : r->first_bad;
+}
+
+/* HDV: whether a GOP that says it is at tape position `at` cannot be from there. Decks send pictures while they wind back
+ * too, and for a moment after PLAY: low resolution ones, with a DTS that need not be the tape's (the Sony HDR-HC1E's runs on
+ * from the last picture played, as if the tape did). But a tape that was wound back is not further on than where the wind
+ * began, less the way it went back as TIME CODE says, plus what it played since PLAY. */
+static int not_there_yet(const pin_retry_t *r, double at, double now)
+{
+    if (!r->hdv || r->play_t <= 0 || !going_back(r))
+        return 0;
+    double back = r->rew_tc_valid && r->deck_tc_valid && r->deck_tc_t > r->rew_t
+                      ? (double)(r->rew_tc - r->deck_tc) / key_rate_tc(r) : 0;
+    /* Not for ever: a deck that says it winds may have taken PLAY before the tape moved, and what it sends is the tape. TIME
+     * CODE well behind where the wind began is proof that it did go back. */
+    if (now - r->play_t > (back > 2.0 ? SEARCH_PICS_MAX_S : SEARCH_PICS_S))
+        return 0;
+    /* (the answer may be a second old) */
+    return at > r->pos_at_rew + (now - r->play_t) + (back > 1.0 ? 1.0 - back : 0.0);
+}
+
 /* A re-read slot (DV frame or complete HDV GOP) while seeking or re-reading. Returns 1 when it
  * is past the section (new tape): the caller appends it live. Takes ownership of n otherwise. */
 static int reread_slot(pin_retry_t *r, slot_t *n, double now)
@@ -3224,6 +3309,16 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
             int lv;
             int64_t last = section_last_key(r, &lv);
             if (lv && key_near(r, n->key, last) && key_diff(r, n->key, last) > 0) {
+                const slot_t *e = r->s[r->sec_end];
+                if (not_there_yet(r, e->pos + key_seconds(r, n->key, last), now)) {
+                    if (!r->not_tape++)
+                        rlog(r, "retry: the deck still sends search pictures, their clock running on (%.1f s after the "
+                                 "section's end, but the deck is before that): not the tape, waiting for it to play\n",
+                                 key_seconds(r, n->key, last));
+                    r->seek_s = 0;
+                    slot_free(n);
+                    return 0;
+                }
                 if (r->reseeks++ >= MAX_RESEEKS) {
                     /* past the section and cannot get back to it: carry on from here */
                     count_failed(r, "every wind landed after it");
@@ -3249,6 +3344,9 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
                 wind_back(r, now, at, 0);
             } else {
                 r->sk_before++;
+                double left;
+                if (to_section(r, n->key, &left) && left > 0)
+                    r->way_t = now;     /* it plays towards the section: that takes as long as it takes */
                 r->sk_last_key = n->key;
             }
             slot_free(n);
@@ -3322,6 +3420,9 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
         }
         double reading = r->s[i]->pos - landing;
         learn(&r->st.cycle_s, (now - r->trigger_t) - (reading > 0 ? reading : 0));
+        if (i < r->n - 1)
+            tail_cut(r);    /* it wound back, whether it said so or not */
+        r->cut_due = 0;
         r->matched = 1;
         r->read_key_valid = 0;
         r->lead_in = r->probing = 0;
@@ -3428,6 +3529,11 @@ static void reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
             cont = r->seek_tail = u->key_valid && next_after_tail(r, u->key);
         else
             cont = r->seek_tail;
+        if (cont && r->hdv && going_back(r)) {
+            if (u->dts_valid)
+                r->tail_dts = u->dts;
+            return;     /* search pictures still (tail_cut()) */
+        }
         if (cont) {
             append_live(r, u, now);
             tail_fix(r);
@@ -3521,10 +3627,52 @@ static void reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
     }
     if (u->damaged) r->pend->damaged++;
     if (u->lost_before) r->pend->hole = 1;
+    r->pend->lost += u->lost_before != 0;
     if (u->dts_valid) {
         r->pend->ldts_valid = 1;
         r->pend->ldts = u->dts;
     }
+}
+
+/* A section is given up with the tape wound back: the deck plays what is held again, up to where the wind began. */
+static void skip_begin(pin_retry_t *r)
+{
+    for (int i = r->n - 1; i >= 0; i--)
+        if (r->s[i]->key_valid) {
+            /* it says so, or what it played was from before */
+            const int wound = going_back(r) || (r->cand_valid && key_near(r, r->cand_key, r->s[i]->key) &&
+                                                key_diff(r, r->cand_key, r->s[i]->key) < 0);
+            if (!wound)
+                return;
+            if (r->cut_due) {
+                tail_cut(r);
+                i = r->n;
+                continue;
+            }
+            r->skip_valid = 1;
+            r->skip_key = r->s[i]->key;
+            r->skip_pos = r->s[i]->pos;
+            r->skip_s = 0;
+            return;
+        }
+}
+
+/* Whether a unit that arrives after that was read already (or is a search picture still). */
+static int skip_unit(pin_retry_t *r, const pin_retry_unit_t *u, double now)
+{
+    if (!r->skip_valid)
+        return 0;
+    if (u->key_valid && !(r->hdv && !u->opens_gop)) {
+        double d = key_seconds(r, u->key, r->skip_key);
+        if (!key_near(r, u->key, r->skip_key) || (d > 0 && !not_there_yet(r, r->skip_pos + d, now)) || r->skip_s > NEAR_S) {
+            r->skip_valid = 0;
+            rlog(r, "retry: the deck has passed the tape that was read already (%.1f s, not written again)\n", r->skip_s);
+            return 0;
+        }
+    }
+    if (!r->hdv || u->picture)
+        r->skip_s += 1.0 / r->fps;
+    return 1;
 }
 
 void pin_retry_push(pin_retry_t *r, double now, const pin_retry_unit_t *u)
@@ -3566,15 +3714,20 @@ void pin_retry_push(pin_retry_t *r, double now, const pin_retry_unit_t *u)
     switch (r->phase) {
     case PIN_RETRY_IDLE:
     case PIN_RETRY_HOLDING:
+        if (skip_unit(r, u, now))
+            break;
         append_live(r, u, now);
         holding_check(r, now, 0.0);
         break;
     case PIN_RETRY_REWINDING:
+        if (r->hdv && going_back(r))
+            break;          /* search pictures (tail_cut()) */
         if (continues_tail(r, u)) {
             append_live(r, u, now);
             if (r->pos - r->rew_from > (r->whole ? 120.0 : join_max(r) + 30.0)) {
                 /* the deck goes on playing (a REW it ignored): give up this section */
                 count_failed(r, "the deck plays on after the wind command");
+                skip_begin(r);
                 section_close(r);
             } else {
                 tail_fix(r);
@@ -3658,6 +3811,14 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
         r->deck_tc_valid = 1;
     }
 
+    if (r->hdv && r->phase == PIN_RETRY_REWINDING && r->rew_t > 0 && d->winding && !r->wind_seen) {
+        r->wind_seen = 1;
+        if (!r->tc_seen)
+            r->moving_t = now;
+    }
+    if (r->phase == PIN_RETRY_REWINDING && r->rew_t > 0 && going_back(r))
+        tail_cut(r);
+
     if (r->slow_trying && (r->phase == PIN_RETRY_SEEKING || r->phase == PIN_RETRY_REREADING))
         r->bonus = 1;
 
@@ -3710,12 +3871,13 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
                 break;
             }
             count_failed(r, "the deck refused or did not answer the command");
+            skip_begin(r);
             section_close(r);
             break;
         }
         if (r->rew_t <= 0)
             break;
-        if (r->wind_op >= 0 && r->play_t <= 0 && !r->tc_seen && r->tail_ok &&
+        if (r->wind_op >= 0 && r->play_t <= 0 && !going_back(r) && r->tail_ok &&
             now - r->rew_t > SEARCH_PROBE_S && now - r->last_push < 0.5) {
             /* accepted, but the deck plays on forward: it does not search back with this */
             rlog(r, "retry: reverse search %02x accepted but the deck plays on: "
@@ -3726,7 +3888,7 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
         }
         /* when the tape started moving back: as seen (a search picture, TIME CODE going back),
          * else after the usual latency of a REW */
-        if (r->tc_seen && r->moving_t > 0)
+        if (going_back(r) && r->moving_t > 0)
             r->wind_start_t = r->moving_t;
         else if (r->wind_start_t <= 0 || r->wind_op >= 0)
             r->wind_start_t = r->rew_t + (r->wind_op >= 0 ? SEARCH_START_MAX_S : REW_LATENCY_S);
@@ -3790,7 +3952,7 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
              * moment leaves the tape where it is. Its TIME CODE going back shows it; a deck that
              * does not answer while winding gets a second. */
             double hold = r->wind_op >= 0 ? SEARCH_START_MAX_S : 3.0;
-            if (go && !r->tc_seen && (r->rew_tc_valid || r->wind_op >= 0 || now - r->rew_t < 1.0) &&
+            if (go && !going_back(r) && (r->rew_tc_valid || r->wind_op >= 0 || now - r->rew_t < 1.0) &&
                 now - r->rew_t < hold) {
                 go = 0;
                 r->gated = 1;
@@ -3825,6 +3987,7 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
              * that much more. */
             if (r->reseeks++ >= MAX_RESEEKS) {
                 count_failed(r, "no picture after PLAY");
+                skip_begin(r);
                 section_close(r);
                 break;
             }
@@ -3833,7 +3996,7 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
             wind_back(r, now, e->pos + e->dur + (now - r->play_t) + r->dist_s, 0);
             break;
         }
-        if (r->play_t > 0 && now - r->seek_t > 30.0 + 2 * r->dist_s *
+        if (r->play_t > 0 && now - (r->way_t > r->seek_t ? r->way_t : r->seek_t) > 30.0 + 2 * r->dist_s *
                                  (!pin_retry_plays_slow(r) && (r->slow_found < 0 || r->join_pass) ? 1.0
                                       : reread_speed(r) > 0 ? 1.0 / reread_speed(r) : SLOWEST)) {
             /* never found the section: let it go as it is */
@@ -3841,6 +4004,7 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
             snprintf(why, sizeof(why), "nothing read in %.0f s since PLAY is in it: %u without a timecode, %u not "
                      "following the one before, %u before it", now - r->play_t, r->sk_nokey, r->sk_nofollow, r->sk_before);
             count_failed(r, why);
+            skip_begin(r);
             section_close(r);
         }
         break;
@@ -3930,6 +4094,7 @@ void pin_retry_flush(pin_retry_t *r)
     r->prev_len = 0;
     r->lost_pending = 0;
     r->edge_until = r->cfg.ignore_s;    /* tape positions start over: a new start */
+    r->skip_valid = 0;
     r->run_valid = r->brk_n = r->end_sec_valid = 0;
 }
 

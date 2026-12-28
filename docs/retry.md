@@ -218,6 +218,23 @@ for that up to 6 s. A PLAY that went on the time alone while the wind showed pos
 neither the stop lead nor the landing scatter (on the ZR85 such landings were 10 s off and
 inflated the preroll to 25 s).
 
+**Search pictures of an HDV deck.** While it searches back, and for a moment after PLAY, a deck can send low-resolution
+pictures whose DTS runs on from the last one played, as if the tape went on (Sony HDR-HC1E). So nothing that arrives between
+the deck winding back (TIME CODE going back, or TRANSPORT STATE saying so) and the tape playing again is tape: what was held
+since the wind command is dropped again (`tail_cut()`; the re-read brings it), and a GOP that claims a place the deck cannot
+be at yet, by TIME CODE and the time since PLAY, is no landing (`not_there_yet()`); for 8 s after PLAY at most, 30 s where TIME
+CODE proves that the tape went back: a deck that took PLAY before it moved just plays on, and that is the tape. Before this (2026-12-28) such pictures went
+into the file, every landing looked too late, and after the section was given up nothing was let go until the capture ended.
+A section given up with the tape wound back: what plays again is left out up to where the file already is (`skip_unit()`).
+A deck may say that it searches before the tape moves (Canon HV10: up to 3 s), so PLAY goes out too early and the landing is
+late: each further wind of the attempt is 1.5 s longer (`LATE_WIND_S`). A re-read that comes nearer to the section is
+waited for, however long it takes.
+
+`test_hdv_any_deck()` runs decks made up by chance (speeds, delays, how far they run on, what they report and how late, what
+their search pictures' clock does); `test_pin_retry decks 1000 [FIRST]` runs more of them, `PIN_TEST_LOG=1 ... decks 1 N` shows
+one. No picture may be missing. Known to be left: a deck that does not tell where it is while it winds can get some tape
+twice.
+
 Which search the deck has is found by trying: the operands are sent fastest first (4F FASTEST
 REVERSE, then FAST REVERSE 6 .. 1: 4E .. 49), each with one NOT_IMPLEMENTED retry instead of
 five. One the deck refuses (NOT_IMPLEMENTED, REJECTED, no answer) is marked and the next goes out
@@ -260,7 +277,9 @@ TIME CODE while searching (DV, and above all HDV), and how they go from search t
   merge afterwards with dvrescue", done in one go.
 - **Automatic** (`auto`, the default): each section; once the tape turns out very poor (three
   sections in a row that start right after the previous one while the join gap is already at its
-  longest) the rest of the capture is done as a whole tape, in a temporary file.
+  longest, each with damage over more than that join gap: a lone bad frame does not count) the rest of the capture is done as
+  a whole tape, in a temporary file, until two minutes of clean tape follow: then what is held is re-read and it goes on by
+  sections.
 
 If the temporary file cannot be written (drive full, no permission), the engine goes on in memory,
 with sections only (`retry_stats.spool_failed`).
@@ -276,7 +295,9 @@ re-read found after it was lost in transit is taken off `frames_dropped`.
 The writer queue is never flooded (a full queue would end the capture): what leaves the FIFO is
 held to a quarter of the queue's capacity in backlog (`retry_budget()`), while new frames queue
 behind it; at the end of a capture the FIFO drains the same way (`pin_retry_flush_some()`), however
-much a whole-tape retry holds.
+much a whole-tape retry holds. The backlog includes what the MOV / MKV writer has taken and not checked yet (16 MB at most),
+and the session's lock is released in between, so the GUI goes on. If the output file fails meanwhile, what is still held goes
+raw into a file beside it, `NAME-rest.m2t` / `.dv`, and the message at the end names it.
 
 ## The log: how well it works
 
@@ -346,6 +367,16 @@ model textual leaves, IEEE company and model id) and logged
 per session (kept across captures while the device is open); they are not stored per model yet.
 
 ## Testing it without a dirty tape
+
+`PIN_TEST_RETRY_DAMAGE=12-12.2,30-30.3` (seconds of the capture, HDV) makes the pictures there count as damaged by a loss in
+transit when they are first read: with a camera and a clean HDV tape, `MarvinCaptureCLI --retry --play --capture x.m2t` then
+winds back and re-reads them. Sony HDR-HC1E, 2026-12-28: both places mended with one wind each (search 4F, about 5.7x, runs on
+6.7 s of tape after PLAY), 1530 pictures, the DTS without a jump. Canon HV10, the same day: both mended, the second with
+two winds (4F, 5 to 7x); its DTS after PLAY runs on, starts at 0 or is the tape's, for a second or two. The HV10's slow play is no
+use for HDV re-reads: whichever slow mode is asked for it plays at one speed and sends pictures it encodes itself, each
+about three times, with a DTS that starts at 0 and nothing of the tape's own data.
+
+### The virtual deck
 
 Not possible in this version: `MarvinPlayoutDV` ran on the vendor bitstream and was removed on
 2026-12-19. The virtual deck comes back on our `dvout` image ([playout.md](reference/playout.md)); its
