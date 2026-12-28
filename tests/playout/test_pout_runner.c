@@ -40,6 +40,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: FAIL %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -76,6 +79,16 @@ typedef struct {
     unsigned long periods;
 } ctx_t;
 
+/* Both threads have a deadline: raised on Windows while the runner runs (pin_thread_serve_begin). */
+#ifdef _WIN32
+static int prio(void) { return GetThreadPriority(GetCurrentThread()); }
+#define RAISED THREAD_PRIORITY_HIGHEST
+#else
+static int prio(void) { return 0; }
+#define RAISED 0
+#endif
+static int g_pump_prio = -99, g_producer_prio = -99;
+
 static double now_ms(void) { return pout_wall_seconds() * 1000.0; }
 
 /* the deck lock as the session and the pump see it: the runner's, with an overlap check */
@@ -96,7 +109,7 @@ static void deck_unlock(void *u)
 
 /* ---- the fake output: blocks once for STALL_MS, as the device's back-pressure would ---- */
 
-static int out_start(pout_out_t *o) { ctx_t *c = (ctx_t *)o->priv; c->tx_starts++; return 0; }
+static int out_start(pout_out_t *o) { ctx_t *c = (ctx_t *)o->priv; c->tx_starts++; g_producer_prio = prio(); return 0; }
 static void out_stop(pout_out_t *o) { (void)o; }
 static void out_destroy(pout_out_t *o) { (void)o; }
 
@@ -214,6 +227,7 @@ static int pump(void *u, unsigned timeout_ms, char *why, size_t cap)
 {
     ctx_t *c = (ctx_t *)u;
     (void)timeout_ms;
+    g_pump_prio = prio();
     if (c->producer_in_link)
         c->link_overlaps++;
     double t = now_ms() - c->t0;
@@ -337,6 +351,9 @@ int main(void)
         char err[256] = "";
         int code = run(pal, c, err, sizeof err);
         CHECK(code == POUT_EXIT_CANCELLED);
+        CHECK(g_pump_prio == RAISED);
+        CHECK(g_producer_prio == RAISED);
+        CHECK(prio() == 0);          /* the caller has its own priority back */
         CHECK(c->tx_starts == 1);
         CHECK(c->stalled && c->stall_to - c->stall_from >= STALL_MS - 1);
         /* the block ended because the pump ran in it, not by giving up (the gap between two pumps is

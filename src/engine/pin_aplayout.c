@@ -1541,6 +1541,9 @@ out:
 static void *thread_main(void *arg)
 {
     pin_playout_t *p = arg;
+    /* decode + line build into the 250 ms OUT queue: late = black lines on the tape. The thread ends here. */
+    pin_thread_serve_t serve = { 0 };
+    pin_thread_serve_begin(&serve);
     if (g_make_hw) {
         if (g_make_hw(&p->o, &p->hw) != 0) {
             fail(p, PIN_ERR_USB, "no hardware%s", NULL);

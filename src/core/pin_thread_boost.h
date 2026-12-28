@@ -65,6 +65,32 @@ const char *pin_thread_boost_desc(const pin_thread_boost_t *b);
  * core busy instead", ... */
 const char *pin_thread_boost_latency_desc(const pin_thread_boost_t *b);
 
+/* Raises the calling thread that has a deadline but is not a USB thread: the one that serves the 1394 bus
+ * (the session's worker while the DV link is up, the DV playout's pump) and the playouts' producers.
+ * Always below the USB threads:
+ *   Windows  THREAD_PRIORITY_HIGHEST
+ *   macOS    the user-interactive QoS class, relative priority -5
+ *   Linux    SCHED_FIFO 5, else nice -8 (Android: always this one), each only where the limits allow it
+ * Threads it creates start at normal priority: on Linux by SCHED_RESET_ON_FORK (FFmpeg's too), on macOS
+ * those made with pin_thread_create_normal(). An FCP write response is a chain of EP1 round
+ * trips, each a wake-up of this thread; at normal priority on a loaded PC they added up to more than
+ * the camera's 100 ms (docs/reference/core-runtime.md, "Deadlines and priorities"). end() on another thread than begin()'s changes nothing. */
+typedef struct {
+    int raised;
+    pthread_t thread;
+#if defined(_WIN32)
+    int old_priority;
+#elif defined(__APPLE__)
+    pin_thread_boost_t boost;   /* what pin_thread_create_normal() and the end go by */
+#elif defined(__linux__)
+    int old_policy, old_nice;
+    struct sched_param old_param;
+#endif
+} pin_thread_serve_t;
+
+void pin_thread_serve_begin(pin_thread_serve_t *s);
+void pin_thread_serve_end(pin_thread_serve_t *s);
+
 /* pthread_create(t, NULL, fn, arg) for a thread that must run at normal priority (writers,
  * encoders, the closer), whichever thread creates it. On Linux a new thread inherits
  * SCHED_FIFO and the nice value, and on macOS the QoS class, so one created from the boosted

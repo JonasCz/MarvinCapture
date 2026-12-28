@@ -176,7 +176,9 @@ frame-error stats) and `pin_deck` (async AV/C served every 10 ms loop turn) are 
   owed write responses) before IR records and before the watchdog's I2C reads; a camera's split timeout is
   ~100 ms (the IEEE 1394 SPLIT_TIMEOUT default). The log says how late
   (`p1394: AV/C in the last 60 s ...: responses 0c 20 c3 75 x59 31/47/94 ms, ...; our write responses (limit ~100 ms)
-  x118 0/15/63 ms`, a line a minute; one that failed or was too late gets its own).
+  x118 0/15/63 ms`, a line a minute; one that failed or was too late gets its own). A late one with event 0x11
+  (ack_complete) was still acknowledged by the camera's link. An HDR-HC1E took 497 late ones (109-360 ms) in 77 min
+  without sending an FCP response again, losing a command or resetting the bus (2026-12-28).
 - **Two boxes:** record buffers are per link (tested on two threads, clean under TSan).
 - **Abandoned reader:** a reader thread that does not stop within 5 s marks the link abandoned: never
   brought up again, leaked (logged, `pin_dvlink_abandoned()`), not freed under the thread.
@@ -321,8 +323,8 @@ line, help text and exit codes are in the core (`pin_playout_parse_args`, `pin_p
   showed as 701 underruns at the start). File audio is pushed up to `pin_anaplay_frame_sample(frames)` from
   the file's start (a video-first file otherwise left frame 0 silent and the audio one frame early), and a
   cut (`--duration`) reads on to the next picture so the last frame's audio is not lost.
-- **Threads:** the playout loop (decode + line build) runs at normal priority on purpose (USB threads only
-  do USB); the OUT event thread `od_events` is boosted. Every pass over 100 ms is logged with where the
+- **Threads:** the playout loop (decode + line build) is raised, but stays below the USB
+  thread ([deadlines](#deadlines-and-priorities)); the OUT event thread `od_events` is boosted. Every pass over 100 ms is logged with where the
   time went (source / lines + USB / status poll / sleep).
 
 ## USB stream queue policy
@@ -408,6 +410,32 @@ and hands every other packet to the waiting command (`pinnacle_ep1_put`; the com
 | MarvinFpgaTool stream commands | the copy | pin_fpkt, records, file writes on the worker; `--ring-mb N` (default 64) |
 | `pin_aplayout` `od_events`, `pin_dvout` `fdo_writer_main` (OUT) | events / chunk copies only; boosted | - |
 
+### Deadlines and priorities
+
+Raised = everything that loses data or misses a protocol limit when it is some 100 ms late (owner, 2026-12-28).
+Measured on Windows with all 32 CPUs busy, a wake-up every 1 ms for 25 s, on the busiest CPUs: normal up to 42 ms
+late, MMCSS "Capture" 4 ms, HIGHEST 2 ms.
+
+| Thread | Late means | Slack | Priority (Windows) |
+|---|---|---|---|
+| USB read loop, OUT event threads | lost video / underrun | 250-500 ms queue | MMCSS "Capture" (20, at times 4) |
+| Session worker with the DV link up (`pin_dvlink_up`) | late FCP write responses, late deck commands | 100 ms | HIGHEST |
+| DV playout pump (`pout_runner_run`) | late AV/C answers as the virtual deck | 100 ms | HIGHEST |
+| DV and analog playout producers | black or missing output on the tape | ~250 ms | HIGHEST |
+| Windows audio monitor | a click while listening | 40 ms | MMCSS "Pro Audio" |
+| Read loop's worker, analog session worker | lost video | ~2 s / 3 s ring | normal |
+| Writers, encoders, closer | dropped frames | 64 MB (DV, ~17 s), 512 MB (analog, ~25 s) | normal: heavy CPU work; raised it would delay the rest |
+| Preview, watcher, diag | nothing in the file | - | normal |
+
+HIGHEST is `pin_thread_serve_begin`; elsewhere it means (always below the USB thread): Linux
+SCHED_FIFO 5, else nice -8 (both need the limits: RLIMIT_RTPRIO / RLIMIT_NICE, else the thread stays normal), Android
+nice -8, macOS user-interactive QoS at relative priority -5. SCHED_RESET_ON_FORK keeps writers, encoders and FFmpeg's
+threads normal on Linux and Android; on macOS `pin_thread_create_normal` does (FFmpeg's own threads may inherit).
+Measured 2026-12-28: analog playout on the 700 (Windows, CPUs full, threads placed on busy ones, 2 x 24 s each): the
+host's lead never below 3572 lines with the raise, 3397 without; captured on a 510 (Linux, 12 busy loops on 6 cores)
+with no frame missing either way. DV playout on that 510 (Linux, no recorder, same load, 14 s): SCHED_FIFO 5 taken,
+FFmpeg's and other threads normal, no fault with or without the raise. macOS and Android: not run.
+
 ### The USB ring
 
 `pin_usbring` (`src/core/pin_usbring.c`): one producer, one consumer, records `[u32 len][u8 ep][u64 arrival
@@ -481,6 +509,13 @@ Kept from the removed vendor-path code (owner rule: keep every improvement made 
   (measured: 100 x 1 ms waits = 1.56 s). `pout_runner` therefore pumps with `Sleep()` under
   `timeBeginPeriod(1)` while it runs (max gap 2.1 ms instead of 16 ms). The core's other timed waits are
   signalled or >= 20 ms; any new sub-20 ms timed wait on Windows has the same trap.
+- **The thread that serves the 1394 bus runs at THREAD_PRIORITY_HIGHEST while the link is up**
+  (`pin_thread_serve_begin`, in `pin_dvlink_up` / `_down`). A write response is a chain of EP1 round trips, each a
+  wake-up of that thread. Measured 2026-12-28 on a 32-thread PC at 100 % CPU (Resolve render, tape-decode, x265), deck
+  stopped, 500 and 510 alike: write responses 20 ms mean where the scheduler had put the threads on free-enough CPUs,
+  38-43 ms (max 93) with their ideal processor set to busy CPUs, 26-28 ms there with only this thread raised. So one
+  process can be slow for its whole life while another beside it is not. The log's times are multiples of 15.6 ms: the
+  clock is `GetTickCount64`, and `Sleep(1)` lasts up to a tick.
 - **Settings file:** an agent's Bash tool on Windows sees (and writes) a sandbox copy of
   `%APPDATA%\PinnacleOSS\settings.ini`; edit user settings with PowerShell.
 - **Decoder DLL:** `marvindecode-<level>.dll`, built with `nightly-x86_64-pc-windows-gnu` when the msvc

@@ -19,6 +19,7 @@
 #include "pout_runner.h"
 
 #include "pout_script.h"
+#include "../core/pin_thread_boost.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -140,6 +141,9 @@ static void *producer_main(void *arg)
     pout_runner_t *r = (pout_runner_t *)arg;
     char err[sizeof(r->err)];
     err[0] = 0;
+    /* it feeds the OUT queue (~250 ms) and shares the link lock with the pump; the thread ends here */
+    pin_thread_serve_t serve = { 0 };
+    pin_thread_serve_begin(&serve);
     int code = pout_session_run(r->sess, err, sizeof(err));
     pthread_mutex_lock(&r->mu);
     r->code = code;
@@ -178,6 +182,9 @@ int pout_runner_run(pout_runner_t *r, pout_session_t *s, char *err, size_t err_c
         return POUT_EXIT_DEVICE;
     }
 
+    /* the pump owes a controller its FCP answers within 100 ms */
+    pin_thread_serve_t serve = { 0 };
+    pin_thread_serve_begin(&serve);
     double last_start = -1;
     pthread_mutex_lock(&r->mu);
     while (!r->done) {
@@ -228,6 +235,7 @@ int pout_runner_run(pout_runner_t *r, pout_session_t *s, char *err, size_t err_c
         snprintf(err, err_cap, "%s", r->err);
     pthread_mutex_unlock(&r->mu);
     pthread_join(th, NULL);
+    pin_thread_serve_end(&serve);
 #ifdef _WIN32
     if (timer_1ms)
         timeEndPeriod(1);

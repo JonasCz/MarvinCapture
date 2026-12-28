@@ -113,6 +113,11 @@ add_executable(test_alt_reselect test_alt_reselect.c)
 target_link_libraries(test_alt_reselect PRIVATE pinnacle_core)
 add_test(NAME alt_reselect COMMAND test_alt_reselect)
 
+# The priority of the thread that serves the 1394 bus (pin_thread_serve_begin / _end).
+add_executable(test_thread_serve test_thread_serve.c)
+target_link_libraries(test_thread_serve PRIVATE pinnacle_core)
+add_test(NAME thread_serve COMMAND test_thread_serve)
+
 # EP 0x81 shared by the read loop (audio packets) and the EP1 commands: pinnacle_fpkt.c, pinnacle_ep1.c and
 # pinnacle_fx2fw.c against a unit behind a fake libusb (its functions defined in the test).
 add_executable(test_fpkt_ep1 test_fpkt_ep1.c)

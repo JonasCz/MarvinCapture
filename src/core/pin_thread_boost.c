@@ -42,6 +42,9 @@
 #ifndef SCHED_IDLE
 #define SCHED_IDLE 5 /* only declared with _GNU_SOURCE */
 #endif
+#ifndef SCHED_RESET_ON_FORK
+#define SCHED_RESET_ON_FORK 0x40000000
+#endif
 #endif
 
 static volatile int g_keep_busy = PIN_THREAD_KEEP_BUSY_AUTO;
@@ -178,6 +181,56 @@ void pin_thread_unboost(pin_thread_boost_t *b)
     }
 #endif
     b->raised = 0;
+}
+
+void pin_thread_serve_begin(pin_thread_serve_t *s)
+{
+    if (s->raised)
+        return;
+    s->thread = pthread_self();
+#if defined(_WIN32)
+    s->old_priority = GetThreadPriority(GetCurrentThread());
+    s->raised = s->old_priority != THREAD_PRIORITY_ERROR_RETURN &&
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) != 0;
+#elif defined(__APPLE__)
+    memset(&s->boost, 0, sizeof(s->boost));
+    s->boost.old_qos = (int)qos_class_self();
+    s->raised = s->boost.raised = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, -5) == 0;
+    if (s->raised)
+        t_boost = &s->boost;
+#elif defined(__linux__)
+    /* 0 = the calling thread. Without CAP_SYS_NICE the kernel does not let SCHED_RESET_ON_FORK be
+     * taken off again, so it stays on after the end (harmless: it only concerns new threads). */
+    int policy = sched_getscheduler(0);
+    if (policy < 0 || sched_getparam(0, &s->old_param) != 0)
+        return;
+    s->old_policy = policy | SCHED_RESET_ON_FORK;
+    id_t tid = (id_t)syscall(SYS_gettid);
+    errno = 0;
+    s->old_nice = getpriority(PRIO_PROCESS, tid);
+    if (errno != 0)
+        return;
+    struct sched_param sp = { .sched_priority = 5 };
+    if (sched_setscheduler(0, SCHED_FIFO | SCHED_RESET_ON_FORK, &sp) == 0)
+        s->raised = 1;
+    else if (sched_setscheduler(0, s->old_policy, &s->old_param) == 0 && setpriority(PRIO_PROCESS, tid, -8) == 0)
+        s->raised = 1;
+#endif
+}
+
+void pin_thread_serve_end(pin_thread_serve_t *s)
+{
+    if (s->raised && pthread_equal(s->thread, pthread_self())) {
+#if defined(_WIN32)
+        SetThreadPriority(GetCurrentThread(), s->old_priority);
+#elif defined(__APPLE__)
+        pin_thread_unboost(&s->boost);
+#elif defined(__linux__)
+        sched_setscheduler(0, s->old_policy, &s->old_param);
+        setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), s->old_nice);
+#endif
+    }
+    s->raised = 0;
 }
 
 #if defined(__linux__)

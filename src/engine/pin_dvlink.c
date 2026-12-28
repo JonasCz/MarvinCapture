@@ -24,6 +24,7 @@
 #include "../core/p1394_transport_tunnel.h"
 #include "../core/p1394_transport_i2c_fx2fw.h"
 #include "../core/pinnacle_fpkt.h"
+#include "../core/pin_thread_boost.h"
 #include "../core/pin_log.h"
 #include "fx2fw_proto.h"
 
@@ -71,6 +72,7 @@ struct pin_dvlink {
 
     /* caller side */
     int up, streaming, ir_running;
+    pin_thread_serve_t serve;           /* the caller's priority while the link is up */
     unsigned resets_seen;
     int connected;
     uint16_t node;
@@ -397,6 +399,7 @@ int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap)
         return -1;
     }
     lk->up = 1;
+    pin_thread_serve_begin(&lk->serve);  /* this thread owes the camera its write responses within 100 ms */
     lk->resets_seen = lk->l->bus_resets;
     if (lk->t.guid_locked)
         pin_logf(PIN_LOG_WARN, "dvlink: the FW3226 keeps a GUID an earlier writer set (%08x %08x): our node "
@@ -683,6 +686,7 @@ void pin_dvlink_down(pin_dvlink_t *lk)
         p1394_reg_write(lk->l, P1394_OHCI_HC_CONTROL_CLEAR, P1394_HC_LPS);
         p1394_tunnel_ctl(&lk->t, 0);
         lk->up = 0;
+        pin_thread_serve_end(&lk->serve);
     }
     if (lk->streaming) {
         if (lk->cfg.bu)
