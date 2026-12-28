@@ -17,7 +17,7 @@
 
 # MarvinFpgaTool's image gates without a device: fw-fpga-load checks the image (manifest identity,
 # .lint) before it opens the unit, and -d no-such-unit makes sure no real unit is ever touched (an image
-# that passes the gates ends at "no device with id", exit 2). An image not in the manifest is refused
+# that passes the gates ends at "no device with id or label", exit 2). An image not in the manifest is refused
 # with the clear message; --dev-image loads it only with a passing .lint (--force does not help); an
 # image listed for another design is refused even with --dev-image; a listed image
 # (fpga/dv/out/dv.rbf, when built here) passes as its design.
@@ -46,7 +46,7 @@ lint() {   # FILE: a .lint for it (CRC-32 and empty pad lists)
 
 # load ARGS: fw-fpga-load ARGS against a unit that does not exist
 nodev="-d no-such-unit"
-gone="no device with id no-such-unit"
+gone="no device with id or label no-such-unit"
 
 # an unlisted bitstream (a dev build, a stale file)
 head -c 78422 /dev/zero | tr '\0' 'x' > "$dir/mine.rbf"
