@@ -154,9 +154,7 @@ pin_status_t pin_fmt_options(pin_format_t f, pin_format_options_t *out)
 
     if (f == PIN_FMT_HDV_TS)
         COPY(out->note, "An exact copy of the tape, including any errors.");
-    else if (f == PIN_FMT_HDV_TS_REPAIR)
-        COPY(out->note, "Works better in editing programs, but is not lossless and hides where the damage was.");
-    else if (pin_fmt_hdv_repairs(f))
+    else if (f == PIN_FMT_HDV_MOV || f == PIN_FMT_HDV_MKV)
         COPY(out->note, "Damaged frames are re-encoded, all others are copied unchanged. Works better in editing "
                         "programs, but is not lossless and hides where the damage was.");
 

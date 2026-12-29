@@ -1661,7 +1661,8 @@ void pin_session_format_kind_help(pin_kind_t kind, char *out, size_t cap)
     else if (kind == PIN_KIND_HDV)
         snprintf(out, cap, "If the computer crashes or loses power during a capture, the MOV file may not open "
                  "afterwards; MKV and .m2t files stay playable up to that point. A repaired transport stream has its "
-                 "damaged frames re-encoded, everything else stays exactly as on the tape.");
+                 "damaged frames re-encoded, everything else stays exactly as on the tape. It works better in editing "
+                 "programs, but is not lossless and hides where the damage was.");
 }
 
 void pin_session_format_scene_split_help(pin_format_t f, char *out, size_t cap)
