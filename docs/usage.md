@@ -172,6 +172,11 @@ splits, `--split` or not: those files are written live with damaged GOPs repaire
 timestamps from 0 ([hdv.md](reference/hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)). The repaired transport stream
 (`--format hdv-ts-repair`) keeps the tape's timing and splits only if asked to.
 
+**An NTSC tape in a PAL camera, or the reverse.** Some cameras play a tape of the other system instead of
+refusing it, and send scrambled picture and sound with parts missing. The program says so in a message
+that can be closed (CLI: a `warning:` line), and captures all the same. Play the tape in a camera of its
+own system. What arrives: [deck-control.md](reference/deck-control.md#a-tape-of-the-other-system-pal--ntsc).
+
 **Tapes that mix formats.** The capture follows the stream: DV <-> HDV, PAL <-> NTSC,
 DV's 4:3 / 16:9 and audio mode (sample rate, channels, 12 / 16 bit), HDV's size, frame
 rate and interlaced / progressive. A change counts only once it persists, as a scene

@@ -3080,6 +3080,12 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
         if (dv_subcode_parse_frame(data, len, &info) == 0) {
             int is_pal = info.dsf_valid ? info.is_pal : (info.sequence_count == DV_SEQ_COUNT_PAL);
             obs.pal = is_pal;
+            if (pin_tapesys_feed(&s->tapesys, &info)) {
+                /* the GUIs show a session's warning in their message bar; capturing goes on */
+                pin_logf(PIN_LOG_INFO, "session: %s tape in %s camera\n", is_pal ? "NTSC" : "PAL",
+                         is_pal ? "a PAL" : "an NTSC");
+                pin_session_push_event(s, PIN_EVT_LOG, (int32_t)PIN_LOG_WARN, pin_tapesys_text(is_pal));
+            }
             if (info.aspect.valid)
                 obs.wide = info.aspect.is_16_9 ? 1 : 0;
             if (info.audio.valid && info.audio.sample_rate > 0) {
@@ -5119,6 +5125,8 @@ static void dv_tick(void *user)
                 /* the poll answers once or twice a second: an event per answer would fill the
                  * queue with the same state and push the rare ones (a file closed, the capture
                  * ended) out of it */
+                if (s->deck == PIN_DECK_NO_TAPE)
+                    pin_tapesys_reset(&s->tapesys);   /* the next tape may be warned about again */
                 if (s->deck != prev)
                     pin_session_push_event(s, PIN_EVT_DECK, (int32_t)s->deck, NULL);
             }
@@ -7119,6 +7127,7 @@ static void *worker_main(void *arg)
             s->input = cmd.input;
             s->stream_kind_known = 0;
             pin_fmtwatch_init(&s->fmtw); /* a new input: its format is learnt afresh */
+            pin_tapesys_reset(&s->tapesys);
             s->signal = 0;
             s->video_unlocked = 0;
             s->hdv_tc_live = 0;
@@ -7313,6 +7322,7 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     s->eject_asked = 0;
     s->progress_pct = -1;
     pin_fmtwatch_init(&s->fmtw);
+    pin_tapesys_reset(&s->tapesys);
     s->preview = pin_previewer_create();
     s->hdv_audio = pin_hdv_audio_create(pin_session_feed_monitor_audio, s);
     s->closer = pin_closer_create(file_closed, s);

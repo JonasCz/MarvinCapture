@@ -525,6 +525,30 @@ exchange and the link layer; see [cli.md](../cli.md#log-file-and-stopping). The 
 `PINNACLE_DEBUG_1394` levels) is gone, and so is the per-record EP 0x84 dump of the
 vendor bitstream.
 
+## A tape of the other system (PAL / NTSC)
+
+Measured 2026-12-29 (DV, SP): an NTSC tape in a Canon MV890 (PAL), a PAL tape in a Canon ZR85 (NTSC). Both play it
+at the right tape speed and send DIF frames of the camera's own system, filled with the tape's compressed blocks as read.
+
+**Detection** (`pin_tapesys.c`, warned once per tape): the DSF bit of the DIF header is the camera's system,
+the 50/60 bit (PC3 bit 5) of the VAUX source pack 0x60 and AAUX source pack 0x50 is the tape's. An unset
+pack (all FF, in the frames the ZR85 conceals) would read as PAL and is ignored; 10 frames in a row are needed.
+
+Blocks go by picture position: superblock row r and column c of the tape's frame land in row r, column c of the
+camera's, so they sit in another DIF sequence (`(r - off[m]) mod 12` in PAL, `mod 10` in NTSC, off = 2, 6, 8, 0, 4 for
+macroblock m of a segment). Audio, subcode and VAUX stay in the sequence (track) they came from. Putting the
+blocks back needs no re-encoding.
+
+| | NTSC tape, PAL camera | PAL tape, NTSC camera |
+|---|---|---|
+| Frames | 1 of 6 dropped, the others whole | all there, every 6th output frame is empty (STA 0xE) |
+| Picture | rows 10 and 11 of 12 unused (STA 0xE) | rows 10 and 11 (bottom 96 lines) missing in 4 of 5 frames, rows 0 and 1 too in one of them; the 5th is complete, its rows 10 and 11 sent as rows 0 and 1 of the output frame before |
+| Other passes | which frame is dropped depends on where PLAY started (nearly the same ones after each full rewind); three passes from different points had all 458 frames of a stretch | which frame is complete changes with each PLAY; a whole picture needs all five cases |
+| Slow play | drops about 1 of 7, mixes two frames in some | no better |
+
+Merging passes needs more than the timecode: at some frames these cameras repeat the last one or send none. The
+app only warns; it does not repair such captures.
+
 ## Open items
 
 - Send the AV/C inquiries Windows sent (UNIT INFO, plug signal format) and

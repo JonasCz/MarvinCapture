@@ -92,6 +92,7 @@ extern "C" {
 #define DV_PACK_VAUX_REC_DATE 0x62
 #define DV_PACK_VAUX_REC_TIME 0x63
 #define DV_PACK_VAUX_SOURCE_CTRL 0x61
+#define DV_PACK_VAUX_SOURCE 0x60
 #define DV_PACK_AAUX_SOURCE 0x50
 #define DV_PACK_AAUX_SOURCE_CTRL 0x51
 #define DV_PACK_NONE 0xFF
@@ -144,6 +145,10 @@ typedef struct {
     int rec_start_valid;
     int is_pal;                   /* DSF bit from the header block */
     int dsf_valid;
+    int tape_is_pal;              /* 50/60 bit of VAUX pack 0x60 (and AAUX 0x50): the recording's
+                                     own system. Not is_pal when a camera plays a tape of the
+                                     other system (pin_tapesys.h) */
+    int tape_sys_valid;           /* the pack was found, and the AAUX one, if any, agrees */
     int sequence_count;           /* sequences actually present in the buffer fed in */
 } dv_frame_info_t;
 

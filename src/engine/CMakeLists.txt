@@ -71,6 +71,7 @@ add_library(pinnacle_engine_pure STATIC
     pin_usbtest_opts.c
     pin_playdir.c
     pin_tapeend.c
+    pin_tapesys.c
     pin_locate.c
     pin_update.c
     pin_exe_dir.c
@@ -114,6 +115,7 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_scene)
     pinnacle_engine_test(test_pin_holdback)
     pinnacle_engine_test(test_pin_fmtwatch)
+    pinnacle_engine_test(test_pin_tapesys)
     pinnacle_engine_test(test_pin_naming)
     pinnacle_engine_test(test_pin_fs)
     pinnacle_engine_test(test_pin_settings)

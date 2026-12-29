@@ -666,7 +666,9 @@ int main(int argc, char **argv)
             case PIN_EVT_MESSAGE:
                 say("%s", ev.text);
                 break;
-            case PIN_EVT_LOG:   /* the session queue carries none today; kept for safety */
+            case PIN_EVT_LOG:   /* what the GUIs show in their message bar, e.g. a tape of the other system */
+                if (ev.a >= 2)
+                    say("%s: %s", log_level_name(ev.a), ev.text);
                 break;
             case PIN_EVT_ERROR:
                 say("error: %s", ev.text);

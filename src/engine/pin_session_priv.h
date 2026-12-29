@@ -49,6 +49,7 @@
 #include "pin_split.h"
 #include "pin_holdback.h"
 #include "pin_fmtwatch.h"
+#include "pin_tapesys.h"
 #include "hdv_aux.h"
 #include "pin_estimate.h"
 #include "pin_naming.h"
@@ -352,6 +353,7 @@ struct pin_session {
     /* DV / HDV: the stream's format with its cool-down (pin_fmtwatch.h); the status fields
      * (stream_kind, detected_std, width, height, dar, hdv_*) follow its confirmed format */
     pin_fmtwatch_t fmtw;
+    pin_tapesys_t tapesys;   /* DV: a tape of the other system in the camera, told once per tape */
     long unit_seq;           /* DV / HDV units seen: their index for the watcher, the scene
                                 detector and the hold-back FIFO */
     pin_kind_t file_kind;    /* the kind the open file was opened for: units of another kind

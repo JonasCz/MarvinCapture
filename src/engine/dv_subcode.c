@@ -251,8 +251,18 @@ int dv_subcode_parse_frame(const uint8_t *frame, size_t frame_len, dv_frame_info
     if (collect_and_vote(frame, seq_count, 2, DV_VAUX_PACKS_PER_BLOCK, DV_PACK_VAUX_SOURCE_CTRL, d))
         parse_aspect(d, &out->aspect);
 
-    if (collect_and_vote(frame, seq_count, 3, DV_AAUX_PACKS_PER_BLOCK, DV_PACK_AAUX_SOURCE, d))
+    int have_aaux = collect_and_vote(frame, seq_count, 3, DV_AAUX_PACKS_PER_BLOCK, DV_PACK_AAUX_SOURCE, d);
+    if (have_aaux)
         parse_audio(d, &out->audio);
+    int aaux_pal = have_aaux && d[2] != 0xFF ? (d[2] >> 5) & 1 : -1;
+
+    /* PC3 of both source packs: bit 5 = 50/60, bits 4-0 = STYPE, 0 for DV video. An unset pack
+     * (all 0xFF, as in frames a camera conceals) would read as PAL. */
+    if (collect_and_vote(frame, seq_count, 2, DV_VAUX_PACKS_PER_BLOCK, DV_PACK_VAUX_SOURCE, d) &&
+        (d[2] & 0x1F) == 0) {
+        out->tape_is_pal = (d[2] >> 5) & 1;
+        out->tape_sys_valid = aaux_pal < 0 || aaux_pal == out->tape_is_pal;
+    }
 
     if (collect_and_vote(frame, seq_count, 3, DV_AAUX_PACKS_PER_BLOCK, DV_PACK_AAUX_SOURCE_CTRL, d))
         parse_rec_start(d, &out->rec_start, &out->rec_start_valid);

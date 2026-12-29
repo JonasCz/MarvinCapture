@@ -1667,7 +1667,9 @@ typedef enum {
                                pin_format_retry_status() (this value was PIN_EVT_PASS) */
     PIN_EVT_DECK,           /* a = pin_deck_state_t */
     PIN_EVT_INPUT_FORMAT,   /* signal / stream format changed; re-read the status */
-    PIN_EVT_LOG,            /* a = level (0 debug .. 3 error), text = message */
+    PIN_EVT_LOG,            /* a = level (0 debug .. 3 error), text = message. In a session's queue: a
+                               message for the user, e.g. "This is an NTSC tape in a PAL camera. ..."
+                               (2 = warning); show it where the user can dismiss it */
     PIN_EVT_ERROR,          /* a = pin_status_t, text = message */
     PIN_EVT_DONE,           /* pin_script_run finished: a = exit code (0 ok, see pin_script_run), text = reason */
     PIN_EVT_DEVICES,        /* device list may have changed (this process's own view) */
