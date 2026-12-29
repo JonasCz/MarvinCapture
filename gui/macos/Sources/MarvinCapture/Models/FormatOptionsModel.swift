@@ -20,10 +20,11 @@ import CMarvinCore
 
 /// The format settings the user chose: deinterlace and quality per input kind (analog, DV; HDV shares the
 /// DV ones). -1 = the format's own default (pin_format_options). Stored per device by WindowModel under the
-/// Android app's keys: gui.deinterlace_analog / _dv, gui.quality_analog / _dv. Port of FormatChoices (Windows).
+/// Android app's keys: gui.deinterlace_analog / _dv, gui.quality_analog / _dv, and gui.pcm_audio (HDV MOV),
+/// gui.pcm_audio_mkv, gui.timecode_track (0 / 1). Port of FormatChoices (Windows).
 @MainActor @Observable
 final class FormatChoices {
-    enum Field { case deinterlaceAnalog, deinterlaceDv, qualityAnalog, qualityDv }
+    enum Field { case deinterlaceAnalog, deinterlaceDv, qualityAnalog, qualityDv, pcmAudio, pcmAudioMkv, timecodeTrack }
 
     /// Called after a value changed (the window model saves it and updates the output hint).
     @ObservationIgnored var onChanged: ((Field) -> Void)?
@@ -32,9 +33,18 @@ final class FormatChoices {
     var deinterlaceDv = -1 { didSet { if deinterlaceDv != oldValue { onChanged?(.deinterlaceDv) } } }
     var qualityAnalog = -1 { didSet { if qualityAnalog != oldValue { onChanged?(.qualityAnalog) } } }
     var qualityDv = -1 { didSet { if qualityDv != oldValue { onChanged?(.qualityDv) } } }
+    var pcmAudio = -1 { didSet { if pcmAudio != oldValue { onChanged?(.pcmAudio) } } }
+    var pcmAudioMkv = -1 { didSet { if pcmAudioMkv != oldValue { onChanged?(.pcmAudioMkv) } } }
+    var timecodeTrack = -1 { didSet { if timecodeTrack != oldValue { onChanged?(.timecodeTrack) } } }
 
     func deinterlace(analog: Bool) -> Int { analog ? deinterlaceAnalog : deinterlaceDv }
     func quality(analog: Bool) -> Int { analog ? qualityAnalog : qualityDv }
+
+    func pcmAudio(for f: pin_format_t?) -> Int { f == PIN_FMT_HDV_MKV ? pcmAudioMkv : pcmAudio }
+
+    func setPcmAudio(for f: pin_format_t?, _ value: Int) {
+        if f == PIN_FMT_HDV_MKV { pcmAudioMkv = value } else { pcmAudio = value }
+    }
 
     func setDeinterlace(analog: Bool, _ value: Int) {
         if analog { deinterlaceAnalog = value } else { deinterlaceDv = value }
@@ -66,9 +76,19 @@ struct FormatOptions {
     var keepFieldsHelp = ""
     var doubleRateHelp = ""
 
+    var hasPcmAudio = false
+    var pcmAudioDefault = false
+    var pcmAudioLabel = ""
+    var pcmAudioHelp = ""
+
+    var hasTimecodeTrack = false
+    var timecodeTrackDefault = false
+    var timecodeTrackLabel = ""
+    var timecodeTrackHelp = ""
+
     var note = ""
 
-    var hasAny: Bool { hasQuality || hasDeinterlace }
+    var hasAny: Bool { hasQuality || hasDeinterlace || hasPcmAudio || hasTimecodeTrack }
 
     init() {}
 
@@ -88,6 +108,14 @@ struct FormatOptions {
         doubleRateLabel = cString(o.deinterlace_double_label)
         keepFieldsHelp = cString(o.deinterlace_keep_help)
         doubleRateHelp = cString(o.deinterlace_double_help)
+        hasPcmAudio = o.has_pcm_audio != 0
+        pcmAudioDefault = o.pcm_audio_default != 0
+        pcmAudioLabel = cString(o.pcm_audio_label)
+        pcmAudioHelp = cString(o.pcm_audio_help)
+        hasTimecodeTrack = o.has_timecode_track != 0
+        timecodeTrackDefault = o.timecode_track_default != 0
+        timecodeTrackLabel = cString(o.timecode_track_label)
+        timecodeTrackHelp = cString(o.timecode_track_help)
         note = cString(o.note)
     }
 }
@@ -152,6 +180,21 @@ final class FormatOptionsModel {
             return q < 0 ? options.qualityDefault : Swift.min(Swift.max(q, options.qualityMin), options.qualityMax)
         }
         set { choices.setQuality(analog: analog, newValue) }
+    }
+
+    /// HDV MOV / MKV (each its own choice): the MP2 audio is converted to PCM. The stored choice, else the format's default.
+    var pcmAudio: Bool {
+        get {
+            let v = choices.pcmAudio(for: format)
+            return v < 0 ? options.pcmAudioDefault : v != 0
+        }
+        set { choices.setPcmAudio(for: format, newValue ? 1 : 0) }
+    }
+
+    /// The tape's timecode, MOV as a track, HDV MKV as a tag. The stored choice, else the format's default.
+    var timecodeTrack: Bool {
+        get { choices.timecodeTrack < 0 ? options.timecodeTrackDefault : choices.timecodeTrack != 0 }
+        set { choices.timecodeTrack = newValue ? 1 : 0 }
     }
 
     /// The data rate the quality comes to ("About 2.9 GB per hour (6.4 Mbit/s)"), "" for a format without it.

@@ -36,6 +36,10 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#if !defined(__ANDROID__)
+#include <dlfcn.h>
+#define HAVE_RTKIT 1
+#endif
 #endif
 
 #ifdef __linux__
@@ -78,6 +82,86 @@ static void *busy_main(void *arg)
         for (int i = 0; i < 100000; i++)
             __asm__ __volatile__("" ::: "memory");
     return NULL;
+}
+#endif
+
+#if defined(HAVE_RTKIT)
+/* RealtimeKit (org.freedesktop.RealtimeKit1, on most desktops for PipeWire / PulseAudio): sets a thread's
+ * negative nice value for a user whose limits do not allow it (down to -15; its policy: the user at the
+ * machine, not over ssh). libdbus is loaded at run time, so nothing depends on it. Its real-time call is not
+ * used: that needs RLIMIT_RTTIME on the whole process, and the kernel kills a process that exceeds it. */
+static struct {
+    void *(*bus_get_private)(int type, void *err);
+    void (*set_exit_on_disconnect)(void *conn, unsigned on);
+    void (*conn_close)(void *conn);
+    void (*conn_unref)(void *conn);
+    void *(*new_call)(const char *dest, const char *path, const char *iface, const char *method);
+    unsigned (*append_args)(void *msg, int first_type, ...);
+    void *(*send_block)(void *conn, void *msg, int timeout_ms, void *err);
+    void (*msg_unref)(void *msg);
+    int ok;
+} g_dbus;
+
+static void dbus_load(void)
+{
+    void *lib = dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);   /* stays loaded */
+    if (!lib)
+        return;
+    unsigned (*threads_init)(void) = NULL;
+    const struct { void *fn; const char *name; } f[] = {
+        { &g_dbus.bus_get_private, "dbus_bus_get_private" },
+        { &g_dbus.set_exit_on_disconnect, "dbus_connection_set_exit_on_disconnect" },
+        { &g_dbus.conn_close, "dbus_connection_close" },
+        { &g_dbus.conn_unref, "dbus_connection_unref" },
+        { &g_dbus.new_call, "dbus_message_new_method_call" },
+        { &g_dbus.append_args, "dbus_message_append_args" },
+        { &g_dbus.send_block, "dbus_connection_send_with_reply_and_block" },
+        { &g_dbus.msg_unref, "dbus_message_unref" },
+        { &threads_init, "dbus_threads_init_default" },
+    };
+    for (size_t i = 0; i < sizeof(f) / sizeof(f[0]); i++) {
+        void *sym = dlsym(lib, f[i].name);
+        if (!sym)
+            return;
+        memcpy(f[i].fn, &sym, sizeof(sym));
+    }
+    g_dbus.ok = threads_init() != 0;
+}
+
+/* The calling thread's nice value through RealtimeKit; 0, -1 refused or not there. */
+static int rtkit_nice(int nice)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, dbus_load);
+    if (!g_dbus.ok)
+        return -1;
+    void *conn = g_dbus.bus_get_private(1 /* DBUS_BUS_SYSTEM */, NULL);
+    if (!conn)
+        return -1;
+    g_dbus.set_exit_on_disconnect(conn, 0);
+    int rc = -1;
+    void *msg = g_dbus.new_call("org.freedesktop.RealtimeKit1", "/org/freedesktop/RealtimeKit1",
+                                "org.freedesktop.RealtimeKit1", "MakeThreadHighPriority");
+    uint64_t tid = (uint64_t)syscall(SYS_gettid);
+    int32_t prio = nice;
+    if (msg && g_dbus.append_args(msg, 't', &tid, 'i', &prio, 0)) {
+        void *reply = g_dbus.send_block(conn, msg, 500, NULL);   /* NULL: an error reply or none in time */
+        if (reply) {
+            rc = 0;
+            g_dbus.msg_unref(reply);
+        }
+    }
+    if (msg)
+        g_dbus.msg_unref(msg);
+    g_dbus.conn_close(conn);
+    g_dbus.conn_unref(conn);
+    return rc;
+}
+#elif defined(__linux__)
+static int rtkit_nice(int nice)
+{
+    (void)nice;
+    return -1;
 }
 #endif
 
@@ -132,7 +216,8 @@ void pin_thread_boost(pin_thread_boost_t *b)
         b->busy = 1;
     /* Real-time FIFO if RLIMIT_RTPRIO / CAP_SYS_NICE allow it (a low priority is enough: the
      * thread sleeps in poll() between completions); otherwise a negative nice value, which
-     * needs RLIMIT_NICE. Without either the thread stays at normal priority. */
+     * needs RLIMIT_NICE; otherwise that nice value through RealtimeKit. Without any of them the thread
+     * stays at normal priority. */
     struct sched_param sp = { .sched_priority = 10 };
     pthread_t self = pthread_self();
     if (pthread_getschedparam(self, &b->old_policy, &b->old_param) == 0 &&
@@ -146,7 +231,10 @@ void pin_thread_boost(pin_thread_boost_t *b)
     int old = getpriority(PRIO_PROCESS, (id_t)tid);
     if (errno == 0) {
         b->old_nice = old;
-        if (setpriority(PRIO_PROCESS, (id_t)tid, -10) == 0) {
+        int ok = setpriority(PRIO_PROCESS, (id_t)tid, -10) == 0;
+        if (!ok)
+            ok = b->rtkit = rtkit_nice(-10) == 0;
+        if (ok) {
             b->niced = b->raised = 1;
             t_boost = b;
         }
@@ -213,7 +301,8 @@ void pin_thread_serve_begin(pin_thread_serve_t *s)
     struct sched_param sp = { .sched_priority = 5 };
     if (sched_setscheduler(0, SCHED_FIFO | SCHED_RESET_ON_FORK, &sp) == 0)
         s->raised = 1;
-    else if (sched_setscheduler(0, s->old_policy, &s->old_param) == 0 && setpriority(PRIO_PROCESS, tid, -8) == 0)
+    else if (sched_setscheduler(0, s->old_policy, &s->old_param) == 0 &&
+             (setpriority(PRIO_PROCESS, tid, -8) == 0 || rtkit_nice(-8) == 0))
         s->raised = 1;
 #endif
 }
@@ -342,7 +431,7 @@ const char *pin_thread_boost_desc(const pin_thread_boost_t *b)
     if (b->rt)
         return "raised (SCHED_FIFO)";
     if (b->niced)
-        return "raised (nice -10)";
+        return b->rtkit ? "raised (nice -10, RealtimeKit)" : "raised (nice -10)";
     return "normal";
 #else
     return b->raised ? "raised" : "normal";

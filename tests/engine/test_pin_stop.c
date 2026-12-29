@@ -68,6 +68,17 @@ int main(void)
         pin_stop_message(PIN_STOP_DECODE_SLOW, 30, NULL, b, sizeof(b));
         CHECK(strstr(b, "could not keep up with the analog stream") != NULL, "decode slow default wording");
     }
+    pin_stop_message(PIN_STOP_USER, 45, NULL, b, sizeof(b));
+    pin_stop_append_missing(b, sizeof(b), 0);
+    CHECK(strcmp(b, "Capture finished: 45s captured.") == 0, "nothing missing, nothing said");
+    pin_stop_append_missing(b, sizeof(b), 1);
+    CHECK(strcmp(b, "Capture finished: 45s captured. 1 frame of the tape is missing: the camera could not be "
+                    "brought back to it.") == 0, "one missing frame");
+    pin_stop_message(PIN_STOP_USER, 45, NULL, b, sizeof(b));
+    pin_stop_append_missing(b, sizeof(b), 250);
+    CHECK(strcmp(b, "Capture finished: 45s captured. 250 frames of the tape are missing: the camera could not be "
+                    "brought back to them.") == 0, "missing frames");
+
     pin_stop_message(PIN_STOP_PIPE_SLOW, 30, NULL, b, sizeof(b));
     CHECK(strcmp(b, "Capture stopped with 30s captured, because the program reading the output "
                     "can't keep up.") == 0, "pipe slow wording");

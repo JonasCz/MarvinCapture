@@ -56,6 +56,11 @@ int pin_fmt_clamp_deinterlace(int d)
                                                                                : PIN_DEINTERLACE_DEFAULT;
 }
 
+int pin_fmt_pcm_audio(pin_format_t f, int v)
+{
+    return v < 0 ? f == PIN_FMT_HDV_MOV : v != 0;
+}
+
 int pin_fmt_clamp_ffv1(int c)
 {
     return c >= 0 && c < PIN_FFV1_LEVEL_COUNT ? c : PIN_FFV1_DEFAULT;
@@ -116,6 +121,26 @@ pin_status_t pin_fmt_options(pin_format_t f, pin_format_options_t *out)
          "coder and Smallest also its large context model: usually a few percent smaller files, "
          "how much depends on the tape, for more CPU time (a computer that cannot keep up ends "
          "the capture). Not offered any more: FFV1 is always written at Smallest.");
+
+    out->has_pcm_audio = f == PIN_FMT_HDV_MOV || f == PIN_FMT_HDV_MKV;
+    out->pcm_audio_default = pin_fmt_pcm_audio(f, -1);
+    COPY(out->pcm_audio_label, "Convert audio to PCM");
+    COPY(out->pcm_audio_help,
+         "MP2 audio (the HDV on-tape format) is smaller, but not compatible with all players. "
+         "Convert it to PCM (lossless) for bigger files and better compatibility.");
+
+    out->has_timecode_track = f == PIN_FMT_DV_MOV || f == PIN_FMT_HDV_MOV || f == PIN_FMT_HDV_MKV;
+    out->timecode_track_default = 1;
+    if (f == PIN_FMT_HDV_MKV) {
+        COPY(out->timecode_track_label, "Add timecode");
+        COPY(out->timecode_track_help,
+             "Stores the tape's timecode at the start of the file as a tag. MKV has no timecode track, so "
+             "many programs ignore it; use MOV if your editing program should show the timecode.");
+    } else {
+        COPY(out->timecode_track_label, "Add timecode track");
+        COPY(out->timecode_track_help,
+             "Editing programs then show the tape's timecode instead of starting every clip at 00:00:00:00.");
+    }
 
     if (pin_fmt_is_hwenc(f)) {
         if (is_dv(f))

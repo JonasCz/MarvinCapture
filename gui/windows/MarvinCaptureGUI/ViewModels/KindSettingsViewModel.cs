@@ -110,6 +110,7 @@ public sealed partial class KindSettingsViewModel : ObservableObject
 
     /// <summary>"DV error repair" / "HDV error repair".</summary>
     public string RepairLabel => $"{TabHeader} error repair";
+    public string RepairModeHeader => $"{RepairLabel} mode";
 
     public PinRepairMode EffectiveRepairMode => Native.RepairModeEffective(Kind, RepairMode, DeckSlowPlay);
 
@@ -131,7 +132,7 @@ public sealed partial class KindSettingsViewModel : ObservableObject
         }
     }
 
-    public string RepairText => Native.RepairModeText(EffectiveRepairMode);
+    public string RepairText => Native.RepairModeText(Kind, EffectiveRepairMode);
     public string RepairNote => Native.RepairModeNote(Kind, DeckSlowPlay);
     public bool HasRepairNote => RepairNote.Length > 0;
     /// <summary>Which settings belong to the mode: those of the retry, the speed for slow play.</summary>

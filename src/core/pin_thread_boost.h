@@ -23,7 +23,7 @@
  *   Windows  MMCSS "Capture" class, else THREAD_PRIORITY_HIGHEST
  *   macOS    the user-interactive QoS class
  *   Linux    SCHED_FIFO 10 if RLIMIT_RTPRIO allows, else nice -10 if RLIMIT_NICE
- *            does; plus a PM QoS request of 0 us on /dev/cpu_dma_latency (when
+ *            does, else nice -10 through RealtimeKit; plus a PM QoS request of 0 us on /dev/cpu_dma_latency (when
  *            the node is writable) so the CPUs stay out of deep idle states
  *            for the duration, or a keep-busy thread instead (see
  *            pin_thread_set_keep_busy); docs/reference/analog.md, "Power saving and
@@ -48,6 +48,7 @@ typedef struct {
     int old_qos;                /* qos_class_t before the boost */
 #elif defined(__linux__)
     int rt, niced;              /* which of SCHED_FIFO / nice took effect */
+    int rtkit;                  /* the nice value came from RealtimeKit */
     int old_policy, old_nice;
     struct sched_param old_param;
     int pmqos_fd;               /* open /dev/cpu_dma_latency, or -1 */
@@ -59,7 +60,7 @@ typedef struct {
 
 void pin_thread_boost(pin_thread_boost_t *b);
 void pin_thread_unboost(pin_thread_boost_t *b);
-/* "raised (SCHED_FIFO)", "raised (nice -10)", "raised" or "normal" */
+/* "raised (SCHED_FIFO)", "raised (nice -10)", "raised (nice -10, RealtimeKit)", "raised" or "normal" */
 const char *pin_thread_boost_desc(const pin_thread_boost_t *b);
 /* The CPU idle-state limit of a boosted thread for the log: "set", "not available, keeping a
  * core busy instead", ... */
@@ -70,7 +71,8 @@ const char *pin_thread_boost_latency_desc(const pin_thread_boost_t *b);
  * Always below the USB threads:
  *   Windows  THREAD_PRIORITY_HIGHEST
  *   macOS    the user-interactive QoS class, relative priority -5
- *   Linux    SCHED_FIFO 5, else nice -8 (Android: always this one), each only where the limits allow it
+ *   Linux    SCHED_FIFO 5, else nice -8 (Android: always this one), each only where the limits allow it,
+ *            else nice -8 through RealtimeKit
  * Threads it creates start at normal priority: on Linux by SCHED_RESET_ON_FORK (FFmpeg's too), on macOS
  * those made with pin_thread_create_normal(). An FCP write response is a chain of EP1 round
  * trips, each a wake-up of this thread; at normal priority on a loaded PC they added up to more than

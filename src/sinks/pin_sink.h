@@ -61,6 +61,8 @@ typedef struct {
     int deinterlace;             /* sink_hwenc: a pin_deinterlace_t */
     int video_quality;           /* sink_hwenc: 0..51, lower = better (pin_hwenc.h) */
     int ffv1_compression;        /* sink_ffv1: a pin_ffv1_compression_t */
+    int pcm_audio;               /* sink_hdvmux: the MP2 audio decoded to 16-bit PCM; 0: copied */
+    int timecode_track;          /* sink_rewrap (MOV), sink_hdvmux: the tape's timecode, MOV a track, MKV a tag */
 } pin_sink_params_t;
 
 typedef struct {

@@ -407,7 +407,7 @@ enum Pin {
     // the core's. deck: the status' deck_slow_play.
     static let repairModeCount = Int(PIN_REPAIR_COUNT.rawValue)
     static func repairModeLabel(_ mode: Int) -> String { string(pin_repair_mode_label(Int32(mode))) }
-    static func repairModeText(_ mode: Int) -> String { string(pin_repair_mode_text(Int32(mode))) }
+    static func repairModeText(kind: pin_kind_t, _ mode: Int) -> String { string(pin_repair_mode_text(kind, Int32(mode))) }
     /// Why only one mode can be chosen (HDV, a deck without slow play), else "".
     static func repairModeNote(kind: pin_kind_t, deck: Int32) -> String { string(pin_repair_mode_note(kind, deck)) }
     static func repairModeAllowed(kind: pin_kind_t, _ mode: Int, deck: Int32) -> Bool {

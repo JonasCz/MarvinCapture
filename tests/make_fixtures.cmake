@@ -37,6 +37,7 @@ endif()
 
 set(files dv-pal.dv dv-ntsc.dv dv-pal-32k.dv hdv.ts hdv-720p.ts hdv-split-a1.ts hdv-split-x.ts
           hdv-split-a2.ts hdv-split-b.ts hdv-repair.ts hdv-repair-closed.ts hdv-repair-jump.ts
+          hdv-repair-sony.ts
           dvusb-pal.bin dvusb-ntsc.bin dvusb-pal-ntsc.bin
           dvusb-dv-hdv-dv.bin dvusb-pal-48k-32k.bin dvusb-hdv-dv.bin
           dv-pal.avi dv-pal.mov hdv.mkv hdv.mov analog-ffv1.mkv analog-yuy2.avi mjpeg.avi)
@@ -154,6 +155,8 @@ hdv_split_piece(hdv-split-b.ts 1.90 1.92 05:00:00:00 837.28 12)
 #   repair-closed  3 s, closed GOPs
 #   repair-jump    1.5 s, its clock at 5000 s, its timecode where repair-closed's ends (joined
 #                  after it: a jump of the camera clock alone, as when a camera pauses)
+#   repair-sony    3 s, open GOPs, coded as a Sony HDR-HC1 does: non-linear quantiser scale, intra VLC
+#                  table 1, alternate scan
 function(hdv_repair_piece out seconds offset timecode flags)   # ARGN: more encoder options
     ffmpeg(${out} -f lavfi -i testsrc2=size=1440x1080:rate=25:duration=${seconds}
            -f lavfi -i sine=frequency=997:sample_rate=48000:duration=${seconds}
@@ -167,8 +170,10 @@ endfunction()
 hdv_repair_piece(hdv-repair.ts 6 834 00:20:00:00 +ilme+ildct)
 hdv_repair_piece(hdv-repair-closed.ts 3 900 00:20:00:00 +ilme+ildct+cgop -sc_threshold 1000000000)
 hdv_repair_piece(hdv-repair-jump.ts 1.5 5000 00:20:03:00 +ilme+ildct)
+hdv_repair_piece(hdv-repair-sony.ts 3 700 00:20:00:00 +ilme+ildct
+                 -non_linear_quant 1 -qmax 28 -intra_vlc 1 -alternate_scan 1)
 foreach(ts hdv.ts hdv-720p.ts hdv-split-a1.ts hdv-split-x.ts hdv-split-a2.ts hdv-split-b.ts
-           hdv-repair.ts hdv-repair-closed.ts hdv-repair-jump.ts)
+           hdv-repair.ts hdv-repair-closed.ts hdv-repair-jump.ts hdv-repair-sony.ts)
     file(SIZE "${OUT}/${ts}" ts_size)
     math(EXPR ts_rest "${ts_size} % 188")
     if(ts_size EQUAL 0 OR NOT ts_rest EQUAL 0)

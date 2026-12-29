@@ -16,15 +16,7 @@
 
 # Hardware-free ctest coverage for src/sinks. Pulled in by
 # src/sinks/CMakeLists.txt (which already has pinnacle_sinks -> pinnacle_core
-# -> the minimal static FFmpeg wired up). Each test also needs
-# pinnacle_engine_pure for dv_subcode_parse_frame(); that target is only
-# defined once src/engine/CMakeLists.txt has run, which the top-level
-# CMakeLists.txt add_subdirectory()s before src/sinks.
-
-if(NOT TARGET pinnacle_engine_pure)
-    message(FATAL_ERROR "tests/sinks needs pinnacle_engine_pure (src/engine); "
-                         "add_subdirectory(src/engine) must run before src/sinks")
-endif()
+# -> pinnacle_engine_pure -> the minimal static FFmpeg wired up).
 
 # The tests that read recordings use the ones made at test time by the fixture-setup test
 # pin_test_data (tests/CMakeLists.txt, tests/data/README.md) in PIN_TEST_DATA.
@@ -61,7 +53,8 @@ if(UNIX AND NOT APPLE)
 endif()
 add_test(NAME test_hdv_repair COMMAND test_hdv_repair
     "${PIN_TEST_DATA}/hdv-repair.ts" "${PIN_TEST_DATA}/hdv-repair-closed.ts"
-    "${PIN_TEST_DATA}/hdv-repair-jump.ts" "${PIN_TEST_DATA}/hdv-720p.ts" "${CMAKE_CURRENT_BINARY_DIR}")
+    "${PIN_TEST_DATA}/hdv-repair-jump.ts" "${PIN_TEST_DATA}/hdv-720p.ts" "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PIN_TEST_DATA}/hdv-repair-sony.ts")
 set_tests_properties(test_hdv_repair PROPERTIES FIXTURES_REQUIRED pin_test_data)
 
 add_executable(test_stdout_sinks test_stdout_sinks.c)

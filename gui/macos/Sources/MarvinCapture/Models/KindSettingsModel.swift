@@ -112,7 +112,7 @@ final class KindSettingsModel: Identifiable {
         get { Pin.repairModeEffective(kind: kind, repairMode, deck: deckSlowPlay) }
         set { if newValue != repairModeIndex && repairModeAllowed(newValue) { repairMode = newValue } }
     }
-    var repairText: String { Pin.repairModeText(repairModeIndex) }
+    var repairText: String { Pin.repairModeText(kind: kind, repairModeIndex) }
     var repairNote: String { Pin.repairModeNote(kind: kind, deck: deckSlowPlay) }
     /// Which settings belong to the mode: those of the retry, the speed for slow play.
     var repairRetries: Bool { Pin.repairModeRetries(repairModeIndex) }

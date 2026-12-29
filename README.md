@@ -135,9 +135,9 @@ A `.deb` for Ubuntu 22.04+ / Debian 12+ (amd64, arm64); CLI only, there is no Li
 sudo apt install ~/Downloads/marvincapture_<version>_amd64.deb
 ```
 
-This installs `/usr/bin/MarvinCaptureCLI` (program, core library and firmware are in `/usr/lib/marvincapture/`) and two udev rules: one gives all users access to the capture devices, the other to `/dev/cpu_dma_latency` (see below), so no sudo is needed to capture. Unplug and replug the device after installing.
+This installs `/usr/bin/MarvinCaptureCLI` (program, core library and firmware are in `/usr/lib/marvincapture/`), two udev rules: one gives all users access to the capture devices, the other to `/dev/cpu_dma_latency` (see below), so no sudo is needed to capture, and `/etc/security/limits.d/60-marvincapture.conf`, which lets members of the `audio` group give time-critical threads a higher priority (see below). Unplug and replug the device after installing.
 
-To uninstall: `sudo apt remove marvincapture`.
+To uninstall: `sudo apt remove marvincapture` (`sudo apt purge marvincapture` also removes the file in `/etc`).
 
 ### Android:
 * Install the APK from the releases section. Note that Android is less well tested as I don't use it myself. It is not in the Play Store because I don't want to pay for it.
@@ -154,6 +154,12 @@ Connect the device directly to a USB root port, not via a hub, to ensure it does
 
 Installing the .deb package installs everything that's needed.
 
+Recommended, above all if other programs keep the CPU busy during a capture or playout: add your user to the `audio` group, so MarvinCapture may raise the priority of its time-critical threads. Then log out and in again:
+
+* `sudo usermod -aG audio $USER`
+
+Without this it asks RealtimeKit (rtkit, present on most desktops), which normally works only for the user logged in at the machine, not over ssh. If that is refused too, the threads run at normal priority; everything still works, but a busy computer is more likely to cause lost frames. The log says which one applies (`USB thread priority ...`).
+
 <details>
 <summary>Manual udev rule installation if building from source.</summary>
 
@@ -165,6 +171,10 @@ Also requires a udev rule allowing the application to disable the CPU C3 deep sl
 
 * `echo 'KERNEL=="cpu_dma_latency", MODE="0666"' | sudo tee /etc/udev/rules.d/99-cpu-dma-latency.rules`
 * `sudo udevadm control --reload && sudo udevadm trigger /dev/cpu_dma_latency`
+
+The thread priority limits for the `audio` group (see above) are also in the .deb package; from the source tree:
+
+* `sudo install -m 644 packaging/linux/limits-marvincapture.conf /etc/security/limits.d/60-marvincapture.conf`
 </details>
 
 ### MacOS

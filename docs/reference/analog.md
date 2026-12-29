@@ -664,7 +664,8 @@ things, all in `pinnacle_analog.c`:
   (analog and DV) is raised by `pin_thread_boost` in `pin_thread_boost.c`: on Windows it
   joins MMCSS's "Capture" class (`AvSetMmThreadCharacteristicsW`; failing
   that, `THREAD_PRIORITY_HIGHEST`), on macOS it takes the user-interactive QoS class, on
-  Linux SCHED_FIFO 10 (or nice -10, if the rlimits allow either), so the encoder
+  Linux SCHED_FIFO 10 (or nice -10, if the rlimits allow either; else nice -10 through
+  RealtimeKit), so the encoder
   threads and the GUI cannot starve it. The analog log says `thread priority raised`.
   Priority alone did not help on Linux (see above).
 - **Nothing else on that thread.** It only reaps, reassembles and resubmits.

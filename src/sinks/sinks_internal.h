@@ -52,6 +52,15 @@ pin_sink_t *sink_hdvmux_create(pin_format_t format); /* HDV_MOV, HDV_MKV: live, 
 /* Tests only: sink_hdvmux's limit of bytes waiting for a repair before it gives up (behind), and
  * a delay each repair takes on top. Call between create and open. */
 void sink_hdvmux_test_set(pin_sink_t *s, uint64_t pend_limit, int worker_delay_ms);
+/* Marks a closed MOV's open-GOP I pictures as random access points for players that read only
+ * 'stss' (mov_rap.c). The bytes the file grew by, 0 if it has none, -1 on an error (the file
+ * still plays, as it was). */
+long long mov_add_rap_group(const char *path);
+/* Gives a MOV's or MKV's video stream the tape's timecode (sink_timecode.c), before avformat_write_header()
+ * and with avg_frame_rate set: the file's first frame is `back` frames before hh:mm:ss:ff
+ * (negative: after). -1 if that is no timecode at this frame rate; the file then has none. */
+struct AVStream;
+int pin_sink_set_timecode(struct AVStream *v, int hh, int mm, int ss, int ff, int drop, int64_t back);
 
 /* Tests only (pin_sink_fault.c): the seam PIN_TEST_WRITE_FAIL_AFTER=<bytes>, a file that takes
  * that many bytes and refuses the rest, as a full drive would. pin_sink_fault_budget() is a new

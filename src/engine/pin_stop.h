@@ -88,6 +88,10 @@ void pin_stop_message(pin_stop_reason_t reason, double captured_s, const char *d
  * why: pin_keepup_why()'s text, may be NULL / "". */
 void pin_stop_decode_slow_text(int software, const char *why, char *out, size_t cap);
 
+/* Appends " 12 frames of the tape are missing: the camera could not be brought back to them." (frames a
+ * retry gave up on, pin_retry_stats_t.missing); nothing for 0. */
+void pin_stop_append_missing(char *out, size_t cap, uint64_t frames);
+
 /* "No video received; nothing was captured to PATH." for a capture that ended
  * without a single frame (path "-" or NULL: "... to standard output"), then, unless
  * reason is PIN_STOP_USER, " The capture stopped because <detail>." (detail as for

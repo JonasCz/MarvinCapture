@@ -20,7 +20,7 @@
  * reset with the AC-link off, the ADV7179 set-up for both outputs), the OUT chunks (16 KiB,
  * alternating EP 0x02 / 0x06, line records parsed back), a file (an uncompressed AVI as the analog
  * capture writes) to its end or for a number of seconds, looped, its last frame held, a NUT stream on
- * stdin, the image's colour bars, the encoder and codec settings, a file of another size or the wrong
+ * stdin, a sender that pauses or stops sending, the image's colour bars, the encoder and codec settings, a file of another size or the wrong
  * standard refused with the reason, stop, the end state (outputs dark, streams off), and
  * MarvinPlayoutAnalog's command line (pin_playout_parse_args). */
 
@@ -70,6 +70,7 @@ typedef struct {
     int paced;
     double paced_t0;              /* when streams went on (s) */
     double line_rate;
+    long long lead_min_late;      /* paced: its minimum from 0.5 s on */
     long long lead_max_seen;      /* paced: max of (TL received - the image's TL) at each chunk */
     int tl_order_bad;
     unsigned fail_after;          /* out_queue fails from this chunk on (0: never) */
@@ -217,6 +218,8 @@ static int m_out_queue(void *u, int ep, const uint8_t *d, size_t len)
         long long lead = (long long)M.last_tl - (long long)model_tl();
         if (lead > M.lead_max_seen)
             M.lead_max_seen = lead;
+        if (now_s() - M.paced_t0 > 0.5 && lead < M.lead_min_late)
+            M.lead_min_late = lead;
     }
     pthread_mutex_unlock(&M.mu);
     return 0;
@@ -649,6 +652,99 @@ static void test_stdin(void)
     remove(path);
 }
 
+/* stdin as a pipe whose sender pauses: the bytes up to frame `first` at once, then pause_ms, then the rest */
+typedef struct {
+    const char *path;
+    int fd;
+    size_t first;
+    int pause_ms;
+} feed_t;
+
+static void *feed_main(void *arg)
+{
+    feed_t *f = arg;
+    static uint8_t buf[65536];
+    FILE *in = fopen(f->path, "rb");
+    size_t sent = 0, n;
+    int paused = 0;
+    while (in && (n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        for (size_t at = 0; at < n;) {
+#if defined(_WIN32)
+            int k = _write(f->fd, buf + at, (unsigned)(n - at));
+#else
+            ssize_t k = write(f->fd, buf + at, n - at);
+#endif
+            if (k <= 0)
+                goto end;
+            at += (size_t)k;
+        }
+        sent += n;
+        if (!paused && sent >= f->first && f->pause_ms) {
+            paused = 1;
+            struct timespec ts = { f->pause_ms / 1000, (f->pause_ms % 1000) * 1000000L };
+            nanosleep(&ts, NULL);
+        }
+    }
+end:
+    if (in)
+        fclose(in);
+    return NULL;
+}
+
+/* The decode thread runs ahead of the playout: a source that stands still for 1.2 s does not reach the
+ * lines. stop: the sender sends no more and keeps the pipe open; a stop must not wait for it. */
+static void test_slow_source(int stop)
+{
+    const char *path = "test_pin_playout_slow.nut";
+    const int frames = stop ? 20 : 45;
+    CHECK(write_nut(path, frames, MKTAG('Y', 'U', 'Y', '2'), 0) == 0, "NUT written");
+    int fds[2];
+#if defined(_WIN32)
+    int r = _pipe(fds, 65536, _O_BINARY | _O_NOINHERIT);
+#else
+    int r = pipe(fds);
+#endif
+    CHECK(r == 0, "pipe");
+    if (r != 0)
+        return;
+    int saved = dup(0);
+    dup2(fds[0], 0);
+    close(fds[0]);
+    feed_t f = { path, fds[1], (size_t)36 * 720 * 576 * 2, stop ? 0 : 1200 };
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, feed_main, &f) == 0, "sender");
+    model_reset();
+    M.paced = 1;
+    M.line_rate = 15625.0;
+    M.lead_min_late = 1 << 30;
+    pin_playout_opts_t o;
+    file_opts(&o, "-");
+    pin_playout_t *p = NULL;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (slow source)");
+    if (stop) {
+        pthread_join(th, NULL);           /* everything is sent; the pipe stays open */
+        struct timespec ts = { 0, 300000000 };
+        nanosleep(&ts, NULL);
+        double t0 = now_s();
+        pin_playout_stop(p);
+        CHECK(now_s() - t0 < 5.0, "the stop does not wait for the sender");
+        CHECK(M.regs[PIN_APLAY_REG_CTRL] == 0, "outputs dark");
+        close(fds[1]);
+    } else {
+        pthread_join(th, NULL);
+        close(fds[1]);
+        pin_playout_status_t st = wait_end(p, 20000);
+        CHECK(st.state == PIN_PLAYOUT_ENDED, "slow source: played to its end");
+        CHECK(st.frames >= 45 && st.frames <= 46, "slow source: its frames");
+        printf("  slow source: lowest lead %lld lines\n", M.lead_min_late);
+        CHECK(M.lead_min_late > 0, "the pause did not reach the lines");
+        pin_playout_stop(p);
+    }
+    dup2(saved, 0);
+    close(saved);
+    remove(path);
+}
+
 static void test_file(int video_first, double seconds)
 {
     const char *path = "test_pin_playout.avi";
@@ -893,6 +989,8 @@ int main(void)
     test_bars();
     test_settings();
     test_stdin();
+    test_slow_source(0);
+    test_slow_source(1);
     test_file(0, 0);
     test_file(1, 0);
     test_file(1, 0.32);   /* the last frame's audio comes after its picture: read it before the end */

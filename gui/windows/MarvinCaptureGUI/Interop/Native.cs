@@ -1380,8 +1380,8 @@ public static unsafe partial class Native
     public static string RepairModeLabel(PinRepairMode mode) => PtrToUtf8(pin_repair_mode_label((int)mode));
 
     [LibraryImport(Lib)]
-    private static partial nint pin_repair_mode_text(int mode);
-    public static string RepairModeText(PinRepairMode mode) => PtrToUtf8(pin_repair_mode_text((int)mode));
+    private static partial nint pin_repair_mode_text(PinKind kind, int mode);
+    public static string RepairModeText(PinKind kind, PinRepairMode mode) => PtrToUtf8(pin_repair_mode_text(kind, (int)mode));
 
     [LibraryImport(Lib)]
     private static partial nint pin_repair_mode_note(PinKind kind, int deckSlowPlay);

@@ -127,7 +127,7 @@ static AVCodecContext *try_open(const AVCodec *codec, pin_hwenc_codec_t c,
     e->color_range = AVCOL_RANGE_MPEG;
     if (cfg->is_625) {
         e->color_primaries = AVCOL_PRI_BT470BG;
-        e->color_trc = AVCOL_TRC_GAMMA28;
+        e->color_trc = AVCOL_TRC_SMPTE170M;   /* see sink_ffv1.c */
         e->colorspace = AVCOL_SPC_BT470BG;
     } else {
         e->color_primaries = AVCOL_PRI_SMPTE170M;

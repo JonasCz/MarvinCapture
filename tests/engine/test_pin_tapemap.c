@@ -1,0 +1,497 @@
+/*
+ * Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* pin_tapemap: runs and places by key / TIME CODE (a timecode that starts over, garbled keys, lost units,
+ * the DTS wrap) and by picture fingerprint. */
+#include "pin_tapemap.h"
+#include "dv_subcode.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static int g_failures = 0;
+#define CHECK(c, msg) do { if (!(c)) { printf("FAIL: %s\n", msg); g_failures++; } } while (0)
+
+#define FPS 25.0
+#define AT(i) ((i) / FPS)
+
+static uint32_t g_seed = 12345;
+static uint32_t rnd(void)
+{
+    g_seed ^= g_seed << 13;
+    g_seed ^= g_seed >> 17;
+    g_seed ^= g_seed << 5;
+    return g_seed;
+}
+
+static pin_print_t random_print(void)
+{
+    pin_print_t p;
+    p.n = PIN_PRINT_HASHES;
+    for (int i = 0; i < p.n; i++)
+        p.h[i] = rnd() | 1;
+    return p;
+}
+
+static pin_tapemap_unit_t unit(int i, int64_t key)
+{
+    pin_tapemap_unit_t u;
+    memset(&u, 0, sizeof(u));
+    u.pos = AT(i);
+    u.dur = 1 / FPS;
+    u.key_valid = u.tc_valid = key >= 0;
+    u.key = u.tc = key;
+    return u;
+}
+
+static void add(pin_tapemap_t *m, int i, int64_t key)
+{
+    pin_tapemap_unit_t u = unit(i, key);
+    CHECK(pin_tapemap_add(m, &u) == 0, "add");
+}
+
+static int near_to(double a, double b) { return fabs(a - b) < 0.001; }
+
+static void test_runs(void)
+{
+    pin_tapemap_t *m = pin_tapemap_new(FPS, 0, FPS);
+    pin_tapemap_place_t at;
+    CHECK(pin_tapemap_runs(m) == 0 && pin_tapemap_end(m) == 0, "empty");
+    CHECK(!pin_tapemap_by_key(m, 5, 0, 1e9, 0, 10, &at), "nothing in an empty map");
+    for (int i = 0; i < 500; i++) add(m, i, i);
+    for (int i = 500; i < 800; i++) add(m, i, i - 500);
+    CHECK(pin_tapemap_runs(m) == 2, "two recordings, two runs");
+    CHECK(pin_tapemap_by_key(m, 100, 0, 1e9, 0, 0, &at) && near_to(at.pos, AT(100)) && at.places == 2 && at.run == 0,
+          "first candidate");
+    CHECK(pin_tapemap_by_key(m, 100, 0, 1e9, 30, 0, &at) && near_to(at.pos, AT(600)) && at.run == 1, "nearest candidate");
+    CHECK(pin_tapemap_by_key(m, 100, 20, 1e9, 0, 0, &at) && near_to(at.pos, AT(600)) && at.places == 1, "lo");
+    CHECK(pin_tapemap_by_key(m, 100, 0, 20, 30, 0, &at) && near_to(at.pos, AT(100)) && at.places == 1, "hi");
+    CHECK(pin_tapemap_by_tc(m, 0, 0, 1e9, 19, 0, &at) && near_to(at.pos, AT(500)) && at.places == 2, "by tc");
+    for (int i = 800; i < 1000; i++) add(m, i, i - 800);
+    CHECK(pin_tapemap_runs(m) == 3, "three recordings");
+    CHECK(pin_tapemap_by_key(m, 100, 0, 1e9, 36, 0, &at) && near_to(at.pos, AT(900)) && at.places == 3, "third");
+    CHECK(!pin_tapemap_by_key(m, 600, 0, 1e9, 0, 3, &at), "too far beyond");
+    CHECK(pin_tapemap_by_key(m, 524, 0, 1e9, 0, 3, &at) && near_to(at.pos, AT(524)) && at.places == 1, "beyond the end");
+    CHECK(near_to(pin_tapemap_end(m), AT(1000)) && pin_tapemap_count(m) == 1000, "end and count");
+    CHECK(pin_tapemap_bytes(m) > 1000 * 8, "bytes");
+    pin_tapemap_clear(m);
+    CHECK(pin_tapemap_count(m) == 0 && pin_tapemap_runs(m) == 0, "clear");
+
+    for (int i = 0; i < 100; i++) add(m, i, 1000 + i);
+    CHECK(!pin_tapemap_by_key(m, 975, 0, 1e9, 0, 2, &at), "before the start is outside lo");
+    CHECK(pin_tapemap_by_key(m, 975, -10, 1e9, 0, 2, &at) && near_to(at.pos, -1.0), "beyond the start");
+    pin_tapemap_free(m);
+}
+
+static void test_garbled_and_lost(void)
+{
+    pin_tapemap_t *m = pin_tapemap_new(FPS, 0, FPS);
+    pin_tapemap_place_t at;
+    for (int i = 0; i < 300; i++) {
+        int64_t key = 1000 + i;
+        if (i == 0) key = 7;                        /* the very first one too */
+        if (i == 100 || i == 101) key = 500000 + i * 1000;
+        if (i == 200) key = 3;
+        if (i % 17 == 5) key = -1;                  /* keyless */
+        add(m, i, key);
+    }
+    CHECK(pin_tapemap_runs(m) == 1, "garbled keys make no run");
+    CHECK(!pin_tapemap_by_key(m, 3, 0, 1e9, 0, 0, &at), "a lone misfit is no candidate");
+    CHECK(!pin_tapemap_by_key(m, 7, 0, 1e9, 0, 0, &at), "nor a garbled first one");
+    CHECK(pin_tapemap_by_key(m, 1200, 0, 1e9, 0, 0, &at) && near_to(at.pos, AT(200)), "interpolated over it");
+    pin_tapemap_clear(m);
+
+    /* 50 frames lost at unit 100: the keys jump ahead, the positions do not */
+    for (int i = 0; i < 200; i++) add(m, i, i < 100 ? i : i + 50);
+    CHECK(pin_tapemap_runs(m) == 1, "lost units: the same run");
+    CHECK(pin_tapemap_by_key(m, 120, 0, 1e9, 0, 0, &at) && at.pos > AT(99) - 0.001 && at.pos < AT(100) + 0.001,
+          "a lost key lies where the gap is");
+    CHECK(pin_tapemap_by_key(m, 170, 0, 1e9, 0, 0, &at) && near_to(at.pos, AT(120)), "after the gap");
+    pin_tapemap_free(m);
+}
+
+static void test_insert_fix(void)
+{
+    pin_tapemap_t *m = pin_tapemap_new(FPS, 0, FPS);
+    pin_tapemap_place_t at;
+    for (int i = 0; i < 200; i++)
+        if (i < 80 || i >= 90)
+            add(m, i, i == 150 ? 9999 : i);
+    for (int i = 80; i < 90; i++) {
+        pin_tapemap_unit_t u = unit(i, i);
+        u.print = random_print();
+        CHECK(pin_tapemap_insert(m, &u) == 0, "insert");
+    }
+    CHECK(pin_tapemap_count(m) == 200 && pin_tapemap_runs(m) == 1, "inserted");
+    CHECK(pin_tapemap_by_key(m, 85, 0, 1e9, 0, 0, &at) && near_to(at.pos, AT(85)), "inserted key");
+    CHECK(!pin_tapemap_by_key(m, 9999, 0, 1e9, 0, 0, &at), "garbled");
+    pin_print_t pr = random_print();
+    pin_tapemap_fix(m, AT(150) + 0.01, 1, 150, &pr);
+    CHECK(pin_tapemap_by_print(m, &pr, 1, 0, 1e9, 0, &at) && near_to(at.pos, AT(150)), "fixed print");
+    pin_tapemap_fix(m, AT(150), 1, 5000, NULL);
+    CHECK(!pin_tapemap_by_key(m, 5000, 0, 1e9, 0, 0, &at), "a fixed key that fits no run");
+    pin_tapemap_fix(m, AT(150), 1, 150, NULL);
+    CHECK(pin_tapemap_by_key(m, 150, 0, 1e9, 0, 0, &at) && near_to(at.pos, AT(150)), "fixed key");
+    pin_tapemap_fix(m, 100.0, 1, 1, &pr);
+    CHECK(pin_tapemap_by_print(m, &pr, 1, 0, 1e9, 0, &at) && at.places == 1, "no unit there: nothing fixed");
+    pin_tapemap_free(m);
+}
+
+static void test_remove_and_at(void)
+{
+    pin_tapemap_t *m = pin_tapemap_new(FPS, 0, FPS);
+    pin_tapemap_place_t at;
+    int64_t v = -1;
+    CHECK(pin_tapemap_run_at(m, 0) == -1 && !pin_tapemap_key_at(m, 0, &v), "empty");
+    pin_tapemap_remove(m, 0, 10);
+    pin_print_t pr = random_print();
+    for (int i = 0; i < 300; i++) {
+        pin_tapemap_unit_t u = unit(i, i == 50 ? -1 : i == 60 ? 9000 : i < 200 ? i : i - 200);
+        if (i == 250)
+            u.print = pr;
+        pin_tapemap_add(m, &u);
+    }
+    CHECK(pin_tapemap_run_at(m, AT(10)) == 0 && pin_tapemap_run_at(m, AT(250)) == 1, "run_at");
+    CHECK(pin_tapemap_run_at(m, AT(400)) == -1 && pin_tapemap_run_at(m, -1) == -1, "run_at outside");
+    CHECK(pin_tapemap_key_at(m, AT(10), &v) && v == 10, "key_at");
+    CHECK(pin_tapemap_key_at(m, AT(50), &v) && v == 50, "a keyless unit");
+    CHECK(pin_tapemap_tc_at(m, AT(60), &v) && v == 60, "a garbled unit");
+    CHECK(!pin_tapemap_key_at(m, AT(500), &v), "no unit");
+
+    pin_tapemap_remove(m, AT(100) - 0.001, AT(125) - 0.001);
+    CHECK(pin_tapemap_count(m) == 275 && pin_tapemap_runs(m) == 2, "removed");
+    CHECK(pin_tapemap_run_at(m, AT(110)) == 0 && pin_tapemap_key_at(m, AT(110), &v) && v == 110, "in the hole");
+    CHECK(pin_tapemap_by_key(m, 130, 0, AT(199), 0, 0, &at) && near_to(at.pos, AT(130)), "positions stay");
+    CHECK(pin_tapemap_by_print(m, &pr, 1, 0, 1e9, 0, &at) && near_to(at.pos, AT(250)), "prints move along");
+    pin_tapemap_remove(m, AT(200) - 0.001, 1e9);
+    CHECK(pin_tapemap_runs(m) == 1 && near_to(pin_tapemap_end(m), AT(200)), "a whole run removed");
+    add(m, 200, 0);
+    add(m, 201, 1);
+    add(m, 202, 2);
+    CHECK(pin_tapemap_runs(m) == 2, "adding goes on after a remove");
+
+    CHECK(pin_tapemap_fix(m, AT(50), 1, 50, NULL) == 1, "fix");
+    CHECK(pin_tapemap_by_tc(m, 50, 0, 1e9, 0, 0, &at) && near_to(at.pos, AT(50)), "a missing tc is set with the key");
+    CHECK(pin_tapemap_fix(m, AT(60), 1, 60, NULL) == 1 && pin_tapemap_tc_at(m, AT(60), &v) && v == 60, "tc follows");
+    CHECK(pin_tapemap_fix(m, 100.0, 1, 1, NULL) == 0, "no unit to fix");
+    pin_tapemap_free(m);
+
+    m = pin_tapemap_new(90000, (int64_t)1 << 33, FPS);
+    for (int i = 0; i < 20; i++) {
+        pin_tapemap_unit_t u = unit(i, (int64_t)i * 3600);
+        u.tc = 100 + i;
+        if (i == 10)
+            u.key_valid = u.tc_valid = 0;
+        pin_tapemap_add(m, &u);
+    }
+    pin_tapemap_fix(m, AT(10), 1, 36000, NULL);
+    CHECK(pin_tapemap_key_at(m, AT(10), &v) && v == 36000, "HDV key fixed");
+    CHECK(pin_tapemap_tc_at(m, AT(10), &v) && v == 110, "HDV: the key is no TIME CODE");
+
+    /* a loop of removes and inserts over an hour of tape */
+    pin_tapemap_free(m);
+    m = pin_tapemap_new(FPS, 0, FPS);
+    for (int i = 0; i < 90000; i++)
+        add(m, i, i);
+    clock_t t0 = clock();
+    for (int i = 0; i < 100; i++) {
+        pin_tapemap_unit_t u = unit(1000 + i, 1000 + i);
+        pin_tapemap_remove(m, AT(1000 + i) - 0.001, AT(1000 + i) + 0.001);
+        pin_tapemap_insert(m, &u);
+    }
+    double ms = (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC / 200;
+    printf("remove / insert over 90000 units: %.2f ms each\n", ms);
+    CHECK(ms < 20 && pin_tapemap_count(m) == 90000 && pin_tapemap_runs(m) == 1, "remove / insert loop");
+    pin_tapemap_free(m);
+}
+
+static void test_wrap(void)
+{
+    const int64_t wrap = (int64_t)1 << 33;
+    pin_tapemap_t *m = pin_tapemap_new(90000, wrap, FPS);
+    pin_tapemap_place_t at;
+    for (int i = 0; i < 200; i++) {
+        pin_tapemap_unit_t u = unit(i, (wrap - 100 * 3600 + i * 3600) % wrap);
+        u.tc = 5000 + i;
+        if (i % 3 == 1) u.key_valid = 0;
+        pin_tapemap_add(m, &u);
+    }
+    CHECK(pin_tapemap_runs(m) == 1, "the DTS wrap is no new run");
+    CHECK(pin_tapemap_by_key(m, 50 * 3600, 0, 1e9, 0, 0, &at) && near_to(at.pos, AT(150)), "after the wrap");
+    CHECK(pin_tapemap_by_key(m, wrap - 50 * 3600, 0, 1e9, 0, 0, &at) && near_to(at.pos, AT(50)), "before the wrap");
+    CHECK(pin_tapemap_by_key(m, 0, 0, 1e9, 0, 0, &at) && near_to(at.pos, AT(100)), "at the wrap");
+    CHECK(pin_tapemap_by_tc(m, 5100, 0, 1e9, 0, 0, &at) && near_to(at.pos, AT(100)), "tc");
+    pin_tapemap_clear(m);
+    /* a polled TIME CODE: the same value for a second at a time, one second late */
+    for (int i = 0; i < 500; i++) {
+        pin_tapemap_unit_t u = unit(i, i);
+        u.tc = i < 25 ? 0 : (i / 25 - 1) * 25;
+        pin_tapemap_add(m, &u);
+    }
+    CHECK(pin_tapemap_by_tc(m, 100, 0, 1e9, 100, 0, &at) && near_to(at.pos, AT(125)) && at.places == 1,
+          "the first unit with a tc");
+    pin_tapemap_free(m);
+}
+
+/* A DV frame: right IDs, the picture data from seed. */
+static void make_frame(uint8_t *f, size_t len, uint32_t seed)
+{
+    uint32_t keep = g_seed;
+    g_seed = seed;
+    for (size_t o = 0; o < len; o += DV_BLOCK_SIZE) {
+        unsigned b = (unsigned)(o / DV_BLOCK_SIZE) % DV_SEQ_BLOCKS;
+        int sct = b == 0 ? 0 : b < 3 ? 1 : b < 6 ? 2 : (b - 6) % 16 == 0 ? 3 : 4;
+        f[o] = (uint8_t)(sct << 5 | 0x1f);
+        f[o + 1] = 7;
+        f[o + 2] = (uint8_t)b;
+        f[o + 3] = 0x0a;
+        for (int j = 4; j < DV_BLOCK_SIZE; j++)
+            f[o + j] = (uint8_t)rnd();
+    }
+    g_seed = keep;
+}
+
+static void test_prints_dv(void)
+{
+    static uint8_t f[144000], g[144000];
+    for (size_t len = 120000; len <= 144000; len += 24000) {
+        pin_print_t a, b;
+        make_frame(f, len, 1);
+        pin_print_dv(f, len, 0, &a);
+        CHECK(a.n == PIN_PRINT_HASHES && pin_print_match(&a, &a) == 1.0, "a frame equals itself");
+        memcpy(g, f, len);
+        for (size_t o = 0; o < len; o += DV_BLOCK_SIZE) {
+            g[o] ^= 0x0f;
+            g[o + 1] ^= 0xf7;
+        }
+        pin_print_dv(g, len, 0, &b);
+        CHECK(pin_print_match(&a, &b) == 1.0, "ID bytes changed");
+        for (size_t o = 0; o < len; o += 3 * DV_BLOCK_SIZE)
+            g[o + 3] |= 0x70, g[o + 10] ^= 0xff;
+        for (size_t o = 0; o < len; o += DV_BLOCK_SIZE)
+            if ((o / DV_BLOCK_SIZE) % 3 == 1)
+                g[o + 20] ^= 0xff;
+        pin_print_dv(g, len, 0, &b);
+        double s = pin_print_match(&a, &b);
+        CHECK(s > 0.25 && s <= 1.0, "a third of the blocks damaged");
+        make_frame(g, len, 2);
+        pin_print_dv(g, len, 0, &b);
+        CHECK(pin_print_match(&a, &b) == 0.0, "another frame");
+        memset(g, 0, len);
+        pin_print_dv(g, len, 0, &b);
+        CHECK(pin_print_match(&b, &b) == 0.0, "lost blocks say nothing");
+    }
+    pin_print_t a, b;
+    make_frame(f, 144000, 1);
+    pin_print_dv(f, 144000, 0, &a);
+    for (size_t o = 0; o < 144000; o += DV_BLOCK_SIZE)
+        f[o + 3] |= 0xe0;
+    pin_print_dv(f, 144000, 0, &b);
+    CHECK(pin_print_match(&b, &b) == 0.0, "STA 14 says nothing");
+    pin_print_dv(f, 144000, 1, &b);
+    CHECK(pin_print_match(&a, &b) == 1.0, "unless the source re-encodes");
+    pin_print_dv(f, 1000, 0, &a);
+    CHECK(a.n == 0, "bad length");
+}
+
+static void test_by_print(void)
+{
+    pin_tapemap_t *m = pin_tapemap_new(FPS, 0, FPS);
+    pin_tapemap_place_t at;
+    static pin_print_t pr[600];
+    pin_print_t still = random_print();
+    for (int i = 0; i < 600; i++) {
+        pin_tapemap_unit_t u = unit(i, i);
+        pr[i] = i >= 300 && i < 320 ? still : random_print();
+        u.print = pr[i];
+        pin_tapemap_add(m, &u);
+    }
+    CHECK(pin_tapemap_by_print(m, &pr[100], 3, 0, 1e9, 0, &at) && near_to(at.pos, AT(102)) && at.places == 1 &&
+          at.match == 1.0, "three frames in step");
+    CHECK(!pin_tapemap_by_print(m, &pr[100], 3, 10, 1e9, 0, &at), "outside lo..hi");
+    pin_print_t q[3] = { pr[100], pr[102], pr[103] };
+    CHECK(!pin_tapemap_by_print(m, q, 3, 0, 1e9, 0, &at), "a frame missing between: not in step");
+    CHECK(pin_tapemap_by_print(m, &pr[305], 3, 0, 1e9, AT(310), &at) && at.places == 18, "a still picture");
+    for (int j = 0; j < 3; j++) {
+        q[j] = pr[200 + j];
+        for (int k = 0; k < PIN_PRINT_HASHES; k += 3)
+            q[j].h[k] = 0;
+        for (int k = 1; k < PIN_PRINT_HASHES; k += 3)
+            q[j].h[k] ^= 2;
+    }
+    CHECK(pin_tapemap_by_print(m, q, 3, 0, 1e9, 0, &at) && near_to(at.pos, AT(202)) && at.places == 1, "damaged");
+    pin_tapemap_free(m);
+}
+
+static void make_ts(uint8_t *ts, int packets, uint32_t seed, int cc)
+{
+    uint32_t keep = g_seed;
+    g_seed = seed;
+    for (int i = 0; i < packets; i++) {
+        uint8_t *p = ts + i * 188;
+        p[0] = 0x47;
+        p[1] = 0x08;
+        p[2] = 0x10;
+        p[3] = (uint8_t)(0x10 | ((i + cc) & 15));
+        for (int j = 4; j < 188; j++)
+            p[j] = (uint8_t)rnd();
+    }
+    g_seed = keep;
+}
+
+static void test_prints_hdv(void)
+{
+    static uint8_t a[20 * 188], b[21 * 188];
+    pin_print_t pa, pb;
+    make_ts(a, 20, 5, 0);
+    make_ts(b, 20, 5, 7);
+    pin_print_hdv(a, sizeof(a), &pa);
+    memset(b + 20 * 188, 0xff, 188);        /* a null packet */
+    b[20 * 188] = 0x47;
+    b[20 * 188 + 1] = 0x1f;
+    pin_print_hdv(b, sizeof(b), &pb);
+    CHECK(pa.n == 2 && pin_print_match(&pa, &pb) == 1.0, "other continuity counters and null packets: equal");
+    b[100] ^= 1;
+    pin_print_hdv(b, sizeof(b), &pb);
+    CHECK(pin_print_match(&pa, &pb) == 0.0, "one byte differs");
+
+    pin_tapemap_t *m = pin_tapemap_new(90000, (int64_t)1 << 33, FPS);
+    pin_tapemap_place_t at;
+    static pin_print_t pr[100];
+    for (int i = 0; i < 100; i++) {
+        pin_tapemap_unit_t u = unit(i, (int64_t)i * 3600);
+        make_ts(a, 20, 100 + i, 0);
+        pin_print_hdv(a, sizeof(a), &u.print);
+        pr[i] = u.print;
+        pin_tapemap_add(m, &u);
+    }
+    CHECK(pin_tapemap_by_print(m, &pr[40], 3, 0, 1e9, 0, &at) && near_to(at.pos, AT(42)) && at.places == 1,
+          "HDV pictures found");
+    pin_print_t half = pr[40];
+    half.h[1] ^= 2;
+    CHECK(!pin_tapemap_by_print(m, &half, 1, 0, 1e9, 0, &at), "half a hash is nothing");
+    pin_tapemap_free(m);
+}
+
+static void test_random(void)
+{
+    enum { N = 3000 };
+    static int64_t key[N];
+    static int rec[N];
+    static pin_print_t pr[N];
+    pin_tapemap_t *m = pin_tapemap_new(FPS, 0, FPS);
+    int r = 0, k = 0;
+    for (int i = 0; i < N; i++) {
+        if (i && i % 500 == 0)
+            r++, k = 0;
+        key[i] = k++;
+        rec[i] = r;
+        pr[i] = i > 0 && rnd() % 10 == 0 ? pr[rnd() % i] : random_print();
+        pin_tapemap_unit_t u = unit(i, key[i]);
+        u.print = pr[i];
+        pin_tapemap_add(m, &u);
+    }
+    CHECK(pin_tapemap_runs(m) == 6, "six recordings");
+    int bad_key = 0, bad_print = 0;
+    for (int t = 0; t < 500; t++) {
+        int i = (int)(rnd() % (N - 3));
+        double near_pos = AT(rnd() % N), lo = AT(rnd() % N), hi = lo + AT(rnd() % N);
+        pin_tapemap_place_t at;
+
+        int places = 0, last_rec = -1;
+        double best = 0;
+        for (int j = 0; j < N; j++)
+            if (key[j] == key[i] && AT(j) >= lo && AT(j) <= hi) {
+                if (!places || fabs(AT(j) - near_pos) < fabs(best - near_pos))
+                    best = AT(j);
+                if (rec[j] != last_rec)
+                    places++, last_rec = rec[j];
+            }
+        int found = pin_tapemap_by_key(m, key[i], lo, hi, near_pos, 0, &at);
+        if (found != (places > 0) || (found && (at.places != places || !near_to(at.pos, best))))
+            bad_key++;
+
+        int n = 1 + (int)(rnd() % 3), hits = 0;
+        double pbest = 0;
+        for (int j = n - 1; j < N; j++) {
+            int ok = AT(j) >= lo && AT(j) <= hi;
+            for (int c = 0; ok && c < n; c++)
+                ok = pin_print_match(&pr[j - c], &pr[i + n - 1 - c]) >= 0.25;
+            if (ok && (!hits++ || fabs(AT(j) - near_pos) < fabs(pbest - near_pos)))
+                pbest = AT(j);
+        }
+        found = pin_tapemap_by_print(m, &pr[i], n, lo, hi, near_pos, &at);
+        if (found != (hits > 0) || (found && (at.places != hits || !near_to(at.pos, pbest))))
+            bad_print++;
+    }
+    CHECK(bad_key == 0, "by_key equals a naive search");
+    CHECK(bad_print == 0, "by_print equals a naive search");
+    pin_tapemap_free(m);
+}
+
+static void test_speed(void)
+{
+    enum { N = 90000 };
+    pin_tapemap_t *m = pin_tapemap_new(FPS, 0, FPS);
+    pin_tapemap_place_t at;
+    pin_print_t q[3];
+    for (int i = 0; i < N; i++) {
+        pin_tapemap_unit_t u = unit(i, i);
+        u.print = random_print();
+        if (i >= N - 100 && i < N - 97)
+            q[i - (N - 100)] = u.print;
+        pin_tapemap_add(m, &u);
+    }
+    int ok = 1;
+    clock_t t0 = clock();
+    for (int i = 0; i < 100; i++)
+        ok &= pin_tapemap_by_print(m, q, 3, 0, 1e9, i, &at) && near_to(at.pos, AT(N - 98));
+    double ms = (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC / 100;
+    printf("by_print over %d units: %.2f ms\n", N, ms);
+    CHECK(ok, "found in an hour of tape");
+    CHECK(ms < 50, "fast enough");
+    t0 = clock();
+    for (int i = 0; i < 100; i++)
+        ok &= pin_tapemap_by_key(m, 1000 + i, 0, 1e9, 0, 0, &at);
+    printf("by_key over %d units: %.2f ms\n", N, (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC / 100);
+    CHECK(ok, "keys found");
+    t0 = clock();
+    pin_tapemap_fix(m, AT(5), 1, 6, NULL);
+    printf("fix of a key over %d units: %.2f ms; %zu bytes\n", N,
+           (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC, pin_tapemap_bytes(m));
+    pin_tapemap_free(m);
+}
+
+int main(void)
+{
+    test_runs();
+    test_garbled_and_lost();
+    test_insert_fix();
+    test_remove_and_at();
+    test_wrap();
+    test_prints_dv();
+    test_by_print();
+    test_prints_hdv();
+    test_random();
+    test_speed();
+    printf(g_failures ? "%d failures\n" : "ok\n", g_failures);
+    return g_failures != 0;
+}

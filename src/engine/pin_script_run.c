@@ -714,6 +714,8 @@ static int do_capture(run_t *r, const pin_script_capture_t *c)
     o.keep_raw = c->keep_raw;
     o.deinterlace = c->deinterlace;
     o.video_quality = c->video_quality;
+    o.pcm_audio = c->pcm_audio;
+    o.timecode_track = c->timecode_track;
     o.start_deck = 0;
     o.rewind_first = 0;
     if (c->retry && !c->to_stdout) {

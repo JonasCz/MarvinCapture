@@ -18,7 +18,7 @@
 
 /*
  * The format settings (pin_capture_opts_t's deinterlace, video_quality,
- * ffv1_compression): which apply to which format, their ranges and defaults,
+ * ffv1_compression, pcm_audio, timecode_track): which apply to which format, their ranges and defaults,
  * and the ready-made texts the GUIs show for them (pin_format_options(),
  * pin_format_quality_hint(), the H.264 / HEVC part of pin_format_warning()).
  * Pure; tested by tests/engine/test_pin_format_opts.c.
@@ -68,6 +68,8 @@ void pin_fmt_unavailable_text(pin_format_t f, char *out, size_t cap);
 int pin_fmt_clamp_quality(int q);
 int pin_fmt_clamp_deinterlace(int d);
 int pin_fmt_clamp_ffv1(int c);
+/* pin_capture_opts_t.pcm_audio for format f as 0 or 1: a negative value is the format's default. */
+int pin_fmt_pcm_audio(pin_format_t f, int v);
 
 #ifdef __cplusplus
 }

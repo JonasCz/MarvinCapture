@@ -110,8 +110,7 @@ Both run on the same core library:
 - **DV error repair / HDV error repair** (a check box in each tab, its settings behind the gear). The modes:
   - **Retry errors** makes "Automatic rewind & capture" wind back over damaged stretches of tape,
     read them again and keep the best of every read: a lone bad spot at once, a
-    damaged stretch in longer goes, on a very poor tape the whole recording first
-    and the damaged parts again in passes at the end. See [retry.md](retry.md). The only mode for HDV.
+    damaged stretch in longer goes, holding at most 20 minutes of tape. See [retry.md](retry.md). The only mode for HDV.
   - **Retry errors, with slow play**: the tape plays at normal speed, the damaged stretches are read again in
     slow play.
   - **Slow play whole tape**: some decks read certain tapes much better so, and the file still comes out at

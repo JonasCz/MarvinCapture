@@ -35,6 +35,10 @@
  * dozen ms (2026-12-19, NV-GS17: 40 ms) while the camera plays on; a real end (still frame,
  * stop, rewind) stays that way for seconds. Once counted, `ended` latches (until a command).
  *
+ * While the deck says that it plays, that wait is PIN_TAPEEND_PLAYING_S: a deck that cannot read
+ * the tape repeats one frame for seconds and then goes on (Sony DSR deck on an HDV recording,
+ * 2026-12-29: more than 3 s, 14 s before the recording's end).
+ *
  * Pure, no I/O; test: tests/engine/test_pin_tapeend.c. */
 #ifndef PIN_TAPEEND_H
 #define PIN_TAPEEND_H
@@ -43,6 +47,7 @@
 
 #define PIN_TAPEEND_SETTLE_S 3.0   /* after a command: its answer and the threading; and how
                                       long "left PLAY" must last before it is the end */
+#define PIN_TAPEEND_PLAYING_S 15.0 /* the same while the deck says that it plays */
 #define PIN_TAPEEND_PLAY_S 2.0     /* playing forward this long before a stop counts */
 
 typedef struct {

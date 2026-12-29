@@ -970,6 +970,7 @@ void pin_format_quality_hint(pin_format_t f, int video_quality, int deinterlace,
 #define CAPTURE_OPTS_SIZE_V6 offsetof(pin_capture_opts_t, retry_ignore_s)
 #define CAPTURE_OPTS_SIZE_V7 offsetof(pin_capture_opts_t, slow_play)
 #define CAPTURE_OPTS_SIZE_V8 offsetof(pin_capture_opts_t, retry_slow)
+#define CAPTURE_OPTS_SIZE_V9 offsetof(pin_capture_opts_t, pcm_audio)
 
 static void opts_full_defaults(pin_capture_opts_t *o)
 {
@@ -994,6 +995,8 @@ static void opts_full_defaults(pin_capture_opts_t *o)
     o->deinterlace = PIN_DEINTERLACE_DEFAULT;
     o->video_quality = PIN_QUALITY_DEFAULT;
     o->ffv1_compression = PIN_FFV1_DEFAULT;
+    o->pcm_audio = -1;
+    o->timecode_track = 1;
     o->aspect_hdv = PIN_ASPECT_AUTO;
 }
 
@@ -1004,7 +1007,8 @@ static size_t opts_caller_size(const pin_capture_opts_t *o)
 {
     return o->size == CAPTURE_OPTS_SIZE_V3 || o->size == CAPTURE_OPTS_SIZE_V4 ||
                    o->size == CAPTURE_OPTS_SIZE_V5 || o->size == CAPTURE_OPTS_SIZE_V6 ||
-                   o->size == CAPTURE_OPTS_SIZE_V7 || o->size == CAPTURE_OPTS_SIZE_V8
+                   o->size == CAPTURE_OPTS_SIZE_V7 || o->size == CAPTURE_OPTS_SIZE_V8 ||
+                   o->size == CAPTURE_OPTS_SIZE_V9
                ? o->size
                : sizeof(*o);
 }
@@ -1074,6 +1078,8 @@ int pin_capture_opts_normalize(pin_capture_opts_t *o)
     o->retry_slow = o->retry_slow && o->retry && !o->slow_play ? 1 : 0;
     if (pin_slow_speed_item(o->slow_play_speed) == 0)
         o->slow_play_speed = 0;
+    o->pcm_audio = o->pcm_audio < 0 ? -1 : o->pcm_audio ? 1 : 0;
+    o->timecode_track = o->timecode_track ? 1 : 0;
     return memcmp(&before, o, sizeof(*o)) != 0;
 }
 
@@ -1127,7 +1133,16 @@ static int repair_ok(int mode)
 }
 
 const char *pin_repair_mode_label(int mode) { return repair_ok(mode) ? REPAIR[mode].label : ""; }
-const char *pin_repair_mode_text(int mode) { return repair_ok(mode) ? REPAIR[mode].text : ""; }
+const char *pin_repair_mode_text(pin_kind_t kind, int mode)
+{
+    if (kind == PIN_KIND_HDV && mode == PIN_REPAIR_RETRY) {
+        static char hdv[512];
+        snprintf(hdv, sizeof hdv, "%s Retry is the only option with HDV, switch to DV to see more options.",
+                 REPAIR[mode].text);
+        return hdv;
+    }
+    return repair_ok(mode) ? REPAIR[mode].text : "";
+}
 int pin_repair_mode_retries(int mode) { return repair_ok(mode) && REPAIR[mode].retries; }
 int pin_repair_mode_slow(int mode) { return repair_ok(mode) && REPAIR[mode].slow; }
 int pin_repair_mode_slow_tape(int mode) { return repair_ok(mode) && REPAIR[mode].slow_tape; }
@@ -1146,8 +1161,6 @@ int pin_repair_mode_effective(pin_kind_t kind, int mode, int deck_slow_play)
 
 const char *pin_repair_mode_note(pin_kind_t kind, int deck_slow_play)
 {
-    if (kind == PIN_KIND_HDV)
-        return "For HDV, retrying errors is the only option: HDV tapes cannot be played in slow play.";
     if (kind == PIN_KIND_DV && deck_slow_play == 0)
         return "This deck has no slow play, so retrying errors at normal speed is the only option.";
     return "";
@@ -1248,7 +1261,7 @@ const char *pin_retry_setting_help(int which)
                "takes no more; one with errors left gets every attempt (dirt on the heads can take "
                "a few passes to come off).";
     case 1:
-        return "The longest stretch of tape held for one retry (0 = automatic: up to the whole tape, "
+        return "The longest stretch of tape held for one retry (0 = automatic: up to 20 minutes, "
                "in a temporary file next to the output; DV and HDV need about 3.6 MB per second). A "
                "lone bad spot is re-read at once; the more damage follows, the more of it is re-read "
                "in one go.";
@@ -1269,8 +1282,8 @@ const char *pin_retry_setting_help(int which)
     case 5:
         return "Each section with errors: rewinds as soon as it is over, quickest for a tape with a "
                "few bad spots. Whole tape: reads to the end of the recording, then rewinds once and "
-               "re-reads it from the first error, pass after pass. Automatic: each section, and the "
-               "whole tape once the tape turns out very poor.";
+               "re-reads it from the first error, pass after pass. Automatic: the same as each "
+               "section.";
     case 6:
         return "Automatic: memory for the first minute of tape held, a temporary file next to the "
                "output beyond that. Memory: up to 600 s of tape held. Temporary file: everything held "
@@ -1493,6 +1506,17 @@ static uint64_t st_unlocked(const pin_status_snapshot_t *st)
     return ST_HAS(st, frames_unlocked) ? st->frames_unlocked : 0;
 }
 
+static int st_retry_paused(const pin_status_snapshot_t *st)
+{
+    return ST_HAS(st, retry_paused) ? st->retry_paused : 0;
+}
+
+/* Frames of the tape a retry could not get back to. */
+static uint64_t st_missing(const pin_status_snapshot_t *st)
+{
+    return ST_HAS(st, retry_missing) ? st->retry_missing : 0;
+}
+
 void pin_format_status_line(const pin_status_snapshot_t *st, char *out, size_t cap)
 {
     if (!st || !out || cap == 0)
@@ -1509,7 +1533,7 @@ void pin_format_status_line(const pin_status_snapshot_t *st, char *out, size_t c
          * bytes_written, not them) */
         double mb = st->total_bytes_written / (1024.0 * 1024.0);
         char retry[96] = "";
-        if (st->retry_on && st->retry_phase != PIN_RETRY_PHASE_IDLE) {
+        if (st->retry_on && (st->retry_phase != PIN_RETRY_PHASE_IDLE || st_retry_paused(st))) {
             char r[80];
             pin_format_retry_status(st, r, sizeof(r));
             snprintf(retry, sizeof(retry), "  %s", r);
@@ -1806,7 +1830,7 @@ int pin_format_status_short(const pin_status_snapshot_t *st, int behind_hub, cha
             return 1;
         }
         pin_format_state(st, out, cap);
-    } else if (st->retry_on && st->retry_phase != PIN_RETRY_PHASE_IDLE) {
+    } else if (st->retry_on && (st->retry_phase != PIN_RETRY_PHASE_IDLE || st_retry_paused(st))) {
         char r[PIN_TEXT_MAX];
         pin_format_retry_status(st, r, sizeof(r));
         /* first: a narrow bar cuts the end */
@@ -1862,6 +1886,14 @@ void pin_format_retry_status(const pin_status_snapshot_t *st, char *out, size_t 
     out[0] = 0;
     if (!st)
         return;
+    if (st->retry_on && st_retry_paused(st) == 2) {
+        snprintf(out, cap, "Not recording: the camera did not go back to the right place, waiting for new tape");
+        return;
+    }
+    if (st->retry_on && st_retry_paused(st)) {
+        snprintf(out, cap, "Retry off for the rest of this capture: the camera did not follow");
+        return;
+    }
     char att[24] = "Retry";
     if (st->retry_attempt > 0)
         snprintf(att, sizeof(att), "Retry %d/%d", st->retry_attempt, st->retry_attempts);
@@ -1924,6 +1956,8 @@ void pin_format_signal_tip(const pin_status_snapshot_t *st, char *out, size_t ca
                  ST_HAS(st, video_unlocked) && st->video_unlocked ? " (no sync at the moment)" : "");
 }
 
+static size_t add_text(char *out, size_t cap, size_t n, const char *fmt, ...);
+
 void pin_format_retry_tooltip(const pin_status_snapshot_t *st, char *out, size_t cap)
 {
     if (!out || cap == 0)
@@ -1956,6 +1990,12 @@ void pin_format_retry_tooltip(const pin_status_snapshot_t *st, char *out, size_t
              (unsigned long long)st->retry_partly, (unsigned long long)st->retry_failed,
              (unsigned long long)st->retry_mended, (unsigned long long)st->retry_searches, rew,
              search, speed, st->camera_name[0] ? st->camera_name : "unknown");
+    size_t n = strlen(out);
+    if (st_missing(st))
+        n = add_text(out, cap, n, "\nFrames of the tape missing (the camera could not be brought back): %llu",
+                     (unsigned long long)st_missing(st));
+    if (st_retry_paused(st) == 1)
+        add_text(out, cap, n, "\nRetry off for the rest of this capture: the camera did not follow");
 }
 
 void pin_format_signal(const pin_status_snapshot_t *st, char *out, size_t cap)
@@ -2141,6 +2181,11 @@ void pin_format_capture_notification(const pin_status_snapshot_t *st, char *titl
     const char *verdict = status_verdict(st);
     if (!strcmp(verdict, "good"))   /* few enough not to matter: no counts */
         k = add_text(bad, sizeof(bad), 0, "%s", verdict);
+    if (st_missing(st)) {
+        pin_ui_format_count(st_missing(st), n, sizeof(n));
+        k = add_text(bad, sizeof(bad), k, "%s%s frame%s of the tape missing", k ? ", " : "", n,
+                     st_missing(st) == 1 ? "" : "s");
+    }
     const char *why = normal_end_text(st->stop_reason);
     snprintf(body, body_cap, "%s%s " MIDDOT " %s%s%s", len, size, k ? bad : "no errors", why ? "\n" : "",
              why ? why : "");
@@ -2202,7 +2247,7 @@ static const char *status_verdict(const pin_status_snapshot_t *st)
     int causes = st_has_causes(st), analog = st_is_analog(st);
     uint64_t bad = st->frames_error + (analog ? st_unlocked(st) + (causes ? st->frames_damaged : 0) : 0);
     uint64_t missed = analog ? (causes ? st->frames_lost_transfer : 0) : st->frames_dropped;
-    return frames_verdict(bad, missed + st->write_dropped,
+    return frames_verdict(bad, missed + st->write_dropped + st_missing(st),
                           analog && causes && (st->audio_fill_samples || st->audio_long_gaps), st->frames);
 }
 
@@ -2392,6 +2437,8 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
     } else if (!bad) {
         n = add_text(out, cap, n, "\n  No errors");
     }
+    if (st_missing(st))
+        n = add_frames(out, cap, n, st_missing(st), " of the tape missing: the camera could not be brought back");
     if (ST_HAS(st, clip_head_bad))
         n = add_heads(out, cap, n, st->head_blocks, st->head_bad);
     if (causes) {
@@ -3274,7 +3321,8 @@ pin_status_t pin_script_settings(const pin_script_t *sc, pin_script_settings_t *
     /* a caller compiled before the format settings or the controls array were appended gets
      * the old layout */
     size_t n = out->size == sizeof(*out) ? sizeof(*out)
-               : out->size == offsetof(pin_script_settings_t, controls) ||
+               : out->size == offsetof(pin_script_settings_t, has_pcm_audio) ||
+                         out->size == offsetof(pin_script_settings_t, controls) ||
                          out->size == offsetof(pin_script_settings_t, has_deinterlace) ? out->size : 0;
     if (n == 0)
         return PIN_ERR_ABI;

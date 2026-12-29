@@ -136,6 +136,9 @@ public unsafe struct PinCaptureOpts
     // Appended later: re-reads in slow motion, and the speed for it and SlowPlay (0 = automatic); Native.RepairApply() sets them.
     public int RetrySlow;
     public int SlowPlaySpeed;
+    // Appended later: format settings.
+    public int PcmAudio;        // HDV MOV / MKV: MP2 audio decoded to PCM, 0 / 1, -1 = the format's default (MOV 1, MKV 0)
+    public int TimecodeTrack;   // DV / HDV MOV: the tape's timecode as a track, HDV MKV: as a tag; 0 / 1 (default 1)
 
     public string Path
     {
@@ -193,6 +196,15 @@ public unsafe struct PinFormatOptions
 
     public fixed byte NoteBuf[PinLimits.OptHelpMax];
 
+    public int HasPcmAudio;
+    public int PcmAudioDefault;
+    public fixed byte PcmAudioLabelBuf[PinLimits.NameMax];
+    public fixed byte PcmAudioHelpBuf[PinLimits.OptHelpMax];
+    public int HasTimecodeTrack;
+    public int TimecodeTrackDefault;
+    public fixed byte TimecodeTrackLabelBuf[PinLimits.NameMax];
+    public fixed byte TimecodeTrackHelpBuf[PinLimits.OptHelpMax];
+
     public string QualityLabel { get { fixed (byte* p = QualityLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
     public string QualityLowLabel { get { fixed (byte* p = QualityLowLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
     public string QualityHighLabel { get { fixed (byte* p = QualityHighLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
@@ -208,6 +220,10 @@ public unsafe struct PinFormatOptions
     public string Ffv1SmallestLabel { get { fixed (byte* p = Ffv1SmallestLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
     public string Ffv1Help { get { fixed (byte* p = Ffv1HelpBuf) return Utf8Fixed.Get(p, PinLimits.OptHelpMax); } }
     public string Note { get { fixed (byte* p = NoteBuf) return Utf8Fixed.Get(p, PinLimits.OptHelpMax); } }
+    public string PcmAudioLabel { get { fixed (byte* p = PcmAudioLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
+    public string PcmAudioHelp { get { fixed (byte* p = PcmAudioHelpBuf) return Utf8Fixed.Get(p, PinLimits.OptHelpMax); } }
+    public string TimecodeTrackLabel { get { fixed (byte* p = TimecodeTrackLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
+    public string TimecodeTrackHelp { get { fixed (byte* p = TimecodeTrackHelpBuf) return Utf8Fixed.Get(p, PinLimits.OptHelpMax); } }
 
     public static PinFormatOptions Create()
     {
@@ -372,7 +388,7 @@ public unsafe struct PinStatusSnapshot
     public ulong RetryRewinds;
     public double RetryWindSpeed;
     public fixed byte CameraNameBuf[96];
-    public int RetryWholeTape;      // 1 while the whole tape is held (whole-tape mode, or automatic on a very poor tape)
+    public int RetryWholeTape;      // 1 while the whole tape is held (whole-tape mode)
     public ulong RetrySpoolBytes;   // the temporary file's size
     // Appended later: winds back by reverse search, its AV/C PLAY operand (0 = none), its speed.
     public ulong RetrySearches;
@@ -446,6 +462,9 @@ public unsafe struct PinStatusSnapshot
     public ulong FramesLostMended;
     public int FramesLostRetry;
     public ulong FramesRepeatedLost;
+    // Appended later: retry: frames of the tape that are missing, and 1 when it gave up for the rest of the capture (2: it waits for new tape).
+    public ulong RetryMissing;
+    public int RetryPaused;
 
     public string SavedFile { get { fixed (byte* p = SavedFileBuf) return Utf8Fixed.Get(p, PinLimits.PathMax); } }
 
@@ -559,6 +578,11 @@ public unsafe struct PinScriptSettings
     public int Ffv1Compression;
     // Appended: every control by PinControl (those whose ControlsSet bit is set).
     public fixed int Controls[32];
+    // Appended: --pcm-audio, --timecode-track.
+    public int HasPcmAudio;
+    public int PcmAudio;
+    public int HasTimecodeTrack;
+    public int TimecodeTrack;
 
     public string Title
     {

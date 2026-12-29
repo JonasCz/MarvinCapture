@@ -115,6 +115,9 @@ endif()
 if(WIN32)
     # MMCSS, for the analog read loop's thread priority; cfgmgr32 for the driver check of the device listing
     target_link_libraries(pinnacle_core PUBLIC avrt powrprof cfgmgr32)
+elseif(NOT APPLE)
+    # pin_thread_boost: libdbus at run time, for RealtimeKit
+    target_link_libraries(pinnacle_core PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
 # --- pinnacle_devtools: hardware code only the developer tool (MarvinFpgaTool) and the tests use, kept

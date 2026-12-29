@@ -42,7 +42,7 @@ struct FormatOptionsButton: View {
         .disabled(!options.options.hasAny && !aspect.enabled)
         .help("Format settings")
         .accessibilityLabel(accessibilityName)
-        .accessibilityHint("Display aspect ratio, deinterlacing or quality of the selected format, where it has any")
+        .accessibilityHint("Display aspect ratio, audio, timecode, deinterlacing or quality of the selected format, where it has any")
         .popover(isPresented: $shown, arrowEdge: .trailing) {
             FormatOptionsView(options: options, aspect: aspect)
         }
@@ -67,6 +67,22 @@ struct FormatOptionsView: View {
                         Text(aspect.help).font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                }
+            }
+
+            if o.hasPcmAudio {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(o.pcmAudioLabel, isOn: $options.pcmAudio).toggleStyle(.checkbox)
+                    Text(o.pcmAudioHelp).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if o.hasTimecodeTrack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(o.timecodeTrackLabel, isOn: $options.timecodeTrack).toggleStyle(.checkbox)
+                    Text(o.timecodeTrackHelp).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 

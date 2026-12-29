@@ -40,6 +40,7 @@
  * capture-ending error when the repair cannot keep up (sink_hdvmux_test_set).
  *
  * Arguments: hdv-repair.ts hdv-repair-closed.ts hdv-repair-jump.ts hdv-720p.ts <out dir>
+ *            hdv-repair-sony.ts
  */
 
 #include "test_util.h"
@@ -586,13 +587,13 @@ static const expect_t k_clean = { .exact = 1, .full_length = 1, .max_off = 0, .m
 
 int main(int argc, char **argv)
 {
-    if (argc < 6) {
+    if (argc < 7) {
         fprintf(stderr, "usage: %s hdv-repair.ts hdv-repair-closed.ts hdv-repair-jump.ts "
-                        "hdv-720p.ts <out dir>\n", argv[0]);
+                        "hdv-720p.ts <out dir> hdv-repair-sony.ts\n", argv[0]);
         return 2;
     }
-    for (int i = 1; i <= 4; i++)
-        if (!pin_test_have_fixture(argv[i]))
+    for (int i = 1; i <= 6; i++)
+        if (i != 5 && !pin_test_have_fixture(argv[i]))
             return 0;
     setvbuf(stdout, NULL, _IONBF, 0);
     av_log_set_callback(log_cb);
@@ -625,6 +626,18 @@ int main(int argc, char **argv)
         expect_t e = { .full_length = 1, .max_bad = 6, .reencoded = 1, .max_abad = 3,
                        .min_amatch = 0.9 };
         scenario("dropout-short", drop(copy(src), N / 4, 40, -1), PIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
+    }
+    /* the same on a stream coded as a Sony camera does (non-linear quantiser scale): the repair's
+     * encoder has to take those settings */
+    {
+        expect_t e = { .full_length = 1, .max_bad = 6, .reencoded = 1, .max_abad = 3,
+                       .min_amatch = 0.8 };
+        blob_t sony = load(argv[6]);
+        media_t refs;
+        decode(argv[6], &refs, 0);
+        scenario("sony-dropout", drop(copy(sony), npk(sony) / 2, 40, -1), PIN_FMT_HDV_MOV, &p1080, &refs, dir, e);
+        media_free(&refs);
+        free(sony.d);
     }
     /* a long dropout: 0.6 s of the stream gone (whole pictures, a GOP and more): the file keeps
      * its length (frames repeated), the audio its sync (silence in the gap) */

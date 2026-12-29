@@ -70,7 +70,7 @@ only a thin wrapper in `Core/Pin.swift`, if any). Prefer reusing an existing cal
   `Core.FMT_SPLIT_FORCED`.
 - Format settings (display aspect ratio, deinterlace, quality; FFV1 compression is gone, always "smallest"): `ViewModels/FormatOptionsViewModel.cs`
   holds `FormatChoices` (the stored values, -1 = the format's default; keys
-  `gui.deinterlace_analog` / `_dv`, `gui.quality_analog` / `_dv`, the
+  `gui.deinterlace_analog` / `_dv`, `gui.quality_analog` / `_dv`, `gui.pcm_audio` (HDV MOV), `gui.pcm_audio_mkv`, `gui.timecode_track`, the
   Android app's; DV and HDV share the DV ones; saved in `MainViewModel.OnFormatChoiceChanged`)
   and `FormatOptionsViewModel` (one per format drop-down: `MainViewModel.AnalogFormatOptions`,
   `KindSettingsViewModel.FormatOptions`; everything from `pin_format_options()`,

@@ -31,7 +31,7 @@ import java.util.HashMap;
  *
  * Keys: gui.last_input, gui.std, gui.control_N, gui.format_KIND, gui.aspect_KIND, gui.name_analog,
  * gui.name_dv (DV and HDV share it), gui.split_dv / _hdv, gui.idle_KIND, gui.duration_KIND,
- * gui.deinterlace_analog / _dv, gui.quality_analog / _dv, gui.muted,
+ * gui.deinterlace_analog / _dv, gui.quality_analog / _dv, gui.pcm_audio (HDV MOV), gui.pcm_audio_mkv, gui.timecode_track, gui.muted,
  * gui.keep_screen_on, gui.cpu_keep_busy, gui.audio_keepalive, gui.storage (volume id), gui.kind_tab, gui.deck_controls
  * (KIND = analog, dv, hdv).
  */
@@ -132,6 +132,10 @@ final class Settings {
 
     /** H.264 / HEVC deinterlace and quality: per input kind (analog, DV); -1 = the format's default. */
     static int deinterlace(int kind) { return getInt("gui.deinterlace_" + kindKey(kind), -1); }
+    /** MP2 audio converted to PCM (HDV MOV and MKV each their own), the timecode; 0 / 1, -1 = the format's default. */
+    static String pcmAudioKey(int format) { return format == Core.FORMAT_HDV_MKV ? "gui.pcm_audio_mkv" : "gui.pcm_audio"; }
+    static int pcmAudio(int format) { return getInt(pcmAudioKey(format), -1); }
+    static int timecodeTrack() { return getInt("gui.timecode_track", -1); }
     /** The quality slider's top (the core accepts 51; this app stops at 35, where the picture gets poor). */
     static final int QUALITY_MAX = 35;
     static int quality(int kind) {

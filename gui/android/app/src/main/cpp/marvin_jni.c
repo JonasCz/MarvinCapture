@@ -402,18 +402,20 @@ static int format_options(jint f, pin_format_options_t *o)
 }
 
 /* {has_quality, has_deinterlace, has_ffv1_compression, quality_min, quality_max,
- *  quality_default, deinterlace_default, ffv1_default} (Core.FO_*) */
+ *  quality_default, deinterlace_default, ffv1_default, has_pcm_audio, pcm_audio_default,
+ *  has_timecode_track, timecode_track_default} (Core.FO_*) */
 MJ_FN(jintArray, formatOptionInts)(JNIEnv *env, jclass c, jint f)
 {
     (void)c;
     pin_format_options_t o;
     if (!format_options(f, &o))
         return NULL;
-    jint v[8] = { o.has_quality, o.has_deinterlace, o.has_ffv1_compression, o.quality_min,
-                  o.quality_max, o.quality_default, o.deinterlace_default, o.ffv1_default };
-    jintArray r = (*env)->NewIntArray(env, 8);
+    jint v[12] = { o.has_quality, o.has_deinterlace, o.has_ffv1_compression, o.quality_min,
+                  o.quality_max, o.quality_default, o.deinterlace_default, o.ffv1_default,
+                  o.has_pcm_audio, o.pcm_audio_default, o.has_timecode_track, o.timecode_track_default };
+    jintArray r = (*env)->NewIntArray(env, 12);
     if (r)
-        (*env)->SetIntArrayRegion(env, r, 0, 8, v);
+        (*env)->SetIntArrayRegion(env, r, 0, 12, v);
     return r;
 }
 
@@ -429,7 +431,7 @@ MJ_FN(jobjectArray, formatOptionTexts)(JNIEnv *env, jclass c, jint f)
         o.deinterlace_label, o.deinterlace_keep_label, o.deinterlace_double_label,
         o.deinterlace_keep_help, o.deinterlace_double_help,
         o.ffv1_label, o.ffv1_fast_label, o.ffv1_smaller_label, o.ffv1_smallest_label, o.ffv1_help,
-        o.note,
+        o.note, o.pcm_audio_label, o.pcm_audio_help, o.timecode_track_label, o.timecode_track_help,
     };
     int n = (int)(sizeof(v) / sizeof(v[0]));
     jobjectArray r = (*env)->NewObjectArray(env, n, (*env)->FindClass(env, "java/lang/String"), NULL);
@@ -599,10 +601,10 @@ static int build_opts(JNIEnv *env, jstring path, jstring title, jintArray opts, 
     if (mj_utf8(env, path, o->path, sizeof(o->path)) != 0)
         return 0;
     mj_utf8(env, title, o->title, sizeof(o->title));
-    jint v[14];
-    if (!opts || (*env)->GetArrayLength(env, opts) < 14)
+    jint v[16];
+    if (!opts || (*env)->GetArrayLength(env, opts) < 16)
         return 0;
-    (*env)->GetIntArrayRegion(env, opts, 0, 14, v);
+    (*env)->GetIntArrayRegion(env, opts, 0, 16, v);
     /* a negative format or format setting keeps the core's default */
     if (v[0] >= 0) o->format_analog = (pin_format_t)v[0];
     if (v[1] >= 0) o->format_dv = (pin_format_t)v[1];
@@ -619,6 +621,8 @@ static int build_opts(JNIEnv *env, jstring path, jstring title, jintArray opts, 
     o->start_deck = v[11] != 0;
     o->rewind_first = v[12] != 0;
     o->aspect_hdv = (pin_aspect_t)v[13];     /* HDV files; aspect (v[3]) is analog and DV files' */
+    if (v[14] >= 0) o->pcm_audio = v[14];
+    if (v[15] >= 0) o->timecode_track = v[15];
     return 1;
 }
 

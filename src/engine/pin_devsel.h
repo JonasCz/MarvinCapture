@@ -130,6 +130,15 @@ int pin_devsel_label(const char *serial, const char *id, char *out, size_t cap);
 /* 1 if want is the unit's label (letter case ignored). */
 int pin_devsel_label_matches(const char *serial, const char *id, const char *want);
 
+/* 1 if want (-d, not a listed id) names the unit: by serial (pin_devsel_serial_matches()) when it
+ * has the form of one, else by label. serial may be "" (not known): the label is then the one
+ * stored under the id. */
+int pin_devsel_unit_matches(const char *serial, const char *id, const char *want);
+
+/* Why opening want found no unit while `connected` (> 0) others are attached, naming want:
+ * "no connected device has the serial or label "x" (5 connected)". */
+void pin_devsel_no_match_text(const char *want, int connected, char *out, size_t cap);
+
 /* -d ID for an output of kind: picks the unit among the n listed. want is NULL, "" or "first"
  * (the first free unit that can do the output), a listed id ("usb:2-1"), a label, or a serial of a listed
  * unit (pin_devsel_serial_matches(): 16 hex digits, any letter case, or as on its label).

@@ -854,6 +854,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             nameof(FormatChoices.DeinterlaceDv) => ("gui.deinterlace_dv", c.DeinterlaceDv),
             nameof(FormatChoices.QualityAnalog) => ("gui.quality_analog", c.QualityAnalog),
             nameof(FormatChoices.QualityDv) => ("gui.quality_dv", c.QualityDv),
+            nameof(FormatChoices.PcmAudio) => ("gui.pcm_audio", c.PcmAudio),
+            nameof(FormatChoices.PcmAudioMkv) => ("gui.pcm_audio_mkv", c.PcmAudioMkv),
+            nameof(FormatChoices.TimecodeTrack) => ("gui.timecode_track", c.TimecodeTrack),
             _ => ("", 0),
         };
         if (key.Length > 0)
@@ -1247,6 +1250,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         int quality = FormatChoices.QualityFor(analog);
         if (deinterlace >= 0) o.Deinterlace = deinterlace;
         if (quality >= 0) o.VideoQuality = quality;
+        o.PcmAudio = FormatChoices.PcmAudioFor(o.FormatHdv);   // -1 = the format's default
+        if (FormatChoices.TimecodeTrack >= 0) o.TimecodeTrack = FormatChoices.TimecodeTrack;
         return o;
     }
 
@@ -1772,6 +1777,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             FormatChoices.DeinterlaceDv = LoadInt("gui.deinterlace_dv", -1);
             FormatChoices.QualityAnalog = LoadInt("gui.quality_analog", -1);
             FormatChoices.QualityDv = LoadInt("gui.quality_dv", -1);
+            FormatChoices.PcmAudio = LoadInt("gui.pcm_audio", -1);
+            FormatChoices.PcmAudioMkv = LoadInt("gui.pcm_audio_mkv", -1);
+            FormatChoices.TimecodeTrack = LoadInt("gui.timecode_track", -1);
 
             foreach (var k in KindTabs)
             {
@@ -1868,6 +1876,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (l.HasVideoQuality != 0)
         {
             FormatChoices.SetQuality(analog, l.VideoQuality);
+        }
+        if (l.HasPcmAudio != 0)
+        {
+            FormatChoices.PcmAudio = FormatChoices.PcmAudioMkv = l.PcmAudio;
+        }
+        if (l.HasTimecodeTrack != 0)
+        {
+            FormatChoices.TimecodeTrack = l.TimecodeTrack;
         }
         foreach (var slider in AllControls)
         {

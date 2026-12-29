@@ -29,15 +29,17 @@ session engine"). The traps:
   must go out before waiting for it, and rewinding must not wait for it.
 - State flow with `start_deck` + `rewind_first`: READY -> REWINDING (REW, poll to
   STOPPED, then rest `PIN_DECK_REWIND_REST_S`) -> READY (PLAY sent, waiting for the first frame) -> CAPTURING.
-- Retry of bad sections (`docs/retry.md`, `pin_retry.c`): the state stays CAPTURING; the
-  engine asks for a reverse search (PIN_RETRY_ACT_SEARCH, operand `pin_retry_search_operand()`,
-  sent as bytes with `deck_send_bytes()`) / REW / PLAY / STOP in `retry_tick()` (dv_tick), marks
-  them `retry_cmd_inflight` and reports a refusal back (`retry_cmd_failed`): a refused search
-  makes the engine try the next operand, then REW. Speed and stop lead are learned per way of
-  winding (`pin_retry_learned_t`, kept in `s->retry_learned` per camera). Units go through the engine (`retry_routes()`), which hands them to
-  `unit_commit()` later, possibly mended; the arrival half of `dv_on_unit()` (preview, monitor,
-  timecode display, error analysis) still runs at once. Test the engine in
-  `tests/engine/test_pin_retry.c` (simulated tape and deck), not on hardware first.
+- Retry of bad sections (`docs/retry.md`, `pin_retry*.c`): the state stays CAPTURING; the
+  engine asks in `retry_tick()` (dv_tick) for a reverse / forward search (PIN_RETRY_ACT_SEARCH /
+  SEARCH_FWD, operand `pin_retry_search_operand()`, sent as bytes with `deck_send_bytes()`),
+  REW, FF, PLAY, PLAY_ON, STOP or PAUSE. The session marks them `retry_cmd_inflight`, reports a
+  refusal back (`retry_cmd_failed`) and passes TRANSPORT STATE, TIME CODE and the free disk
+  space in. What the deck does is learned per way of winding (`pin_deckmodel.h`,
+  `pin_retry_learned_t`, kept in `s->retry_learned` per camera for the session). Units go through
+  the engine (`retry_routes()`), which hands them to `unit_commit()` later, possibly mended; the
+  arrival half of `dv_on_unit()` (preview, monitor, timecode display, error analysis) still runs
+  at once. Test the engine in `tests/engine/test_pin_retry.c` and `test_pin_retry_decks.c`
+  (simulated tape and deck), not on hardware first.
 - Stopping: no-signal (`idle_stop_minutes`) and the time limit (`max_duration_minutes`,
   `elapsed_s`, which stands still while a retry winds back and re-reads) end the capture and
   send deck Stop when `start_deck`. Remaining seconds are in the

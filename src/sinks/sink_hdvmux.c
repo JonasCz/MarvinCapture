@@ -168,6 +168,11 @@ typedef struct {
     int audio_started;         /* a real audio frame is written */
     uint8_t *silence;
     int silence_len;
+    AVCodecContext *adec;      /* PCM audio: decodes the MP2 frames (and the silence); else NULL */
+    AVFrame *aframe;
+    int tc_known;              /* the timecode of a frame `tc_back` frames after the file's first */
+    int tc_h, tc_m, tc_s, tc_f, tc_drop;
+    int64_t tc_back;
     int64_t anchor_cam, anchor_out;  /* camera time <-> output frame */
     int anchor_valid;
     int64_t video_end;         /* output frames written */
@@ -307,6 +312,8 @@ static AVCodecContext *open_encoder(const hdvmux_t *m, const job_t *j)
     e->field_order = si->progressive_seq ? AV_FIELD_PROGRESSIVE : si->tff ? AV_FIELD_TT : AV_FIELD_BB;
     e->thread_count = m->enc_threads;
     e->thread_type = FF_THREAD_SLICE;
+    if (si->q_scale_type)
+        e->qmax = 28;       /* the encoder's limit with the non-linear scale (default 31: it does not open) */
     AVDictionary *o = NULL;
     av_dict_set(&o, "sc_threshold", "1000000000", 0);   /* closed GOPs need it */
     av_dict_set_int(&o, "intra_dc_precision", si->intra_dc, 0);
@@ -316,7 +323,11 @@ static AVCodecContext *open_encoder(const hdvmux_t *m, const job_t *j)
     int rc = avcodec_open2(e, c, &o);
     av_dict_free(&o);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_hdvmux: opening the MPEG-2 encoder failed (%d)\n", rc);
+        pin_logf(PIN_LOG_ERROR, "sink_hdvmux: opening the MPEG-2 encoder failed (%s): %dx%d, %d/%d fps, "
+                 "%lld bit/s, buffer %d, GOP %d, profile/level %02x, q scale %d, intra VLC %d, "
+                 "alternate scan %d, DC precision %d\n", av_err2str(rc), e->width, e->height,
+                 si->fps_num, si->fps_den, (long long)br, e->rc_buffer_size, e->gop_size,
+                 (unsigned)si->profile_level, si->q_scale_type, si->intra_vlc, si->alt_scan, si->intra_dc);
         avcodec_free_context(&e);
     }
     return e;
@@ -469,6 +480,18 @@ out:
     return ok;
 }
 
+/* The decoder for PCM audio: FFmpeg's fixed-point MP2 decoder, 16 bits out as the camera had in. */
+static int open_audio_decoder(hdvmux_t *m)
+{
+    const AVCodec *c = avcodec_find_decoder_by_name("mp2");
+    m->adec = c ? avcodec_alloc_context3(c) : NULL;
+    m->aframe = av_frame_alloc();
+    if (m->adec && m->aframe && avcodec_open2(m->adec, c, NULL) >= 0)
+        return 0;
+    pin_logf(PIN_LOG_ERROR, "sink_hdvmux: the MP2 decoder does not open\n");
+    return -1;
+}
+
 /* 0, -1 if the header could not be written, -2 if there is no MP2 encoder for the silence. */
 static int write_header(hdvmux_t *m, const hdv_seq_t *si)
 {
@@ -527,6 +550,16 @@ static int write_header(hdvmux_t *m, const hdv_seq_t *si)
         a->codecpar->frame_size = 1152;
         av_channel_layout_default(&a->codecpar->ch_layout, ch);
         a->time_base = (AVRational){ 1, sr };
+        if (m->params.pcm_audio) {
+            if (open_audio_decoder(m) != 0)
+                return -1;
+            a->codecpar->codec_id = AV_CODEC_ID_PCM_S16LE;
+            a->codecpar->format = AV_SAMPLE_FMT_S16;
+            a->codecpar->bits_per_coded_sample = 16;
+            a->codecpar->block_align = 2 * ch;
+            a->codecpar->bit_rate = (int64_t)sr * 16 * ch;
+            a->codecpar->frame_size = 0;
+        }
         /* Without the silence a gap in the audio cannot be filled, and everything after it would
          * play early. We prefer to fail fast: no file is written. */
         if (!make_silence(m, sr, ch, kbps))
@@ -534,6 +567,9 @@ static int write_header(hdvmux_t *m, const hdv_seq_t *si)
     }
     if (m->params.title[0])
         av_dict_set(&m->fmt->metadata, "title", m->params.title, 0);
+    if (m->params.timecode_track &&
+        (!m->tc_known || pin_sink_set_timecode(v, m->tc_h, m->tc_m, m->tc_s, m->tc_f, m->tc_drop, m->tc_back) != 0))
+        pin_logf(PIN_LOG_INFO, "sink_hdvmux: no timecode at the start, the file gets none\n");
     if (avformat_write_header(m->fmt, NULL) < 0)
         return -1;
     m->header_written = 1;
@@ -588,39 +624,62 @@ static void mark_error(hdvmux_t *m, int64_t a, int64_t b, int kind)
     pthread_mutex_unlock(&m->lock);
 }
 
-static void put_audio_frame(hdvmux_t *m, const uint8_t *d, int len, int sr)
+/* PCM audio: pkt, one MP2 frame, becomes its 1152 samples, interleaved. 0; 1 if it does not decode
+ * (silence then); -1 out of memory. */
+static int audio_to_pcm(hdvmux_t *m, AVPacket *pkt)
+{
+    int ch = m->ast->codecpar->ch_layout.nb_channels;
+    AVFrame *f = m->aframe;
+    int ok = avcodec_send_packet(m->adec, pkt) >= 0 && avcodec_receive_frame(m->adec, f) >= 0 &&
+             f->nb_samples == 1152 && f->ch_layout.nb_channels == ch &&
+             (f->format == AV_SAMPLE_FMT_S16P || f->format == AV_SAMPLE_FMT_S16);
+    av_packet_unref(pkt);
+    if (av_new_packet(pkt, 1152 * 2 * ch) < 0) {
+        av_frame_unref(f);
+        return -1;
+    }
+    if (!ok)
+        memset(pkt->data, 0, (size_t)pkt->size);
+    else if (f->format == AV_SAMPLE_FMT_S16)
+        memcpy(pkt->data, f->data[0], (size_t)pkt->size);
+    else
+        for (int c = 0; c < ch; c++)
+            for (int i = 0; i < 1152; i++)
+                memcpy(pkt->data + (i * ch + c) * 2, f->extended_data[c] + i * 2, 2);
+    av_frame_unref(f);
+    return ok ? 0 : 1;
+}
+
+/* One MP2 frame at a_pos. 1 if silence went out in its place (it did not decode to PCM). */
+static int put_audio_frame(hdvmux_t *m, const uint8_t *d, int len, int sr)
 {
     AVPacket *pkt = av_packet_alloc();
-    if (!pkt || av_new_packet(pkt, len) < 0) {
+    int silenced = 0;
+    if (pkt && av_new_packet(pkt, len) >= 0) {
+        memcpy(pkt->data, d, (size_t)len);
+        if (m->adec)
+            silenced = audio_to_pcm(m, pkt);
+    } else {
+        silenced = -1;
+    }
+    if (silenced < 0) {
         /* a frame left out would make all later audio play early */
         av_packet_free(&pkt);
         set_error(m, PIN_ERR_NOMEM);
-        return;
+        return 0;
     }
-    memcpy(pkt->data, d, (size_t)len);
     pkt->pts = pkt->dts = m->a_pos;
     pkt->duration = 1152;
     pkt->flags = AV_PKT_FLAG_KEY;
     mux(m, pkt, m->ast, (AVRational){ 1, sr });
     av_packet_free(&pkt);
     m->a_pos += 1152;
+    return silenced;
 }
 
-/* n frames of silence where audio is missing. The video frames they play with are "with error",
- * but at the very start and end of a file only beyond 2 audio frames (where the camera's audio
- * just begins or ends a little after or before its video). */
-static void put_silence(hdvmux_t *m, int n, int sr, int edge, const hdv_seq_t *si)
+/* The video frames that play with the samples from a0 to a_pos are "with error". */
+static void mark_silenced(hdvmux_t *m, int64_t a0, int sr, const hdv_seq_t *si)
 {
-    if (n <= 0 || !m->silence)
-        return;
-    int64_t a0 = m->a_pos;
-    for (int i = 0; i < n; i++)
-        put_audio_frame(m, m->silence, m->silence_len, sr);
-    pthread_mutex_lock(&m->lock);
-    m->st.audio_padded_samples += (uint64_t)n * 1152;
-    pthread_mutex_unlock(&m->lock);
-    if (edge && n <= 2)
-        return;
     double spf = (double)sr * si->fps_den / si->fps_num;    /* samples per video frame */
     int64_t f0 = (int64_t)floor(a0 / spf), f1 = (int64_t)ceil(m->a_pos / spf);
     if (f1 > m->video_end)
@@ -633,6 +692,23 @@ static void put_silence(hdvmux_t *m, int n, int sr, int edge, const hdv_seq_t *s
     pthread_mutex_lock(&m->lock);
     m->frames_silenced += m->st.frames_error - (uint64_t)before;
     pthread_mutex_unlock(&m->lock);
+}
+
+/* n frames of silence where audio is missing. The video frames they play with are "with error",
+ * unless n <= allow: at the very start and end of a file the camera's audio just begins or ends
+ * a little after or before its video. */
+static void put_silence(hdvmux_t *m, int n, int sr, int allow, const hdv_seq_t *si)
+{
+    if (n <= 0 || !m->silence)
+        return;
+    int64_t a0 = m->a_pos;
+    for (int i = 0; i < n; i++)
+        put_audio_frame(m, m->silence, m->silence_len, sr);
+    pthread_mutex_lock(&m->lock);
+    m->st.audio_padded_samples += (uint64_t)n * 1152;
+    pthread_mutex_unlock(&m->lock);
+    if (n > allow)
+        mark_silenced(m, a0, sr, si);
 }
 
 /* Writes the queued audio frames up to camera time cam_end (all of them if final), each where it
@@ -674,8 +750,10 @@ static void drain_audio(hdvmux_t *m, int64_t cam_end, int final, const hdv_seq_t
             continue;
         }
         if (d >= 576)
-            put_silence(m, (int)((d + 576) / 1152), sr, !m->audio_started, si);
-        put_audio_frame(m, a.data, a.len, sr);
+            put_silence(m, (int)((d + 576) / 1152), sr, m->audio_started ? 0 : 2, si);
+        int64_t a0 = m->a_pos;
+        if (put_audio_frame(m, a.data, a.len, sr))
+            mark_silenced(m, a0, sr, si);
         m->audio_started = 1;
         free(a.data);
     }
@@ -685,7 +763,9 @@ static void drain_audio(hdvmux_t *m, int64_t cam_end, int final, const hdv_seq_t
         int n = (int)((video_end_samples - m->a_pos + 575) / 1152);
         if (m->a_pos + (int64_t)(n - 1) * 1152 + 576 >= video_end_samples)
             n--;                     /* not past it by more than half a frame */
-        put_silence(m, n, sr, 1, si);
+        /* The stream ends with the audio behind the video (0.23 s seen at the end of a tape):
+         * up to half a second is that, not an error. */
+        put_silence(m, n, sr, sr / 2 / 1152, si);
     }
 }
 
@@ -780,7 +860,9 @@ static void drain(hdvmux_t *m, int final, const hdv_seq_t *si)
             }
         } else {
             set_error(m, PIN_ERR_CODEC);
-            pin_logf(PIN_LOG_ERROR, "sink_hdvmux: re-encoding damaged HDV pictures failed\n");
+            pin_logf(PIN_LOG_ERROR, "sink_hdvmux: %s: re-encoding damaged HDV pictures failed: the file ends "
+                     "at frame %lld, %d frame(s) of the repair and everything after them are missing\n",
+                     m->path, (long long)it->out_start, it->frames);
         }
         m->any_written = 1;
         m->video_end = it->out_start + it->frames;
@@ -1054,6 +1136,23 @@ static void gop_drop_lead(hdv_pics_t *g, int lead)
     g->n = w;
 }
 
+/* The timecode for the timecode track, from the GOP header of the first good GOP: that of the GOP's
+ * first picture in display order, of which `drop` are left out. The GOP goes to frame_pos. Zeros in
+ * every header are what a camera without timecode writes (hdv_gop_time_nonzero()). */
+static void take_timecode(hdvmux_t *m, const hdv_pic_t *p, int drop)
+{
+    if (m->tc_known || p->gop_off < 0 || (size_t)p->gop_off + 8 > p->len)
+        return;
+    const uint8_t *t = p->data + p->gop_off + 4;
+    m->tc_drop = t[0] >> 7;
+    m->tc_h = (t[0] >> 2) & 31;
+    m->tc_m = (t[0] & 3) << 4 | t[1] >> 4;
+    m->tc_s = (t[1] & 7) << 3 | t[2] >> 5;
+    m->tc_f = (t[2] & 31) << 1 | t[3] >> 7;
+    m->tc_back = m->frame_pos - drop;
+    m->tc_known = m->tc_h || m->tc_m || m->tc_s || m->tc_f;
+}
+
 /* A GOP whose frames are all back from the decoder: passed through, or repaired. */
 static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
 {
@@ -1166,6 +1265,7 @@ static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
             m->pics_dropped += (uint64_t)drop;
     }
     m->span_took_lead = 0;
+    take_timecode(m, &gp->p[0], drop);
 
     item_t *it = calloc(1, sizeof(*it));
     if (!it) {
@@ -1445,7 +1545,8 @@ static pin_status_t hdvmux_close(pin_sink_t *s)
     }
 
     if (m->fmt) {
-        if (m->header_written && av_write_trailer(m->fmt) < 0)
+        int whole = m->header_written && av_write_trailer(m->fmt) >= 0;
+        if (m->header_written && !whole)
             set_error(m, PIN_ERR_IO);
         /* the size with the trailer (the MOV moov, the MKV cues) and the tail still buffered */
         if (m->fmt->pb) {
@@ -1457,12 +1558,25 @@ static pin_status_t hdvmux_close(pin_sink_t *s)
             pthread_mutex_unlock(&m->lock);
         }
         if (m->fault_io) {
-            if (pin_sink_fault_avio_close(&m->fmt->pb) < 0)
+            if (pin_sink_fault_avio_close(&m->fmt->pb) < 0) {
                 set_error(m, PIN_ERR_IO);
+                whole = 0;
+            }
         } else if (m->fmt->pb && avio_closep(&m->fmt->pb) < 0) {
             set_error(m, PIN_ERR_IO);
+            whole = 0;
         }
         avformat_free_context(m->fmt);
+        if (m->format == PIN_FMT_HDV_MOV && m->any_written && whole) {
+            /* so that VLC can seek in it; without it the file is still whole. Also after an error that
+             * ended the capture early (a repair that failed): the file is good up to there. */
+            long long added = mov_add_rap_group(m->path);
+            if (added > 0)
+                m->st.bytes_written += (uint64_t)added;
+            else if (added < 0)
+                pin_logf(PIN_LOG_WARN, "sink_hdvmux: %s: could not add the random access points, "
+                                       "seeking may be slow in some players\n", m->path);
+        }
         if (!m->any_written && m->file_created) {
             pin_logf(PIN_LOG_WARN, "sink_hdvmux: no HDV pictures captured, leaving no output file\n");
             pin_fs_remove(m->path);
@@ -1497,6 +1611,8 @@ static pin_status_t hdvmux_close(pin_sink_t *s)
     free(m->aq);
     free(m->eflag);
     free(m->silence);
+    avcodec_free_context(&m->adec);
+    av_frame_free(&m->aframe);
     pthread_mutex_destroy(&m->lock);
     pthread_cond_destroy(&m->dec_wake);
     pthread_cond_destroy(&m->enc_wake);

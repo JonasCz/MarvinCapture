@@ -399,8 +399,10 @@ static pin_status_t ffv1_open(pin_sink_t *s, const char *path, const pin_sink_pa
     p->venc->color_range = AVCOL_RANGE_MPEG;
     p->venc->color_primaries =
         params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_BT470BG;
+    /* Not "gamma 2.8", BT.470BG's nominal display gamma: converters that take it literally make
+     * the picture darker. SMPTE 170M is the camera curve (BT.601), for 625 lines too. */
     p->venc->color_trc =
-        params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_TRC_BT709 : AVCOL_TRC_GAMMA28;
+        params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_TRC_BT709 : AVCOL_TRC_SMPTE170M;
     p->venc->colorspace =
         params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_SPC_BT709 : AVCOL_SPC_BT470BG;
     p->venc->field_order = params->top_field_first ? AV_FIELD_TT : AV_FIELD_BB;

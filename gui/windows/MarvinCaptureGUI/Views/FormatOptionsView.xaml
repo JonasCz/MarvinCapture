@@ -25,6 +25,29 @@
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
         </StackPanel>
 
+        <!-- PCM audio (HDV MOV / MKV), the timecode (MOV, HDV MKV) -->
+        <StackPanel Spacing="2" Visibility="{x:Bind Options.HasPcmAudio, Mode=OneWay}">
+            <CheckBox Content="{x:Bind Options.PcmAudioLabel, Mode=OneWay}"
+                      IsChecked="{x:Bind Options.PcmAudio, Mode=TwoWay}"
+                      IsEnabled="{x:Bind Options.IsEditable, Mode=OneWay}"
+                      AutomationProperties.HelpText="{x:Bind Options.PcmAudioHelp, Mode=OneWay}" />
+            <TextBlock Text="{x:Bind Options.PcmAudioHelp, Mode=OneWay}"
+                       TextWrapping="Wrap"
+                       Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+
+        <StackPanel Spacing="2" Visibility="{x:Bind Options.HasTimecodeTrack, Mode=OneWay}">
+            <CheckBox Content="{x:Bind Options.TimecodeTrackLabel, Mode=OneWay}"
+                      IsChecked="{x:Bind Options.TimecodeTrack, Mode=TwoWay}"
+                      IsEnabled="{x:Bind Options.IsEditable, Mode=OneWay}"
+                      AutomationProperties.HelpText="{x:Bind Options.TimecodeTrackHelp, Mode=OneWay}" />
+            <TextBlock Text="{x:Bind Options.TimecodeTrackHelp, Mode=OneWay}"
+                       TextWrapping="Wrap"
+                       Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+
         <TextBlock Text="{x:Bind Options.Note, Mode=OneWay}"
                    Visibility="{x:Bind Options.HasNote, Mode=OneWay}"
                    TextWrapping="Wrap"

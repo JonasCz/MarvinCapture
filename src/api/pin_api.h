@@ -841,6 +841,16 @@ typedef struct {
 
     char note[PIN_OPT_HELP_MAX];    /* one line for the whole settings panel of this format, or "":
                                        H.264 / HEVC: lossy, made by the hardware encoder */
+
+    /* pcm_audio and timecode_track: a check box each, below the display aspect ratio. */
+    int has_pcm_audio;                              /* pcm_audio applies (HDV MOV, HDV MKV) */
+    int pcm_audio_default;                          /* HDV MOV 1, HDV MKV 0 */
+    char pcm_audio_label[PIN_NAME_MAX];             /* "Convert audio to PCM" */
+    char pcm_audio_help[PIN_OPT_HELP_MAX];
+    int has_timecode_track;                         /* timecode_track applies (DV MOV, HDV MOV, HDV MKV) */
+    int timecode_track_default;                     /* 1 */
+    char timecode_track_label[PIN_NAME_MAX];        /* "Add timecode track", MKV "Add timecode" */
+    char timecode_track_help[PIN_OPT_HELP_MAX];
 } pin_format_options_t;
 
 /* Fills *out (out->size set by the caller) for format f. Settings that do not apply have their
@@ -919,11 +929,11 @@ typedef struct {
      * old size and gets the defaults.
      *   retry_attempts  re-reads of one bad section, 1..10 (default 2); all of them are used
      *                   while damage is left
-     *   retry_window_s  longest stretch of tape held for one retry, 10..3600 s, or 0 (the
-     *                   default): automatic, up to the whole tape with the temporary file (DV and
-     *                   HDV are about 3.6 MB/s; at most 600 s in memory): one bad spot is
-     *                   re-read at once, and the more damage follows, the more of it is joined
-     *                   into one section (docs/retry.md)
+     *   retry_window_s  longest stretch of tape held for one retry, 10..3600 s (at most 600 in
+     *                   memory), or 0 (the default): automatic, up to 1200 s (DV and HDV are
+     *                   about 3.6 MB/s): one bad spot is re-read at once, and the more damage
+     *                   follows, the more of it is joined into one section (docs/retry.md).
+     *                   Not a limit for PIN_RETRY_WHOLE_TAPE.
      *   retry_trigger   a pin_retry_on_t: what damage asks for a re-read (default any)
      *   retry_preroll_s how far before a section PLAY starts, 1..30 s, or 0 (the default):
      *                   learned per deck and way of winding, just enough for where it lands
@@ -964,6 +974,15 @@ typedef struct {
      *                    (start_deck). */
     int retry_slow;
     int slow_play_speed;
+    /* Appended fields, ABI-compatible: format settings (pin_format_options()).
+     * A caller compiled before them passes the old size and gets the defaults.
+     *   pcm_audio       HDV MOV, HDV MKV. 1: the tape's MP2 audio is decoded to 16-bit PCM, which more
+     *                   programs play; 0: it is copied; -1 (the default): 1 for MOV, 0 for MKV
+     *   timecode_track  DV MOV, HDV MOV: a timecode track that starts at the tape's timecode; HDV MKV: that
+     *                   timecode as a tag (Matroska has no timecode track). 0 or 1 (default 1);
+     *                   a recording without timecode gets none */
+    int pcm_audio;
+    int timecode_track;
 } pin_capture_opts_t;
 
 /* How a retry winds the tape back (pin_capture_opts_t.retry_wind). */
@@ -976,7 +995,7 @@ typedef enum {
 
 /* How the capture retries (pin_capture_opts_t.retry_mode). */
 typedef enum {
-    PIN_RETRY_AUTO = 0,         /* each bad section at once; the whole tape once it is very poor */
+    PIN_RETRY_AUTO = 0,         /* the same as PIN_RETRY_EACH_SECTION */
     PIN_RETRY_EACH_SECTION = 1, /* each bad section at once: quickest for a few bad spots */
     PIN_RETRY_WHOLE_TAPE = 2,   /* hold everything from the first damage to the end of the recording
                                    (a temporary file), then wind back once and re-read it, pass after
@@ -1061,8 +1080,8 @@ PIN_API int pin_repair_mode_retries(int mode);
 PIN_API int pin_repair_mode_slow(int mode);
 PIN_API int pin_repair_mode_slow_tape(int mode);
 /* What the mode does, for below the drop-down. */
-PIN_API const char *pin_repair_mode_text(int mode);
-/* A note below it, "" for none: HDV has only the one mode, or the deck has no slow motion. */
+PIN_API const char *pin_repair_mode_text(pin_kind_t kind, int mode);
+/* A note below it, "" for none: the deck has no slow motion. */
 PIN_API const char *pin_repair_mode_note(pin_kind_t kind, int deck_slow_play);
 /* Into the capture options: retry, retry_slow, slow_play, slow_play_speed. on: the check box of the kind;
  * mode and speed: as chosen; kind and deck_slow_play decide what of it applies. */
@@ -1416,8 +1435,8 @@ typedef struct {
     uint64_t retry_rewinds;
     double retry_wind_speed;
     char camera_name[96];
-    /* Appended. retry_whole_tape 1 while the capture holds the whole tape (WHOLE_TAPE, or AUTO
-     * turned to it on a very poor tape); retry_spool_bytes the size of the temporary file now. */
+    /* Appended. retry_whole_tape 1 while the capture holds the whole tape (WHOLE_TAPE);
+     * retry_spool_bytes the size of the temporary file now. */
     int retry_whole_tape;
     uint64_t retry_spool_bytes;
     /* Appended. retry_searches: winds back done by reverse search (counted in retry_rewinds too);
@@ -1562,6 +1581,11 @@ typedef struct {
     /* Appended. Of frames_dropped: frames of an HDV MOV / MKV (or DV to H.264 / HEVC) that repeat a neighbour because
      * their own picture could not be decoded, as in a dropout of the tape. */
     uint64_t frames_repeated_lost;
+    /* Appended. Retry: retry_missing the frames of the tape known to be missing from the output, because the deck could
+     * not be brought back to them; retry_paused 1 when retry gave up for the rest of the capture, the deck not following,
+     * 2 while it waits for new tape: nothing is written until then (both kept after the capture ends, until the next starts). */
+    uint64_t retry_missing;
+    int retry_paused;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -2207,6 +2231,9 @@ typedef struct {
     /* Appended: every control by pin_control_t (those whose controls_set bit is set; the
      * decoder options have no field above). */
     int32_t controls[32];
+    /* Appended: --pcm-audio, --timecode-track. */
+    int has_pcm_audio;      int pcm_audio;
+    int has_timecode_track; int timecode_track;
 } pin_script_settings_t;
 
 PIN_API pin_status_t pin_script_settings(const pin_script_t *sc, pin_script_settings_t *out);

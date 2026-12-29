@@ -519,13 +519,25 @@ int pin_devsel_label_matches(const char *serial, const char *id, const char *wan
     return want && pin_devsel_label(serial, id, label, sizeof(label)) && strcasecmp(label, want) == 0;
 }
 
-/* The entry want names: an id as listed, else a serial, else a label; from entry `from` on. */
+int pin_devsel_unit_matches(const char *serial, const char *id, const char *want)
+{
+    if (pin_devsel_looks_like_serial(want))
+        return serial && serial[0] && pin_devsel_serial_matches(serial, want);
+    return pin_devsel_label_matches(serial, id, want);
+}
+
+void pin_devsel_no_match_text(const char *want, int connected, char *out, size_t cap)
+{
+    snprintf(out, cap, "no connected device has the %s \"%.120s\" (%d connected)",
+             pin_devsel_is_explicit_id(want) ? "id" :
+             pin_devsel_looks_like_serial(want) ? "serial" : "serial or label", want, connected);
+}
+
+/* The entry want names: a serial, else a label; from entry `from` on. */
 static int find_from(const pin_device_info_t *devs, int n, const char *want, int from)
 {
-    int serial = pin_devsel_looks_like_serial(want);
     for (int i = from; i < n; i++)
-        if (serial ? devs[i].serial[0] && pin_devsel_serial_matches(devs[i].serial, want)
-                   : pin_devsel_label_matches(devs[i].serial, devs[i].id, want))
+        if (pin_devsel_unit_matches(devs[i].serial, devs[i].id, want))
             return i;
     return -1;
 }

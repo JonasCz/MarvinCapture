@@ -439,8 +439,15 @@ struct pin_session {
     struct pin_retry *retry;
     size_t writer_cap;            /* the open writer queue's capacity (bytes) */
     pin_retry_cc_fix_t *retry_cc;  /* HDV continuity counters where reads join */
-    int retry_cmd_inflight;       /* a transport command the retry sent is not answered yet */
-    int retry_cmd_failed;         /* ... and the deck refused it (pin_retry_deck_t.cmd_failed) */
+    int retry_cmd_inflight;       /* a transport command the retry sent is not answered yet: */
+    uint8_t retry_cmd[8];
+    unsigned retry_cmd_len;
+    int retry_cmd_failed;         /* ... a pin_retry_cmd_result_t: what became of it (pin_retry_deck_t.cmd_failed) */
+    int retry_state;              /* a pin_retry_deck_state_t: the last TRANSPORT STATE answer ... */
+    double retry_state_t;         /* ... and when it came (0: none yet) */
+    double retry_fwd_s;           /* when the retry's forward search / FF went out (0: not winding forward) */
+    int retry_paused;             /* pin_retry_stats_t.paused was reported; 2: .waiting */
+    uint64_t retry_disk_free;     /* room left on the output drive (capture_guard()), UINT64_MAX: not known */
     double retry_rew_s;           /* when the retry's REW went out (0: not winding) */
     double retry_busy_s;          /* last dv_tick() while it wound / re-read (time limit pause) */
     int retry_phase;              /* last phase reported (PIN_EVT_RETRY) */
@@ -470,8 +477,7 @@ struct pin_session {
     uint32_t deck_speed_missing; /* pin_status_snapshot_t.deck_speed_missing */
     double slow_tick_s;           /* slow_clock(): its last call, 0 none */
     int retry_trace;              /* units after a retry's PLAY still to log (debug) */
-    double retry_rate, retry_cycle; /* learned on this deck, kept across captures */
-    pin_retry_learned_t retry_learned; /* all of it, both ways of winding (reverse search, REW) */
+    pin_retry_learned_t retry_learned; /* learned on this deck (the model and what the log tells of it), kept across captures */
     char retry_learned_cam[130];  /* the camera it was learned on ("vendor model") */
     pin_retry_stats_t retry_stats; /* the last capture's, once it ended */
     int deck_tc_valid;            /* the deck's last TIME CODE answer, as frames */
@@ -513,7 +519,7 @@ struct pin_session {
     pin_hdv_audio_t *hdv_audio;
 
     /* events */
-#define PIN_EVQ_CAP 256
+#define PIN_EVQ_CAP 2048   /* (a retry writes its flight record at once: hundreds of lines) */
     pin_event_t evq[PIN_EVQ_CAP];
     unsigned evq_head, evq_count;
     pthread_mutex_t evq_mtx;

@@ -5,9 +5,10 @@ namespace PinnacleCapture.ViewModels;
 
 /// <summary>
 /// The format settings the user chose: deinterlace and quality per input kind (analog, DV; HDV
-/// shares the DV ones). -1 = the format's own default (pin_format_options).
+/// shares the DV ones), PCM audio (0 / 1, HDV MOV and MKV each its own) and the timecode (0 / 1). -1 = the format's own default
+/// (pin_format_options).
 /// Stored per device by MainViewModel under the Android app's keys: gui.deinterlace_analog / _dv,
-/// gui.quality_analog / _dv.
+/// gui.quality_analog / _dv, gui.pcm_audio (MOV), gui.pcm_audio_mkv, gui.timecode_track.
 /// </summary>
 public sealed partial class FormatChoices : ObservableObject
 {
@@ -15,6 +16,23 @@ public sealed partial class FormatChoices : ObservableObject
     [ObservableProperty] private int _deinterlaceDv = -1;
     [ObservableProperty] private int _qualityAnalog = -1;
     [ObservableProperty] private int _qualityDv = -1;
+    [ObservableProperty] private int _pcmAudio = -1;
+    [ObservableProperty] private int _pcmAudioMkv = -1;
+    [ObservableProperty] private int _timecodeTrack = -1;
+
+    public int PcmAudioFor(PinFormat? f) => f == PinFormat.HdvMkv ? PcmAudioMkv : PcmAudio;
+
+    public void SetPcmAudio(PinFormat? f, int value)
+    {
+        if (f == PinFormat.HdvMkv)
+        {
+            PcmAudioMkv = value;
+        }
+        else
+        {
+            PcmAudio = value;
+        }
+    }
 
     public int DeinterlaceFor(bool analog) => analog ? DeinterlaceAnalog : DeinterlaceDv;
     public int QualityFor(bool analog) => analog ? QualityAnalog : QualityDv;
@@ -97,7 +115,7 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
     /// <summary>False while capturing: the settings apply at capture start.</summary>
     [ObservableProperty] private bool _isEditable = true;
 
-    /// <summary>The format has at least one setting of its own (deinterlace, quality).</summary>
+    /// <summary>The format has at least one setting of its own (deinterlace, quality, PCM audio, timecode track).</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasSettings))]
     private bool _hasAny;
@@ -157,6 +175,33 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(HasNote))]
     private string _note = "";
     public bool HasNote => Note.Length > 0;
+
+    // ---- PCM audio (HDV MOV / MKV), timecode (MOV, HDV MKV): a check box each
+
+    [ObservableProperty] private bool _hasPcmAudio;
+    [ObservableProperty] private string _pcmAudioLabel = "";
+    [ObservableProperty] private string _pcmAudioHelp = "";
+    [ObservableProperty] private bool _pcmAudio;
+    [ObservableProperty] private bool _hasTimecodeTrack;
+    [ObservableProperty] private string _timecodeTrackLabel = "";
+    [ObservableProperty] private string _timecodeTrackHelp = "";
+    [ObservableProperty] private bool _timecodeTrack;
+
+    partial void OnPcmAudioChanged(bool value)
+    {
+        if (!_applying && HasPcmAudio)
+        {
+            _choices.SetPcmAudio(_format, value ? 1 : 0);
+        }
+    }
+
+    partial void OnTimecodeTrackChanged(bool value)
+    {
+        if (!_applying && HasTimecodeTrack)
+        {
+            _choices.TimecodeTrack = value ? 1 : 0;
+        }
+    }
 
     // ---- deinterlace (two choices in PinDeinterlace order)
 
@@ -223,10 +268,20 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
             Warning = _format is PinFormat w ? Native.FormatWarning(w) : "";
             HasDeinterlace = ok && o.HasDeinterlace != 0;
             HasQuality = ok && o.HasQuality != 0;
-            HasAny = HasDeinterlace || HasQuality;
+            HasPcmAudio = ok && o.HasPcmAudio != 0;
+            HasTimecodeTrack = ok && o.HasTimecodeTrack != 0;
+            HasAny = HasDeinterlace || HasQuality || HasPcmAudio || HasTimecodeTrack;
             Note = ok ? o.Note : "";
             if (ok)
             {
+                PcmAudioLabel = o.PcmAudioLabel;
+                PcmAudioHelp = o.PcmAudioHelp;
+                int pcm = _choices.PcmAudioFor(_format);
+                PcmAudio = (pcm < 0 ? o.PcmAudioDefault : pcm) != 0;
+                TimecodeTrackLabel = o.TimecodeTrackLabel;
+                TimecodeTrackHelp = o.TimecodeTrackHelp;
+                TimecodeTrack = (_choices.TimecodeTrack < 0 ? o.TimecodeTrackDefault : _choices.TimecodeTrack) != 0;
+
                 DeinterlaceLabel = o.DeinterlaceLabel;
                 KeepFieldsLabel = o.DeinterlaceKeepLabel;
                 DoubleRateLabel = o.DeinterlaceDoubleLabel;

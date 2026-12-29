@@ -50,6 +50,17 @@ add_library(pinnacle_engine_pure STATIC
     pin_pace.c
     pin_monbuf.c
     pin_retry.c
+    pin_retry_fifo.c
+    pin_retry_section.c
+    pin_retry_merge.c
+    pin_retry_sound.c
+    pin_retry_slow.c
+    pin_retry_travel.c
+    pin_retry_log.c
+    pin_tapemap.c
+    pin_retryplan.c
+    pin_flightrec.c
+    pin_deckmodel.c
     pin_ui_text.c
     pin_controls.c
     pin_drop_log.c
@@ -137,7 +148,24 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_tapeend)
     pinnacle_engine_test(test_pin_locate)
     pinnacle_engine_test(test_pin_update)
-    pinnacle_engine_test(test_pin_retry)
+    # in parts, to run side by side; without arguments each runs all of it
+    foreach(_t test_pin_retry test_pin_retry_decks)
+        add_executable(${_t} ${PINNACLE_ENGINE_TEST_DIR}/${_t}.c)
+        target_link_libraries(${_t} PRIVATE pinnacle_engine_pure)
+        if(UNIX AND NOT APPLE)
+            target_link_libraries(${_t} PRIVATE m)
+        endif()
+    endforeach()
+    foreach(_i RANGE 0 8)
+        add_test(NAME test_pin_retry_${_i} COMMAND test_pin_retry shard ${_i} 9)
+    endforeach()
+    foreach(_i RANGE 0 15)
+        add_test(NAME test_pin_retry_decks_${_i} COMMAND test_pin_retry_decks shard ${_i} 16)
+    endforeach()
+    pinnacle_engine_test(test_pin_tapemap)
+    pinnacle_engine_test(test_pin_retryplan)
+    pinnacle_engine_test(test_pin_flightrec)
+    pinnacle_engine_test(test_pin_deckmodel)
     pinnacle_engine_test(test_pin_fpkt)
     pinnacle_engine_test(test_pin_acap)
     pinnacle_engine_test(test_pin_acapline)

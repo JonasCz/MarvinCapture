@@ -45,6 +45,7 @@ earlier states are in the git history.
   queues and threads), [reference/startup.md](reference/startup.md) (the open path and the camera
   connection), [reference/host-1394.md](reference/host-1394.md) (the 1394 stack over the PCI tunnel),
   [reference/deck-control.md](reference/deck-control.md) (AV/C deck control),
+  [reference/retry-deck-model.md](reference/retry-deck-model.md) (measured camcorder times and quirks, for the retry),
   [reference/hdv.md](reference/hdv.md) (HDV, MPEG-2 transport stream output),
   [reference/analog.md](reference/analog.md) (SAA7113 / AC'97, clocks and A/V sync, the other Marvin
   models), [reference/analog-engine.md](reference/analog-engine.md) (analog capture assembly and playout

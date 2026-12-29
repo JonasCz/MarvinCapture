@@ -63,7 +63,7 @@ int pin_tapeend_observe(pin_tapeend_t *t, double now, pin_deck_state_t deck, int
     }
     if (t->left_since < 0)
         t->left_since = now;
-    if (now - t->left_since >= PIN_TAPEEND_SETTLE_S) {
+    if (now - t->left_since >= (deck == PIN_DECK_PLAYING ? PIN_TAPEEND_PLAYING_S : PIN_TAPEEND_SETTLE_S)) {
         t->ended = 1;
         t->ended_t = t->left_since;
     }

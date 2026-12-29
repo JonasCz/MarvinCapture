@@ -271,6 +271,34 @@ static int64_t verify_container(const char *path, int expect_avi_tag, int width,
     return vframes;
 }
 
+/* The video of a file runs one frame at a time from 0 to n frames: the time base is the muxer's (a
+ * MOV whose frames kept the numbers 0, 1, 2 played them all in a few milliseconds). tc: the
+ * timecode the video must have, NULL: none. */
+static void check_timing(const char *path, int64_t n, int fps_num, int fps_den, const char *tc)
+{
+    AVFormatContext *fc = NULL;
+    CHECK(avformat_open_input(&fc, path, NULL, NULL) >= 0);
+    CHECK(avformat_find_stream_info(fc, NULL) >= 0);
+    int vi = av_find_best_stream(fc, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+    CHECK(vi >= 0);
+    AVStream *v = fc->streams[vi];
+    AVRational frame = { fps_den, fps_num };
+    CHECK_EQ_I(av_rescale_q(v->duration, v->time_base, frame), n);
+    AVDictionaryEntry *t = av_dict_get(v->metadata, "timecode", NULL, 0);
+    printf("  %s: timecode %s (expected %s)\n", path, t ? t->value : "none", tc ? tc : "none");
+    CHECK(tc ? t && strcmp(t->value, tc) == 0 : !t);
+    AVPacket *pkt = av_packet_alloc();
+    int64_t i = 0;
+    while (av_read_frame(fc, pkt) >= 0) {
+        if (pkt->stream_index == vi)
+            CHECK_EQ_I(pkt->pts, av_rescale_q(i++, frame, v->time_base));
+        av_packet_unref(pkt);
+    }
+    CHECK_EQ_I(i, n);
+    av_packet_free(&pkt);
+    avformat_close_input(&fc);
+}
+
 /* Blanks the audio blocks (and so the AAUX packs) of a DV frame. */
 static void blank_audio(uint8_t *f, size_t len)
 {
@@ -421,7 +449,18 @@ static void run_one(const char *trace_path, const char *tag)
     snprintf(params.title, sizeof(params.title), "marvin-core sink test (%s)", tag);
 
     write_via_sink(PIN_FMT_DV_AVI, avi_path, &params, &frames);
+    params.timecode_track = 1;
     write_via_sink(PIN_FMT_DV_MOV, mov_path, &params, &frames);
+
+    char tc[32];
+    snprintf(tc, sizeof(tc), "%02d:%02d:%02d%c%02d", info.timecode.hour, info.timecode.minute,
+             info.timecode.second, info.timecode.drop_frame && !is_pal ? ';' : ':', info.timecode.frame);
+    check_timing(avi_path, (int64_t)valid_frames, params.fps_num, params.fps_den, NULL);
+    check_timing(mov_path, (int64_t)valid_frames, params.fps_num, params.fps_den,
+                 info.timecode.valid ? tc : NULL);
+    params.timecode_track = 0;
+    write_via_sink(PIN_FMT_DV_MOV, "test_dv_notc.mov", &params, &frames);
+    check_timing("test_dv_notc.mov", (int64_t)valid_frames, params.fps_num, params.fps_den, NULL);
 
     int64_t avi_asamples, mov_asamples;
     int achan, arate;

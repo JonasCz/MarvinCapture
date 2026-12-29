@@ -187,6 +187,19 @@ void pin_stop_message(pin_stop_reason_t reason, double captured_s, const char *d
     pin_utf8_trim_end(out);
 }
 
+void pin_stop_append_missing(char *out, size_t cap, uint64_t frames)
+{
+    if (!out || !cap || !frames)
+        return;
+    size_t n = strlen(out);
+    if (n >= cap)
+        return;
+    snprintf(out + n, cap - n, " %llu frame%s of the tape %s missing: the camera could not be brought back to %s.",
+             (unsigned long long)frames, frames == 1 ? "" : "s", frames == 1 ? "is" : "are",
+             frames == 1 ? "it" : "them");
+    pin_utf8_trim_end(out);
+}
+
 pin_stop_reason_t pin_stop_writer_failure(pin_format_t fmt, pin_status_t last_error,
                                           int sink_fail, char *detail, size_t cap)
 {

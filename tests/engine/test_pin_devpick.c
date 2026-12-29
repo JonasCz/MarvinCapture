@@ -22,6 +22,7 @@
  * (pin_set_app_dirs), never the user's. Links src/api/pin_api.c. */
 
 #include "../../src/api/pin_api.h"
+#include "../../src/engine/pin_devsel.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -290,10 +291,41 @@ static void test_recent(void)
     CHECK(pin_device_recent(5, v, sizeof(v), t, sizeof(t)) == 0, "no more than five");
 }
 
+/* -d / pin_open(): the unit a serial or a user label names (the lookup of pin_session.c), and the
+ * text when none does although units are connected. Before the other tests label usb:2-1. */
+static void test_open_by_label(void)
+{
+    CHECK(pin_devsel_unit_matches(SER_18, "usb:1-8", "MV890"), "label");
+    CHECK(pin_devsel_unit_matches(SER_18, "usb:1-8", "mv890"), "label, any letter case");
+    CHECK(pin_devsel_unit_matches(SER_18, "usb:9-9", "mv890"), "the label follows the serial, not the port");
+    CHECK(!pin_devsel_unit_matches(SER_18, "usb:1-8", "mv89"), "part of a label");
+    CHECK(!pin_devsel_unit_matches(SER_21, "usb:2-1", "mv890"), "another unit");
+    CHECK(pin_devsel_unit_matches(SER_21, "usb:2-1", "03502862"), "serial digits");
+    CHECK(pin_devsel_unit_matches(SER_21, "usb:2-1", "0e733500128d3000"), "hex serial");
+    CHECK(!pin_devsel_unit_matches("", "usb:2-1", "03502862"), "serial not known");
+
+    /* a unit whose serial cannot be read is labelled by its id */
+    CHECK(pin_device_label_set("", "usb:5-1", "Deck") == PIN_OK, "label by id");
+    CHECK(pin_devsel_unit_matches("", "usb:5-1", "deck"), "label by id matches");
+
+    pin_device_info_t l[2] = { unit("usb:2-1", SER_21, PIN_DEV_READY, 0), unit("usb:1-8", SER_18, PIN_DEV_READY, 0) };
+    int idx = -1;
+    char t[256];
+    CHECK(pin_devsel_pick(l, 2, PINNACLE_OUT_DV, "mv890", &idx, t, sizeof(t)) == 0 && idx == 1, "pick by label");
+
+    pin_devsel_no_match_text("dsr-11", 5, t, sizeof(t));
+    CHECK_STR(t, "no connected device has the serial or label \"dsr-11\" (5 connected)", "no such label");
+    pin_devsel_no_match_text("61702907", 1, t, sizeof(t));
+    CHECK_STR(t, "no connected device has the serial \"61702907\" (1 connected)", "no such serial");
+    pin_devsel_no_match_text("usb:9-9", 2, t, sizeof(t));
+    CHECK_STR(t, "no connected device has the id \"usb:9-9\" (2 connected)", "no such id");
+}
+
 int main(void)
 {
     temp_dirs();
     CHECK(pin_device_label_set(SER_18, "usb:1-8", "MV890") == PIN_OK, "label 1-8");
+    test_open_by_label();
     test_remembered();
     test_old_values();
     test_wanted();

@@ -186,8 +186,8 @@ PLAY (`00 20 c3 <operand>`):
 | `31` / `41` | SLOWEST FORWARD / SLOWEST REVERSE (R) | untested |
 | `32`-`37` / `42`-`47` | SLOW FORWARD / SLOW REVERSE 6..1 (O; 1 is the fastest slow speed) | untested |
 | `38` / `48` | X1 / X1 REVERSE (O) | untested |
-| `39`-`3e`, `3f` | FAST FORWARD 1..6 (O), FASTEST FORWARD (**M**) | untested |
-| `49`-`4e`, `4f` | FAST REVERSE 1..6 (O), FASTEST REVERSE (**M**) | the retry winds back with these ([retry.md](../retry.md#winding-back)); untested on a camcorder |
+| `39`-`3e`, `3f` | FAST FORWARD 1..6 (O), FASTEST FORWARD (**M**) | the retry skips good tape with these; not tried with it on a camcorder |
+| `49`-`4e`, `4f` | FAST REVERSE 1..6 (O), FASTEST REVERSE (**M**) | the retry winds back with these ([retry.md](../retry.md#winding-back)); not tried with it on a camcorder |
 
 Speeds rise with the number: SLOWEST <= SLOW 6 <= .. <= SLOW 1 <= X1 <= FAST 1 <= .. <= FAST 6 <=
 FASTEST (4.15). Only FASTEST FORWARD / REVERSE are mandatory. A deck with one speed in a group may
@@ -200,7 +200,7 @@ forward, `31` / `41` slow), so it need not echo what was sent. `pin_deck_state_f
 WIND (`c4`, 4.30): `60` STOP, `65` REWIND, `75` FAST FORWARD (M), `45` HIGH SPEED REWIND (O). The
 spec: "All of the WIND subfunctions typically cause the transport mechanism's playback and record
 head(s) to be unloaded from the medium" -- unlike PLAY's search modes, which play with the heads on
-the tape. This is why the retry winds back by reverse search.
+the tape. This is why the retry prefers reverse search.
 
 Other tape subunit commands, all *untested* (neither test deck has been asked):
 
@@ -387,11 +387,11 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   overrides that either way (the GUI's "continue tape" / "stop tape" buttons);
   the Stop goes through `deck_send()` like every other deck command.
 - **Retry of bad sections** (replaces multi-pass; [retry.md](../retry.md)). The
-  retry engine (`pin_retry.c`) asks for a reverse search (PLAY `49`-`4f`, sent with
-  `deck_send_bytes()` and one NOT_IMPLEMENTED retry), REW and PLAY through `retry_tick()`,
-  which sends them with `deck_send()` and tells the engine when the deck refused
-  one (`retry_cmd_failed`) or reached BOT (`pin_deck_rewind_finished()` from the
-  retry's REW). The state stays CAPTURING. The TIME CODE poll runs while the
+  retry engine (`pin_retry.c`) asks through `retry_tick()` for a reverse or forward search (PLAY
+  `49`-`4f` / `39`-`3f`, sent with `deck_send_bytes()` and one NOT_IMPLEMENTED retry), REW, FF,
+  PLAY, STOP or PAUSE. `retry_tick()` also tells the engine what TRANSPORT STATE says, when the
+  deck refused a command (`retry_cmd_failed`) or reached BOT (`pin_deck_rewind_finished()` from
+  the retry's REW). The state stays CAPTURING. The TIME CODE poll runs while the
   tape winds (no stream) and, for HDV without GOP timecode, during play; every
   answer is kept as `deck_tc_frames` for the engine (where to stop winding, the
   deck position of an HDV section); while a retry winds it asks every 0.2 s.
@@ -605,6 +605,13 @@ close an open capture first and are refused while a capture runs.
 Sony DSR-1500 (PAL DVCAM deck, 2026-11-30, `--list-play-modes`): IMPLEMENTED for all 36 PLAY
 operands (30-4f, 65, 6d, 75, 7d) and WIND stop / rewind / fast forward; NOT IMPLEMENTED for WIND
 high speed rewind (`c4 45`). An undefined operand (`--avc-play 0x50`) is answered NOT IMPLEMENTED.
+What the deck sends when it has nothing to play (measured 2026-12-29 on the 700-USB, a tape with DV and HDV recordings):
+stopped, the last frame it read again and again, bit for bit the same, with that frame's timecode. In PLAY over blank tape
+after the recording, nothing; it answers `IN_TRANSITION 0b 20 c3 75` all the while (we show "Playing"). Colour bars, which
+it can send too, were not seen. Of an HDV recording it makes frames with most blocks marked bad, no timecode or one of a while ago, and stills of up to several seconds.
+`pin_playdir` takes such a still for no signal after a second, `pin_tapeend` for the tape's end after 15 s, the retry
+engine for no picture after 3 frames. A still is one tape frame with both its fields, so it combs where the picture moved.
+
 Tried from a stopped deck, watching the stream timecode in the status line:
 
 | mode | answer | TRANSPORT STATE | tape speed seen |

@@ -101,7 +101,7 @@ static pin_status_t nut_open_call(pin_sink_t *s, const char *path, const pin_sin
     vp->field_order = params->top_field_first ? AV_FIELD_TT : AV_FIELD_BB;
     vp->color_range = AVCOL_RANGE_MPEG;
     vp->color_primaries = params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_BT470BG;
-    vp->color_trc = params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_TRC_BT709 : AVCOL_TRC_GAMMA28;
+    vp->color_trc = params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_TRC_BT709 : AVCOL_TRC_SMPTE170M;   /* see sink_ffv1.c */
     vp->color_space = params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_SPC_BT709 : AVCOL_SPC_BT470BG;
     p->vst->time_base = (AVRational){ params->fps_den, params->fps_num };
     p->vst->avg_frame_rate = (AVRational){ params->fps_num, params->fps_den };

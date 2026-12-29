@@ -126,6 +126,7 @@ typedef struct {
     int overwrite;
     int deinterlace;            /* pin_capture_opts_t's format settings */
     int video_quality;
+    int pcm_audio, timecode_track;
     int retry;                  /* --retry: pin_capture_opts_t.retry and its settings (0 = default) */
     int retry_attempts;
     int retry_window_s;

@@ -466,6 +466,7 @@ final class OptionsPanel extends LinearLayout {
         Switch[] split = new Switch[1];
         Spinner[] aspect = new Spinner[1];
         LinearLayout aspectBlock = Ui.column(c);
+        LinearLayout movBlock = Ui.column(c);
         // what scene split does, or why it is always on for this format (the core's text)
         TextView splitHelp = Ui.help(c, Core.formatSceneSplitHelp(Settings.format(kind)));
         // what the display aspect ratio does for the format (the core's text)
@@ -482,6 +483,7 @@ final class OptionsPanel extends LinearLayout {
             parent.addView(lock(Ui.spinner(c, labels, sel, i -> {
                 Settings.setInt("gui.format_" + kk, formats[i]);
                 fillFormatOptions(optionsBlock, kind, formats[i]);
+                fillMovOptions(movBlock, formats[i]);
                 if (split[0] != null) {
                     // on while the format forces it; the user's own choice is kept and comes back
                     split[0].setChecked(Settings.split(kind) || splitForced(kind));
@@ -497,6 +499,7 @@ final class OptionsPanel extends LinearLayout {
                 pushHint();
             })), Ui.fillWidth());
             fillFormatOptions(optionsBlock, kind, cur);
+            fillMovOptions(movBlock, cur);
             // the core's note on the formats of this kind (AVI / MOV need a clean finish; HDV: MOV / MKV are not truly lossless)
             String formatHelp = Core.formatKindHelp(kind);
             if (!formatHelp.isEmpty())
@@ -517,6 +520,7 @@ final class OptionsPanel extends LinearLayout {
         aspectBlock.addView(aspectHelp);
         aspectBlock.setVisibility(Settings.aspectAllowed(kind) ? VISIBLE : GONE);
         parent.addView(aspectBlock, Ui.fillWidth());
+        parent.addView(movBlock, Ui.fillWidth());
 
         if (kind != Core.KIND_ANALOG) {
             Switch sw = new Switch(c);
@@ -566,6 +570,38 @@ final class OptionsPanel extends LinearLayout {
             sink.set(vals.get(i));
             pushHint();
         });
+    }
+
+    /** Below the display aspect ratio of format f: PCM audio (HDV MOV / MKV), the timecode (MOV, HDV MKV). */
+    private void fillMovOptions(LinearLayout block, int f) {
+        block.removeAllViews();
+        if (f < 0) return;
+        int[] oi = Core.formatOptionInts(f);
+        String[] ot = Core.formatOptionTexts(f);
+        if (oi == null || ot == null) return;
+        if (oi[Core.FO_HAS_PCM_AUDIO] != 0)
+            addFormatSwitch(block, ot[Core.FT_PCM_AUDIO_LABEL], ot[Core.FT_PCM_AUDIO_HELP],
+                    Settings.pcmAudioKey(f), Settings.pcmAudio(f), oi[Core.FO_PCM_AUDIO_DEFAULT]);
+        if (oi[Core.FO_HAS_TIMECODE] != 0)
+            addFormatSwitch(block, ot[Core.FT_TIMECODE_LABEL], ot[Core.FT_TIMECODE_HELP], "gui.timecode_track",
+                    Settings.timecodeTrack(), oi[Core.FO_TIMECODE_DEFAULT]);
+    }
+
+    private void addFormatSwitch(LinearLayout block, String label, String help, String key, int stored, int def) {
+        Context c = getContext();
+        Switch sw = new Switch(c);
+        sw.setText(label);
+        sw.setTextSize(15);
+        sw.setTextColor(Ui.TEXT);
+        sw.setPadding(0, Ui.dp(c, 12), 0, Ui.dp(c, 4));
+        sw.setChecked((stored < 0 ? def : stored) != 0);
+        sw.setOnCheckedChangeListener((b, on) -> {
+            Settings.setInt(key, on ? 1 : 0);
+            pushHint();
+        });
+        lock(sw);
+        block.addView(sw, Ui.fillWidth());
+        block.addView(Ui.help(c, help));
     }
 
     /** The core's warning, note and settings (deinterlace, quality) of format f. */

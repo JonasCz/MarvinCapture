@@ -57,6 +57,15 @@ int main(void)
         CHECK(o.has_quality == hw && o.has_deinterlace == hw, "quality / deinterlace: H.264 and HEVC only");
         CHECK(!o.has_ffv1_compression, "FFV1 compression: never offered (always smallest)");
         CHECK((o.note[0] != 0) == hw, "note: the lossy formats");
+        CHECK(o.has_pcm_audio == (f == PIN_FMT_HDV_MOV || f == PIN_FMT_HDV_MKV) &&
+              o.pcm_audio_default == (f == PIN_FMT_HDV_MOV), "PCM audio: HDV MOV (on) and MKV (off)");
+        CHECK(pin_fmt_pcm_audio((pin_format_t)f, -1) == o.pcm_audio_default &&
+              pin_fmt_pcm_audio((pin_format_t)f, 0) == 0 && pin_fmt_pcm_audio((pin_format_t)f, 1) == 1,
+              "PCM audio: the default, off, on");
+        CHECK(o.has_timecode_track == (f == PIN_FMT_HDV_MOV || f == PIN_FMT_DV_MOV || f == PIN_FMT_HDV_MKV) &&
+              o.timecode_track_default == 1, "timecode: the MOV formats and HDV MKV, on");
+        CHECK(o.pcm_audio_label[0] && o.pcm_audio_help[0] && o.timecode_track_label[0] &&
+              o.timecode_track_help[0], "MOV labels");
         CHECK(pin_fmt_is_hwenc((pin_format_t)f) == hw, "is_hwenc");
         /* texts are filled for every format, so a GUI can lay out the panel once */
         CHECK(o.quality_label[0] && o.deinterlace_keep_label[0] && o.ffv1_smallest_label[0], "labels");

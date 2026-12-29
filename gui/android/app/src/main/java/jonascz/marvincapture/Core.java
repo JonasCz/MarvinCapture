@@ -59,17 +59,22 @@ final class Core {
     static final int EVT_STATE = 0, EVT_FILE_OPENED = 1, EVT_FILE_CLOSED = 2, EVT_LOG = 7,
             EVT_ERROR = 8, EVT_INPUT_FORMAT = 6, EVT_CAPTURE_ENDED = 11, EVT_NO_VIDEO = 13;
 
+    // pin_format_t: the one whose PCM setting is kept apart (Settings.pcmAudioKey)
+    static final int FORMAT_HDV_MKV = 7;
+
     // formatFlags()
     static final int FMT_TITLE = 1, FMT_SPLIT = 2, FMT_DEFAULT = 8, FMT_ASPECT = 16, FMT_SPLIT_FORCED = 32;
 
     // formatOptionInts()
     static final int FO_HAS_QUALITY = 0, FO_HAS_DEINTERLACE = 1, FO_HAS_FFV1 = 2, FO_QUALITY_MIN = 3,
-            FO_QUALITY_MAX = 4, FO_QUALITY_DEFAULT = 5, FO_DEINTERLACE_DEFAULT = 6, FO_FFV1_DEFAULT = 7;
+            FO_QUALITY_MAX = 4, FO_QUALITY_DEFAULT = 5, FO_DEINTERLACE_DEFAULT = 6, FO_FFV1_DEFAULT = 7,
+            FO_HAS_PCM_AUDIO = 8, FO_PCM_AUDIO_DEFAULT = 9, FO_HAS_TIMECODE = 10, FO_TIMECODE_DEFAULT = 11;
     // formatOptionTexts()
     static final int FT_QUALITY_LABEL = 0, FT_QUALITY_LOW = 1, FT_QUALITY_HIGH = 2, FT_QUALITY_HELP = 3,
             FT_DEINT_LABEL = 4, FT_DEINT_KEEP = 5, FT_DEINT_DOUBLE = 6, FT_DEINT_KEEP_HELP = 7,
             FT_DEINT_DOUBLE_HELP = 8, FT_FFV1_LABEL = 9, FT_FFV1_FAST = 10, FT_FFV1_SMALLER = 11,
-            FT_FFV1_SMALLEST = 12, FT_FFV1_HELP = 13, FT_NOTE = 14;
+            FT_FFV1_SMALLEST = 12, FT_FFV1_HELP = 13, FT_NOTE = 14,
+            FT_PCM_AUDIO_LABEL = 15, FT_PCM_AUDIO_HELP = 16, FT_TIMECODE_LABEL = 17, FT_TIMECODE_HELP = 18;
     static final int DEINTERLACE_KEEP_FIELDS = 0;
 
     // getControl()
@@ -79,7 +84,8 @@ final class Core {
     static final int OPT_FORMAT_ANALOG = 0, OPT_FORMAT_DV = 1, OPT_FORMAT_HDV = 2, OPT_ASPECT = 3,
             OPT_SCENE_SPLIT = 4, OPT_IDLE_STOP = 5, OPT_MAX_DURATION = 6, OPT_FIRST_NUMBER = 7,
             OPT_DEINTERLACE = 8, OPT_VIDEO_QUALITY = 9, OPT_FFV1 = 10, OPT_START_DECK = 11,
-            OPT_REWIND_FIRST = 12, OPT_ASPECT_HDV = 13, OPT_COUNT = 14;
+            OPT_REWIND_FIRST = 12, OPT_ASPECT_HDV = 13, OPT_PCM_AUDIO = 14, OPT_TIMECODE = 15,
+            OPT_COUNT = 16;
 
     // pin_deck_cmd_t, pin_deck_state_t
     static final int DECK_PLAY = 0, DECK_PAUSE = 1, DECK_STOP = 2, DECK_FF = 3, DECK_REW = 4, DECK_EJECT = 5;

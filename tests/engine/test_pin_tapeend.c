@@ -69,12 +69,22 @@ int main(void)
 
     /* the state poll still says PLAYING, but the pictures go back (reverse search) */
     play(&t, 60);
-    CHECK(hold(&t, 60, PIN_TAPEEND_SETTLE_S, PIN_DECK_PLAYING, 1, 1), "pictures not forward: ended");
+    CHECK(!hold(&t, 60, 5, PIN_DECK_PLAYING, 1, 1), "pictures not forward, says that it plays: not yet");
+    CHECK(hold(&t, 65.1, PIN_TAPEEND_PLAYING_S - 5, PIN_DECK_PLAYING, 1, 1), "pictures not forward: ended");
 
     /* still frame at the end, then no pictures at all (dropping stays set): ended */
     play(&t, 60);
     CHECK(!hold(&t, 60, 1.0, PIN_DECK_PLAYING, 1, 1), "still frame: not yet");
-    CHECK(hold(&t, 61.1, 2.0, PIN_DECK_PLAYING, 0, 1), "still frame then nothing: ended");
+    CHECK(hold(&t, 61.1, PIN_TAPEEND_PLAYING_S - 1, PIN_DECK_PLAYING, 0, 1), "still frame then nothing: ended");
+    /* ... and the state says so at last: at once */
+    play(&t, 60);
+    CHECK(!hold(&t, 60, 5, PIN_DECK_PLAYING, 1, 1), "still frame for 5 s: not yet");
+    CHECK(pin_tapeend_observe(&t, 65.1, PIN_DECK_STOPPED, 0, 1), "then stopped: ended");
+
+    /* 2026-12-29 (Sony DSR deck, a recording it cannot read): one frame for 8 s, then it plays on */
+    play(&t, 60);
+    CHECK(!hold(&t, 60, 8, PIN_DECK_PLAYING, 0, 1), "one frame for 8 s: not the end");
+    CHECK(!hold(&t, 68.1, 5, PIN_DECK_PLAYING, 1, 0), "and on: not ended");
 
     /* 2026-12-19 (NV-GS17): a damaged stretch repeats one timecode, pin_playdir calls it a still
      * frame for 40 ms, then the camera plays on forward: not the end */

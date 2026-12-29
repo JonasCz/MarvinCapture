@@ -735,6 +735,25 @@ static void test_format_settings(void)
           !sc->initial.has_video_quality, "only what came before the first action is initial");
     pin_script_destroy(sc);
 
+    /* PCM audio and the timecode */
+    CHECK(PARSE(sc, err, "--capture", "a.mov", "--wait", "--play", "--pcm-audio", "no", "--timecode-track", "no",
+                "--capture", "b.mov", "--wait") == PIN_OK, "MOV settings");
+    if (!sc)
+        return;
+    cap = find_step(sc, 0);
+    CHECK(cap && cap->cap.pcm_audio == -1 && cap->cap.timecode_track == 1, "by default: PCM by format, timecode on");
+    cap = find_step(sc, 3);
+    CHECK(cap && cap->cap.pcm_audio == 0 && cap->cap.timecode_track == 0, "both off for the second capture");
+    CHECK(!sc->initial.has_pcm_audio && !sc->initial.has_timecode_track, "not initial");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--pcm-audio", "no", "--timecode-track", "yes", "--capture", "a.mov", "--wait") == PIN_OK,
+          "MOV settings first");
+    if (!sc)
+        return;
+    CHECK(sc->initial.has_pcm_audio && !sc->initial.pcm_audio && sc->initial.has_timecode_track &&
+          sc->initial.timecode_track == 1, "initial MOV settings");
+    pin_script_destroy(sc);
+
     /* .mkv still means FFV1 for analog: H.264 / HEVC only by --format */
     pin_format_t f[3];
     unsigned mask = 0;
@@ -744,6 +763,8 @@ static void test_format_settings(void)
     EXPECT_ERROR("--quality: expected a whole number from 0 to 51", "--quality", "-1", "--capture", "a.mkv");
     EXPECT_ERROR("--quality: expected a whole number", "--quality", "high", "--capture", "a.mkv");
     EXPECT_ERROR("--deinterlace: expected yes or no", "--deinterlace", "maybe", "--capture", "a.mkv");
+    EXPECT_ERROR("--pcm-audio: expected yes or no", "--pcm-audio", "maybe", "--capture", "a.mov");
+    EXPECT_ERROR("--timecode-track: expected yes or no", "--timecode-track", "1", "--capture", "a.mov");
     EXPECT_ERROR("unknown option \"--ffv1-compression\"", "--ffv1-compression", "smallest");
     EXPECT_ERROR("--quality needs a value", "--quality");
     EXPECT_ERROR("hevc-mkv", "--format", "h265-mkv");

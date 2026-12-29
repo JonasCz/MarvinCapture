@@ -27,6 +27,7 @@
 #include "pin_session.h"
 
 #include "../core/pin_fs.h"
+#include "../core/pin_cond.h"
 #include "../core/pin_log.h"
 #include "../core/pinnacle_bringup.h"
 #include "../core/pinnacle_fpkt.h"
@@ -54,6 +55,7 @@
 #include <windows.h>
 #else
 #include <errno.h>
+#include <poll.h>
 #include <unistd.h>
 #endif
 
@@ -62,7 +64,7 @@
 /* The OUT queue per endpoint: the mode table's aplay row (pin_session_usbq: 250 ms of the stream over
  * both endpoints, ~165 x 16 KiB each; settings [USB] aplay_queued_ms). It was 8 (~12 ms of lead, on
  * the guess that the producer running ahead in pin_anaplay's queues was enough): on a loaded machine
- * (Linux, 6 cores busy with other jobs, 2026-12-19) the playout thread, which also decodes the file,
+ * (Linux, 6 cores busy with other jobs, 2026-12-19) the playout thread, which then also decoded the file,
  * was off the CPU for longer than that and the image counted ~4000 late lines in 40 s. */
 
 static void msleep(unsigned ms)
@@ -529,6 +531,7 @@ static int hw_device(pinnacle_bringup_t *bu, pin_aplayout_hw_t *hw)
 typedef struct {
     AVFormatContext *fmt;
     AVIOContext *stdin_io;         /* path "-": our reader on stdin (a stream: no seeking) */
+    volatile int *quit;            /* set: stop reading (a wait on stdin included) */
     AVCodecContext *vdec, *adec;
     int vi, ai;
     int raw_fmt;                   /* uncompressed video (AV_PIX_FMT_*, -1 none): the packets are the frames */
@@ -687,10 +690,18 @@ static AVCodecContext *open_dec(AVStream *st)
 /* stdin as the demuxer's input (binary; a pipe, so no seeking) */
 static int stdin_read(void *opaque, uint8_t *buf, int n)
 {
-    (void)opaque;
+    source_t *s = opaque;
+    if (*s->quit)
+        return AVERROR_EOF;
 #if defined(_WIN32)
     int got = _read(0, buf, (unsigned)n);
 #else
+    /* a sender that pauses must not hold up the stop (Windows: decoder_stop cancels the read) */
+    struct pollfd pf = { .fd = 0, .events = POLLIN };
+    int pr;
+    while ((pr = poll(&pf, 1, 100)) == 0 || (pr < 0 && errno == EINTR))
+        if (*s->quit)
+            return AVERROR_EOF;
     ssize_t got;
     do
         got = read(0, buf, (size_t)n);
@@ -752,7 +763,7 @@ static int file_open(source_t *s, const char *path, int *ntsc, char *why, size_t
 #endif
         unsigned char *buf = av_malloc(65536);
         s->fmt = avformat_alloc_context();
-        s->stdin_io = buf ? avio_alloc_context(buf, 65536, 0, NULL, stdin_read, NULL, NULL) : NULL;
+        s->stdin_io = buf ? avio_alloc_context(buf, 65536, 0, s, stdin_read, NULL, NULL) : NULL;
         if (!s->fmt || !s->stdin_io) {
             if (!s->stdin_io)
                 av_free(buf);
@@ -865,11 +876,11 @@ static void file_audio(source_t *s, const AVFrame *f)
     aq_add(s, s->rsb, got);
 }
 
-/* decodes until a picture is ready (s->have_frame) or the end; 0, 1 at the end */
+/* decodes until a picture is ready (s->have_frame) or the end; 0, 1 at the end or told to quit */
 static int file_next(source_t *s, int w, int h)
 {
     while (!s->have_frame) {
-        if (s->eof)
+        if (s->eof || *s->quit)
             return 1;
         int r = av_read_frame(s->fmt, s->pkt);
         if (r < 0) {
@@ -911,33 +922,279 @@ static int file_next(source_t *s, int w, int h)
     return 0;
 }
 
-/* The file's audio waiting in s->aq into pin_anaplay, up to the end of frame `frames` (exclusive)
+/* ------------------------------------------------------------------ the decode thread */
+
+/* Reading and decoding run on a thread of their own, at normal priority, DECODED_S ahead of the playout
+ * thread: a slow disk or a heavy picture does not hold up the lines for the USB queue (250 ms), and the
+ * playout thread, which is raised, does only short work. */
+#if defined(__ANDROID__)
+#define DECODED_S 1.0              /* 21 MB */
+#else
+#define DECODED_S 4.0              /* 83 MB */
+#endif
+
+/* a picture with the audio that goes with it, or only the audio still missing at the file's end */
+typedef struct {
+    int picture;
+    uint8_t *uyvy;
+    int16_t *pcm;                  /* stereo frames */
+    size_t n, cap;
+    uint64_t silence;              /* samples of silence after pcm (a held frame's) */
+    int bff;                       /* the source's field order so far (source_t) */
+    int holding;                   /* the last frame again, after the file's end */
+    unsigned loops;
+} decoded_t;
+
+typedef struct {
+    /* fixed while the thread runs */
+    source_t *src;                 /* the thread's own until decoder_stop */
+    int w, h, ntsc, loop, hold;
+    uint64_t frames_max, hold_frames;
+    pthread_t th;
+    int started;
+    volatile int quit;
+    /* the queue (mu) */
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    decoded_t *slot;
+    unsigned cap, head, n;
+    int done;                      /* the thread queues nothing more */
+} decoder_t;
+
+/* The next free slot, emptied; waits for one. NULL: told to quit. */
+static decoded_t *decoder_slot(decoder_t *d)
+{
+    pthread_mutex_lock(&d->mu);
+    while (!d->quit && d->n == d->cap)
+        pthread_cond_wait(&d->cv, &d->mu);
+    decoded_t *it = d->quit ? NULL : &d->slot[(d->head + d->n) % d->cap];
+    pthread_mutex_unlock(&d->mu);
+    if (it) {
+        it->picture = 0;
+        it->n = 0;
+        it->silence = 0;
+        it->holding = 0;
+        it->bff = d->src->bff;
+        it->loops = d->src->loops;
+    }
+    return it;
+}
+
+static void decoder_put(decoder_t *d)
+{
+    pthread_mutex_lock(&d->mu);
+    d->n++;
+    pthread_cond_broadcast(&d->cv);
+    pthread_mutex_unlock(&d->mu);
+}
+
+/* The file's audio waiting in s->aq into the slot, up to the end of frame `frames` (exclusive)
  * counted from the playout's start; the rest stays for the next frame. Not one frame's worth per frame:
  * a file whose audio of a frame comes after its picture (an AVI with the video chunk first) had
  * none for frame 0, and that shortfall was never made up (each frame took at most its own count),
  * so the image played silence for it and the audio ran early from there on. silence: what the file
  * has not got is filled with silence (the held last frame after the end). */
-static void file_push_audio(pin_anaplay_t *ap, source_t *s, int ntsc, uint64_t frames, uint64_t *pushed, int silence)
+static void take_audio(source_t *s, decoded_t *it, int ntsc, uint64_t frames, uint64_t *taken, int silence)
 {
     uint64_t want = pin_anaplay_frame_sample(ntsc, frames);
-    want = want > *pushed ? want - *pushed : 0;
+    want = want > *taken ? want - *taken : 0;
     size_t n = s->aq_n < want ? s->aq_n : (size_t)want;
-    unsigned took = n ? pin_anaplay_push_audio(ap, s->aq, (unsigned)n) : 0;
-    memmove(s->aq, s->aq + 2 * took, (s->aq_n - took) * 4);
-    s->aq_n -= took;
-    *pushed += took;
-    want -= took;
-    if (silence && want && took == n) {
-        static const int16_t zero[2 * 512];
-        while (want) {
-            unsigned k = want > 512 ? 512u : (unsigned)want;
-            unsigned t = pin_anaplay_push_audio(ap, zero, k);
-            *pushed += t;
-            want -= t;
-            if (t < k)
+    if (n > it->cap) {
+        int16_t *nb = realloc(it->pcm, n * 4);
+        if (!nb)
+            return;                /* it stays in s->aq: with the next frame */
+        it->pcm = nb;
+        it->cap = n;
+    }
+    if (n) {
+        memcpy(it->pcm, s->aq, n * 4);
+        memmove(s->aq, s->aq + 2 * n, (s->aq_n - n) * 4);
+        s->aq_n -= n;
+    }
+    it->n = n;
+    if (silence)
+        it->silence = want - n;    /* a count: all of a file without sound can be due here */
+    *taken += it->n + it->silence;
+}
+
+static void *decoder_main(void *arg)
+{
+    decoder_t *d = arg;
+    source_t *s = d->src;
+    uint64_t made = 0, audio = 0, held = 0;
+    uint64_t loop_mark = 0;        /* made when the file last started again: a loop that gave no frame ends */
+    int holding = 0;
+    decoded_t *it;
+    while (!d->quit && (!d->frames_max || made < d->frames_max)) {
+        if (holding) {
+            if (d->hold_frames && held >= d->hold_frames)
                 break;
+            held++;
+        } else if (file_next(s, d->w, d->h) != 0) {
+            if (d->quit)
+                break;
+            if (d->loop && made > loop_mark && file_rewind(s) == 0) {
+                loop_mark = made;
+                pin_logf(PIN_LOG_DEBUG, "playout: the file from its start again (%u)\n", s->loops);
+                continue;
+            }
+            if (!(it = decoder_slot(d)))
+                break;
+            take_audio(s, it, d->ntsc, made, &audio, 0);   /* the last frame's */
+            decoder_put(d);
+            if (!d->hold)
+                break;
+            holding = 1;
+            pin_logf(PIN_LOG_INFO, "playout: the file has ended: holding its last frame\n");
+            continue;
+        }
+        if (!(it = decoder_slot(d)))
+            break;
+        memcpy(it->uyvy, s->uyvy, (size_t)d->w * d->h * 2);   /* s->uyvy stays: hold */
+        s->have_frame = 0;
+        it->picture = 1;
+        it->holding = holding;
+        take_audio(s, it, d->ntsc, made + 1, &audio, holding);
+        decoder_put(d);
+        made++;
+    }
+    if (!d->quit && !holding && d->frames_max && made >= d->frames_max) {
+        /* cut: the last frame's audio may come after its picture in the file (our own AVIs: video
+         * first): read on to the next picture for it */
+        file_next(s, d->w, d->h);
+        if ((it = decoder_slot(d))) {
+            take_audio(s, it, d->ntsc, made, &audio, 0);
+            decoder_put(d);
         }
     }
+    pthread_mutex_lock(&d->mu);
+    d->done = 1;
+    pthread_cond_broadcast(&d->cv);
+    pthread_mutex_unlock(&d->mu);
+    return NULL;
+}
+
+/* 0, -1 out of memory / no thread (decoder_stop frees what there is) */
+static int decoder_start(decoder_t *d, double fps)
+{
+    unsigned want = (unsigned)(DECODED_S * fps + 0.5);
+    d->slot = calloc(want, sizeof(*d->slot));
+    while (d->slot && d->cap < want && (d->slot[d->cap].uyvy = malloc((size_t)d->w * d->h * 2)))
+        d->cap++;
+    if (d->cap < 2)
+        return -1;
+    pthread_mutex_init(&d->mu, NULL);
+    pin_cond_init_timed(&d->cv);
+    d->src->quit = &d->quit;
+    if (pin_thread_create_normal(&d->th, decoder_main, d) != 0) {
+        pthread_cond_destroy(&d->cv);
+        pthread_mutex_destroy(&d->mu);
+        return -1;
+    }
+    d->started = 1;
+    return 0;
+}
+
+static void decoder_stop(decoder_t *d)
+{
+    if (d->started) {
+        pthread_mutex_lock(&d->mu);
+        d->quit = 1;
+        pthread_cond_broadcast(&d->cv);
+#if defined(_WIN32)
+        /* a read that waits for a sender on stdin does not see quit: cancelled (again, if it was just
+         * about to begin) */
+        while (!d->done) {
+            if (pin_cond_timedwait_ms(&d->cv, &d->mu, 20) == 0 || d->done || !d->src->stdin_io)
+                continue;
+            pthread_mutex_unlock(&d->mu);
+            CancelSynchronousIo((HANDLE)pthread_gethandle(d->th));
+            pthread_mutex_lock(&d->mu);
+        }
+#endif
+        pthread_mutex_unlock(&d->mu);
+        pthread_join(d->th, NULL);
+        pthread_cond_destroy(&d->cv);
+        pthread_mutex_destroy(&d->mu);
+        d->started = 0;
+    }
+    for (unsigned i = 0; i < d->cap; i++) {
+        free(d->slot[i].uyvy);
+        free(d->slot[i].pcm);
+    }
+    free(d->slot);
+    d->slot = NULL;
+    d->cap = 0;
+}
+
+/* the playout thread's side */
+typedef struct {
+    uint64_t pushed;               /* pictures into pin_anaplay */
+    int holding;
+    unsigned loops;
+    unsigned lowest;               /* fewest decoded frames waiting since the queue was first full */
+    int was_full;
+} taken_t;
+
+enum { TAKE_EMPTY, TAKE_FULL, TAKE_ENDED };
+
+/* Decoded frames into pin_anaplay's queues: until they are full, none is waiting, or all were taken. */
+static int decoder_take(decoder_t *d, pin_anaplay_t *ap, int field_order, taken_t *t)
+{
+    for (;;) {
+        pthread_mutex_lock(&d->mu);
+        unsigned n = d->n;
+        int done = d->done;
+        pthread_mutex_unlock(&d->mu);
+        if (n == d->cap && !t->was_full) {
+            t->was_full = 1;
+            t->lowest = n;
+        }
+        if (t->was_full && !done && n < t->lowest)
+            t->lowest = n;
+        if (!n)
+            return done ? TAKE_ENDED : TAKE_EMPTY;
+        const decoded_t *it = &d->slot[d->head];   /* head: only this thread moves it */
+        if (it->picture) {
+            if (!t->pushed) {   /* the first picture is decoded: its order is known */
+                const int bff = field_order ? field_order == 2 : it->bff >= 0 ? it->bff : d->ntsc;
+                pin_anaplay_set_field_order(ap, bff);
+            }
+            if (pin_anaplay_push_frame(ap, it->uyvy, (unsigned)d->w * 2) != 0)
+                return TAKE_FULL;
+            if (!t->pushed)
+                pin_logf(PIN_LOG_INFO, "playout: %s field first (%s)\n",
+                         (field_order ? field_order == 2 : it->bff >= 0 ? it->bff : d->ntsc) ? "bottom" : "top",
+                         field_order ? "--field-order" : it->bff >= 0 ? "the file's" : "the file does not say");
+            t->pushed++;
+            t->holding = it->holding;
+            t->loops = it->loops;
+        }
+        /* never more than the queued frames' audio (and what silence was sent for): it fits */
+        if (it->n)
+            pin_anaplay_push_audio(ap, it->pcm, (unsigned)it->n);
+        for (uint64_t left = it->silence; left;) {
+            static const int16_t zero[2 * 512];
+            unsigned k = left > 512 ? 512u : (unsigned)left;
+            if (pin_anaplay_push_audio(ap, zero, k) < k)
+                break;
+            left -= k;
+        }
+        pthread_mutex_lock(&d->mu);
+        d->head = (d->head + 1) % d->cap;
+        d->n--;
+        pthread_cond_broadcast(&d->cv);
+        pthread_mutex_unlock(&d->mu);
+    }
+}
+
+/* waits up to ms for a decoded frame (or the end) */
+static void decoder_wait(decoder_t *d, long ms)
+{
+    pthread_mutex_lock(&d->mu);
+    if (!d->n && !d->done)
+        pin_cond_timedwait_ms(&d->cv, &d->mu, ms);
+    pthread_mutex_unlock(&d->mu);
 }
 
 /* ------------------------------------------------------------------ the playout */
@@ -1251,6 +1508,9 @@ static void play(pin_playout_t *p)
     memset(&src, 0, sizeof(src));
     src.raw_fmt = -1;
     src.bff = -1;
+    src.quit = &p->stop;
+    decoder_t dec;
+    memset(&dec, 0, sizeof(dec));
     pin_std_t std = p->o.std;
     int ntsc = pin_aplayout_std_525(std);
     char why[PIN_TEXT_MAX] = "";
@@ -1310,21 +1570,33 @@ static void play(pin_playout_t *p)
         device_off(p);
         goto out;
     }
+    const double fps = ntsc ? 30000.0 / 1001.0 : 25.0;
+    const uint64_t frames_max = p->o.seconds > 0 ? (uint64_t)(p->o.seconds * fps + 0.5) : 0;
+    dec.src = &src;
+    dec.w = w;
+    dec.h = h;
+    dec.ntsc = ntsc;
+    dec.loop = p->o.loop;
+    dec.hold = p->o.hold != 0;
+    /* --hold: after the file's end the last frame again, with silence, for hold_frames (0: until stopped) */
+    dec.hold_frames = p->o.hold > 0 ? (uint64_t)(p->o.hold * fps + 0.5) : 0;
+    dec.frames_max = frames_max;
+    if (decoder_start(&dec, fps) != 0) {
+        fail(p, PIN_ERR_NOMEM, "out of memory%s", NULL);
+        p->hw.out_stop(p->hw.user);
+        device_off(p);
+        goto out;
+    }
     pin_anaplay_start(ap);
-    /* The streams (the image's timeline) start in the first pass below, after the source has filled
+    /* The streams (the image's timeline) start below only when the decode thread has filled
      * pin_anaplay's queues: the first frames of a file take a while (the file read from disk, the
      * decoder's first GOP), and with the timeline already running the image counted those
      * milliseconds as underruns (701 lines at the start of a file on the 700, 2026-12-20). */
     int streaming = 0;
 
-    const double fps = ntsc ? 30000.0 / 1001.0 : 25.0;
-    uint64_t frames_max = p->o.seconds > 0 ? (uint64_t)(p->o.seconds * fps + 0.5) : 0;
-    uint64_t pushed = 0, last_poll = 0, audio_pushed = 0;
-    /* --hold: after the file's end the last frame again, with silence, for hold_frames (0: until stopped) */
-    int holding = 0;
-    const uint64_t hold_frames = p->o.hold > 0 ? (uint64_t)(p->o.hold * fps + 0.5) : 0;
-    uint64_t held_frames = 0;
-    uint64_t loop_mark = 0;   /* pushed when the file last started again: a loop that gave no frame ends */
+    taken_t got;
+    memset(&got, 0, sizeof(got));
+    uint64_t last_poll = 0;
     /* The lead is bounded in TIME, not only in bytes. The transfer pool holds the aplay row's
      * queued_ms of the stream at its raw rate (21.6 MB/s); the image takes the stream at the
      * timeline's pace, so with the line coding (docs/reference/fpga-aplay.md#video-line-coding: 3-10x fewer bytes) the same pool
@@ -1337,69 +1609,27 @@ static void play(pin_playout_t *p)
     const uint64_t lead_max = (uint64_t)((q.queued_ms ? q.queued_ms : 250u) * line_rate / 1000.0);
     uint64_t status_ms = 0;
     int status_ok = 0;
-    int source_end = 0;
-    /* a held playout thread: the longest pass of this loop and what it spent its time on (the source:
-     * file read + decode; the lines + USB submits; the status poll: two control transfers; the sleep),
-     * logged when a pass takes longer than HELD_WARN_MS, and the maxima at the end */
+    /* a held playout thread: the longest pass of this loop and what it spent its time on (the frames:
+     * the copies from the decode thread; the lines + USB submits; the status poll: two control transfers;
+     * the sleep), logged when a pass takes longer than HELD_WARN_MS, and the maxima at the end */
     enum { T_SRC, T_LINES, T_STATUS, T_SLEEP, T_N };
-    static const char *const t_name[T_N] = { "source", "lines + USB", "status poll", "sleep" };
+    static const char *const t_name[T_N] = { "frames", "lines + USB", "status poll", "sleep" };
     uint64_t t_max[T_N] = { 0 }, pass_max = 0, pass_max_at = 0;
     unsigned held = 0;
     const unsigned HELD_WARN_MS = 100;
     while (!p->stop) {
         uint64_t t[T_N + 1];
         t[0] = mono_us();
-        /* the source into pin_anaplay's queues */
-        while (!source_end && (!frames_max || pushed < frames_max)) {
-            if (holding) {
-                if (hold_frames && held_frames >= hold_frames) {
-                    source_end = 1;
-                    break;
-                }
-                if (pin_anaplay_push_frame(ap, src.uyvy, (unsigned)w * 2) != 0)
-                    break;
-                file_push_audio(ap, &src, ntsc, pushed + 1, &audio_pushed, 1);
-                held_frames++;
-            } else {
-                if (file_next(&src, w, h) != 0) {
-                    if (p->o.loop && pushed > loop_mark && file_rewind(&src) == 0) {
-                        loop_mark = pushed;
-                        pin_logf(PIN_LOG_DEBUG, "playout: the file from its start again (%u)\n", src.loops);
-                        continue;
-                    }
-                    file_push_audio(ap, &src, ntsc, pushed, &audio_pushed, 0);   /* the last frame's */
-                    if (p->o.hold != 0) {
-                        holding = 1;
-                        pin_logf(PIN_LOG_INFO, "playout: the file has ended: holding its last frame\n");
-                        continue;
-                    }
-                    source_end = 1;
-                    break;
-                }
-                if (!pushed) {   /* the first picture is decoded: its order is known */
-                    const int bff = p->o.field_order ? p->o.field_order == 2 : src.bff >= 0 ? src.bff : ntsc;
-                    pin_anaplay_set_field_order(ap, bff);
-                    pin_logf(PIN_LOG_INFO, "playout: %s field first (%s)\n", bff ? "bottom" : "top",
-                             p->o.field_order ? "--field-order" : src.bff >= 0 ? "the file's" : "the file does not say");
-                }
-                if (pin_anaplay_push_frame(ap, src.uyvy, (unsigned)w * 2) != 0)
-                    break;
-                src.have_frame = 0;
-                file_push_audio(ap, &src, ntsc, pushed + 1, &audio_pushed, 0);
-            }
-            pushed++;
-        }
-        if (frames_max && pushed >= frames_max && !source_end) {
-            source_end = 1;
-            if (!holding) {
-                /* the last frame's audio may come after its picture in the file (our own AVIs: video
-                 * first): read on to the next picture so it is queued, then push it */
-                if (!src.have_frame)
-                    file_next(&src, w, h);
-                file_push_audio(ap, &src, ntsc, pushed, &audio_pushed, 0);
-            }
-        }
+        /* decoded frames into pin_anaplay's queues */
+        const int take = decoder_take(&dec, ap, p->o.field_order, &got);
+        const int source_end = take == TAKE_ENDED;
+        /* no frame comes any more (its last audio may, until source_end) */
+        const int last_frame = source_end || (frames_max && got.pushed >= frames_max);
         if (!streaming) {
+            if (take == TAKE_EMPTY) {
+                decoder_wait(&dec, 20);
+                continue;
+            }
             if (wr(p, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS) != 0) {
                 fail(p, PIN_ERR_USB, "the streams did not start%s", NULL);
                 break;
@@ -1437,16 +1667,16 @@ static void play(pin_playout_t *p)
         if (p->cq_n < 2 && lead_ok) {
             int low = p->hw.out_inflight(p->hw.user) < 2;
             unsigned max = 64;
-            if (source_end) {
+            if (last_frame) {
                 /* up to the last frame's last line, not into a stand-in after it */
-                uint64_t end = pushed * pin_aplay_lpf(ntsc), done = pin_anaplay_stats(ap)->lines;
+                uint64_t end = got.pushed * pin_aplay_lpf(ntsc), done = pin_anaplay_stats(ap)->lines;
                 max = end > done ? (end - done < 64 ? (unsigned)(end - done) : 64) : 0;
             }
             made = max ? (int)pin_anaplay_produce(ap, max, low || source_end) : 0;
             push_chunks(p);
         }
         const pin_anaplay_stats_t *as = pin_anaplay_stats(ap);
-        if (source_end && as->lines >= pushed * pin_aplay_lpf(ntsc))
+        if (last_frame && as->lines >= got.pushed * pin_aplay_lpf(ntsc))
             break;   /* every frame's lines made: the end (flushed below) */
         t[2] = mono_us();
         uint64_t now = mono_ms();
@@ -1456,7 +1686,7 @@ static void play(pin_playout_t *p)
                 status_ok = 1;
                 status_ms = now;
             }
-            publish(p, pin_anaplay_stats(ap), std, holding, src.loops);
+            publish(p, pin_anaplay_stats(ap), std, got.holding, got.loops);
         }
         t[3] = mono_us();
         if (!made)
@@ -1472,7 +1702,7 @@ static void play(pin_playout_t *p)
         }
         if (pass >= HELD_WARN_MS * 1000u) {
             held++;
-            pin_logf(PIN_LOG_WARN, "playout: the playout thread was held %llu ms (source %llu, lines + USB %llu, "
+            pin_logf(PIN_LOG_WARN, "playout: the playout thread was held %llu ms (frames %llu, lines + USB %llu, "
                      "status poll %llu, sleep %llu ms); lead %lld lines, image underruns %llu\n",
                      (unsigned long long)(pass / 1000), (unsigned long long)((t[1] - t[0]) / 1000),
                      (unsigned long long)((t[2] - t[1]) / 1000), (unsigned long long)((t[3] - t[2]) / 1000),
@@ -1496,6 +1726,8 @@ static void play(pin_playout_t *p)
                  (unsigned long long)(t_max[0] / 1000), t_name[1], (unsigned long long)(t_max[1] / 1000), t_name[2],
                  (unsigned long long)(t_max[2] / 1000), t_name[3], (unsigned long long)(t_max[3] / 1000));
     }
+    if (got.was_full)
+        pin_logf(PIN_LOG_INFO, "playout: decoded ahead: %u frames, at the lowest %u\n", dec.cap, got.lowest);
     pin_anaplay_flush(ap);
     {
         uint64_t t0 = mono_ms();
@@ -1503,7 +1735,7 @@ static void play(pin_playout_t *p)
             p->hw.sleep_ms(p->hw.user, 2);
     }
     status_poll(p, ap);
-    publish(p, pin_anaplay_stats(ap), std, holding, src.loops);
+    publish(p, pin_anaplay_stats(ap), std, got.holding, got.loops);
     {
         const pin_anaplay_stats_t *as = pin_anaplay_stats(ap);
         pin_logf(PIN_LOG_INFO,
@@ -1530,6 +1762,7 @@ out:
     }
     p->cq_tail = NULL;
     p->cq_n = 0;
+    decoder_stop(&dec);   /* after the outputs went dark: a slow read may hold it up */
     pin_anaplay_free(ap);
     file_close(&src);
     free(src.uyvy);
@@ -1541,7 +1774,8 @@ out:
 static void *thread_main(void *arg)
 {
     pin_playout_t *p = arg;
-    /* decode + line build into the 250 ms OUT queue: late = black lines on the tape. The thread ends here. */
+    /* line build into the 250 ms OUT queue (decoding has its own thread): late = black lines on the tape.
+     * The thread ends here. */
     pin_thread_serve_t serve = { 0 };
     pin_thread_serve_begin(&serve);
     if (g_make_hw) {

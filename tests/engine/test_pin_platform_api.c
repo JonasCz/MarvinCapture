@@ -499,6 +499,7 @@ static void test_format_settings(void)
     pin_capture_opts_defaults(&d);
     CHECK(d.size == sizeof(d) && d.deinterlace == PIN_DEINTERLACE_DOUBLE_RATE && d.video_quality == 18 &&
           d.ffv1_compression == PIN_FFV1_SMALLEST && d.format_analog == PIN_FMT_ANALOG_AVI, "defaults");
+    CHECK(d.pcm_audio == -1 && d.timecode_track == 1, "defaults: PCM audio by format, timecode on");
     CHECK(d.aspect == PIN_ASPECT_AUTO && d.aspect_hdv == PIN_ASPECT_AUTO, "defaults: both aspects AUTO");
 
     /* a caller compiled before the format settings: only its own bytes are written */
@@ -537,7 +538,8 @@ static void test_format_settings(void)
     pin_capture_opts_defaults(oldo);
     oldo->aspect = PIN_ASPECT_4_3;
     in = pin_capture_opts_import(oldo, &imp);
-    CHECK(in == &imp && in->aspect_hdv == PIN_ASPECT_4_3 && in->video_quality == 18,
+    CHECK(in == &imp && in->aspect_hdv == PIN_ASPECT_4_3 && in->video_quality == 18 &&
+          in->pcm_audio == -1 && in->timecode_track == 1,
           "size before the format settings: aspect_hdv = aspect, the rest defaults");
     pin_capture_opts_defaults(&d);
     d.aspect = PIN_ASPECT_16_9;

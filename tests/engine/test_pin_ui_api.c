@@ -177,6 +177,36 @@ static void test_state_and_short(void)
     st.retry_fixed = st.retry_partly = 0;
     pin_format_retry_status(&st, b, sizeof(b));
     CHECK_STR(b, "", "retry: off");
+    /* retry gave up: said while it captures, the missing frames in the tooltips and the notification */
+    st.retry_on = 1;
+    st.retry_paused = 1;
+    st.retry_missing = 12;
+    pin_format_retry_status(&st, b, sizeof(b));
+    CHECK_STR(b, "Retry off for the rest of this capture: the camera did not follow", "retry: paused");
+    pin_format_status_short(&st, 0, b, sizeof(b));
+    CHECK_STR(b, "Retry off for the rest of this capture: the camera did not follow  \xc2\xb7  tape-0001.dv",
+              "retry: paused, with the file name");
+    st.retry_paused = 2;
+    pin_format_retry_status(&st, b, sizeof(b));
+    CHECK(strstr(b, "waiting for new tape") != NULL, "retry: waiting");
+    st.retry_paused = 1;
+    pin_format_status_line(&st, b, sizeof(b));
+    CHECK(strstr(b, "Retry off for the rest of this capture") != NULL, "retry: paused in the status line");
+    {
+        char tip[1024];
+        pin_format_retry_tooltip(&st, tip, sizeof(tip));
+        CHECK(strstr(tip, "Frames of the tape missing (the camera could not be brought back): 12") != NULL,
+              "retry tooltip: missing frames");
+        CHECK(strstr(tip, "\nRetry off for the rest of this capture") != NULL, "retry tooltip: paused");
+        char det[PIN_FRAMES_DETAIL_MAX];
+        pin_format_frames_detail(&st, det, sizeof(det));
+        CHECK(strstr(det, "12 frames of the tape missing: the camera could not be brought back") != NULL,
+              "frames detail: missing frames");
+    }
+    st.retry_on = 0;
+    st.retry_paused = 0;
+    st.retry_missing = 0;
+
     st.state = PIN_STATE_STOPPING;
     pin_format_status_short(&st, 0, b, sizeof(b));
     CHECK_STR(b, "Finishing tape-0001.dv\xe2\x80\xa6", "stopping names the file being finished");
@@ -1391,7 +1421,7 @@ static void test_window_title(void)
 static void test_repair(void)
 {
     for (int m = 0; m < PIN_REPAIR_COUNT; m++) {
-        CHECK(pin_repair_mode_label(m)[0] && pin_repair_mode_text(m)[0], "repair: every mode has its texts");
+        CHECK(pin_repair_mode_label(m)[0] && pin_repair_mode_text(PIN_KIND_DV, m)[0], "repair: every mode has its texts");
         CHECK(pin_repair_mode_allowed(PIN_KIND_DV, m, 1) && pin_repair_mode_allowed(PIN_KIND_DV, m, -1),
               "repair: DV has all modes, also while the deck is not known");
         CHECK(pin_repair_mode_allowed(PIN_KIND_DV, m, 0) == (m == PIN_REPAIR_RETRY), "repair: a deck without slow play");
@@ -1399,9 +1429,9 @@ static void test_repair(void)
         CHECK(pin_repair_mode_effective(PIN_KIND_DV, m, 1) == m &&
               pin_repair_mode_effective(PIN_KIND_DV, m, 0) == PIN_REPAIR_RETRY, "repair: the mode in effect");
     }
-    CHECK(!pin_repair_mode_label(-1)[0] && !pin_repair_mode_text(PIN_REPAIR_COUNT)[0] &&
+    CHECK(!pin_repair_mode_label(-1)[0] && !pin_repair_mode_text(PIN_KIND_DV, PIN_REPAIR_COUNT)[0] &&
           !pin_repair_mode_allowed(PIN_KIND_DV, PIN_REPAIR_COUNT, 1), "repair: out of range");
-    CHECK(pin_repair_mode_note(PIN_KIND_HDV, -1)[0] && pin_repair_mode_note(PIN_KIND_DV, 0)[0] &&
+    CHECK(!pin_repair_mode_note(PIN_KIND_HDV, -1)[0] && pin_repair_mode_note(PIN_KIND_DV, 0)[0] &&
           !pin_repair_mode_note(PIN_KIND_DV, 1)[0] && !pin_repair_mode_note(PIN_KIND_DV, -1)[0], "repair: the note");
 
     const int speed = pin_slow_speed_value(3);

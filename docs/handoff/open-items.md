@@ -66,6 +66,58 @@ present).
 - (Item 1 of that list, tape end on a still-frame blip, is fixed: `pin_tapeend` counts "left PLAY" only after
   3 s without a break; not yet tried on a camera.)
 
+## Retry
+
+The retry of bad sections was rebuilt after [retry-deck-model.md](retry-deck-model.md) (2026-12-28). What it does:
+[retry.md](../retry.md).
+
+- **On a real deck** (Sony DSR on the 700-USB, 2026-12-29, one short tape with DV and unreadable HDV recordings): reverse
+  search, landing, joining, unreadable stretches and the end of the recording work. The last run: 4 winds, all found by the
+  first, 2:52 of tape, 16 frames missing. Damage that a re-read mends completely was not on that tape. **Not tried on any
+  deck:** REW with the new engine, forward search and FF, the pauses, most fallbacks, giving up and waiting, HDV. The wear
+  numbers are guesses. Picture fingerprints on the HV10: whether two HDV reads are bit-identical there is not known.
+- `--seek 00:02:20:00` from that tape's start failed ("the tape ends at 00:00:19:13"): FF in the damaged part. Not looked into.
+- HDV: where another recording begins whose clock is up to 10 minutes ahead, right after a re-read, the difference is
+  reported as missing though nothing is.
+- `pin_retry_cfg_t.gentle` (wear counts three times) is in the engine; no option offers it.
+- The deck model is kept per session, not stored per camera.
+- Random decks that still fail (`test_pin_retry_decks`, `LEFT` has the ones of the ctest shards):
+  Measured 2026-12-29 (`test_pin_retry_decks 80 S`, S = first seed + 0, 1000 .. 13000; 1120 decks each), failures with
+  quirks the code knew / one or two new ones / hostile decks (they must only end):
+
+  | First seed | Before the rebuild | After the review | Now |
+  |---|---|---|---|
+  | 100000 (tuned with) | 104 / 139 / 6 | 5 / 7 / 0 | 2 / 2 / 0 |
+  | 900000 | 116 / 107 / 3 | 8 / 15 / 1 | 6 / 6 / 0 |
+  | 1600000 | | 2 / 18 / 0 | 1 / 11 / 0 |
+  | 1700000 | | 6 / 14 / 0 | 5 / 11 / 0 |
+
+  Left, large: 1712021 (HDV, 6192 pictures missing, reported), 1303057 (a deck without TRANSPORT STATE that ignores a search
+  before blank tape), 1709053 and 1709065 (black or re-encoded pictures and recordings that all start at 00:00:00:00:
+  nothing tells the places apart). In the shards: 51.
+- Tried and measured, not taken: a time limit on every step of the way back (gives up what would have been found), one
+  blind wind only, keeping what was seen after a wind command in the tape map (more doubled frames on fresh decks), STOP
+  after 2.5 s instead of 5 s when a deck winds on after PLAY (no gain).
+- Not done: a wind command refused straight from PLAY is not tried again from STOP (design: the fallback "from
+  STOP"). Built and measured on 960 random decks (2026-12-29), for REW, FF and the first search operand: 29 failed
+  instead of 13 (frames lost around the extra STOP and PLAY, HDV continuity breaks, decks that die after so many
+  winds). The simulation has no deck that takes winds only from STOP, so it shows the cost only.
+- The flight recorder's playback was only run on dumps of the simulation. What it cannot reproduce:
+  [retry.md](../retry.md#the-flight-recorder).
+- A deck that stops by itself during a re-read is now brought back to the end of what is held also when it was at
+  the tape's real end; that costs a few seconds there.
+- From the review of 2026-12-29 (Fable), left as they are:
+  - `reread_slot()` takes a key later than the section's last as "past the section" even in the middle of one that
+    spans recordings; `rt_replays()` decides on one picture (the design asked for 3). Neither was seen to go wrong.
+  - A wind command that waits for the answer to another is planned from where the deck was when it was asked for.
+  - For DV `tc_lag` is never learned (TIME CODE is not asked while it plays); the lag ends up in the run-on.
+  - A deck that takes all 7 searches and plays on costs 7 x 7 s at the first section of every capture.
+  - The state of a journey is spread over many flags (`joining`, `join_wait`, `at_start`, `steps`, ...) and it is
+    decided in several places whether units kept aside are the tape. One enum and one function would be clearer.
+- The capture simulation has no NTSC tape (only the drop-frame arithmetic has a test).
+- Slow play starts too early on a deck that sends concealed frames after a search (from the design; not checked
+  since).
+
 ## Found by the tests
 
 - **A settings save is lost when another process has `settings.ini` open** (Windows, 2026-12-24). `pin_fs_rename()`
@@ -130,7 +182,7 @@ and NTSC composite. "In code" = covered by ctest on synthetic data only.
   changed since. Check: slow play begins before the damage (lead-in), landings within about 1.5 s with several
   slow modes per wind, no concealed frames left (Canon MV890), the search for the best speed, the return to
   normal speed without another wind, a refused `--slow-speed`, and on a deck that slows the sound down (Sony) the
-  delay correction, also with 32 kHz 12-bit.
+  delay correction, also with 32 kHz 12-bit. See also [Retry](#retry).
 
 ### HDV
 

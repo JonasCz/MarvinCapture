@@ -172,6 +172,25 @@ static int64_t mem_seek(void *opaque, int64_t offset, int whence)
     return np;
 }
 
+/* MOV, before the header: the timecode of the file's first frame, from the first frame that has
+ * one. data: the frame after the held ones, or NULL. */
+static void rewrap_set_timecode(rewrap_priv_t *p, const uint8_t *data, size_t len)
+{
+    if (p->format != PIN_FMT_DV_MOV || !p->params.timecode_track)
+        return;
+    for (int i = 0; i <= p->nhold; i++) {
+        const uint8_t *f = i < p->nhold ? p->hold[i] : data;
+        size_t n = i < p->nhold ? p->hold_len[i] : len;
+        dv_frame_info_t in;
+        if (!f || dv_subcode_parse_frame(f, n, &in) != 0 || !in.timecode.valid)
+            continue;
+        if (pin_sink_set_timecode(p->vst, in.timecode.hour, in.timecode.minute, in.timecode.second,
+                             in.timecode.frame, in.timecode.drop_frame, i) == 0)
+            return;
+    }
+    pin_logf(PIN_LOG_INFO, "sink_rewrap: no timecode in the first frames, the MOV gets no timecode track\n");
+}
+
 /* Demuxes one DV frame's worth of bytes with FFmpeg's own "dv" demuxer and
  * re-muxes its audio into our output's audio stream(s) (created lazily,
  * one per pair -- see audio_track_t above).
@@ -296,6 +315,7 @@ static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *dat
                 pair == 1 ? " -- 4-channel 32 kHz mode, second stereo pair" : "");
     }
     if (!p->header_written && n_audio > 0) {
+        rewrap_set_timecode(p, data, len);
         int hrc = avformat_write_header(p->fmt, NULL);
         if (hrc < 0) {
             pin_logf(PIN_LOG_ERROR, "sink_rewrap: avformat_write_header failed (%d)\n", hrc);
@@ -493,7 +513,10 @@ static pin_status_t dv_put_video(rewrap_priv_t *p, const uint8_t *data, size_t l
     memcpy(pkt->data, data, len);
     pkt->stream_index = p->vst->index;
     pkt->pts = pkt->dts = p->vpts++;
+    pkt->duration = 1;
     pkt->flags |= AV_PKT_FLAG_KEY;
+    /* the MOV muxer has its own time base by now (1/12800 for PAL), the AVI muxer keeps ours */
+    av_packet_rescale_ts(pkt, (AVRational){ p->params.fps_den, p->params.fps_num }, p->vst->time_base);
     int rc = av_interleaved_write_frame(p->fmt, pkt);
     av_packet_free(&pkt);
     if (rc < 0) {
@@ -510,6 +533,7 @@ static pin_status_t dv_flush_hold(rewrap_priv_t *p)
 {
     pin_status_t rc = PIN_OK;
     if (!p->header_written) {
+        rewrap_set_timecode(p, NULL, 0);
         int hrc = avformat_write_header(p->fmt, NULL);
         if (hrc < 0) {
             pin_logf(PIN_LOG_ERROR, "sink_rewrap: avformat_write_header failed (%d)\n", hrc);

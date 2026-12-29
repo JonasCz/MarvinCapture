@@ -765,6 +765,9 @@ final class WindowModel {
         case .deinterlaceDv: saveSetting("gui.deinterlace_dv", String(c.deinterlaceDv))
         case .qualityAnalog: saveSetting("gui.quality_analog", String(c.qualityAnalog))
         case .qualityDv: saveSetting("gui.quality_dv", String(c.qualityDv))
+        case .pcmAudio: saveSetting("gui.pcm_audio", String(c.pcmAudio))
+        case .pcmAudioMkv: saveSetting("gui.pcm_audio_mkv", String(c.pcmAudioMkv))
+        case .timecodeTrack: saveSetting("gui.timecode_track", String(c.timecodeTrack))
         }
         pushOutputHint()
     }
@@ -1221,6 +1224,8 @@ final class WindowModel {
         let quality = formatChoices.quality(analog: analog)
         if deinterlace >= 0 { o.deinterlace = Int32(clamping: deinterlace) }
         if quality >= 0 { o.video_quality = Int32(clamping: quality) }
+        o.pcm_audio = Int32(clamping: formatChoices.pcmAudio(for: o.format_hdv))   // -1 = the format's default
+        if formatChoices.timecodeTrack >= 0 { o.timecode_track = Int32(clamping: formatChoices.timecodeTrack) }
         return o
     }
 
@@ -1626,6 +1631,11 @@ final class WindowModel {
         // --deinterlace and --quality likewise (DV and HDV share theirs).
         if l.has_deinterlace != 0 { formatChoices.setDeinterlace(analog: analog, Int(l.deinterlace)) }
         if l.has_video_quality != 0 { formatChoices.setQuality(analog: analog, Int(l.video_quality)) }
+        if l.has_pcm_audio != 0 {
+            formatChoices.pcmAudio = Int(l.pcm_audio)
+            formatChoices.pcmAudioMkv = Int(l.pcm_audio)
+        }
+        if l.has_timecode_track != 0 { formatChoices.timecodeTrack = Int(l.timecode_track) }
         for slider in allSliders {
             if let v = l.value(for: slider.control) { saveSetting("gui.control_\(slider.control.rawValue)", String(v)) }
         }
@@ -1718,6 +1728,9 @@ final class WindowModel {
         formatChoices.deinterlaceDv = loadInt("gui.deinterlace_dv", -1)
         formatChoices.qualityAnalog = loadInt("gui.quality_analog", -1)
         formatChoices.qualityDv = loadInt("gui.quality_dv", -1)
+        formatChoices.pcmAudio = loadInt("gui.pcm_audio", -1)
+        formatChoices.pcmAudioMkv = loadInt("gui.pcm_audio_mkv", -1)
+        formatChoices.timecodeTrack = loadInt("gui.timecode_track", -1)
 
         for k in kindTabs {
             let p = k.settingsPrefix

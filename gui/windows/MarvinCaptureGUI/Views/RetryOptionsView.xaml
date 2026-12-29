@@ -7,7 +7,7 @@
          that belong to it. Modes, speeds, texts, ranges and what is allowed come from the core. Locked while
          capturing. The items of the two drop-downs are filled in the code-behind. -->
     <StackPanel Spacing="8" Width="320">
-        <ComboBox x:Name="ModeBox" Header="Error repair mode" HorizontalAlignment="Stretch"
+        <ComboBox x:Name="ModeBox" Header="{x:Bind Kind.RepairModeHeader}" HorizontalAlignment="Stretch"
                   SelectedIndex="{x:Bind Kind.RepairModeIndex, Mode=TwoWay}"
                   IsEnabled="{x:Bind Both(Kind.HasRepairModes, Options.IsEditable), Mode=OneWay}"
                   AutomationProperties.HelpText="{x:Bind Kind.RepairText, Mode=OneWay}" />

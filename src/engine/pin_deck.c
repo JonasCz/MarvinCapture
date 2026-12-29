@@ -443,8 +443,10 @@ pin_deck_async_status_t pin_deck_async_poll(pin_deck_async_t *a, double now_s)
         return a->status;
     }
     a->resp_len = rl;
+    /* a command's own limit is for NOT_IMPLEMENTED (a deck without the operand); REJECTED is the
+     * mechanism changing mode and is asked again for as long as always */
     pin_deck_answer_t ans = pin_deck_judge_answer_n(a->cmd, a->cmd_len, a->resp, rl, a->attempt,
-                                                    a->retry_limit);
+                                                    a->resp[0] == 0x0a ? 0 : a->retry_limit);
     if (ans == PIN_DECK_ANSWER_RETRY) {
         /* busy: retry at +0.7s */
         a->attempt++;

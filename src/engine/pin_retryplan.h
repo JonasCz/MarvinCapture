@@ -1,0 +1,85 @@
+/*
+ * Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/*
+ * What re-reading damaged places costs, in time and in wear, and so when to go back and how to get from one place to
+ * the next. Pure arithmetic on what the deck model (pin_deckmodel.h) knows. All in seconds; tape in seconds of tape.
+ *
+ *   A visit: back to one place, re-read it, on from there. Two changes of direction each.
+ *   A sweep: hold until several places have come together, back once, then forward over all of them; the good tape between them is
+ *   played, searched over or wound over, whichever is cheapest. Two changes of direction in all.
+ *
+ *   Tape that plays while places are held costs nothing: it has to play anyway.
+ *
+ *   cost = time + wear, wear = 0.2 x seconds the heads touch tape in retries + 5 x changes of direction + 2 x other changes +
+ *   30 x unthreading (STOP, REW, FF). The numbers are guesses: they only decide between plans that take about the same time.
+ */
+
+#ifndef PIN_RETRYPLAN_H
+#define PIN_RETRYPLAN_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PIN_PLAN_WEAR_HEADS 0.2
+#define PIN_PLAN_WEAR_TURN 5.0
+#define PIN_PLAN_WEAR_OTHER 2.0
+#define PIN_PLAN_WEAR_THREAD 30.0
+
+/* One way of winding: v x real time (0: the deck has none, or it is not to be used); dead: what it costs besides the tape it passes, from
+ * the command to the tape moving and from PLAY to the first good picture; preroll: tape read before the place after it. */
+typedef struct {
+    double v, dead, preroll;
+} pin_plan_way_t;
+
+typedef struct {
+    pin_plan_way_t back, rew, fwd, ff;      /* reverse search, REW, forward search, FF */
+    double speed;           /* re-reads play at this (1, slow play 0.33 ...) */
+    double change;          /* what going into slow play and back costs, 0 at normal speed */
+    double after;           /* good tape read past a place before going on (the anchor; more for slow re-reads) */
+    double wear;            /* 1, "gentle on the deck" 3, 0 time only */
+} pin_plan_deck_t;
+
+typedef enum { PIN_PLAN_PLAY = 0, PIN_PLAN_SEARCH, PIN_PLAN_WIND } pin_plan_how_t;
+
+/* A cost, split. total = time + wear (already multiplied). */
+typedef struct {
+    double time, wear, total;
+} pin_plan_cost_t;
+
+/* Winding back over dist: by search or by REW (*how), whichever is cheaper. */
+pin_plan_cost_t pin_plan_back(const pin_plan_deck_t *d, double dist, pin_plan_how_t *how);
+/* Forward over `gap` seconds of good tape to the next place: PLAY, search or FF (*how). A way that cannot be stopped before the place
+ * (gap shorter than its preroll) is no choice. */
+pin_plan_cost_t pin_plan_pass(const pin_plan_deck_t *d, double gap, pin_plan_how_t *how);
+/* A visit to one place with `bad` seconds of damage. */
+pin_plan_cost_t pin_plan_visit(const pin_plan_deck_t *d, double bad);
+/* A sweep over n places with n - 1 gaps between them, `bad` seconds of damage each. */
+pin_plan_cost_t pin_plan_sweep(const pin_plan_deck_t *d, const double *gaps, int n, double bad);
+
+/* How much clean tape after the last damaged place to wait for the next one, before going back: the wait (between lo and hi) for
+ * which the mean cost of a place is least, if the distances to come are like the last n (gaps[]; the newest last). Tape waited for in vain has to be
+ * passed twice more. With fewer than 3 known: lo (one bad spot is re-read at once). */
+double pin_plan_hold(const pin_plan_deck_t *d, const double *gaps, int n, double bad, double lo, double hi);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PIN_RETRYPLAN_H */

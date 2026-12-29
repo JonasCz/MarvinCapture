@@ -204,8 +204,9 @@ on without a gap.
 **Error counts.** For these formats the status's frames "with error" (`frames_error`,
 `clip_frames_error`, the GUIs' error count) are the files' own: every frame that was
 re-encoded, including frames repeated for lost pictures, and every frame that played with
-its audio replaced by silence (at the very start and end of a file only beyond 2 audio
-frames, where a camera's audio just begins or ends a little after or before its video).
+its audio replaced by silence. Not counted, as a camera's audio just begins or ends a
+little after or before its video: up to 2 audio frames of silence at the start of a file, and up
+to half a second at its end.
 `frames_dropped` counts the repeated frames. They come from the sink
 (`pin_sink_status_t.frames_error`, of these `_video` re-encoded and `_audio` silenced, `frames_repeated`; a closed file's last counts through
 `final_status` and the closer), so they lag the picture count by a GOP or a repair.
@@ -214,6 +215,22 @@ frames, where a camera's audio just begins or ends a little after or before its 
 `hdv2` 1080i60, `hdv1` / `hdv5` / `hdv9` / `hdva` 720p30/25/60/50, `hdv6`..`hdv8`
 1080p), not FFmpeg's choice, the XDCAM tag of the raster; Matroska the sequence header as
 CodecPrivate.
+
+**Audio.** `pcm_audio` (`--pcm-audio`) decodes the MP2 frames to 16-bit PCM (FFmpeg's fixed-point decoder),
+silence included; off, they are copied. On by default for MOV, because DaVinci Resolve imports a MOV with MP2
+audio without sound; off for MKV. A frame that does not decode becomes silence and counts as an error.
+
+**Timecode** (`timecode_track`, `--timecode-track`, on by default; DV MOV too). The timecode of the file's
+first frame (`sink_timecode.c`), in MOV as a `tmcd` track, in MKV as a `TIMECODE` tag on the video track
+(Matroska has no timecode track; MediaInfo and FFmpeg read the tag, many programs do not): HDV from the GOP header of the first good GOP, less
+the frames in front of it, DV from the subcode. A camera that writes zeros in every GOP header gets none.
+
+**Seeking in MOV.** HDV's GOPs are open, so FFmpeg's muxer lists their I pictures in QuickTime's
+`stps` (partial sync samples) and only the file's first in `stss`. VLC reads only `stss` and
+decoded from the start of the file for every seek. At close `mov_rap.c` marks the `stps` pictures
+in the ISO `rap ` sample group too (`sgpd` / `sbgp`), which VLC and FFmpeg read; `stss` and `stps`
+stay as they are. The new `moov` is appended and the old one then becomes a `free` atom, so the
+file is playable throughout. Checked in VLC 3.0.23 on a camera's file. MKV has cues for every GOP.
 
 **Tested** by `test_hdv_repair` on ffmpeg-made streams damaged as a dropout damages them,
 each decoded back and compared frame by frame and audio block by audio block with the clean

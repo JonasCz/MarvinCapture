@@ -373,6 +373,8 @@ const char *pin_script_help_text(void)
         "                           hdv-mov and hdv-mkv are written live, every GOP decoded to check it: undamaged GOPs are copied; damaged ones (tape dropouts: a lost or flagged packet, or anything the decoder had to conceal) are encoded again from the decoded pictures as MPEG-2 of the same size and bit rate; lost pictures repeat the one before and lost audio is silence, so each file keeps the tape's length and its sync, with timestamps from 0. Frames re-encoded or with silenced audio count as errors. Not truly lossless: editors such as DaVinci Resolve take the files better, but can no longer tell where the damage was; for a truly lossless copy use hdv-ts. They always split into scenes, as with --split (each recording gets its own numbered file). If the computer cannot keep up (checking, or repairing a badly damaged tape), the capture stops (exit 4): use hdv-ts then.\n"
         "  --quality N              H.264 / HEVC: 0 (best, biggest files) to 51 (smallest), like x264's CRF: 6 steps up halve the size (default 18)\n"
         "  --deinterlace yes|no     H.264 / HEVC: yes (default) turns every field into a frame (bwdif), 25i into 50p and 29.97i into 59.94p; no keeps the fields, storing each interlaced frame as one progressive picture, which loses quality on motion\n"
+        "  --pcm-audio yes|no       hdv-mov and hdv-mkv: yes converts the tape's MP2 audio to 16-bit PCM, about 0.5 GB per hour more but more compatible; no copies the MP2 audio. Default: yes for hdv-mov (DaVinci Resolve imports a MOV with MP2 audio without sound), no for hdv-mkv\n"
+        "  --timecode-track yes|no  dv-mov and hdv-mov: yes (default) adds a timecode track that starts at the tape's timecode, so that editors show it; hdv-mkv: stores that timecode as a tag (MKV has no timecode track; many programs ignore the tag). no leaves it out. A recording without timecode gets none either way\n"
         "  --aspect auto|4:3|16:9   (default auto) sets the display aspect ratio flag in the output file, for the formats that store one: avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv, and the analog NUT stream on stdout. Raw .dv (dv) and .ts/.m2t (hdv-ts) files have no such flag and are unchanged: players take the aspect from the video itself. auto = from the stream for DV, 16:9 for HDV, 4:3 for analog.\n"
         "  --split                  scene split (DV/HDV): a confirmed timecode or recording-date break (HDV: or a jump of the camera's clock) starts a new file. Always on for hdv-mov and hdv-mkv. Files are named NAME-0001.EXT, NAME-0002.EXT, ... (NAME is the --capture path without its extension). A new file is only started once the new scene is at least 1 s and 1 MB long; shorter scraps are appended to the previous file.\n"
         "  --title T                metadata title, stored by avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv and the analog NUT stream on stdout, and by raw .ts/.m2t (hdv-ts, also on stdout) as the DVB service name (ffprobe: the program's service_name; MediaInfo: \"Service name\"). Raw .dv (dv) files have no title. A tape that switches between DV and HDV gets it in each file whose format stores one.\n"
@@ -383,7 +385,7 @@ const char *pin_script_help_text(void)
         "DV / HDV: retrying sections with errors (before the first action; every capture):\n"
         "  --retry                  retry sections with errors with 2 re-reads of each at most (the GUIs' default); see --retry-attempts. Off unless given.\n"
         "  --retry-attempts N       retry sections with errors, N re-reads of each at most (1 to 10; 0 = off, the default). When the camera reads errors (dirt, a dropout), the capture winds back, reads the section again and keeps the best of every read (DV block by block, HDV GOP by GOP), so the file gets the cleanest copy the tape gives; a section with errors left gets all N. Bad spots close together are re-read in one go. Needs a camera that takes deck commands (start the tape with --play as usual); not with --capture -. Like the other --retry settings, it comes before the first action and applies to every capture.\n"
-        "  --retry-window S         the longest stretch of tape held for one retry, 10 to 3600 seconds (at most 600 with --retry-store ram), or 0 (default): automatic, up to the whole tape\n"
+        "  --retry-window S         the longest stretch of tape held for one retry, 10 to 3600 seconds (at most 600 with --retry-store ram), or 0 (default): automatic, up to 20 minutes; a value that is set is used as it is (--retry-mode whole is not limited by it)\n"
         "  --retry-preroll S        how far before a section with errors the deck starts playing again, 1 to 30 seconds, or 0 (default): learned, just enough for how precisely the deck lands (twice the scatter of its landings plus a second to settle; 3 s for reverse search and 6 s for rewind until measured)\n"
         "  --retry-ignore S         do not re-read errors within S seconds of the start or end of a recording or a scene change, 0 to 600 (default 5; 0 = off): partial frames are normal there, and a deck needs a moment to lock on after PLAY (--retry-ignore-start: the old name)\n"
         "  --retry-wind auto|search|rew\n"
@@ -392,7 +394,7 @@ const char *pin_script_help_text(void)
         "                           which errors ask for a re-read: any (default; also what the camera concealed) or uncorrected (errors nobody concealed, lost frames)\n"
         "  --retry-slow             re-read sections with errors in slow motion while the rest of the tape plays at normal speed (turns --retry on; DV only, on a deck with slow motion; --slow-speed sets the speed). With --slow-speed auto the first re-read plays on past its section until the best speed is found, and is repeated once more, on top of the set number, if errors are left. Not with --double-speed, where every re-read is slow anyway.\n"
         "  --retry-mode auto|section|whole\n"
-        "                           section: rewind as soon as the section with errors is over (quickest for a few bad spots; a lone spot is re-read at once, the more errors follow the more is re-read in one go). whole: read to the end of the recording, then rewind once and re-read from the first error, pass after pass: far fewer rewinds, less deck and tape wear, the file is written at the end and the drive needs room for the tape twice. auto (default): section, and whole once the tape turns out very poor\n"
+        "                           section: rewind as soon as the section with errors is over (quickest for a few bad spots; a lone spot is re-read at once, the more errors follow the more is re-read in one go). whole: read to the end of the recording, then rewind once and re-read from the first error, pass after pass: far fewer rewinds, less deck and tape wear, the file is written at the end and the drive needs room for the tape twice. auto (default): the same as section\n"
         "  --retry-store auto|ram|file\n"
         "                           where held tape is kept: auto (default) memory for the first 60 s held, a temporary file next to the output beyond that (deleted afterwards); ram (at most 600 s); file (all of it). whole always uses a file\n"
         "\n"
@@ -481,7 +483,7 @@ const char *pin_script_help_text(void)
         "  wallclock=DUR            DUR of real time has passed since the wait began\n"
         "  captured=DUR             the file of the open capture is DUR long: frames written, divided by the frame rate. Time without a signal does not count. Counted over the whole capture, not from the start of the wait. Needs an open --capture before it in the arguments; works on every input.\n"
         "  Analog inputs only allow signal, nosignal, wallclock and captured.\n"
-        "  To the end of a tape: --wait-any tape-end,nosignal=00:01:00. tape-end ends it where the camera stops or rewinds by itself; nosignal where it plays on into blank tape after the last recording (many camcorders do), which tape-end does not see.\n"
+        "  To the end of a tape: --wait-any tape-end,nosignal=00:01:00. tape-end ends it where the camera stops or rewinds by itself; nosignal where it plays on into blank tape after the last recording (many camcorders do), which tape-end does not see. (A deck that goes on sending one still picture there: tape-end after 15 s, and nosignal counts too.)\n"
         "\n"
         "How a wait is evaluated (polled about 10 times a second):\n"
         "  - wallclock, timecode, captured and tape-end latch: once met they stay met for the rest of that wait.\n"
@@ -523,6 +525,7 @@ typedef struct {
     int overwrite;
     int deinterlace;
     int video_quality;
+    int pcm_audio, timecode_track;
     int slow_play, retry_slow, slow_speed;
     int retry, retry_attempts, retry_window_s, retry_preroll_s, retry_trigger, retry_mode, retry_storage, retry_ignore_s, retry_wind;
     int started;
@@ -658,6 +661,8 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
         p.fmt[k] = k_default_format[k];
     p.deinterlace = PIN_DEINTERLACE_DEFAULT;
     p.video_quality = PIN_QUALITY_DEFAULT;
+    p.pcm_audio = -1;       /* the format's default */
+    p.timecode_track = 1;
 
     if (argc <= 0) {
         sc->help = 1;
@@ -730,7 +735,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
         const char *val = NULL;
         static const char *const value_opts[] = { "--device", "--log", "--write-raw-samples", "--input", "--std", "--format", "--aspect",
             "--title", "--brightness", "--contrast", "--saturation", "--hue", "--sharpness", "--audio-gain", "--sync-mode",
-            "--quality", "--deinterlace", "--retry-attempts", "--retry-window",
+            "--quality", "--deinterlace", "--pcm-audio", "--timecode-track", "--retry-attempts", "--retry-window",
             "--retry-preroll", "--retry-on", "--retry-mode", "--retry-store", "--retry-ignore", "--retry-ignore-start", "--retry-wind",
             "--slow-speed" };
         int takes_value = 0;
@@ -863,6 +868,17 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             else FAIL("--deinterlace: expected yes or no, got \"%s\"", val);
             p.deinterlace = d;
             if (!p.started) { sc->initial.has_deinterlace = 1; sc->initial.deinterlace = d; }
+        } else if (strcmp(name, "--pcm-audio") == 0 || strcmp(name, "--timecode-track") == 0) {
+            int on = ieq(val, "yes");
+            if (!on && !ieq(val, "no"))
+                FAIL("%s: expected yes or no, got \"%s\"", name, val);
+            if (strcmp(name, "--pcm-audio") == 0) {
+                p.pcm_audio = on;
+                if (!p.started) { sc->initial.has_pcm_audio = 1; sc->initial.pcm_audio = on; }
+            } else {
+                p.timecode_track = on;
+                if (!p.started) { sc->initial.has_timecode_track = 1; sc->initial.timecode_track = on; }
+            }
         } else if (strcmp(name, "--double-speed") == 0) {
             p.slow_play = 1;
         } else if (strcmp(name, "--slow-speed") == 0) {
@@ -1105,6 +1121,8 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             c->overwrite = p.overwrite;
             c->deinterlace = p.deinterlace;
             c->video_quality = p.video_quality;
+            c->pcm_audio = p.pcm_audio;
+            c->timecode_track = p.timecode_track;
             c->slow_play = p.slow_play;
             c->retry_slow = p.retry && p.retry_slow && !p.slow_play;
             c->slow_play_speed = p.slow_speed;

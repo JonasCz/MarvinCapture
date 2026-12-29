@@ -28,6 +28,8 @@
 #                                  core's firmware lookup both use real paths)
 #   /usr/lib/udev/rules.d/         packaging/linux/*.rules (device access for the
 #                                  five Marvin PIDs; /dev/cpu_dma_latency access)
+#   /etc/security/limits.d/60-marvincapture.conf   packaging/linux/limits-marvincapture.conf (thread
+#                                  priority for the audio group; a conffile)
 #   /usr/share/doc/marvincapture/copyright
 #
 # and runs dpkg-deb --build --root-owner-group. Needs dpkg-deb, plus objdump and
@@ -108,6 +110,7 @@ chmod 755 "${STAGE}"
 LIBDIR="${STAGE}/usr/lib/${PKG}"
 DOCDIR="${STAGE}/usr/share/doc/${PKG}"
 install -d -m 755 "${LIBDIR}/firmware" "${STAGE}/usr/bin" "${STAGE}/usr/lib/udev/rules.d" \
+                  "${STAGE}/etc/security/limits.d" \
                   "${DOCDIR}" "${STAGE}/DEBIAN"
 
 install -m 755 "${DIST}/MarvinCaptureCLI" "${DIST}/MarvinPlayoutDV" "${DIST}/MarvinPlayoutAnalog" "${DIST}/libmarvin-core.so" ${DECODER_LIBS[@]+"${DECODER_LIBS[@]}"} "${LIBDIR}/"
@@ -122,6 +125,10 @@ ln -s "../lib/${PKG}/MarvinPlayoutAnalog" "${STAGE}/usr/bin/MarvinPlayoutAnalog"
 for r in "${RULES[@]}"; do
     install -m 644 "${ROOT}/packaging/linux/${r}" "${STAGE}/usr/lib/udev/rules.d/${r}"
 done
+install -m 644 "${ROOT}/packaging/linux/limits-marvincapture.conf" "${STAGE}/etc/security/limits.d/60-marvincapture.conf"
+# dpkg keeps the user's changes to it on an upgrade
+echo "/etc/security/limits.d/60-marvincapture.conf" > "${STAGE}/DEBIAN/conffiles"
+chmod 644 "${STAGE}/DEBIAN/conffiles"
 
 # --- Dependencies -----------------------------------------------------------------
 # Only libc (+ libm/libdl/libpthread/librt, all in libc6), libgcc_s and libusb may be
@@ -189,7 +196,7 @@ Architecture: ${DEB_ARCH}
 Maintainer: Jonas Cz.
 Installed-Size: ${INSTALLED_KB}
 Depends: ${DEPENDS}
-Recommends: libcurl4t64 | libcurl4
+Recommends: libcurl4t64 | libcurl4, rtkit, libdbus-1-3
 Homepage: https://github.com/JonasCz/MarvinCapture
 Description: capture driver and command-line tool for Pinnacle Marvin USB DV boxes
  MarvinCapture is a user-space (libusb) driver and command-line program for
@@ -200,7 +207,8 @@ Description: capture driver and command-line tool for Pinnacle Marvin USB DV box
  S-video analog input, to DV, AVI, MOV, TS and MKV files.
  .
  Udev rules are included so that no root access is needed for the device or for
- /dev/cpu_dma_latency (which the program uses to avoid lost USB data).
+ /dev/cpu_dma_latency (which the program uses to avoid lost USB data). Members
+ of the audio group may also raise the priority of its time-critical threads.
 CONTROL
 install -m 755 "${ROOT}/packaging/linux/postinst" "${ROOT}/packaging/linux/postrm" "${STAGE}/DEBIAN/"
 

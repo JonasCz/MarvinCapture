@@ -93,6 +93,8 @@ add_library(pinnacle_sinks STATIC
     sink_ffv1.c
     sink_rewrap.c
     sink_hdvmux.c
+    mov_rap.c
+    sink_timecode.c
     hdv_demux.c
     hdv_decode.c
     sink_lazy.c
@@ -105,7 +107,7 @@ target_include_directories(pinnacle_sinks PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
     ${PIN_FFMPEG_STATIC_INCLUDE_DIRS})
 target_compile_options(pinnacle_sinks PRIVATE ${PIN_FFMPEG_STATIC_CFLAGS_OTHER})
 target_link_directories(pinnacle_sinks PUBLIC ${PIN_FFMPEG_STATIC_LIBRARY_DIRS})
-target_link_libraries(pinnacle_sinks PUBLIC pinnacle_core Threads::Threads
+target_link_libraries(pinnacle_sinks PUBLIC pinnacle_core pinnacle_engine_pure Threads::Threads
     ${PIN_FFMPEG_STATIC_LIBRARIES})
 set(_pin_ffmpeg_ldflags ${PIN_FFMPEG_STATIC_LDFLAGS_OTHER})
 if(APPLE)

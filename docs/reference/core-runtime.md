@@ -323,7 +323,9 @@ line, help text and exit codes are in the core (`pin_playout_parse_args`, `pin_p
   showed as 701 underruns at the start). File audio is pushed up to `pin_anaplay_frame_sample(frames)` from
   the file's start (a video-first file otherwise left frame 0 silent and the audio one frame early), and a
   cut (`--duration`) reads on to the next picture so the last frame's audio is not lost.
-- **Threads:** the playout loop (decode + line build) is raised, but stays below the USB
+- **Threads:** a decode thread (`decoder_main`, normal priority) reads and decodes the file up to 4 s ahead (Android
+  1 s; 21 MB per second of PAL) into a queue of pictures with their audio, and does `loop` and `hold`. The log says at the
+  end how low the queue ran (`decoded ahead: ...`). The playout loop (line build, USB, status) is raised, but stays below the USB
   thread ([deadlines](#deadlines-and-priorities)); the OUT event thread `od_events` is boosted. Every pass over 100 ms is logged with where the
   time went (source / lines + USB / status poll / sleep).
 
@@ -421,14 +423,19 @@ late, MMCSS "Capture" 4 ms, HIGHEST 2 ms.
 | USB read loop, OUT event threads | lost video / underrun | 250-500 ms queue | MMCSS "Capture" (20, at times 4) |
 | Session worker with the DV link up (`pin_dvlink_up`) | late FCP write responses, late deck commands | 100 ms | HIGHEST |
 | DV playout pump (`pout_runner_run`) | late AV/C answers as the virtual deck | 100 ms | HIGHEST |
-| DV and analog playout producers | black or missing output on the tape | ~250 ms | HIGHEST |
+| DV and analog playout producers (analog: line build only) | black or missing output on the tape | ~250 ms | HIGHEST |
+| Analog playout's decode thread | black or missing output on the tape | 4 s of pictures | normal |
 | Windows audio monitor | a click while listening | 40 ms | MMCSS "Pro Audio" |
 | Read loop's worker, analog session worker | lost video | ~2 s / 3 s ring | normal |
 | Writers, encoders, closer | dropped frames | 64 MB (DV, ~17 s), 512 MB (analog, ~25 s) | normal: heavy CPU work; raised it would delay the rest |
 | Preview, watcher, diag | nothing in the file | - | normal |
 
 HIGHEST is `pin_thread_serve_begin`; elsewhere it means (always below the USB thread): Linux
-SCHED_FIFO 5, else nice -8 (both need the limits: RLIMIT_RTPRIO / RLIMIT_NICE, else the thread stays normal), Android
+SCHED_FIFO 5, else nice -8 (both need the limits: RLIMIT_RTPRIO / RLIMIT_NICE; the .deb
+gives them to the `audio` group, `/etc/security/limits.d/60-marvincapture.conf`), else nice -8 through RealtimeKit, else
+the thread stays normal; the USB threads the same with FIFO 10 / nice -10. RealtimeKit (`rtkit_nice`) is asked over D-Bus,
+libdbus loaded at run time; its policy normally allows only the user at the machine, not ssh. Its real-time call is not
+used: it needs RLIMIT_RTTIME on the process, and the kernel kills a process that exceeds that. Not run yet. Android
 nice -8, macOS user-interactive QoS at relative priority -5. SCHED_RESET_ON_FORK keeps writers, encoders and FFmpeg's
 threads normal on Linux and Android; on macOS `pin_thread_create_normal` does (FFmpeg's own threads may inherit).
 Measured 2026-12-28: analog playout on the 700 (Windows, CPUs full, threads placed on busy ones, 2 x 24 s each): the
