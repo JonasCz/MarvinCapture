@@ -243,6 +243,7 @@ PC_INLINE void model_predict(const pc_set *s, const model *m, unsigned i, mpred 
     unsigned cls = classify(s, cur, prev, i);
     int p;
     o->use_med = 0;
+    o->pm = o->pl = 0; /* only PIN_CODEC_F_SWITCH sets and reads them */
     if (s->kind == 1) {
         p = cur[(int)i - 1];
     } else if (s->kind == 2) {

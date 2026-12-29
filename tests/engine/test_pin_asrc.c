@@ -664,7 +664,6 @@ static void test_acap(int route)
 
 /* araw: a fake software decoder (a frame at every 625 x 864 pairs from fd_f0, two bytes per pair) */
 static uint64_t fd_bytes, fd_next, fd_f0;
-static int fd_ready;
 static uint64_t fd_pos;
 static unsigned fd_bpp = 2;          /* bytes a pair: 2 S-Video, 1 composite (decimated) */
 static double fd_speed;              /* > 0: decodes at this multiple of real time (model time) */
@@ -682,7 +681,7 @@ static void fd_wait_model(double t)
     }
 }
 static uint8_t fd_frame[720 * 2 * 576];
-static mcd_decoder_t *fd_create(const mcd_config_t *c) { (void)c; fd_bytes = 0; fd_next = 1; fd_ready = 0; fd_busy_until = 0; return (mcd_decoder_t *)(uintptr_t)0x10; }
+static mcd_decoder_t *fd_create(const mcd_config_t *c) { (void)c; fd_bytes = 0; fd_next = 1; fd_busy_until = 0; return (mcd_decoder_t *)(uintptr_t)0x10; }
 static void fd_destroy(mcd_decoder_t *d) { (void)d; }
 /* the first bytes pushed (the raw-sample files must hold the same) */
 static uint8_t fd_head[1 << 16];

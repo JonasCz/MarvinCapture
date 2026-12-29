@@ -554,7 +554,7 @@ static int do_where(run_t *r)
         pin_deck_timecode_t t;
         if (pin_deck_parse_timecode(resp, rl, &t) == 0)
             pin_deck_format_timecode(tc, sizeof(tc), t.hour, t.minute, t.second, t.frame, t.drop_frame,
-                                     st.is_60hz ? 29.97 : 25.0);
+                                     st.is_60hz);
         else if (st.signal && st.timecode[0])
             snprintf(tc, sizeof(tc), "%s", st.timecode);   /* from the pictures it sends */
     }

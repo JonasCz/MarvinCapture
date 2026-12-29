@@ -1479,7 +1479,7 @@ static void run_align(const align_case_t *ac, align_res_t *res)
     d.unlock_to = ac->unlock_to;
     d.shift_from = ac->shift_from;
     d.shift_pairs = ac->shift_pairs;
-    raw_tw_t tw = { &d, 0, 0, 0 };
+    raw_tw_t tw = { &d, 0, 0, 0, 0, 0 };
     void *u[2] = { &tw, (void *)ac };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, ac->ntsc, align_tweak, u);
     CHECK(c != NULL, "new");
@@ -1936,7 +1936,7 @@ static void test_araw_hold_limit(void)
     s.raw_c_first = 1;
     fdec_t d;
     fdec_init(&d, &s);
-    raw_tw_t tw = { &d, 0, 864 * 2, 0 };
+    raw_tw_t tw = { &d, 0, 864 * 2, 0, 0, 0 };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, 0, raw_tweak, &tw);
     s.on_record = to_record;
     s.on_audio = to_audio;
@@ -1990,7 +1990,7 @@ static void test_coder_policy(void)
 {
     rec_t r;
     rec_init(&r, 0);
-    raw_tw_t tw = { NULL, 1, 0, 0 };
+    raw_tw_t tw = { NULL, 1, 0, 0, 0, 0 };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, 0, raw_tweak, &tw);
     uint8_t reg = 0;
     CHECKEQ(pin_anacap_coder_poll(c, 0.1, &reg), 0, "no phase yet, < 0.5 s: nothing");

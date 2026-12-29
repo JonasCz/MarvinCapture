@@ -34,7 +34,7 @@
 static int failures;
 #define CHECK(c, m) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, m); failures++; } } while (0)
 
-static unsigned frames, frames_ok;
+static unsigned frames_ok;
 static uint8_t F[144000];
 
 static void dif_frame(uint8_t *f, unsigned fr)
@@ -62,7 +62,6 @@ static int on_write(const uint8_t *d, size_t len, void *user)
 {
     (void)user;
     dif_frame(F, want_fr);
-    frames++;
     frames_ok += len == 144000 && !memcmp(d, F, len);
     want_fr++;
     return 0;
@@ -329,7 +328,7 @@ int main(void)
     CHECK(g_lk != NULL, "new without a device");
     CHECK(pin_dvlink_service(g_lk, 0) == -1 && !pin_dvlink_is_up(g_lk), "not up without a device");
     losses = 0;
-    frames = frames_ok = 0;
+    frames_ok = 0;
     want_fr = 0;
     pin_dvunits_t *u2 = pin_dvunits_new(&o);
     memset(&sc, 0, sizeof(sc));

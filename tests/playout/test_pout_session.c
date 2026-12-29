@@ -497,7 +497,7 @@ int main(void)
         CHECK(out && out_len > 0 && out_len % DV_FRAME == 0);
         if (out && out_len > 0 && out_len % DV_FRAME == 0) {
             size_t n = out_len / DV_FRAME;
-            int *idx = (int *)malloc(n * sizeof(int));
+            int *idx = (int *)calloc(n, sizeof(int));
             for (size_t k = 0; k < n; k++) {
                 idx[k] = -1;
                 for (size_t j = 0; j < nf; j++)

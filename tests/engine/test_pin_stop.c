@@ -189,7 +189,7 @@ int main(void)
         CHECK(strstr(t, "a.dv (and other files) could not") != NULL, "more files");
 
         /* a long name of 2-byte characters and a long text before it, into 256 bytes */
-        char name[400] = "", before[300];
+        char name[400] = "", before[256];
         for (int i = 0; i < 120; i++)
             strcat(name, "\xc3\xa9");                    /* 240 bytes of "é" */
         strcat(name, "-end.dv");

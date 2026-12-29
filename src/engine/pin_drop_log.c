@@ -18,6 +18,7 @@
 
 #include "pin_drop_log.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -85,12 +86,14 @@ uint64_t pin_drop_total(const pin_drop_counts_t *c)
     return t + c->write_queue + c->file_repeat;
 }
 
-static void put(char *out, size_t cap, size_t *len, const char *fmt, unsigned long long v,
-                const char *what)
+static void put(char *out, size_t cap, size_t *len, const char *fmt, ...)
 {
     if (*len >= cap)
         return;
-    int n = snprintf(out + *len, cap - *len, fmt, v, what);
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(out + *len, cap - *len, fmt, ap);
+    va_end(ap);
     if (n > 0)
         *len = (size_t)n >= cap - *len ? cap - 1 : *len + (size_t)n;
 }

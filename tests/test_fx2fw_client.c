@@ -1339,7 +1339,7 @@ static int d_getdesc(void *user, uint8_t type, uint8_t index, uint16_t langid, u
 static int d_hs(void *user) { (void)user; return 1; }
 
 static int g_vendor_guid_zero;     /* the vendor op answers, but with an all-zero GUID */
-static int g_vendor_guid_calls;
+__attribute__((unused)) static int g_vendor_guid_calls; /* read by board 0's tests only */
 
 static int d_guid(void *user, uint8_t g[8])
 {

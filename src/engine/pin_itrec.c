@@ -508,7 +508,7 @@ static uint32_t ring_need(const pin_itrec_model_t *m, unsigned len, int *wrap)
 static int ring_fits(const pin_itrec_model_t *m, unsigned len)
 {
     int wrap;
-    return RING_Q - ring_used_q(m) >= ring_need(m, len, &wrap) && m->r_tail - m->r_head < RING_ENTRIES;
+    return RING_Q - ring_used_q(m) >= ring_need(m, len, &wrap) && (unsigned long)(m->r_tail - m->r_head) < RING_ENTRIES;
 }
 
 static void ring_push(pin_itrec_model_t *m)

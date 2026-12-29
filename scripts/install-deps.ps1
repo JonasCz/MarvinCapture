@@ -6,7 +6,7 @@
   Runs pacman -S --needed in an existing MSYS2 installation (https://www.msys2.org) for
   the toolchain of -Arch:
 
-    x64     UCRT64 gcc, cmake, ninja, libusb, pkgconf, nasm
+    x64     UCRT64 gcc, libatomic (FFmpeg's libraries link it), cmake, ninja, libusb, pkgconf, nasm
     arm64   CLANGARM64 clang, cmake, ninja, libusb, pkgconf (MSYS2 has no gcc there)
 
   plus make, diffutils (FFmpeg's build) and NSIS (the x86_64 package on both: NSIS makes
@@ -44,7 +44,7 @@ $pkgs = @('make', 'diffutils', 'mingw-w64-ucrt-x86_64-nsis')
 if ($Arch -eq 'arm64') {
     $pkgs += @('clang', 'cmake', 'ninja', 'libusb', 'pkgconf' | ForEach-Object { "mingw-w64-clang-aarch64-$_" })
 } else {
-    $pkgs += @('gcc', 'cmake', 'ninja', 'libusb', 'pkgconf', 'nasm' | ForEach-Object { "mingw-w64-ucrt-x86_64-$_" })
+    $pkgs += @('gcc', 'libatomic', 'cmake', 'ninja', 'libusb', 'pkgconf', 'nasm' | ForEach-Object { "mingw-w64-ucrt-x86_64-$_" })
 }
 if ($Tests) {
     $pkgs += $(if ($Arch -eq 'arm64') { 'mingw-w64-clang-aarch64-ffmpeg' } else { 'mingw-w64-ucrt-x86_64-ffmpeg' })

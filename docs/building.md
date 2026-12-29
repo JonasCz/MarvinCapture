@@ -49,7 +49,7 @@ from source into `third_party/`); the core loads none of ffmpeg's own libraries 
 
 - **MSYS2** with the UCRT64 toolchain (default location `C:\msys64`; use
   `-Msys2 <root>` otherwise):
-  `pacman -S make diffutils mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,libusb,pkgconf,nasm}`;
+  `pacman -S make diffutils mingw-w64-ucrt-x86_64-{gcc,libatomic,cmake,ninja,libusb,pkgconf,nasm}`;
   for the installer also `mingw-w64-ucrt-x86_64-nsis`
 - Windows on Arm (`-Arch arm64`, the default on an ARM64 machine; output in
   `build\windows-arm64\`): the CLANGARM64 toolchain instead, as MSYS2 has no gcc there:

@@ -274,7 +274,7 @@ const char *rt_where_text(const pin_retry_t *r, char *out, size_t cap)
         if (++runs > 8) {
             more++;
         } else if (o < cap) {
-            char a[32], b[32];
+            char a[48], b[48];
             o += (size_t)snprintf(out + o, cap - o, "%s%s-%s (%d)", o ? ", " : "", rt_place_text(r, r->s[i], a, sizeof(a)),
                                   rt_place_text(r, r->s[last], b, sizeof(b)), n);
         }

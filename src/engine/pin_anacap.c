@@ -436,7 +436,8 @@ static void present(pin_anacap_t *c, uint64_t k, int64_t pos)
             deliver(c, k, prev, PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_DAMAGED, -1, st, c->rows_out, nmiss, nbad, 0);
             return;
         }
-        /* fall through: nothing to repeat */
+        /* nothing to repeat */
+        /* fall through */
     case PIN_ANACAP_C_BLACK:
         deliver(c, k, c->black, PIN_ANACAP_V_BLACK | PIN_ANACAP_V_DAMAGED, -1, PIN_ANACAP_C_BLACK, c->rows_out, nmiss,
                 nbad, 0);

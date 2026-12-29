@@ -314,10 +314,12 @@ static void test_bursts(void)
 static void test_names(void)
 {
     int n = 0;
-    for (int a = PIN_RETRY_ACT_NONE; a <= PIN_RETRY_ACT_PAUSE; a++)
-        g_in[n++] = (pin_fr_t){ .t = n, .kind = PIN_FR_COMMAND, .a = a, .b = a == PIN_RETRY_ACT_SEARCH_FWD ? 0x3f : 0 };
-    for (int a = PIN_RETRY_DECK_UNKNOWN; a <= PIN_RETRY_DECK_PAUSED; a++)
-        g_in[n++] = (pin_fr_t){ .t = n, .kind = PIN_FR_STATE, .a = a };
+    for (int a = PIN_RETRY_ACT_NONE; a <= PIN_RETRY_ACT_PAUSE; a++) {
+        g_in[n] = (pin_fr_t){ .t = n, .kind = PIN_FR_COMMAND, .a = a, .b = a == PIN_RETRY_ACT_SEARCH_FWD ? 0x3f : 0 }; n++;
+    }
+    for (int a = PIN_RETRY_DECK_UNKNOWN; a <= PIN_RETRY_DECK_PAUSED; a++) {
+        g_in[n] = (pin_fr_t){ .t = n, .kind = PIN_FR_STATE, .a = a }; n++;
+    }
     round_trip("names", n, NULL);
     pin_fr_t o[4];
     CHECK(pin_flightrec_parse("fr 1 C search-fwd 3f\nfr 2 C ff\nfr 3 C pause\nfr 4 S back\n", o, 4) == 4 &&

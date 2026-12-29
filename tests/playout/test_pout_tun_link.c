@@ -66,7 +66,6 @@ static int g_ninj;
 
 /* a remote IRM at node 0 */
 static uint32_t g_irm_chan_hi, g_irm_chan_lo, g_irm_bw;
-static int g_irm_locks;
 
 static void put32le(uint8_t *p, uint32_t v)
 {
@@ -205,7 +204,6 @@ static void irm_answer(const uint32_t hdr[4], const uint8_t *payload)
         uint32_t arg = get32be(payload), data = get32be(payload + 4), old = *reg;
         if (old == arg)
             *reg = data;
-        g_irm_locks++;
         uint8_t *r = inj_slot(24, 1);
         put32le(r, ((uint32_t)US << 16) | (tl << 10) | (1u << 8) | (P1394_TC_LOCK_RESP << 4));
         put32le(r + 4, (uint32_t)CTRL << 16);
@@ -516,7 +514,6 @@ static void test_local_connect(void)
     g_irm_chan_hi = 0xffffffffu;
     g_irm_chan_lo = 0xfffffffeu;
     g_irm_bw = 4915;
-    g_irm_locks = 0;
     CHECK(pout_tun_link_bandwidth_units(488, 2) == 1012, "DV at S400: 1012 units");
     CHECK(pout_tun_link_local_connect(k, 5, 1) == 5, "channel 5 allocated");
     CHECK(g_irm_chan_hi == (0xffffffffu & ~(0x80000000u >> 5)) && g_irm_bw == 4915 - 1012, "IRM: channel 5 and 1012 units taken");

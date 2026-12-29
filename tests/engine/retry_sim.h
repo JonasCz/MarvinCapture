@@ -568,7 +568,7 @@ static void on_log(void *user, const char *line)
         g_log_n += n;
     }
 }
-static int logged(const char *what) { return strstr(g_log, what) != NULL; }
+__attribute__((unused)) static int logged(const char *what) { return strstr(g_log, what) != NULL; }
 
 static int search_index(unsigned op)
 {
@@ -1282,7 +1282,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
 }
 
 /* every frame once, in order; returns the damaged ones */
-static int check_complete(const tape_t *t, const out_t *o, const char *what)
+__attribute__((unused)) static int check_complete(const tape_t *t, const out_t *o, const char *what)
 {
     int ok = o->n == t->n;
     for (int i = 0; ok && i < o->n; i++)
@@ -1307,6 +1307,6 @@ static void cfg_def(pin_retry_cfg_t *c)
     pin_retry_cfg_defaults(c);
 }
 
-static out_t g_out;
+__attribute__((unused)) static out_t g_out;
 
 #endif /* RETRY_SIM_H */
