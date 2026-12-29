@@ -1001,6 +1001,7 @@ static void test_format_help(void)
     pin_format_kind_help(PIN_KIND_HDV, kb, sizeof(kb));
     CHECK(strstr(kb, "the MOV file may not open") != NULL && strstr(kb, "MKV and .m2t files stay playable") != NULL,
           "format help: HDV MOV is not crash safe");
+    CHECK(strstr(kb, "damaged frames re-encoded") != NULL, "format help: what the repaired .m2t re-encodes");
     pin_format_kind_help(PIN_KIND_DV, kb, sizeof(kb));
     CHECK(strstr(kb, "the AVI or MOV file may not open") != NULL &&
           strstr(kb, "the raw .dv stays playable") != NULL, "format help: DV AVI and MOV are not crash safe");

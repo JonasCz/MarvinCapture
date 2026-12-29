@@ -790,7 +790,8 @@ PIN_API void pin_format_scene_split_help(pin_format_t f, char *out, size_t cap);
  * "" for an unknown kind. Every kind: that AVI and MOV need a clean finish (their index / movie
  * header is written at the end, so a capture cut off by a power loss or a pulled drive leaves a file
  * many players cannot open) and which of its formats stay readable (MKV, raw .dv, raw .m2t).
- * What a format does with damaged frames is in its pin_format_options_t.note. 1024 bytes are enough. */
+ * HDV also: what the repaired transport stream re-encodes; what the other formats do with damaged
+ * frames is in their pin_format_options_t.note. 1024 bytes are enough. */
 PIN_API void pin_format_kind_help(pin_kind_t kind, char *out, size_t cap);
 
 /* The format settings of pin_capture_opts_t and which format each applies to. */
