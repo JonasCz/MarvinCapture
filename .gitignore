@@ -55,9 +55,6 @@ __pycache__/
 # --- Release builds copied here for upload ---------------------------------
 releases/
 
-# --- Packaging -------------------------------------------------------------
-packaging/
-
 # --- Local reference material (not redistributable) -----------------------
 docs/board-photos-highres/
 docs/datasheets/
