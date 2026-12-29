@@ -16,7 +16,7 @@ changed. It takes about a second.
 | `hdv.ts` | HDV-like MPEG-2 TS, 2 s: 1440x1080 interlaced (top field first), 25 fps, 12-picture GOPs with a GOP timecode from 00:10:00:00, BT.709, MP2 audio; the PIDs of a real camera (PMT 0x81, video 0x810, audio 0x814) and a clock that starts at 834 s | `test_replay_hdv_split`, `test_replay_unplug`, `test_hdv_rewrap`, `test_pin_player` |
 | `hdv-720p.ts` | HDV 720p-like MPEG-2 TS, 0.3 s: 1280x720 progressive, 59.94 fps, 16:9 (square samples), 6-picture GOPs, MP2 audio; ffmpeg's own PIDs (PMT 0x1000, video 0x100, audio 0x101) | `test_replay_hdv_split`, `test_hdv_rewrap` |
 | `hdv-split-a1.ts`, `-x.ts`, `-a2.ts`, `-b.ts` | Pieces encoded as `hdv.ts`, each with its own GOP timecode, the clock running on from one to the next: a1 34 pictures from 01:00:00:00, x one GOP with a stray timecode (03:00:00:00), a2 36 pictures from 01:00:01:21 (a1's timecode going on), b 48 pictures from 05:00:00:00; the test joins them into one tape | `test_replay_hdv_split` |
-| `hdv-repair.ts` | As `hdv.ts`, 6 s, with a 997 Hz tone (a whole number of 1 kHz periods fits in an MP2 frame, so a 1 kHz tone a frame early or late would look right); clock at 834 s; open GOPs | `test_hdv_repair` (damaged there in many ways) |
+| `hdv-repair.ts` | As `hdv.ts`, 6 s, with a 997 Hz tone (a whole number of 1 kHz periods fits in an MP2 frame, so a 1 kHz tone a frame early or late would look right); clock at 834 s; open GOPs | `test_hdv_repair`, `test_replay_hdv_auxv` (damaged there in many ways) |
 | `hdv-repair-closed.ts` | The same, 3 s, closed GOPs, clock at 900 s | `test_hdv_repair`, `test_replay_hdv_mov` |
 | `hdv-repair-sony.ts` | As `hdv-repair.ts`, 3 s, clock at 700 s, coded as a Sony HDR-HC1 does (non-linear quantiser scale, intra VLC table 1, alternate scan) | `test_hdv_repair` |
 | `hdv-repair-jump.ts` | The same, 1.5 s, clock at 5000 s, timecode from 00:20:03:00 (where `hdv-repair-closed.ts`'s ends): joined after it, only the camera clock jumps | `test_hdv_repair`, `test_replay_hdv_mov` |
@@ -65,8 +65,8 @@ the generated files cannot stand in for. Tests use it when it is there and say
 |---|---|---|
 | `dv-ntsc-32k.dv` | A camera's NTSC DV with 32 kHz **12-bit nonlinear** audio, 4 channels (ffmpeg's DV muxer writes 16-bit stereo only, and 32 kHz only at 25 fps) | `test_dv_audio_vs_libavformat` (the only check of `dv_audio_12to16()` against FFmpeg), `test_dv_error` |
 
-Also not covered by any generated file, so only by a real HDV camera: the aux stream on
-PID 0x811 (recording date/time), which the code does not read yet.
+AUX-V (PID 0x811: timecode, recording date, rec start) is in no generated file: `test_replay_hdv_auxv` puts packs into
+`hdv-repair.ts` itself, `test_hdv_aux` has one of a Canon HV10.
 
 Make a recording with `MarvinCaptureCLI --capture file.dv`; cut it short, a couple of
 MiB is plenty.

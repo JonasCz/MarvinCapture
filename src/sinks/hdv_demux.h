@@ -52,6 +52,7 @@
 #define HDV_DEMUX_H
 
 #include "../api/pin_api.h"
+#include "../engine/hdv_aux.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -75,6 +76,9 @@ typedef struct {
     int seq;           /* a sequence header is in front of it */
     int closed_gop, broken_link;
     int64_t pts;       /* camera clock, 90 kHz, unwrapped (no 33-bit wrap); AV_NOPTS_VALUE none */
+    int64_t dts;       /* the same clock, 33 bits as sent (the PTS where no DTS is); AV_NOPTS_VALUE none */
+    int64_t pkt;       /* the TS packet (counted from 0 as fed) its PES starts with */
+    int pes_start;     /* it is the first thing in that PES (else the packet has data of the one before too) */
 } hdv_pic_t;
 
 typedef struct {
@@ -114,6 +118,15 @@ typedef struct hdv_gop {
     struct AVFrame **frames;   /* hdv_decode: per picture, what the decoder gave back (NULL: nothing) */
     int nframes;               /* slots in frames[]: kept apart from pics, which a consumer may take over */
     int dec_error;             /* hdv_decode: the decoder refused a picture */
+    int has_aux;               /* AUX-V told the timecode and recording date of its first pictures */
+    int aux_stream;            /* the stream has AUX-V packs */
+    hdv_auxv_t aux;
+    /* where it is in the stream: its video packets are those of vpid from pics.p[0].pkt up to
+     * end_pkt; end_exact: nothing of it is in packet end_pkt. last: the stream's last GOP, which
+     * the end of the capture may have cut (its later pictures missing, those there are whole). */
+    int64_t end_pkt;
+    int end_exact, last;
+    int vpid, apid;
     /* for the consumer's own queue */
     int eof;
     size_t bytes;

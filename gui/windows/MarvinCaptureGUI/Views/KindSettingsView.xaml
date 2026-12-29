@@ -55,6 +55,12 @@
                  IsOpen="{x:Bind ViewModel.FormatOptions.HasWarning, Mode=OneWay}"
                  Message="{x:Bind ViewModel.FormatOptions.Warning, Mode=OneWay}" />
 
+        <!-- the core's note on it (HDV: an exact copy, or damaged frames re-encoded) -->
+        <TextBlock Text="{x:Bind ViewModel.FormatOptions.Note, Mode=OneWay}" TextWrapping="Wrap"
+                   Visibility="{x:Bind ViewModel.FormatOptions.HasLineNote, Mode=OneWay}"
+                   Style="{StaticResource CaptionTextBlockStyle}"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
         <!-- The Grid carries the tooltip: a disabled CheckBox shows none (HDV MOV / MKV always split). -->
         <Grid Background="Transparent" HorizontalAlignment="Left"
               ToolTipService.ToolTip="{x:Bind ViewModel.SplitHelp, Mode=OneWay}">

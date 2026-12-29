@@ -223,19 +223,23 @@ struct hdv_demux {
     hdv_demux_cb_t cb;
     int tff_param;        /* the engine's field order, -1 none */
     int failed;
-    int pmt_pid, vpid, apid;
+    int pmt_pid, vpid, apid, xpid;   /* xpid: AUX-V, -1 not named by a PMT */
+    int64_t npkt;         /* TS packets fed */
+    hdv_auxv_reader_t auxv;
     int pmt_audio;        /* -1 no PMT seen yet, 0 the last PMT lists no audio, 1 it lists audio */
     int cc[8192];         /* last continuity counter per PID (-1 none); only vpid/apid used */
     uint8_t last_pkt[2][TSP]; /* the last packet with payload of the video [0] / audio [1] PID */
     buf_t vpes, apes;
     int vpes_on, apes_on;
+    int64_t vpes_pkt;     /* the packet the video PES started with */
     int vpes_loss;
     long apes_loss_at;    /* payload bytes before the first loss, -1 none */
     int64_t last_ts;      /* the clock unwrap */
     buf_t es;
     size_t es_scan;       /* scanned up to here */
     int au_dmg, au_has_pic, au_fields, au_pic_off;
-    int64_t au_pts;
+    int64_t au_pts, au_dts, au_pkt;
+    int au_pes_start;
     hdv_seq_t seq;        /* the first good sequence header */
     int picext_seen;
     hdv_pics_t gop;       /* the GOP being cut */
@@ -263,8 +267,8 @@ void hdv_gop_free(hdv_gop_t *g)
     free(g);
 }
 
-/* Hands the GOP that was cut to the consumer. */
-static void gop_out(hdv_demux_t *m)
+/* Hands the GOP that was cut to the consumer. next: the picture after it, NULL at the end. */
+static void gop_out(hdv_demux_t *m, const hdv_pic_t *next)
 {
     hdv_gop_t *g = calloc(1, sizeof(*g));
     if (g)
@@ -282,6 +286,17 @@ static void gop_out(hdv_demux_t *m)
     g->first_id = m->next_id;
     m->next_id += g->pics.n;
     g->bytes = hdv_pics_bytes(&g->pics);
+    /* (its pack came while its later pictures did) */
+    const hdv_auxv_t *a = g->pics.p[0].dts != NOPTS ? hdv_auxv_find(&m->auxv, g->pics.p[0].dts) : NULL;
+    g->has_aux = a != NULL;
+    if (a)
+        g->aux = *a;
+    g->aux_stream = m->auxv.n > 0;
+    g->last = !next;
+    g->end_pkt = next ? next->pkt : m->npkt;
+    g->end_exact = next ? next->pes_start : 1;
+    g->vpid = m->vpid;
+    g->apid = m->apid;
     m->cb.gop(m->cb.user, g);
 }
 
@@ -290,7 +305,7 @@ static void gop_out(hdv_demux_t *m)
 static void on_picture(hdv_demux_t *m, hdv_pic_t *p)
 {
     if (m->gop.n > 0 && (p->gop_off >= 0 || p->seq || p->type == 1 || m->gop.n >= HDV_MAX_GOP_PICS))
-        gop_out(m);
+        gop_out(m, p);
     if (!m->seq.valid) {
         free(p->data);    /* nothing can be written before the first sequence header */
         return;
@@ -311,6 +326,9 @@ static void au_emit(hdv_demux_t *m, size_t len)
     p.gop_off = -1;
     p.damaged = m->au_dmg;
     p.pts = m->au_pts;
+    p.dts = m->au_dts;
+    p.pkt = m->au_pkt;
+    p.pes_start = m->au_pes_start;
     p.pic_off = m->au_has_pic ? m->au_pic_off : -1;
     if (p.pic_off < 0 || (size_t)p.pic_off + 6 > len) {
         p.damaged = 1;
@@ -355,9 +373,13 @@ static void au_emit(hdv_demux_t *m, size_t len)
 }
 
 /* Appends a PES payload of the video PID and cuts pictures off the front. */
-static void es_feed(hdv_demux_t *m, const uint8_t *data, size_t len, int loss, int64_t pts)
+static void es_feed(hdv_demux_t *m, const uint8_t *data, size_t len, int loss, int64_t pts, int64_t dts)
 {
     size_t old = m->es.n;         /* this payload starts here */
+    if (!old) {
+        m->au_pkt = m->vpes_pkt;
+        m->au_pes_start = 1;
+    }
     if (buf_add(&m->es, data, len) < 0) {
         nomem(m);
         return;
@@ -403,8 +425,10 @@ static void es_feed(hdv_demux_t *m, const uint8_t *data, size_t len, int loss, i
             cut = au_len;
             m->au_has_pic = 0;
             m->au_fields = 0;
-            m->au_pts = NOPTS;
+            m->au_pts = m->au_dts = NOPTS;
             m->au_dmg = loss;   /* it ends in this payload */
+            m->au_pkt = m->vpes_pkt;
+            m->au_pes_start = i == old;
         }
         if (code == 0x00 && !m->au_has_pic) {
             m->au_has_pic = 1;
@@ -412,6 +436,7 @@ static void es_feed(hdv_demux_t *m, const uint8_t *data, size_t len, int loss, i
             m->au_pic_off = (int)(i - cut);
             if (ts_pending) {     /* the PES's PTS is the first picture's starting in it */
                 m->au_pts = pts;
+                m->au_dts = dts;
                 ts_pending = 0;
             }
         }
@@ -434,7 +459,7 @@ static void es_flush(hdv_demux_t *m)
     m->es_scan = 0;
     m->au_has_pic = 0;
     m->au_dmg = 0;
-    m->au_pts = NOPTS;
+    m->au_pts = m->au_dts = NOPTS;
 }
 
 /* ----------------------------------------------------------------- PES -- */
@@ -452,19 +477,24 @@ static int64_t unwrap(hdv_demux_t *m, int64_t v)
     return m->last_ts;
 }
 
-/* The PES header at d: its payload offset, and its PTS (NOPTS none). -1 if it is not one. */
-static int pes_header(const uint8_t *d, size_t n, int64_t *pts)
+static int64_t pes_time(const uint8_t *t)
 {
-    *pts = NOPTS;
+    return ((int64_t)(t[0] & 0x0E) << 29) | (t[1] << 22) | ((t[2] & 0xFE) << 14) | (t[3] << 7) | (t[4] >> 1);
+}
+
+/* The PES header at d: its payload offset, its PTS and DTS (NOPTS none; without a DTS it is the
+ * PTS). -1 if it is not one. */
+static int pes_header(const uint8_t *d, size_t n, int64_t *pts, int64_t *dts)
+{
+    *pts = *dts = NOPTS;
     if (n < 9 || d[0] || d[1] || d[2] != 1)
         return -1;
     int hl = d[8];
     if ((size_t)9 + hl > n)
         return -1;
     if ((d[7] & 0x80) && hl >= 5) {
-        const uint8_t *t = d + 9;
-        *pts = ((int64_t)(t[0] & 0x0E) << 29) | (t[1] << 22) | ((t[2] & 0xFE) << 14) | (t[3] << 7) |
-               (t[4] >> 1);
+        *pts = pes_time(d + 9);
+        *dts = (d[7] & 0x40) && hl >= 10 ? pes_time(d + 14) : *pts;
     }
     return 9 + hl;
 }
@@ -474,8 +504,8 @@ static void video_pes_done(hdv_demux_t *m)
     if (!m->vpes_on)
         return;
     m->vpes_on = 0;
-    int64_t pts;
-    int off = pes_header(m->vpes.d, m->vpes.n, &pts);
+    int64_t pts, dts;
+    int off = pes_header(m->vpes.d, m->vpes.n, &pts, &dts);
     if (off < 0) {
         /* no usable header: the picture it held is lost; what is assembled so far is damaged */
         m->au_dmg = 1;
@@ -484,7 +514,7 @@ static void video_pes_done(hdv_demux_t *m)
     }
     if (pts != NOPTS)
         pts = unwrap(m, pts);
-    es_feed(m, m->vpes.d + off, m->vpes.n - (size_t)off, m->vpes_loss, pts);
+    es_feed(m, m->vpes.d + off, m->vpes.n - (size_t)off, m->vpes_loss, pts, dts);
     m->vpes.n = 0;
 }
 
@@ -493,8 +523,8 @@ static void audio_pes_done(hdv_demux_t *m)
     if (!m->apes_on)
         return;
     m->apes_on = 0;
-    int64_t pts;
-    int off = pes_header(m->apes.d, m->apes.n, &pts);
+    int64_t pts, dts;
+    int off = pes_header(m->apes.d, m->apes.n, &pts, &dts);
     long limit = (long)m->apes.n;
     if (m->apes_loss_at >= 0 && m->apes_loss_at < limit)
         limit = m->apes_loss_at;      /* only the frames in front of a gap */
@@ -591,7 +621,7 @@ static void parse_psi(hdv_demux_t *m, const uint8_t *pkt, int pid)
         }
     } else if (pid == m->pmt_pid && s[0] == 0x02 && off + 12 <= TSP) {
         int pil = ((s[10] & 0x0F) << 8) | s[11];
-        int vpid = -1, apid = -1;
+        int vpid = -1, apid = -1, xpid = -1;
         for (int i = off + 12 + pil; i + 5 <= end;) {
             int type = pkt[i], epid = ((pkt[i + 1] & 0x1F) << 8) | pkt[i + 2];
             int eil = ((pkt[i + 3] & 0x0F) << 8) | pkt[i + 4];
@@ -599,9 +629,12 @@ static void parse_psi(hdv_demux_t *m, const uint8_t *pkt, int pid)
                 vpid = epid;
             else if ((type == 0x03 || type == 0x04) && apid < 0)
                 apid = epid;
+            else if (type == 0xA1 && xpid < 0)
+                xpid = epid;
             i += 5 + eil;
         }
         m->pmt_audio = apid > 0;
+        m->xpid = xpid;
         if (vpid > 0 && vpid != m->vpid) {
             m->vpid = vpid;
             m->vpes_on = 0;
@@ -617,6 +650,8 @@ static void parse_psi(hdv_demux_t *m, const uint8_t *pkt, int pid)
 
 static void ts_packet(hdv_demux_t *m, const uint8_t *pkt)
 {
+    int64_t at = m->npkt++;
+    hdv_auxv_feed(&m->auxv, pkt, 1, m->xpid);
     if (pkt[0] != 0x47) {
         /* a lost sync: whatever PID it was, both streams may have lost a packet */
         m->vpes_loss = 1;
@@ -677,6 +712,7 @@ static void ts_packet(hdv_demux_t *m, const uint8_t *pkt)
         if (pusi) {
             video_pes_done(m);
             m->vpes_on = 1;
+            m->vpes_pkt = at;
             m->vpes_loss = 0;
             m->vpes.n = 0;
         } else if (!m->vpes_on) {
@@ -710,13 +746,13 @@ hdv_demux_t *hdv_demux_create(const hdv_demux_cb_t *cb, int tff)
         return NULL;
     m->cb = *cb;
     m->tff_param = tff;
-    m->pmt_pid = m->vpid = m->apid = -1;
+    m->pmt_pid = m->vpid = m->apid = m->xpid = -1;
     m->pmt_audio = -1;
     for (int i = 0; i < 8192; i++)
         m->cc[i] = -1;
     m->apes_loss_at = -1;
     m->last_ts = NOPTS;
-    m->au_pts = NOPTS;
+    m->au_pts = m->au_dts = NOPTS;
     m->a_next_cam = NOPTS;
     return m;
 }
@@ -738,7 +774,7 @@ void hdv_demux_flush(hdv_demux_t *m)
     audio_pes_done(m);
     es_flush(m);
     if (m->gop.n)
-        gop_out(m);
+        gop_out(m, NULL);
 }
 
 void hdv_demux_free(hdv_demux_t *m)

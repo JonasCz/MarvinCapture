@@ -413,6 +413,34 @@ static double psnr(const media_t *m, const uint8_t *a, const uint8_t *b)
 
 /* --------------------------------------------------------------- scenarios -- */
 
+/* A transport stream without a flaw a reader could see: sync bytes, no error bits, continuity
+ * counters that go on, the DTS of the pictures rising frame by frame. */
+static void check_ts(blob_t b)
+{
+    static int cc[8192];
+    for (int i = 0; i < 8192; i++)
+        cc[i] = -1;
+    int64_t last = -1;
+    for (size_t i = 0; i < npk(b); i++) {
+        const uint8_t *p = b.d + i * TSP;
+        CHECK(p[0] == 0x47 && !(p[1] & 0x80));
+        int pid = pid_of(p);
+        if (pid == 0x1FFF || !(p[3] & 0x10))
+            continue;
+        if (cc[pid] >= 0 && !((p[3] & 0x20) && p[4] && (p[5] & 0x80)))
+            CHECK_EQ_I(p[3] & 15, (cc[pid] + 1) & 15);
+        cc[pid] = p[3] & 15;
+        if (pid != VPID || !(p[1] & 0x40))
+            continue;
+        const uint8_t *h = p + 4 + ((p[3] & 0x20) ? 1 + p[4] : 0);
+        const uint8_t *t = (h[7] & 0x40) ? h + 14 : h + 9;
+        int64_t dts = ((int64_t)(t[0] & 14) << 29) | (t[1] << 22) | ((t[2] & 254) << 14) | (t[3] << 7) | (t[4] >> 1);
+        if (last >= 0)
+            CHECK(dts > last && dts - last < 4 * 3600);
+        last = dts;
+    }
+}
+
 typedef struct {
     int exact;               /* every frame identical (nothing re-encoded) */
     int full_length;         /* the output ends where the source does, no frame missing */
@@ -470,11 +498,13 @@ static pin_sink_status_t feed(blob_t ts, pin_format_t fmt, const char *out, cons
     return st;
 }
 
+static blob_t g_last;            /* a transport stream scenario's output */
+
 static void scenario(const char *name, blob_t ts, pin_format_t fmt, const pin_sink_params_t *p,
                      const media_t *ref, const char *dir, expect_t e)
 {
     char out[1024];
-    snprintf(out, sizeof(out), "%s/repair-%s.%s", dir, name, fmt == PIN_FMT_HDV_MOV ? "mov" : "mkv");
+    snprintf(out, sizeof(out), "%s/repair-%s.%s", dir, name, fmt == PIN_FMT_HDV_MOV ? "mov" : fmt == PIN_FMT_HDV_MKV ? "mkv" : "m2t");
     printf("== %s\n", name);
     pin_sink_status_t fst = feed(ts, fmt, out, p);
     media_t m;
@@ -569,21 +599,174 @@ static void scenario(const char *name, blob_t ts, pin_format_t fmt, const pin_si
         CHECK_EQ_I(fst.frames_error_audio, 0);
     CHECK(fst.frames_repeated <= fst.frames_error);
     CHECK(m.sr == 48000);
-    CHECK(fabs(adur - vdur) <= 2 * 1152.0 / m.sr);
+    /* MOV / MKV: the sound as long as the video; a transport stream: as long as the tape's */
+    CHECK(fabs(adur - (fmt == PIN_FMT_HDV_TS_REPAIR ? (double)ref->an / ref->sr : vdur)) <= 2 * 1152.0 / m.sr);
     CHECK(abad <= e.max_abad);
     CHECK(match >= e.min_amatch * blocks);
     CHECK(silent >= e.min_silent);
     if (fmt == PIN_FMT_HDV_MOV) {
         if (m.fw == 1440)
             CHECK_EQ_I(m.tag, MKTAG('h', 'd', 'v', '3'));
-    } else {
+    } else if (fmt == PIN_FMT_HDV_MKV) {
         CHECK(m.extradata >= 12);
+    } else {
+        free(g_last.d);
+        g_last = load(out);
+        check_ts(g_last);
     }
     media_free(&m);
 }
 
 static const expect_t k_clean = { .exact = 1, .full_length = 1, .max_off = 0, .max_bad = 0,
                                   .reencoded = 0, .max_abad = 1, .min_amatch = 0.95 };
+
+/* The packets of `out` that are not video, sound or null packets are the source's, all but `lost`
+ * of them, in their order, whatever their continuity counter. */
+static void check_others(blob_t in, blob_t out, int lost)
+{
+    size_t k = 0;
+    int missing = 0;
+    for (size_t i = 0; i < npk(in); i++) {
+        const uint8_t *p = in.d + i * TSP;
+        int pid = pid_of(p);
+        if (pid == VPID || pid == APID || pid == 0x1FFF)
+            continue;
+        size_t j = k;
+        while (j < npk(out) && (pid_of(out.d + j * TSP) != pid || memcmp(out.d + j * TSP + 4, p + 4, TSP - 4)))
+            j++;
+        if (j < npk(out))
+            k = j + 1;
+        else
+            missing++;
+    }
+    printf("   other packets missing: %d\n", missing);
+    CHECK(missing <= lost);
+}
+
+/* PIN_FMT_HDV_TS_REPAIR: a stream without damage comes out byte for byte, a damaged one as a
+ * stream without a flaw, with everything that was whole still in it. */
+/* 2.3 s of damage, then a good GOP right behind a part of the repair that is handed over at 2 s: its
+ * leading B pictures are a repair of their own. */
+static void long_damage(blob_t src, pin_format_t f, const char *name, const pin_sink_params_t *p1080,
+                        const media_t *ref, const char *dir)
+{
+    blob_t b = copy(src);
+    size_t at = 0, end = 0;
+    for (int k = 0; k < 58; k++)
+        end = next_pes(src, end) + 1;
+    for (at = 700; at + 200 < end; at += 700)
+        zero(b, at, 3);
+    expect_t e = { .full_length = 1, .max_bad = 16, .reencoded = 1, .max_abad = 30, .min_amatch = 0.7 };
+    scenario(name, b, f, p1080, ref, dir, e);
+}
+
+static void transport_streams(blob_t src, blob_t closed, blob_t p720, const pin_sink_params_t *p1080,
+                              const pin_sink_params_t *q720, const media_t *ref, const media_t *refc,
+                              const media_t *ref720, const char *dir)
+{
+    const pin_format_t F = PIN_FMT_HDV_TS_REPAIR;
+    size_t N = npk(src);
+    struct { const char *name; blob_t b; const pin_sink_params_t *p; const media_t *ref; } same[] = {
+        { "ts-clean", src, p1080, ref }, { "ts-clean-closed", closed, p1080, refc }, { "ts-clean-720p", p720, q720, ref720 },
+    };
+    for (int i = 0; i < 3; i++) {
+        scenario(same[i].name, copy(same[i].b), F, same[i].p, same[i].ref, dir, k_clean);
+        CHECK(g_last.n == same[i].b.n && memcmp(g_last.d, same[i].b.d, g_last.n) == 0);
+    }
+    /* half a picture in front of the first GOP (a deck going from pause to play): left out */
+    {
+        size_t p0 = next_pes(src, 0), n = 60;
+        blob_t b = { malloc(src.n + n * TSP), 0 };
+        CHECK(b.d);
+        memcpy(b.d, src.d, (p0 + n) * TSP);
+        memcpy(b.d + (p0 + n) * TSP, src.d + p0 * TSP, src.n - p0 * TSP);
+        b.n = src.n + n * TSP;
+        for (size_t i = p0; i < p0 + n; i++)        /* its counters end elsewhere */
+            if (pid_of(b.d + i * TSP) == VPID)
+                b.d[i * TSP + 3] ^= 8;
+        expect_t e = k_clean;
+        e.max_abad = 3;
+        e.min_amatch = 0.9;
+        scenario("ts-half-picture", b, F, p1080, ref, dir, e);
+    }
+    /* the end of the capture cuts the last GOP between two pictures: still as it came */
+    for (int back = 1; back <= 4; back++) {
+        blob_t b = copy(src);
+        size_t at = N;
+        for (int k = 0; k < back; k++)
+            for (at--; !(pid_of(b.d + at * TSP) == VPID && (b.d[at * TSP + 1] & 0x40)); at--)
+                ;
+        b.n = at * TSP;
+        blob_t keep = copy(b);
+        char out[1024];
+        snprintf(out, sizeof(out), "%s/repair-ts-cut-%d.m2t", dir, back);
+        printf("== ts-cut-%d\n", back);
+        pin_sink_status_t st = feed(b, F, out, p1080);
+        blob_t o = load(out);
+        CHECK_EQ_I(st.frames_error, 0);
+        CHECK(o.n == keep.n && memcmp(o.d, keep.d, o.n) == 0);
+        free(o.d);
+        free(keep.d);
+    }
+    {
+        expect_t e = { .full_length = 1, .max_bad = 6, .reencoded = 1, .max_abad = 3, .min_amatch = 0.9 };
+        blob_t b = drop(copy(src), N / 4, 40, -1);
+        blob_t in = copy(b);
+        scenario("ts-dropout-short", b, F, p1080, ref, dir, e);
+        check_others(in, g_last, 0);
+        free(in.d);
+    }
+    {
+        expect_t e = { .full_length = 1, .max_bad = 30, .reencoded = 1, .max_abad = 4, .min_amatch = 0.75,
+                       .min_silent = 15 };
+        scenario("ts-dropout-long", drop(copy(src), N / 2, (size_t)(0.6 * N / 6.0), -1), F, p1080, ref, dir, e);
+    }
+    {
+        blob_t b = copy(src);
+        zero(b, N / 3, 500);
+        expect_t e = { .full_length = 1, .max_bad = 12, .reencoded = 1, .max_abad = 4, .min_amatch = 0.85 };
+        scenario("ts-garbled", b, F, p1080, ref, dir, e);
+    }
+    {
+        blob_t b = copy(src);
+        tei(b, (N * 2) / 3, 30);
+        blob_t in = copy(b);
+        expect_t e = { .full_length = 1, .max_bad = 6, .reencoded = 1, .max_abad = 1, .min_amatch = 0.95 };
+        scenario("ts-tei", b, F, p1080, ref, dir, e);
+        check_others(in, g_last, 0);
+        free(in.d);
+    }
+    {
+        expect_t e = { .exact = 1, .full_length = 1, .reencoded = 0, .max_abad = 2, .min_amatch = 0.85,
+                       .min_silent = 1 };
+        scenario("ts-audio-loss", drop(copy(src), N / 5, 12, APID), F, p1080, ref, dir, e);
+    }
+    {
+        blob_t b = copy(src);
+        for (int i = 0; i < 3; i++)
+            b = drop(b, N / 2 + (size_t)i * 1600, 25, -1);
+        expect_t e = { .full_length = 1, .max_bad = 20, .reencoded = 1, .max_abad = 6, .min_amatch = 0.85 };
+        scenario("ts-dropouts-close", b, F, p1080, ref, dir, e);
+    }
+    {
+        blob_t b = copy(src);
+        for (size_t at = 700; at + 3 < N; at += 1500)
+            zero(b, at, 3);
+        expect_t e = { .full_length = 1, .max_bad = 16, .reencoded = 1, .max_abad = 60, .min_amatch = 0.5 };
+        scenario("ts-all-damaged", b, F, p1080, ref, dir, e);
+    }
+    {
+        expect_t e = { .full_length = 1, .max_bad = 8, .reencoded = 1, .max_abad = 3, .min_amatch = 0.85 };
+        scenario("ts-closed-dropout", drop(copy(closed), npk(closed) / 2, 60, -1), F, p1080, refc, dir, e);
+    }
+    {
+        expect_t e = { .full_length = 1, .max_bad = 8, .reencoded = 1, .max_abad = 3, .min_amatch = 0.6 };
+        scenario("ts-720p-dropout", drop(copy(p720), npk(p720) / 2, 30, -1), F, q720, ref720, dir, e);
+    }
+    long_damage(src, F, "ts-long-damage", p1080, ref, dir);
+    long_damage(src, PIN_FMT_HDV_MOV, "long-damage", p1080, ref, dir);
+    free(g_last.d);
+}
 
 int main(int argc, char **argv)
 {
@@ -787,6 +970,8 @@ int main(int argc, char **argv)
         CHECK_EQ_I(st.reencode_behind, 1);
         free(b.d);
     }
+
+    transport_streams(src, closed, p720, &p1080, &q720, &ref, &refc, &ref720, dir);
 
     free(src.d);
     free(closed.d);

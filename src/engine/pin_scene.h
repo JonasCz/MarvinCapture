@@ -21,9 +21,9 @@
  * of metadata at a time. It never sees pixels: only timecode, recording
  * date/time and a "rec start" flag, all with per-frame validity bits (a
  * frame with no usable timecode or date must not itself look like a jump).
- * HDV has a timecode only in the picture that opens a GOP (the GOP header);
- * its other pictures are fed without one, so there "frames" in the debounce
- * below are GOPs (pin_scene_config_hdv()).
+ * HDV is fed a timecode, date and rec start only with the picture that opens a GOP (from the GOP
+ * header or AUX-V, hdv_aux.h); its other pictures are fed without, so there "frames" in the
+ * debounce below are GOPs (pin_scene_config_hdv()).
  *
  * A cut is a *confirmed* discontinuity: it only fires once debounce_frames
  * consecutive frames after the break agree with each other (not with the
@@ -67,6 +67,8 @@ typedef struct {
     int tc_valid;
     int tc_hour, tc_minute, tc_second, tc_frame;
     int tc_drop_frame;
+    int tc_source;  /* where it was read (HDV: 0 the GOP header, 1 AUX-V): timecodes of two sources
+                     * are not compared, the change from one to the other is no jump */
 
     int date_valid;
     int date_day, date_month, date_year;
@@ -108,6 +110,7 @@ typedef struct {
     int tc_valid;
     int tc_hour, tc_minute, tc_second, tc_frame;
     int tc_drop_frame;
+    int tc_source;
     long tc_index; /* frame_index of the record the timecode came from */
     int date_valid;
     int date_day, date_month, date_year;

@@ -428,8 +428,59 @@ static void test_hdv_clock(void)
     CHECK(!feed_clock(&d, &idx, tc + 60, &ts, 6, &cut), "clock: back on the run, no cut");
 }
 
+/* One GOP (12 pictures) from AUX-V: timecode n frames, recording time sec s after 16:00. */
+static int feed_auxv(pin_scene_detector_t *d, long *idx, long n, int s, int start, long *cut)
+{
+    int hit = 0;
+    for (int k = 0; k < 12; k++) {
+        pin_scene_record_t r;
+        memset(&r, 0, sizeof(r));
+        r.frame_index = (*idx)++;
+        if (!k) {
+            r = mk_tc(r.frame_index, 0, (int)(n / 1500), (int)(n / 25 % 60), (int)(n % 25), 0);
+            r.tc_source = 1;
+            add_date(&r, 16, 2, 2008, 16, s / 60, s % 60);
+            r.rec_start_valid = 1;
+            r.rec_start = start;
+            r.ts_valid = 1;
+            r.ts = r.frame_index * 3600;
+        }
+        hit |= pin_scene_feed(d, &r, cut);
+    }
+    return hit;
+}
+
+/* HDV with AUX-V: the timecode and the clock run on, only the date or the rec start mark tell. */
+static void test_hdv_auxv(void)
+{
+    pin_scene_config_t cfg;
+    pin_scene_config_hdv(&cfg, 25.0);
+    pin_scene_detector_t d;
+    pin_scene_init(&d, &cfg);
+    long idx = 0, cut = -1;
+    int hit = 0;
+    /* first GOPs whose pack was missed: the GOP header's zeros, another source, no jump */
+    for (int g = 0; g < 2; g++, idx += 12) {
+        pin_scene_record_t r = mk_tc(idx, 0, 0, 0, 0, 0);
+        hit |= pin_scene_feed(&d, &r, &cut);
+    }
+    for (int g = 2; g < 20; g++)
+        hit |= feed_auxv(&d, &idx, 30000 + g * 12, (g * 12 + 7) / 25, 0, &cut);
+    CHECK(!hit, "auxv: one recording, no cut");
+    long at = idx;
+    for (int g = 20; g < 24; g++)
+        hit |= feed_auxv(&d, &idx, 30000 + g * 12, 217 + (g * 12 + 7) / 25, 0, &cut);
+    CHECK(hit && cut == at, "auxv: the recording time jumps");
+    hit = 0;
+    at = idx;
+    for (int g = 24; g < 28; g++)
+        hit |= feed_auxv(&d, &idx, 30000 + g * 12, 217 + (g * 12 + 7) / 25, g == 24, &cut);
+    CHECK(hit && cut == at, "auxv: a rec start alone (recorded on within a second)");
+}
+
 int main(void)
 {
+    test_hdv_auxv();
     test_single_bad_frame_absorbed();
     test_tc_backward_confirms();
     test_midnight_wrap_no_cut();

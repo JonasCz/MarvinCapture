@@ -313,6 +313,12 @@ struct pin_session {
     unsigned scene_index;         /* 1-based */
     uint64_t unit_index;
     pin_scene_detector_t scene_det;
+    hdv_auxv_reader_t auxv;       /* scene_feed_hdv(): AUX-V of the units as they go to the file */
+    int hdv_aux_pid;              /* its PID by the last PMT, -1 not named */
+    int auxv_wait;                /* the record auxv_rec of unit auxv_idx waits for its pack */
+    pin_scene_record_t auxv_rec;
+    long auxv_idx;
+    int auxv_tc;                  /* > 0: AUX-V has the timecode (GOPs without it left) */
     int scene_det_ready;
     unsigned opts_scene_split_window;
     int hdv_await_gop;       /* HDV capture: nothing written until a GOP (sequence header) arrives */
@@ -404,10 +410,13 @@ struct pin_session {
     pin_deck_pollfail_t state_pollfail; /* failed TRANSPORT STATE polls in a row (for the log) */
     int poll_tc_next;             /* the next 1 Hz poll asks TIME CODE instead of TRANSPORT STATE */
     int tc_after_wind;            /* one more TIME CODE poll after the tape stopped winding */
-    int hdv_tc_live;              /* the HDV stream's GOP timecode has shown a non-zero value since
-                                     the stream began: only then is it used; some cameras (the
-                                     Canon HDV) write 00:00:00:00 in every GOP header, and the
-                                     deck's TIME CODE poll supplies the timecode instead */
+    int hdv_tc_live;              /* where the HDV stream has shown a timecode since it began: 0
+                                     nowhere (the deck's TIME CODE poll supplies it instead),
+                                     HDV_TC_GOP a non-zero one in a GOP header, HDV_TC_AUXV in
+                                     AUX-V, which then is the one used (the Canon HDV writes
+                                     00:00:00:00 in every GOP header) */
+#define HDV_TC_GOP 1
+#define HDV_TC_AUXV 2
     int deck_can_eject;           /* pin_status_snapshot_t.deck_can_eject */
     int eject_asked;              /* the deck probe (pin_deck_probe()) started for eject_node */
     int probe_next;               /* the next probe to send */

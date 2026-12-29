@@ -1214,13 +1214,13 @@ static void commit_unit(pin_session_t *s, const uint8_t *data, size_t len);
 
 static void commit_push(pin_session_t *s, const uint8_t *data, size_t len, long frame_index);
 
-/* A raw HDV transport stream (.m2t / .ts, or HDV on standard output) with a title: it gets the
+/* An HDV transport stream (.m2t / .ts, or HDV on standard output) with a title: it gets the
  * title as its own DVB SDT (hdv_emit_psi()), and the SDT packets the stream may send itself are
  * left out (commit_unit_fi()), so the title is the file's only service name. Without a title the
  * stream is written as it came. HDV MOV / MKV store the title themselves. */
 static int hdv_ts_titled(const pin_session_t *s)
 {
-    return s->file_kind == PIN_KIND_HDV && s->active_format == PIN_FMT_HDV_TS &&
+    return s->file_kind == PIN_KIND_HDV && pin_fmt_is_hdv_ts(s->active_format) &&
            s->capture_opts.title[0];
 }
 
@@ -1535,6 +1535,10 @@ static const pin_format_info_t g_formats[PIN_FMT_COUNT] = {
         .label = "Raw transport stream", .extension = "m2t",
         .supports_title = 1, .supports_scene_split = 1, .supports_retry = 1, .is_default = 1,
         .supports_aspect = 0 },
+    [PIN_FMT_HDV_TS_REPAIR] = { .format = PIN_FMT_HDV_TS_REPAIR, .kind = PIN_KIND_HDV,
+        .label = "Repaired transport stream", .extension = "m2t",
+        .supports_title = 1, .supports_scene_split = 1, .supports_retry = 1, .is_default = 0,
+        .supports_aspect = 0 },
     [PIN_FMT_HDV_MOV] = { .format = PIN_FMT_HDV_MOV, .kind = PIN_KIND_HDV,
         .label = "HDV in MOV (QuickTime)", .extension = "mov",
         .supports_title = 1, .supports_scene_split = 1, .supports_retry = 1, .is_default = 0,
@@ -1656,10 +1660,7 @@ void pin_session_format_kind_help(pin_kind_t kind, char *out, size_t cap)
                      ? "MKV and the raw .dv stay" : "the raw .dv stays");
     else if (kind == PIN_KIND_HDV)
         snprintf(out, cap, "If the computer crashes or loses power during a capture, the MOV file may not open "
-                 "afterwards; MKV and the raw .m2t stay playable up to that point.\n\n"
-                 "In MOV and MKV, damaged frames are repaired by re-encoding them; all others are copied as "
-                 "they are. This improves compatibility with NLEs, but hides where damaged sections are. "
-                 "For an exact copy of the tape choose raw .m2t."); 
+                 "afterwards; MKV and .m2t files stay playable up to that point.");
 }
 
 void pin_session_format_scene_split_help(pin_format_t f, char *out, size_t cap)
@@ -1698,7 +1699,9 @@ void pin_session_format_aspect_help(pin_format_t f, char *out, size_t cap)
 int pin_session_formats(pin_kind_t kind, pin_format_info_t *out, int max)
 {
     int n = 0;
-    for (int i = 0; i < PIN_FMT_COUNT; i++) {
+    for (int k = 0; k < PIN_FMT_COUNT; k++) {
+        /* in the order of the enum, the repaired transport stream (appended there) behind the raw one */
+        int i = k <= PIN_FMT_HDV_TS ? k : k == PIN_FMT_HDV_TS + 1 ? PIN_FMT_HDV_TS_REPAIR : k - 1;
         /* the kind first: listing HDV formats needs no encoder probe */
         if (g_formats[i].kind != kind || !format_offered((pin_format_t)i))
             continue;
@@ -1725,7 +1728,7 @@ pin_status_t pin_session_format_info(pin_format_t f, pin_format_info_t *out)
 static void format_ext(const pin_capture_opts_t *o, pin_format_t f, char *out, size_t out_size)
 {
     pin_format_info_t fi;
-    if (f == PIN_FMT_HDV_TS && o && o->ts_extension[0])
+    if (pin_fmt_is_hdv_ts(f) && o && o->ts_extension[0])
         snprintf(out, out_size, "%.7s", o->ts_extension);
     else if (pin_session_format_info(f, &fi) == PIN_OK)
         pin_str_copy(out, out_size, fi.extension);
@@ -1922,7 +1925,7 @@ static void apply_unit_counts(pin_session_t *s, const unit_counts_t *uc, const c
         return;
     }
     int file_counts = uc->hdv && s->sink && s->file_kind == PIN_KIND_HDV &&
-                      (s->active_format == PIN_FMT_HDV_MOV || s->active_format == PIN_FMT_HDV_MKV);
+                      pin_fmt_hdv_repairs(s->active_format);
     count_frame(s, !file_counts && uc->err, !file_counts && uc->err_v, !file_counts && uc->err_a, uc->dropped);
     for (int k = 0; k < 2; k++)
         for (int h = 0; h < 2; h++) {
@@ -2295,6 +2298,8 @@ typedef struct {
      * video PID (no preview, no audio, no GOP timecode). */
     hdv_pid_map_t hdv_map;
     int hdv_map_init;
+    hdv_auxv_reader_t auxv;     /* the timecode, date and rec start marks of AUX-V */
+    int auxv_none;              /* GOPs in a row without a timecode there */
     /* 1394 bus watch (dv_tick): async read of OHCI SelfIDCount, whose
      * generation field (23:16) changes with every bus reset and whose size
      * field (10:2) follows the node count */
@@ -2430,6 +2435,9 @@ static int dv_write_cb(const uint8_t *data, size_t len, void *user)
     return 0;
 }
 
+/* So many GOPs in a row without a timecode in AUX-V: this recording has none there (a dropout is shorter). */
+#define HDV_AUXV_GONE_GOPS 20
+
 /* The tape runs at 29.97 / 59.94 Hz, where a time code's drop-frame flag means something:
  * HDV by its sequence header's rate, DV and analog by their 50/60 Hz. */
 static int tc_ntsc_rate(const pin_session_t *s)
@@ -2507,7 +2515,7 @@ static uint64_t file_bytes_due(pin_session_t *s)
  * latest when it is closed, and write their index then: their margin covers all of it. */
 static uint64_t file_cap_for(uint64_t limit, pin_format_t fmt)
 {
-    int queued = fmt == PIN_FMT_HDV_MOV || fmt == PIN_FMT_HDV_MKV;
+    int queued = pin_fmt_hdv_repairs(fmt);
     return pin_stop_file_cap_queued(limit, queued ? PIN_HDVMUX_QUEUE_MAX : 0);
 }
 
@@ -2528,6 +2536,74 @@ static void size_cut_begin(void *user, long index)
     s->open_fail_defer = 0;
     if (s->sink && s->file_kind == PIN_KIND_HDV)
         hdv_emit_psi(s);
+}
+
+/* The scene record of the unit idx to the detector, and a cut it confirms. Caller holds the lock. */
+static void scene_feed(pin_session_t *s, const pin_scene_record_t *rec_in, long idx)
+{
+    pin_scene_record_t rec = *rec_in;   /* the caller's copy stays as it was */
+    rec.frame_index = idx;
+    long cut_idx = 0;
+    if (!pin_scene_feed(&s->scene_det, &rec, &cut_idx))
+        return;
+    if (pin_fmtwatch_pending(&s->fmtw, NULL)) {
+        /* a format change may be confirmed at about the same unit (a new recording
+         * often brings both): it is the harder cut, so this one waits for it */
+        s->scene_cut_deferred = 1;
+        s->scene_cut_at = cut_idx;
+    } else {
+        scene_cut(s, cut_idx);
+    }
+}
+
+/* So many pictures after the one that opens a GOP its AUX-V pack must have come: it is sent 3 to 4 frames
+ * before the picture is decoded, which is a while after the picture began to arrive (a Canon: 1 to 6
+ * pictures). The next GOP ends the wait too. */
+#define AUXV_WAIT_PICTURES 14
+
+/* HDV: the record of the picture that opens a GOP waits for its AUX-V pack (the units from it on are held
+ * meanwhile, capture_unit()), which adds the tape's timecode, recording date and rec start mark. The
+ * GOP header's timecode counts only while AUX-V has shown none. Caller holds the lock. */
+static void scene_feed_hdv(pin_session_t *s, const uint8_t *data, size_t len, const pin_scene_record_t *rec, long idx)
+{
+    hdv_auxv_feed(&s->auxv, data, len / HDV_TS_PACKET_SIZE, s->hdv_aux_pid);
+    int opens = rec->tc_valid || rec->ts_valid;
+    for (int last = opens;; last = 0) {
+        /* first the GOP before, whose time is up, then this one */
+        if (s->auxv_wait) {
+            pin_scene_record_t r = s->auxv_rec;
+            const hdv_auxv_t *a = r.ts_valid ? hdv_auxv_find(&s->auxv, r.ts) : NULL;
+            if (a || last || !s->auxv.n || idx - s->auxv_idx >= AUXV_WAIT_PICTURES) {
+                if (a && a->tc_valid) {
+                    s->auxv_tc = HDV_AUXV_GONE_GOPS;
+                    r.tc_valid = 1;
+                    r.tc_hour = a->hours; r.tc_minute = a->minutes;
+                    r.tc_second = a->seconds; r.tc_frame = a->frames;
+                    r.tc_drop_frame = a->drop_frame;
+                    r.tc_source = 1;
+                } else if (s->auxv_tc > 0) {
+                    s->auxv_tc--;
+                    r.tc_valid = 0;     /* its pack was lost: the timecode says nothing here */
+                }
+                if (a) {
+                    r.date_valid = a->date_valid;
+                    r.date_day = a->day; r.date_month = a->month; r.date_year = a->year;
+                    r.time_valid = a->time_valid;
+                    r.time_hour = a->hour; r.time_minute = a->minute; r.time_second = a->second;
+                    r.rec_start_valid = 1;
+                    r.rec_start = a->rec_start;
+                }
+                s->auxv_wait = 0;
+                scene_feed(s, &r, s->auxv_idx);
+            }
+        }
+        if (!opens)
+            return;
+        opens = 0;
+        s->auxv_wait = 1;
+        s->auxv_rec = *rec;
+        s->auxv_idx = idx;
+    }
 }
 
 /* A DV / HDV unit during a capture: held (pin_holdback.h) while a format change or a scene
@@ -2582,22 +2658,14 @@ static void capture_unit(pin_session_t *s, const uint8_t *data, size_t len, pin_
                 pin_scene_config_defaults(&cfg, s->is_60hz ? 29.97 : 25.0);
             }
             pin_scene_init(&s->scene_det, &cfg);
+            s->auxv_wait = 0;
             s->opts_scene_split_window = pin_scene_debounce_window(&s->scene_det);
             s->scene_det_ready = 1;
         }
-        pin_scene_record_t rec = *rec_in;   /* the caller's copy stays as it was */
-        rec.frame_index = idx;
-        long cut_idx = 0;
-        if (pin_scene_feed(&s->scene_det, &rec, &cut_idx)) {
-            if (pin_fmtwatch_pending(&s->fmtw, NULL)) {
-                /* a format change may be confirmed at about the same unit (a new recording
-                 * often brings both): it is the harder cut, so this one waits for it */
-                s->scene_cut_deferred = 1;
-                s->scene_cut_at = cut_idx;
-            } else {
-                scene_cut(s, cut_idx);
-            }
-        }
+        if (kind == PIN_KIND_HDV)
+            scene_feed_hdv(s, data, len, rec_in, idx);
+        else
+            scene_feed(s, rec_in, idx);
     }
     if (s->scene_cut_deferred && !pin_fmtwatch_pending(&s->fmtw, NULL)) {
         /* the format change it waited for was not confirmed (or changes no file) */
@@ -2616,6 +2684,8 @@ static void capture_unit(pin_session_t *s, const uint8_t *data, size_t len, pin_
          * the detector debounces over GOPs) */
         if (pin_scene_pending(&s->scene_det, &st) && st < keep_from)
             keep_from = st;
+        if (s->auxv_wait && s->auxv_idx < keep_from)
+            keep_from = s->auxv_idx;
         /* DV: and the last debounce_frames + 1 frames, as the detector confirms within
          * debounce_frames records, each a frame */
         if (kind == PIN_KIND_DV && idx - (long)s->opts_scene_split_window < keep_from)
@@ -3101,9 +3171,9 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
         if (vpid > 0 && hdv_parse_picture(data, len / 188, vpid, &gop, &disc) == 0 && gop.found) {
             /* A stream that says 00:00:00:00 all the time carries no timecode: leave
              * the display to the deck's TIME CODE poll (dv_tick) until it shows a real one. */
-            if (hdv_gop_time_nonzero(&gop))
-                s->hdv_tc_live = 1;
-            if (s->hdv_tc_live)
+            if (hdv_gop_time_nonzero(&gop) && !s->hdv_tc_live)
+                s->hdv_tc_live = HDV_TC_GOP;
+            if (s->hdv_tc_live == HDV_TC_GOP)
                 pin_deck_format_timecode(s->timecode, sizeof(s->timecode), gop.hours, gop.minutes,
                                          gop.seconds, gop.pictures, gop.drop_frame, tc_ntsc_rate(s));
         }
@@ -3127,6 +3197,26 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
             uc.video = herr.video_damaged || herr.tainted;
             uc.missing = herr.cc_errors + herr.tei + herr.sync_lost + (unsigned)herr.lost_data;
         }
+        /* AUX-V: the timecode, also where the GOP headers have none (Canon), and the recording date
+         * and time, of about the pictures that arrive now. Once it has shown a timecode the GOP headers'
+         * is not used any more. */
+        s->hdv_aux_pid = map.aux_pid;
+        unsigned packs = ctx->auxv.n;
+        hdv_auxv_feed(&ctx->auxv, data, len / 188, map.aux_pid);
+        if (ctx->auxv.n != packs) {
+            const hdv_auxv_t *aux = &ctx->auxv.pack[(ctx->auxv.n - 1) % HDV_AUXV_KEEP];
+            if (aux->tc_valid) {
+                ctx->auxv_none = 0;
+                s->hdv_tc_live = HDV_TC_AUXV;
+                pin_deck_format_timecode(s->timecode, sizeof(s->timecode), aux->hours, aux->minutes,
+                                         aux->seconds, aux->frames, aux->drop_frame, tc_ntsc_rate(s));
+            }
+            if (aux->date_valid && aux->time_valid)
+                snprintf(s->rec_datetime, sizeof(s->rec_datetime), "%04d-%02d-%02d %02d:%02d:%02d",
+                         aux->year, aux->month, aux->day, aux->hour, aux->minute, aux->second);
+        }
+        if (gop.found && s->hdv_tc_live == HDV_TC_AUXV && ++ctx->auxv_none >= HDV_AUXV_GONE_GOPS)
+            s->hdv_tc_live = 0;     /* a recording of another camera, without: its GOP headers, or the deck */
         /* the video format, from a sequence header (and its extension) */
         if (herr.seq_found && herr.seq_width > 0 && herr.seq_height > 0) {
             obs.width = herr.seq_width;
@@ -3152,11 +3242,9 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
 
         /* A file may start on a picture that carries a sequence header (HDV puts one in front
          * of every GOP): decoders need one first, and the file gate (hdv_write_gate()) waits for
-         * the same. Scene split: the GOP
-         * header's timecode on the picture that carries it is the only signal (HDV has no
-         * per-frame recording date/time here -- see hdv_aux.h's file header comment); the
-         * other pictures are neutral, and the detector debounces over GOPs
-         * (pin_scene_config_hdv()). */
+         * the same. Scene split: the picture that opens a GOP carries the signals (the GOP
+         * header's timecode, the clock; scene_feed_hdv() adds AUX-V's); the other pictures are
+         * neutral, and the detector debounces over GOPs (pin_scene_config_hdv()). */
         flags = hdv_unit_opens_gop(data, len) ? PIN_HOLD_CUT_OK : 0;
         ru.hdv = 1;
         ru.picture = pic_pid >= 0;
@@ -3182,7 +3270,7 @@ static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t l
             /* the camera clock too: a jump of it is another recording (pin_scene.h) */
             rec.ts_valid = herr.dts_valid;
             rec.ts = herr.dts;
-            if (s->hdv_tc_live) {   /* (a stream without its own says 0 all the time) */
+            if (s->hdv_tc_live == HDV_TC_GOP) {   /* (a stream without its own says 0 all the time) */
                 ru.tc_valid = 1;
                 ru.tc = pin_retry_tc_frames(gop.hours, gop.minutes, gop.seconds, gop.pictures, s->is_60hz ? 29.97 : 25.0);
             }
@@ -5067,7 +5155,9 @@ static void dv_tick(void *user)
         double now = pin_session_now();
         int winding = s->deck == PIN_DECK_REWINDING || s->deck == PIN_DECK_FAST_FORWARD;
         /* HDV that carries no timecode of its own: ask the deck while it plays, too */
-        int hdv_from_deck = s->signal && s->stream_kind == PIN_KIND_HDV && !s->hdv_tc_live;
+        /* (with retry also where AUX-V has it: the retry engine learns from the deck's answers) */
+        int hdv_from_deck = s->signal && s->stream_kind == PIN_KIND_HDV &&
+                            (!s->hdv_tc_live || (s->hdv_tc_live == HDV_TC_AUXV && s->retry));
         /* a retry winding: where the tape is, as often as the deck answers (it decides when
          * to PLAY, and measures the wind speed) */
         int retry_wind = s->retry && (s->retry_rew_s > 0 || s->retry_fwd_s > 0) && pin_retry_busy(s->retry);
@@ -8221,13 +8311,13 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         memset(&fst, 0, sizeof(fst));
         if (s->sink && s->sink->get_status &&
             ((s->file_kind == PIN_KIND_HDV &&
-              (s->active_format == PIN_FMT_HDV_MOV || s->active_format == PIN_FMT_HDV_MKV)) ||
+              pin_fmt_hdv_repairs(s->active_format)) ||
              (s->file_kind == PIN_KIND_DV &&
               (s->active_format == PIN_FMT_DV_H264_MKV || s->active_format == PIN_FMT_DV_HEVC_MKV))))
             s->sink->get_status(s->sink, &fst);
         int file_counts = (s->sink && s->sink->get_status &&
                            ((s->file_kind == PIN_KIND_HDV &&
-                             (s->active_format == PIN_FMT_HDV_MOV || s->active_format == PIN_FMT_HDV_MKV)) ||
+                             pin_fmt_hdv_repairs(s->active_format)) ||
                             (s->file_kind == PIN_KIND_DV &&
                              (s->active_format == PIN_FMT_DV_H264_MKV || s->active_format == PIN_FMT_DV_HEVC_MKV)))) ||
                           s->sinkf_error || s->sinkf_repeated;

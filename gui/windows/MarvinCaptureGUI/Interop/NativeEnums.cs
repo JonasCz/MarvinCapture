@@ -172,6 +172,7 @@ public enum PinFormat : int
     AnalogHevcMkv,
     DvH264Mkv,
     DvHevcMkv,
+    HdvTsRepair,    // appended: .m2t with its damaged frames re-encoded; listed behind HdvTs
     Count,
 }
 

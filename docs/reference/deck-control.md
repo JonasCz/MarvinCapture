@@ -497,8 +497,9 @@ tape (1440x1080 25 fps, 7+ minutes recorded), 2026-10-03:
   camcorder's FF, it keeps answering while winding. The engine's alternating
   TRANSPORT STATE / TIME CODE poll therefore shows a live timecode while winding.
 - **The HDV stream's GOP timecode is 00:00:00:00 in every GOP** on this camera, so
-  the status line showed a constant zero while capturing. The engine uses the GOP
-  timecode only once it has shown a non-zero value and otherwise keeps polling TIME
+  the status line showed a constant zero while capturing. The engine takes the timecode from AUX-V
+  ([hdv.md](hdv.md#aux-v-timecode-recording-date-rec-start)), which this camera sends; a GOP timecode only once it has
+  shown a non-zero value; and where a stream has neither, or with retry on, it keeps polling TIME
   CODE (0.5 s, alternating with TRANSPORT STATE) while the HDV plays, so timecode
   waits (`--wait timecode=HH:MM:SS:FF`) work during capture. See [hdv.md](hdv.md).
 - **SUBUNIT INFO** is implemented on this unit: `0c ff 31 07 20 38 ff ff`.

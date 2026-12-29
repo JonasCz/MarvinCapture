@@ -186,13 +186,12 @@ and NTSC composite. "In code" = covered by ctest on synthetic data only.
 
 ### HDV
 
-- **HDV MOV / MKV from a real tape** (in code; [hdv.md](../reference/hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)):
-  a clean tape and a worn one (error count against a raw `.m2t` of the stretch), the files in Resolve, CPU on a
-  slow computer and a phone (`reencode_behind`), the `aspect_hdv` setting.
-- **Scene split on a real tape**: the Canon writes a zero GOP timecode, so only the camera clock can split;
-  unknown whether it jumps at a new recording and whether recordings start on a closed GOP. Also a blank stretch
-  over 1 s, pauses and REC START.
-- The aux stream (PID `0x811`, probably recording date / time) is not read: keep a short capture, find the packs.
+- **HDV MOV / MKV and the repaired transport stream from a real tape** ([hdv.md](../reference/hdv.md#repaired-transport-stream)):
+  a clean tape was fine (Canon HV10, 2026-12-29); a worn one (error count against a raw `.m2t` of the stretch), the files in Resolve, CPU on a
+  slow computer and a phone (`reencode_behind`), the `aspect_hdv` setting, a repaired `.m2t` played out over FireWire.
+- **Scene split on a real tape**: works on a Canon HV10's (AUX-V). Not tried: other cameras (Sony), a blank stretch over
+  1 s. The retry's own scene changes (`--retry-ignore`) still go by the clock alone, which runs on across the HV10's recordings.
+- AUX-V at 29.97 Hz (drop frame) is only tested with made-up packs; HDV1's embedded packs (PID `0x0F02`) are not read.
 - A titled raw `.m2t` in MediaInfo and an editor (the added SDT).
 - **1080i/29.97** and bottom field first (drop-frame GOP timecode `;`, TIME CODE, `--wait timecode=`);
   **720p** (JVC): other PIDs, GOP timecode at 50 / 60; **24p / 25F / 30F**: `repeat_first_field` is not read, so
@@ -242,7 +241,7 @@ and NTSC composite. "In code" = covered by ctest on synthetic data only.
 
 - No scripted AV/C / bus-reset seam for the session's deck code; no USB seam for libusb; CI runs only on manual
   dispatch and has no sanitizer builds.
-- Decide: split a zero-timecode HDV tape by the aux stream's date? Detect 24p (and remove pulldown)? A
+- Decide: detect 24p (and remove pulldown)? A
   12-bit <-> 16-bit audio change starting a new file, and format cuts counting as scene numbers: wanted? An
   analog standard change mid-capture: new file, stop or carry on? Sleep: stop with "device lost"?
 

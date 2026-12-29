@@ -29,9 +29,11 @@
  *     bits ('11111') padding out to 32 bits.
  *   - TS adaptation-field discontinuity_indicator (ISO/IEC 13818-1 2.4.3.4).
  *
- * HDV recording date/time is not read: HDV (Sony/Canon, informed by IEC
- * 61834-11) carries it in a private TS stream, conventionally on PID 0x811,
- * whose pack framing could not be confirmed without a camera's recording.
+ *
+ * And the HDV2 (1080i) video auxiliary stream, AUX-V (IEC 61834-11 8.3.6, 8.7.10; PID 0x811,
+ * stream_type 0xA1): the tape's title timecode, the recording date and time and the mark of a
+ * recording's first pictures, one pack for every three pictures. A Canon HV10 has them there while
+ * its GOP headers say 00:00:00:00 (seen on a tape of 2008, docs/reference/hdv.md "AUX-V").
  */
 
 #ifndef HDV_AUX_H
@@ -47,8 +49,7 @@ extern "C" {
 #define HDV_TS_PACKET_SIZE 188
 #define HDV_TS_SYNC_BYTE 0x47
 
-/* Conventional PID for the HDV AUX-V/AUX-A private stream when the PMT
- * doesn't identify one explicitly (see file header comment). */
+/* The PID of the HDV2 AUX-V stream (IEC 61834-11 Table 60), for when no PMT names it. */
 #define HDV_AUX_PID_DEFAULT 0x0811
 
 typedef struct {
@@ -64,8 +65,8 @@ typedef struct {
     int pmt_pid;      /* -1 if not found */
     int pmt_found;
     int video_pid;     /* -1 if not found; stream_type 0x02 (MPEG2 video) */
-    int aux_pid;        /* -1 if not identified from the PMT; caller can fall
-                          * back to HDV_AUX_PID_DEFAULT */
+    int aux_pid;        /* AUX-V, stream_type 0xA1 (0xA0 is AUX-A, the sound's); -1 if no PMT
+                          * names it: HDV_AUX_PID_DEFAULT */
     int audio_pid;      /* -1 if not found; stream_type 0x03 (MPEG-1 Layer II)
                           * or 0x04 (MPEG-2 audio) -- HDV carries MPEG-1 Layer
                           * II ("mp2"), decodable by the same fixed-point/
@@ -148,6 +149,41 @@ unsigned hdv_ts_discontinuity_count(const uint8_t *ts_packets, size_t n_packets)
 /* A GOP time_code that is not 00:00:00:00. Cameras that do not record a timecode write
  * zeros in every GOP header (the Canon HDV does), which says nothing about the tape. */
 int hdv_gop_time_nonzero(const hdv_gop_time_t *g);
+
+/* What an AUX-V video frame pack says about the pictures it comes with (a Pack-V: up to three
+ * pictures, the first an I or a P). */
+typedef struct {
+    int64_t dts;        /* of its first picture, 33 bits: which pictures it belongs to */
+    int rec_start;      /* the first pictures of a recording */
+    /* the title timecode: of the picture shown first, so with a GOP's first pack the same picture
+     * as the GOP header's */
+    int tc_valid, hours, minutes, seconds, frames, drop_frame;
+    int date_valid, day, month, year;
+    int time_valid, hour, minute, second;       /* the recording time, the camera's local time */
+} hdv_auxv_t;
+
+/* One AUX-V PES packet, whole: 1 and *out, or 0 (another packet, cut short, or values that cannot
+ * be). A part (timecode, date, time) that the camera marked as not valid, or that is no such
+ * value, is not valid in *out. */
+int hdv_auxv_parse(const uint8_t *pes, size_t len, hdv_auxv_t *out);
+
+/* Reads the AUX-V packs from TS packets. A pack is sent 3 to 4 frames before the DTS of the first picture it is
+ * about; that picture began to arrive before it (a Canon HV10: 1 to 6 pictures earlier, as big pictures are sent
+ * well ahead). So a picture finds its pack, by its DTS, some pictures later. Zeroed = empty. */
+#define HDV_AUXV_KEEP 16
+typedef struct {
+    uint8_t pes[512];
+    size_t len;
+    int on;                     /* a PES is being put together */
+    int cc;                     /* its last continuity counter */
+    hdv_auxv_t pack[HDV_AUXV_KEEP];
+    unsigned n;                 /* packs read so far */
+} hdv_auxv_reader_t;
+
+/* pid: the map's aux_pid (< 0: HDV_AUX_PID_DEFAULT). A packet lost or with an error drops its PES. */
+void hdv_auxv_feed(hdv_auxv_reader_t *r, const uint8_t *ts_packets, size_t n_packets, int pid);
+/* The pack of the pictures that begin with the one of this DTS (mod 2^33), or NULL. */
+const hdv_auxv_t *hdv_auxv_find(const hdv_auxv_reader_t *r, int64_t dts);
 
 /* Offset of the first MPEG-2 sequence header (00 00 01 B3) in an elementary stream
  * chunk, or (size_t)-1 if there is none. A decoder fed from before it only complains. */

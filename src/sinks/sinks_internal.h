@@ -48,7 +48,7 @@ pin_sink_t *sink_ffv1_create(void);       /* PIN_FMT_ANALOG_FFV1_MKV */
  * had already run for hours. Call between create and open. */
 void sink_ffv1_test_set_start(pin_sink_t *s, int64_t video_frame, int64_t audio_sample);
 pin_sink_t *sink_rewrap_create(pin_format_t format); /* DV_AVI, DV_MOV */
-pin_sink_t *sink_hdvmux_create(pin_format_t format); /* HDV_MOV, HDV_MKV: live, repairs damaged GOPs */
+pin_sink_t *sink_hdvmux_create(pin_format_t format); /* HDV_MOV, HDV_MKV, HDV_TS_REPAIR: live, repairs damaged GOPs */
 /* Tests only: sink_hdvmux's limit of bytes waiting for a repair before it gives up (behind), and
  * a delay each repair takes on top. Call between create and open. */
 void sink_hdvmux_test_set(pin_sink_t *s, uint64_t pend_limit, int worker_delay_ms);

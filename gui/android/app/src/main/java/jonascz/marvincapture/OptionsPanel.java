@@ -500,7 +500,7 @@ final class OptionsPanel extends LinearLayout {
             })), Ui.fillWidth());
             fillFormatOptions(optionsBlock, kind, cur);
             fillMovOptions(movBlock, cur);
-            // the core's note on the formats of this kind (AVI / MOV need a clean finish; HDV: MOV / MKV are not truly lossless)
+            // the core's note on the formats of this kind (AVI / MOV need a clean finish)
             String formatHelp = Core.formatKindHelp(kind);
             if (!formatHelp.isEmpty())
                 parent.addView(Ui.help(c, formatHelp));

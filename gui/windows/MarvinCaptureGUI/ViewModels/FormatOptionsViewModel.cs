@@ -166,15 +166,17 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
 
     /// <summary>pin_format_warning(): shown next to the drop-down while the format is selected.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasWarning))]
+    [NotifyPropertyChangedFor(nameof(HasWarning), nameof(HasNote), nameof(HasLineNote))]
     private string _warning = "";
     public bool HasWarning => Warning.Length > 0;
 
-    /// <summary>One line for the whole settings panel of this format, or "".</summary>
+    /// <summary>What to know about this format, or "": under the drop-down (HDV: what happens to damaged
+    /// frames), or in the settings panel for a format whose warning is under the drop-down.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasNote))]
+    [NotifyPropertyChangedFor(nameof(HasNote), nameof(HasLineNote))]
     private string _note = "";
-    public bool HasNote => Note.Length > 0;
+    public bool HasNote => Note.Length > 0 && HasWarning;
+    public bool HasLineNote => Note.Length > 0 && !HasWarning;
 
     // ---- PCM audio (HDV MOV / MKV), timecode (MOV, HDV MKV): a check box each
 

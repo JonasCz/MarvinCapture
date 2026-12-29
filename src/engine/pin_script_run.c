@@ -37,6 +37,7 @@
 
 #include "../core/pin_thread_boost.h"
 #include "pin_script.h"
+#include "pin_format_opts.h"
 #include "pin_devsel.h"
 #include "pin_deck.h"
 #include "pin_deck_modes.h"
@@ -761,7 +762,7 @@ static int do_capture(run_t *r, const pin_script_capture_t *c)
             char match[PIN_PATH_MAX];
             if (pin_session_format_info(cand[i], &fi) != PIN_OK)
                 continue;
-            int coll = pin_naming_collides(c->base, cand[i] == PIN_FMT_HDV_TS && c->ts_ext[0] ? c->ts_ext : fi.extension,
+            int coll = pin_naming_collides(c->base, pin_fmt_is_hdv_ts(cand[i]) && c->ts_ext[0] ? c->ts_ext : fi.extension,
                                            match, sizeof(match));
             if (coll > 0)
                 return failf(r, EXIT_USAGE, "%s already exists (use --overwrite to replace it)", match);
@@ -858,7 +859,7 @@ static int precheck_targets(run_t *r, pin_input_t start_input)
             char match[PIN_PATH_MAX];
             if (pin_session_format_info(cand[k], &fi) != PIN_OK)
                 continue;
-            int coll = pin_naming_collides(it->cap.base, cand[k] == PIN_FMT_HDV_TS && it->cap.ts_ext[0] ? it->cap.ts_ext : fi.extension,
+            int coll = pin_naming_collides(it->cap.base, pin_fmt_is_hdv_ts(cand[k]) && it->cap.ts_ext[0] ? it->cap.ts_ext : fi.extension,
                                            match, sizeof(match));
             if (coll > 0)
                 return failf(r, EXIT_USAGE, "%s already exists (use --overwrite to replace it)", match);

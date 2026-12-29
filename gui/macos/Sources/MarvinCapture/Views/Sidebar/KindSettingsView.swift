@@ -49,6 +49,11 @@ struct KindSettingsView: View {
             // the core's warning for the selected format (H.264 / HEVC: lossy)
             if !settings.formatOptions.warning.isEmpty {
                 InfoBannerContent(severity: .warning, title: "", message: settings.formatOptions.warning)
+            } else if !settings.formatOptions.options.note.isEmpty {
+                // the core's note on it (HDV: an exact copy, or damaged frames re-encoded)
+                Text(settings.formatOptions.options.note).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             Toggle("Split into scenes", isOn: $settings.splitChecked)
                 .disabled(!settings.splitEnabled)

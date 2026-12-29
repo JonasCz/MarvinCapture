@@ -65,7 +65,7 @@ static void build_pmt(uint8_t *pkt, int pmt_pid, int video_pid, int aux_pid, int
     uint8_t *p = pkt + 4;
     p[0] = 0x00; /* pointer_field */
     uint8_t *s = p + 1;
-    int section_length = 9 + 5 + 5 + 5 + 4; /* progno+ver+secnum+lastsec+pcr+proginfolen(9) + 3 streams*5 + crc4 */
+    int section_length = 9 + 4 * 5 + 4; /* progno+ver+secnum+lastsec+pcr+proginfolen(9) + 4 streams*5 + crc4 */
     s[0] = 0x02; /* table_id: PMT */
     s[1] = (uint8_t)(0xB0 | ((section_length >> 8) & 0x0F));
     s[2] = (uint8_t)(section_length & 0xFF);
@@ -84,7 +84,11 @@ static void build_pmt(uint8_t *pkt, int pmt_pid, int video_pid, int aux_pid, int
     put16(es + 1, (uint16_t)(0xE000 | (audio_pid & 0x1FFF)));
     put16(es + 3, 0);
     es += 5;
-    es[0] = 0xA0; /* HDV AUX private stream (best-effort convention) */
+    es[0] = 0xA0; /* AUX-A, the sound's, which a Canon lists first */
+    put16(es + 1, (uint16_t)(0xE000 | 0x0815));
+    put16(es + 3, 0);
+    es += 5;
+    es[0] = 0xA1; /* AUX-V */
     put16(es + 1, (uint16_t)(0xE000 | (aux_pid & 0x1FFF)));
     put16(es + 3, 0);
 }
@@ -367,8 +371,96 @@ static void test_drop_pid(void)
           pkts[HDV_TS_PACKET_SIZE + 4] == 3, "in place");
 }
 
+/* AUX-V as a Canon HV10 sent it (a tape of 2008-02-16), the first PES packet of a capture: the video
+ * frame pack, a NO INFO pack and a DV multi-pack. */
+static const uint8_t k_auxv[87] = {
+    0x00, 0x00, 0x01, 0xbf, 0x00, 0x51, 0x44, 0x39, 0xd8, 0xf7, 0x02, 0x03, 0x01, 0x3c, 0x62, 0x06, 0x20, 0x71,
+    0x7a, 0x03, 0x00, 0x43, 0x16, 0xa0, 0x05, 0x38, 0x04, 0x33, 0x24, 0xf4, 0x00, 0xc0, 0x01, 0x46, 0x04, 0x63,
+    0x07, 0xc0, 0xc8, 0x90, 0xc0, 0xc1, 0xd6, 0xe2, 0x08, 0xff, 0xd4, 0x83, 0xd6, 0x30, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3f, 0xff, 0xff, 0xff, 0xff, 0x48, 0x0f,
+    0x70, 0xc7, 0xf7, 0xff, 0xff, 0x71, 0xff, 0xff, 0xff, 0xff, 0x7f, 0xff, 0xff, 0x33, 0x82 };
+
+static void test_auxv_parse(void)
+{
+    hdv_auxv_t a;
+    CHECK(hdv_auxv_parse(k_auxv, sizeof(k_auxv), &a), "auxv: a camera's packet");
+    CHECK(a.dts == 58356000 && !a.rec_start, "auxv: DTS, no rec start");
+    CHECK(a.tc_valid && a.hours == 0 && a.minutes == 10 && a.seconds == 48 && a.frames == 0 && !a.drop_frame,
+          "auxv: timecode 00:10:48:00 (its flag is no drop frame at 25 Hz)");
+    CHECK(a.date_valid && a.year == 2008 && a.month == 2 && a.day == 16, "auxv: 2008-02-16");
+    CHECK(a.time_valid && a.hour == 16 && a.minute == 3 && a.second == 54, "auxv: 16:03:54");
+
+    uint8_t b[sizeof(k_auxv)];
+    memcpy(b, k_auxv, sizeof(b));
+    b[6 + 43] = 0x10;
+    CHECK(hdv_auxv_parse(b, sizeof(b), &a) && a.rec_start, "auxv: rec start");
+    memcpy(b, k_auxv, sizeof(b));
+    b[6 + 30] = 0;
+    CHECK(hdv_auxv_parse(b, sizeof(b), &a) && !a.tc_valid && !a.date_valid && !a.time_valid,
+          "auxv: parts the camera marked as not valid");
+    memcpy(b, k_auxv, sizeof(b));
+    b[6 + 32] = 0xFF; b[6 + 37] = 0xFF; b[6 + 42] = 0xFF;
+    CHECK(hdv_auxv_parse(b, sizeof(b), &a) && !a.tc_valid && !a.date_valid && !a.time_valid, "auxv: no such values");
+    memcpy(b, k_auxv, sizeof(b));
+    b[6 + 21] = 0x34;       /* 29.97 Hz: the drop frame flag counts */
+    b[6 + 31] = 0xE9;
+    CHECK(hdv_auxv_parse(b, sizeof(b), &a) && a.tc_valid && a.frames == 29 && a.drop_frame, "auxv: drop frame");
+    CHECK(!hdv_auxv_parse(k_auxv, sizeof(k_auxv) - 1, &a), "auxv: cut short");
+    memcpy(b, k_auxv, sizeof(b));
+    b[7] = 0xF0;            /* a pack longer than the packet */
+    CHECK(!hdv_auxv_parse(b, sizeof(b), &a), "auxv: a length that cannot be");
+}
+
+/* The PES as TS packets with n bytes of it in the first one. */
+static int auxv_ts(uint8_t *out, size_t first, int cc)
+{
+    size_t at = 0;
+    int k = 0;
+    while (at < sizeof(k_auxv)) {
+        uint8_t *p = out + k * HDV_TS_PACKET_SIZE;
+        size_t n = k == 0 ? first : sizeof(k_auxv) - at;
+        memset(p, 0xFF, HDV_TS_PACKET_SIZE);
+        p[0] = 0x47; p[1] = (uint8_t)((k ? 0 : 0x40) | 0x08); p[2] = 0x11; p[3] = (uint8_t)(0x30 | ((cc + k) & 15));
+        p[4] = (uint8_t)(183 - n); p[5] = 0;
+        memcpy(p + HDV_TS_PACKET_SIZE - n, k_auxv + at, n);
+        at += n;
+        k++;
+    }
+    return k;
+}
+
+static void test_auxv_reader(void)
+{
+    static hdv_auxv_reader_t r;
+    uint8_t ts[4 * HDV_TS_PACKET_SIZE];
+    memset(&r, 0, sizeof(r));
+    CHECK(!hdv_auxv_find(&r, 58356000), "auxv: nothing read yet");
+    int n = auxv_ts(ts, sizeof(k_auxv), 3);
+    hdv_auxv_feed(&r, ts, (size_t)n, 0x0820);
+    CHECK(r.n == 0, "auxv: another PID");
+    hdv_auxv_feed(&r, ts, (size_t)n, -1);
+    CHECK(hdv_auxv_find(&r, 58356000) && !hdv_auxv_find(&r, 58356001), "auxv: found by its DTS");
+    memset(&r, 0, sizeof(r));
+    n = auxv_ts(ts, 40, 15);
+    CHECK(n == 2, "two packets");
+    hdv_auxv_feed(&r, ts, 1, 0x0811);
+    CHECK(r.n == 0, "auxv: half of it");
+    hdv_auxv_feed(&r, ts + HDV_TS_PACKET_SIZE, 1, 0x0811);
+    CHECK(r.n == 1, "auxv: in two packets");
+    memset(&r, 0, sizeof(r));
+    ts[HDV_TS_PACKET_SIZE + 3] ^= 1;
+    hdv_auxv_feed(&r, ts, 2, 0x0811);
+    CHECK(r.n == 0, "auxv: a packet lost in between");
+    n = auxv_ts(ts, sizeof(k_auxv), 0);
+    ts[1] |= 0x80;
+    hdv_auxv_feed(&r, ts, (size_t)n, 0x0811);
+    CHECK(r.n == 0, "auxv: flagged as damaged");
+}
+
 int main(void)
 {
+    test_auxv_parse();
+    test_auxv_reader();
     test_crc32_mpeg();
     test_drop_pid();
     test_sdt_packet();

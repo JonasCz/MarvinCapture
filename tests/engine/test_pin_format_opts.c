@@ -56,7 +56,9 @@ int main(void)
                  f == PIN_FMT_DV_H264_MKV || f == PIN_FMT_DV_HEVC_MKV;
         CHECK(o.has_quality == hw && o.has_deinterlace == hw, "quality / deinterlace: H.264 and HEVC only");
         CHECK(!o.has_ffv1_compression, "FFV1 compression: never offered (always smallest)");
-        CHECK((o.note[0] != 0) == hw, "note: the lossy formats");
+        int hdv = f == PIN_FMT_HDV_TS || pin_fmt_hdv_repairs((pin_format_t)f);
+        CHECK((o.note[0] != 0) == (hw || hdv), "note: the lossy formats, and what HDV formats do with damage");
+        CHECK(!hdv || (strstr(o.note, "re-encoded") != NULL) == (f != PIN_FMT_HDV_TS), "note: which HDV formats re-encode");
         CHECK(o.has_pcm_audio == (f == PIN_FMT_HDV_MOV || f == PIN_FMT_HDV_MKV) &&
               o.pcm_audio_default == (f == PIN_FMT_HDV_MOV), "PCM audio: HDV MOV (on) and MKV (off)");
         CHECK(pin_fmt_pcm_audio((pin_format_t)f, -1) == o.pcm_audio_default &&

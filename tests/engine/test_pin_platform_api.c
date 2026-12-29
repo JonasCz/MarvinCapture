@@ -368,10 +368,11 @@ static void test_formats(void)
         f[i].size = sizeof(f[i]);
     }
     int n = pin_formats(PIN_KIND_HDV, f, PIN_FMT_COUNT);
-    /* every platform: the raw transport stream (the default), MOV and MKV */
-    CHECK(n == 3 && f[0].format == PIN_FMT_HDV_TS && f[0].is_default && f[1].format == PIN_FMT_HDV_MOV &&
-          f[2].format == PIN_FMT_HDV_MKV && f[1].scene_split_forced && f[2].scene_split_forced,
-          "every platform: HDV raw TS, MOV, MKV");
+    /* every platform: the raw transport stream (the default), the repaired one, MOV and MKV */
+    CHECK(n == 4 && f[0].format == PIN_FMT_HDV_TS && f[0].is_default && f[1].format == PIN_FMT_HDV_TS_REPAIR &&
+          !f[1].scene_split_forced && strcmp(f[1].extension, "m2t") == 0 && f[2].format == PIN_FMT_HDV_MOV &&
+          f[3].format == PIN_FMT_HDV_MKV && f[2].scene_split_forced && f[3].scene_split_forced,
+          "every platform: HDV raw TS, repaired TS, MOV, MKV");
     pin_format_info_t fi;
     memset(&fi, 0, sizeof(fi));
     fi.size = sizeof(fi);
@@ -383,7 +384,7 @@ static void test_formats(void)
         memset(&fi, 0, sizeof(fi));
         fi.size = sizeof(fi);
         CHECK(pin_format_info((pin_format_t)i, &fi) == PIN_OK && fi.size == sizeof(fi), "format info");
-        int raw = i == PIN_FMT_DV_RAW || i == PIN_FMT_HDV_TS;
+        int raw = i == PIN_FMT_DV_RAW || i == PIN_FMT_HDV_TS || i == PIN_FMT_HDV_TS_REPAIR;
         CHECK(fi.supports_aspect == !raw, "supports_aspect: every format but raw .dv and .m2t");
         CHECK(fi.supports_title == (i != PIN_FMT_DV_RAW),
               "supports_title: every format but raw .dv (raw .m2t: its DVB service name)");

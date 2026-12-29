@@ -999,7 +999,7 @@ static void test_format_help(void)
     /* the format drop-down's note per kind says which containers are not crash safe */
     char kb[1024];
     pin_format_kind_help(PIN_KIND_HDV, kb, sizeof(kb));
-    CHECK(strstr(kb, "the MOV file may not open") != NULL && strstr(kb, "MKV and the raw .m2t stay playable") != NULL,
+    CHECK(strstr(kb, "the MOV file may not open") != NULL && strstr(kb, "MKV and .m2t files stay playable") != NULL,
           "format help: HDV MOV is not crash safe");
     pin_format_kind_help(PIN_KIND_DV, kb, sizeof(kb));
     CHECK(strstr(kb, "the AVI or MOV file may not open") != NULL &&

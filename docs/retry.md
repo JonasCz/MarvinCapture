@@ -505,7 +505,8 @@ dvrescue's dvmerge; see `dv_error.h`):
   block of the previous frame repeated, is *suspect*. A suspect block is replaced by a clean copy
   from a re-read, but never asks for a re-read by itself: a periodic test tone looks the same.
 - **No timecode in the HDV GOP header** (Canon): the DTS lines re-reads up, the deck's TIME CODE poll
-  finds the section while winding.
+  finds the section while winding. (AUX-V has the timecode, but only after the GOP began to arrive:
+  [hdv.md](reference/hdv.md#aux-v-timecode-recording-date-rec-start).)
 - **Search pictures with a clock that runs on** (Sony HDR-HC1E, HDV): see "Finding the place".
 - **Decks that give no timecode while winding** (the DV camcorder answers during REW only to the
   alternating poll): the wind time at the learned speed.

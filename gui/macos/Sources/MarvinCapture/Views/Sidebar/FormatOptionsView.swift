@@ -86,7 +86,8 @@ struct FormatOptionsView: View {
                 }
             }
 
-            if !o.note.isEmpty {
+            // (without a warning the note is under the picker)
+            if !o.note.isEmpty && !options.warning.isEmpty {
                 Text(o.note).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

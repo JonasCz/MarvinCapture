@@ -100,18 +100,17 @@ with an ffmpeg-made file, 1080i29.97 with hand-built headers only.
 
 ## Scene split (`--split`)
 
-HDV carries a timecode only in the GOP header, in the picture that opens each GOP (12
-pictures at 1080i25, 15 at 1080i29.97, 6 at 720p); the recording date/time of the aux
-stream is not read. A timecode break counts once **three GOPs** in a row agree on the
-new timecode (about 1 s at 1080i). One or two GOPs with a wrong timecode, or GOP headers
-lost in a dropout, never split: the next good GOP is compared with where the timecode
-should be by then. Until a break is settled, the pictures since its first GOP are held in
-memory (`src/engine/pin_holdback.h`), so the cut is back-dated exactly: the new file
-starts with the PAT, the PMT (and the title's SDT, see above), then the picture that
-opens the GOP where the new timecode begins (with its sequence header), and decodes from
-its first packet; the previous file ends with the picture before it. The 1 s / 1 MB
-minimum for a new file ([usage.md](../usage.md)) counts pictures at the stream's frame
-rate. A camera that writes 00:00:00:00 in every GOP header gives no timecode split.
+The signals come with the picture that opens each GOP (12 pictures at 1080i25, 15 at 1080i29.97, 6 at
+720p): the timecode, the recording date and time and the rec start mark of [AUX-V](#aux-v-timecode-recording-date-rec-start),
+or, where the stream has no timecode there, the one of the GOP header; and the camera's clock. A break counts
+once **three GOPs** in a row agree on what is new (about 1 s at 1080i). One or two GOPs with a wrong timecode,
+or lost in a dropout, never split: the next good GOP is compared with where the timecode should be by then.
+Timecodes from the two places are never compared with each other. Until a break is settled, the pictures since
+its first GOP are held in memory (`src/engine/pin_holdback.h`), so the cut is back-dated exactly: the new file
+starts with the PAT, the PMT (and the title's SDT, see above), then the picture that opens the GOP where the new
+recording begins (with its sequence header), and decodes from its first packet; the previous file ends with the
+picture before it. The 1 s / 1 MB minimum for a new file ([usage.md](../usage.md)) counts pictures at the
+stream's frame rate.
 
 The camera's clock is a break too: the DTS of the video PES that opens each GOP
 (`hdv_error.c`, `pin_scene.c`) must be where the pictures fed since put it, within 1 s
@@ -123,10 +122,33 @@ MOV and MKV always split (`pin_format_info_t.scene_split_forced`; the GUIs show 
 option checked and disabled, `pin_format_scene_split_help()` says why): their timing is
 made new from 0 and must not run across another recording.
 
-Tested with an ffmpeg-made tape (a timecode jump, and a stray GOP that must not split;
-`test_replay_hdv_split`), not with a camera's tape yet. Unverified: whether a camera
-starts a recording with a closed GOP (or sets `broken_link`); an open GOP's leading B
-pictures would not decode at the start of the new file.
+Tested with ffmpeg-made tapes (`test_replay_hdv_split`: a timecode jump, and a stray GOP that must not split;
+`test_replay_hdv_auxv`: a new recording only AUX-V tells) and a Canon HV10's (2026-12-29: 52 s with two new recordings, each file from its recording's first
+picture; a recording there starts with a closed GOP).
+
+## AUX-V: timecode, recording date, rec start
+
+HDV2 (1080i) carries a video auxiliary stream (IEC 61834-11 8.3.6 and 8.7.10; PID `0x811`, stream_type `0xA1`; AUX-A,
+the sound's, is `0x815`, `0xA0`). It is recorded on the tape and has one PES packet for every three pictures, sent 3 to 4 frames
+before the DTS of the first of them, with the *video frame pack* (keyword `44h`):
+
+- the DTS of the first of its pictures (which says which ones it is about),
+- the title timecode, the recording date and the recording time, each with a flag whether it is valid,
+- REC ST, 0 in the packs of a recording's first pictures.
+
+`hdv_auxv_feed()` / `hdv_auxv_find()` (`hdv_aux.h`) keep the last packs and find a picture's by its DTS. What is
+taken from it: the displayed timecode and recording date, the scene split, the MOV / MKV timecode and date. Once AUX-V has
+shown a timecode, the GOP headers' is not used; after 20 GOPs without one it is again, or the deck's TIME CODE.
+
+**A pack comes after its picture began to arrive** (HV10: 1 to 6 pictures later): big pictures are sent well ahead of their
+DTS. So the scene split holds each GOP until its pack is there (`scene_feed_hdv()`, at most 14 pictures or to the next GOP), and
+`hdv_demux` looks it up when the GOP is complete. The retry engine needs a GOP's timecode as it arrives, so it does not use
+AUX-V: with retry on, the deck is still asked TIME CODE while the tape plays.
+
+Seen on a Canon HV10 (60 s of a tape of 2008, 2026-12-29): all 499 packs valid, the GOP headers all 00:00:00:00; two new
+recordings, both with a jump of the recording time and REC ST, while the timecode and the camera's clock
+(DTS) ran on across them. No other camera checked. HDV1 (720p) has no AUX-V: its embedded packs (IEC 61834-11
+7.2.9, PID `0x0F02`) are not read.
 
 ## MOV and MKV: written live, damaged GOPs repaired
 
@@ -137,7 +159,7 @@ editor such as DaVinci Resolve takes without complaint even from a tape with dro
 before this, the way to get one was to re-encode the whole capture (to ProRes, say);
 this re-encodes only the damaged parts. So these files are not truly lossless: an editor takes
 them better, but can no longer tell where the damage and its concealment were. The GUIs say so
-on the HDV format drop-down (`pin_format_kind_help()`); for a truly lossless copy, use the raw
+under the format drop-down (`pin_format_options_t.note`); for a truly lossless copy, use the raw
 `.m2t`. Offered everywhere, Android too: a machine that cannot
 keep up ends the capture with an error (below).
 
@@ -222,8 +244,11 @@ audio without sound; off for MKV. A frame that does not decode becomes silence a
 
 **Timecode** (`timecode_track`, `--timecode-track`, on by default; DV MOV too). The timecode of the file's
 first frame (`sink_timecode.c`), in MOV as a `tmcd` track, in MKV as a `TIMECODE` tag on the video track
-(Matroska has no timecode track; MediaInfo and FFmpeg read the tag, many programs do not): HDV from the GOP header of the first good GOP, less
-the frames in front of it, DV from the subcode. A camera that writes zeros in every GOP header gets none.
+(Matroska has no timecode track; MediaInfo and FFmpeg read the tag, many programs do not): HDV from AUX-V or the GOP header
+of the first good GOP, less the frames in front of it, DV from the subcode. Zeros in every GOP header and no AUX-V: none.
+
+**Recording date** (AUX-V's, the camera's local time): MOV the `©day` text, MKV a `DATE_RECORDED` tag. Not the files'
+creation time, which is UTC, and the camera's time zone is not known.
 
 **Seeking in MOV.** HDV's GOPs are open, so FFmpeg's muxer lists their I pictures in QuickTime's
 `stps` (partial sync samples) and only the file's first in `stss`. VLC reads only `stss` and
@@ -245,6 +270,36 @@ clean files, and a dropout shows in the status's error count. Not tested with a 
 damaged tape yet, nor in Resolve. Damage that decodes as valid codes and shows in no packet
 (a flipped coefficient) is passed through: nobody can see it without looking at the
 picture. Pulldown (`repeat_first_field`, 720p24 in 60p) is timed as one frame per picture.
+
+## Repaired transport stream
+
+`PIN_FMT_HDV_TS_REPAIR` (`--format hdv-ts-repair`, "Repaired transport stream", `.m2t` / `.ts`) is the tape's own
+transport stream with only its damaged parts replaced. The check, the verdict per GOP, the repair and the error counts are those
+of MOV and MKV (`sink_hdvmux.c`); the output is `hdv_tsfix.c`, which holds the packets as they came until their
+GOP is decided:
+
+- **A stream without damage comes out byte for byte.** Nothing is made new: timestamps, PCR, PAT / PMT, AUX-A, AUX-V and null
+  packets stay, also what MOV and MKV leave out (the first GOP's leading B pictures; a last GOP the end of the
+  capture cut between two pictures). Only video in front of the first GOP that can be decoded goes (going from pause to
+  play, the HV10 begins with a cut off picture, which a raw file keeps).
+- **Video.** The re-encoded pictures go into the places of the old packets (and of null packets), one PES per
+  picture, their PTS and DTS on the camera's clock where the tape's pictures were. Places left over become null
+  packets, so the stream keeps its rate; pictures that need more get packets of their own. A PCR on the
+  video PID keeps its packet. The GOP after a repair is written anew too when its leading B pictures went into the repair. The GOP headers the
+  encoder writes get the tape's timecode (zeros where the camera writes zeros).
+- **Sound.** A damaged PES is taken out; the hole is filled with the whole frames in front of the damage and MP2 silence, one PES
+  per frame, by the PTS of the next whole PES. For that the stream behind a hole is held until sound comes again (at most
+  64 MB; a hole over 20 s stays). Sound whose PES packets do not begin with a frame is not patched.
+- **Other PIDs.** A packet with the transport error bit is replaced by a null packet; what was lost stays lost.
+- **Continuity counters** go on by one per PID across everything lost, taken out and put in.
+
+Scene split is not forced: the timing is the tape's own, so a file may run across another recording as a raw one does.
+
+Tested by `test_hdv_repair` (`ts-*`: the same damage as for MOV and MKV; clean streams byte for byte, no decoder error, no
+continuity gap, no other packet missing) and `test_replay_hdv_auxv`; on the Canon HV10
+(2026-12-29): a scene byte for byte the raw capture's; the capture damaged by hand (40 and 2000 packets flagged, 600 lost, 25 of
+sound lost) replayed: 3 repairs, 38 pictures re-encoded, full length, no error bit, no gap, no decoder error; and
+`--retry` with simulated damage. Not tried: an editor, FireWire playout, a worn tape.
 
 ## Tapes that mix DV and HDV, or HDV formats
 
@@ -310,9 +365,9 @@ Pinnacle 510-USB with a Canon HDV camcorder (2026-10-03): `--capture` to `.ts`,
 reads, with timecode-driven starts and stops (`--wait timecode=HH:MM:SS:FF`).
 
 - **Timecode.** The GOP header `time_code` of this camera is always 00:00:00:00, so
-  it is ignored until it shows a non-zero value; until then the deck's AV/C TIME
-  CODE poll provides the timecode during capture ([deck-control.md](deck-control.md)).
-  A stream with a real GOP timecode (other cameras) is used as before.
+  it is ignored until it shows a non-zero value. The timecode comes from [AUX-V](#aux-v-timecode-recording-date-rec-start)
+  (since 2026-12-29); where a stream has neither, from the deck's AV/C TIME CODE poll
+  ([deck-control.md](deck-control.md)).
 - **Timestamps.** A raw `.ts` (and the stdout stream) is a byte-exact copy, so its
   PTS starts wherever the tape's clock was (a `.ts` of a capture at tape position
   21 s starts at 21.3 s). The rewrapped `.mov` / `.mkv` are rebased to start at 0

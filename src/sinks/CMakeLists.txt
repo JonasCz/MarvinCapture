@@ -96,6 +96,7 @@ add_library(pinnacle_sinks STATIC
     mov_rap.c
     sink_timecode.c
     hdv_demux.c
+    hdv_tsfix.c
     hdv_decode.c
     sink_lazy.c
     sink_avlog.c

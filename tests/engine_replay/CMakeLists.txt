@@ -97,6 +97,14 @@ add_test(NAME test_replay_hdv_mov COMMAND test_replay_hdv_mov
 pin_engine_replay_test_env(test_replay_hdv_mov)
 set_tests_properties(test_replay_hdv_mov PROPERTIES TIMEOUT 60)
 
+# AUX-V: timecode, recording date and rec start of a tape as the Canon HV10 makes it; the repaired
+# transport stream equals the raw one where nothing is damaged.
+add_executable(test_replay_hdv_auxv test_replay_hdv_auxv.c)
+target_link_libraries(test_replay_hdv_auxv PRIVATE marvin-core pinnacle_sinks)
+add_test(NAME test_replay_hdv_auxv COMMAND test_replay_hdv_auxv "${PIN_TEST_DATA}/hdv-repair.ts")
+pin_engine_replay_test_env(test_replay_hdv_auxv)
+set_tests_properties(test_replay_hdv_auxv PROPERTIES TIMEOUT 60)
+
 # Frames lost in transit (a synthetic dv image USB dump): lost frames dropped, the frames next to
 # the holes errors, the first frame of the tape written.
 pin_engine_replay_test(test_replay_dv_loss "${PIN_TEST_DATA}/dv-ntsc.dv")
@@ -195,7 +203,7 @@ endif()
 # All of the above replay the generated recordings.
 set_tests_properties(test_replay_dv_baseline test_replay_retry test_replay_slow
     test_replay_preview_pacing test_pin_script_run
-    test_replay_hdv_split test_replay_hdv_mov test_replay_unplug test_replay_hwenc
+    test_replay_hdv_split test_replay_hdv_mov test_replay_hdv_auxv test_replay_unplug test_replay_hwenc
     test_replay_mixed_dv test_replay_status_numbers test_replay_mixed_kind test_replay_dv_loss test_replay_hdv_loss test_replay_disk test_replay_fat32 test_cli_pipe test_replay_lifecycle
     PROPERTIES FIXTURES_REQUIRED pin_test_data)
 

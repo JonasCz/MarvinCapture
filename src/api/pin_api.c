@@ -1136,8 +1136,9 @@ const char *pin_repair_mode_label(int mode) { return repair_ok(mode) ? REPAIR[mo
 const char *pin_repair_mode_text(pin_kind_t kind, int mode)
 {
     if (kind == PIN_KIND_HDV && mode == PIN_REPAIR_RETRY) {
-        static char hdv[512];
-        snprintf(hdv, sizeof hdv, "%s Retry is the only option with HDV, switch to DV to see more options.",
+        static char hdv[768];
+        snprintf(hdv, sizeof hdv, "%s Retry is the only option with HDV, switch to DV to see more options. To also re-encode the frames that "
+                 "stay damaged, choose one of the formats that do (all but the raw transport stream).",
                  REPAIR[mode].text);
         return hdv;
     }

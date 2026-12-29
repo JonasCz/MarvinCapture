@@ -690,6 +690,9 @@ typedef enum {
     PIN_FMT_ANALOG_HEVC_MKV,
     PIN_FMT_DV_H264_MKV,
     PIN_FMT_DV_HEVC_MKV,
+    /* Appended. .m2t (default) or .ts: the tape's transport stream with its damaged GOPs encoded again
+     * and damaged audio silenced; everything else as it came. Listed after PIN_FMT_HDV_TS. */
+    PIN_FMT_HDV_TS_REPAIR,
     PIN_FMT_COUNT
 } pin_format_t;
 
@@ -735,7 +738,10 @@ typedef struct {
  * the decoder had to conceal) are encoded again from the decoded, concealed pictures as MPEG-2
  * of the same size and bit rate; the files' timestamps start at 0 and run without gaps, and
  * they always split into scenes (scene_split_forced). If the machine cannot keep up with the
- * checking or the repairs, the capture ends with an error. See docs/reference/hdv.md ("MOV and MKV"). */
+ * checking or the repairs, the capture ends with an error. See docs/reference/hdv.md ("MOV and MKV").
+ * PIN_FMT_HDV_TS_REPAIR is checked and repaired the same way, but stays the tape's transport stream
+ * (its timestamps, timecode and recording date; a tape without damage gives the same file as
+ * PIN_FMT_HDV_TS) and splits only if asked to. */
 PIN_API int pin_formats(pin_kind_t kind, pin_format_info_t *out, int max);
 PIN_API pin_status_t pin_format_info(pin_format_t f, pin_format_info_t *out);
 
@@ -784,9 +790,7 @@ PIN_API void pin_format_scene_split_help(pin_format_t f, char *out, size_t cap);
  * "" for an unknown kind. Every kind: that AVI and MOV need a clean finish (their index / movie
  * header is written at the end, so a capture cut off by a power loss or a pulled drive leaves a file
  * many players cannot open) and which of its formats stay readable (MKV, raw .dv, raw .m2t).
- * HDV also: that MOV and MKV are not truly lossless (damaged GOPs are re-encoded with the
- * damage concealed, which editors take better, but the damage can no longer be seen as such)
- * and that the raw .m2t is. 1024 bytes are enough. */
+ * What a format does with damaged frames is in its pin_format_options_t.note. 1024 bytes are enough. */
 PIN_API void pin_format_kind_help(pin_kind_t kind, char *out, size_t cap);
 
 /* The format settings of pin_capture_opts_t and which format each applies to. */
@@ -910,7 +914,7 @@ typedef struct {
     int max_duration_minutes;   /* stop after this long of capture time, signal/data or not;
                                     0 = never. The time spent winding back and re-reading for a
                                     retry is not counted. Appended field, ABI-compatible. */
-    char ts_extension[8];       /* extension of a raw HDV transport stream file (PIN_FMT_HDV_TS),
+    char ts_extension[8];       /* extension of an HDV transport stream file (PIN_FMT_HDV_TS, _TS_REPAIR),
                                     without the dot: "" = "m2t", or "ts" to keep the name the user
                                     gave. Appended field, ABI-compatible. */
     /* Appended fields, ABI-compatible: the format settings (pin_format_options() says which

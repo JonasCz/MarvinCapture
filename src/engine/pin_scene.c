@@ -65,6 +65,7 @@ static void state_from_record(pin_scene_state_t *s, const pin_scene_record_t *r)
         s->tc_second = r->tc_second;
         s->tc_frame = r->tc_frame;
         s->tc_drop_frame = r->tc_drop_frame;
+        s->tc_source = r->tc_source;
         s->tc_index = r->frame_index;
     }
     if (r->date_valid) {
@@ -99,6 +100,7 @@ static void state_advance(pin_scene_state_t *state, const pin_scene_record_t *r)
         state->tc_second = r->tc_second;
         state->tc_frame = r->tc_frame;
         state->tc_drop_frame = r->tc_drop_frame;
+        state->tc_source = r->tc_source;
         state->tc_index = r->frame_index;
     }
     /* date and time only as a pair: a time without its date (a frame just after midnight that
@@ -181,7 +183,7 @@ static cont_t classify(const pin_scene_state_t *base, const pin_scene_record_t *
         return CONT_BREAK;
 
     cont_t tc_result = CONT_NEUTRAL;
-    if (base->tc_valid && r->tc_valid) {
+    if (base->tc_valid && r->tc_valid && base->tc_source == r->tc_source) {
         int nominal_fps = (int)(cfg->fps + 0.5);
         pin_scene_state_t rs;
         state_from_record(&rs, r);

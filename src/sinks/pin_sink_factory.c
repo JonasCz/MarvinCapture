@@ -34,6 +34,7 @@ pin_sink_t *pin_sink_create(pin_format_t format)
         return sink_rewrap_create(format);
     case PIN_FMT_HDV_MOV:
     case PIN_FMT_HDV_MKV:
+    case PIN_FMT_HDV_TS_REPAIR:
         return sink_hdvmux_create(format);
     case PIN_FMT_ANALOG_H264_MKV:
     case PIN_FMT_ANALOG_HEVC_MKV:

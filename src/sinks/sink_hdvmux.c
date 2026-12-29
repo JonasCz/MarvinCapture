@@ -48,6 +48,12 @@
  * decoder, the encoders or the muxer: the sink fails (PIN_ERR_CODEC, reencode_behind) and the
  * capture ends.
  *
+ * The third output, PIN_FMT_HDV_TS_REPAIR (m->fix), keeps the transport stream itself: the same check
+ * and the same repairs, but no muxer and no timeline of its own. hdv_tsfix.h holds the packets as they
+ * came; a GOP that is whole goes out as it came, a repair (and the GOP after it, where its leading B
+ * pictures went into the repair) replaces the video packets, on the camera's clock, and the audio is
+ * patched there too. Nothing is left out at the start or at a clock jump: what the tape has stays.
+ *
  * Shared with a future HDV to H.264 / HEVC sink, and to move out of here then (hdv_demux.h):
  * the timeline (span_close()'s placement by PTS and repeats, the leading-B and clock-jump rules
  * of gop_decide()), the audio placement (drain_audio()) and the error counts (mark_error()).
@@ -59,9 +65,11 @@
 #include "sinks_internal.h"
 #include "hdv_demux.h"
 #include "hdv_decode.h"
+#include "hdv_tsfix.h"
 #include "../core/pin_log.h"
 #include "../core/pin_fs.h"
 #include "../engine/pin_stop.h"
+#include "../engine/pin_format_opts.h"
 
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
@@ -69,6 +77,7 @@
 #include <libavutil/cpu.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/time.h>
+#include <libavutil/timecode.h>
 
 #include <pthread.h>
 #include <stdio.h>
@@ -109,11 +118,19 @@ typedef struct {
     int repeated;         /* of them, repeats of a neighbour (pictures lost) */
     hdv_seq_t seq;        /* the stream's values (the workers' own) */
     int gop_len;
+    int no_b;             /* no B pictures: the stream has none */
     AVPacket **out;       /* the result, in decode order */
     int nout;
     int failed;
     int done;
 } job_t;
+
+/* The timecode a GOP header gives output frame `at`. */
+typedef struct {
+    int known, zero;      /* zero: 00:00:00:00, a camera that writes no timecode there */
+    AVTimecode tc;
+    int64_t at;
+} gop_tc_t;
 
 typedef struct item {
     int kind;
@@ -123,6 +140,12 @@ typedef struct item {
     hdv_pics_t pics;          /* ITEM_PASS: the GOP */
     job_t job;            /* ITEM_SPAN */
     size_t bytes;
+    /* transport stream (m->fix): its packets go up to end_pkt */
+    int64_t end_pkt;
+    int vpid, apid;
+    int as_it_came;       /* ITEM_PASS: nothing of it is changed (pics is empty then) */
+    int jump;             /* the camera clock jumped in front of it */
+    gop_tc_t tc;          /* ITEM_SPAN: of the whole GOP before it, if there was one */
     struct item *next;
 } item_t;
 
@@ -133,6 +156,9 @@ typedef struct {
 
     /* ---- the writer thread (write_unit) */
     hdv_demux_t *dmx;          /* stage 1: transport stream -> GOPs, audio frames (hdv_demux.h) */
+
+    hdv_tsfix_t *fix;          /* the transport stream output; NULL: MOV / MKV */
+    int64_t first_pkt;         /* where its first GOP starts */
 
     /* ---- shared, under lock */
     pthread_mutex_t lock;
@@ -173,6 +199,10 @@ typedef struct {
     int tc_known;              /* the timecode of a frame `tc_back` frames after the file's first */
     int tc_h, tc_m, tc_s, tc_f, tc_drop;
     int64_t tc_back;
+    int aux_stream;            /* AUX-V is there: the timecode and date come with a GOP */
+    char rec_date[40];         /* "2008-02-16 16:03:54", AUX-V's; "" none */
+    gop_tc_t hdr_tc;           /* transport stream: the last whole GOP's */
+    int no_b;                  /* transport stream: its pictures are sent in display order */
     int64_t anchor_cam, anchor_out;  /* camera time <-> output frame */
     int anchor_valid;
     int64_t video_end;         /* output frames written */
@@ -297,7 +327,7 @@ static AVCodecContext *open_encoder(const hdvmux_t *m, const job_t *j)
     e->rc_buffer_size = si->vbv_bits > 0 ? si->vbv_bits : 7340032;
     e->rc_initial_buffer_occupancy = e->rc_buffer_size * 3 / 4;
     e->gop_size = j->gop_len >= 6 && j->gop_len <= 18 ? j->gop_len : 15;
-    e->max_b_frames = 2;
+    e->max_b_frames = j->no_b ? 0 : 2;
     e->flags |= AV_CODEC_FLAG_CLOSED_GOP;
     if (!si->progressive_seq)
         e->flags |= AV_CODEC_FLAG_INTERLACED_DCT | AV_CODEC_FLAG_INTERLACED_ME;
@@ -570,6 +600,10 @@ static int write_header(hdvmux_t *m, const hdv_seq_t *si)
     if (m->params.timecode_track &&
         (!m->tc_known || pin_sink_set_timecode(v, m->tc_h, m->tc_m, m->tc_s, m->tc_f, m->tc_drop, m->tc_back) != 0))
         pin_logf(PIN_LOG_INFO, "sink_hdvmux: no timecode at the start, the file gets none\n");
+    /* the camera's local time, no zone known: not as creation_time, which is UTC. MOV: the "day" text,
+     * Matroska: its tag for when something was recorded */
+    if (m->rec_date[0])
+        av_dict_set(&m->fmt->metadata, m->format == PIN_FMT_HDV_MOV ? "date" : "DATE_RECORDED", m->rec_date, 0);
     if (avformat_write_header(m->fmt, NULL) < 0)
         return -1;
     m->header_written = 1;
@@ -785,6 +819,117 @@ static void free_item(item_t *it)
     free(it);
 }
 
+/* The GOP headers the encoder wrote count from 0: the tape's timecode instead (zeros where the camera
+ * writes zeros). */
+static void repair_timecode(const gop_tc_t *g, AVPacket *q, int64_t frame)
+{
+    for (int i = 0; i + 8 <= q->size && i < 512; i++) {
+        uint8_t *d = q->data + i;
+        if (d[0] || d[1] || d[2] != 1 || d[3] != 0xB8)
+            continue;
+        unsigned v = 1u << 12;          /* the marker bit */
+        if (g->known && !g->zero) {
+            int fps = g->tc.fps, drop = g->tc.flags & AV_TIMECODE_FLAG_DROPFRAME;
+            int64_t day = 24LL * 3600 * fps, n = g->tc.start + frame - g->at;
+            if (drop)
+                day -= 24LL * 6 * 9 * 2 * (fps / 30);
+            n = (n % day + day) % day;
+            if (drop)
+                n = av_timecode_adjust_ntsc_framenum2((int)n, fps);
+            unsigned f = (unsigned)(n % fps), sec = (unsigned)(n / fps);
+            v |= (drop ? 1u << 24 : 0) | (sec / 3600 % 24) << 19 | (sec / 60 % 60) << 13 | (sec % 60) << 6 | f;
+        }
+        d[4] = (uint8_t)(v >> 17);      /* 25 bits, then closed_gop, broken_link and 5 zeros */
+        d[5] = (uint8_t)(v >> 9);
+        d[6] = (uint8_t)(v >> 1);
+        d[7] = (uint8_t)((v & 1) << 7 | (d[7] & 0x7F));
+        return;
+    }
+}
+
+/* An item into the transport stream: its packets as they came, or its pictures in their place. */
+static void fix_item(hdvmux_t *m, item_t *it)
+{
+    if (!m->silence) {
+        pthread_mutex_lock(&m->lock);
+        int sr = m->a_sr, ch = m->a_ch, kbps = m->a_kbps;
+        pthread_mutex_unlock(&m->lock);
+        if (sr > 0 && make_silence(m, sr, ch, kbps) && hdv_tsfix_silence(m->fix, m->silence, (size_t)m->silence_len) < 0)
+            set_error(m, PIN_ERR_NOMEM);
+    }
+    if (it->jump)
+        hdv_tsfix_jump(m->fix);
+    if (it->cam0 != NOPTS) {            /* (fix_silenced()) */
+        m->anchor_cam = it->cam0;
+        m->anchor_out = it->out_start;
+        m->anchor_valid = 1;
+    }
+    int rc;
+    if (it->out_start == 0 && hdv_tsfix_skip(m->fix, m->first_pkt, it->vpid, it->apid) < 0) {
+        rc = -1;
+    } else if (it->kind == ITEM_PASS && it->as_it_came) {
+        rc = hdv_tsfix_pass(m->fix, it->end_pkt, it->vpid, it->apid);
+    } else {
+        int n = it->kind == ITEM_PASS ? it->pics.n : it->job.nout;
+        hdv_tsfix_au_t *au = calloc((size_t)n + 1, sizeof(*au));
+        /* without a time on the camera's clock: after what came before */
+        int64_t cam0 = it->cam0 != NOPTS ? it->cam0 : m->anchor_valid ? m->anchor_cam +
+                       (int64_t)llround((it->out_start - m->anchor_out) * m->dur) : 0;
+        for (int i = 0; i < n && au; i++) {
+            int64_t shown = i;
+            if (it->kind == ITEM_PASS) {
+                au[i].data = it->pics.p[i].data;
+                au[i].len = it->pics.p[i].len;
+                shown = it->pics.p[i].tr;
+            } else {
+                AVPacket *q = it->job.out[i];
+                shown = q->pts;
+                if (av_packet_make_writable(q) >= 0)
+                    repair_timecode(it->tc.known ? &it->tc : &m->hdr_tc, q, it->out_start + shown);
+                au[i].data = q->data;
+                au[i].len = (size_t)q->size;
+            }
+            au[i].pts = cam0 + (int64_t)llround(shown * m->dur);
+            au[i].dts = cam0 + (int64_t)llround((m->no_b ? i : i - 1) * m->dur);
+        }
+        rc = au ? hdv_tsfix_replace(m->fix, it->end_pkt, it->vpid, it->apid, au, n) : -1;
+        free(au);
+    }
+    if (rc < 0)
+        set_error(m, PIN_ERR_IO);
+}
+
+/* hdv_tsfix_cb_t: packets for the file. */
+static int fix_write(void *user, const uint8_t *ts, size_t len)
+{
+    hdvmux_t *m = user;
+    avio_write(m->fmt->pb, ts, (int)len);
+    pthread_mutex_lock(&m->lock);
+    m->st.bytes_written += len;
+    pthread_mutex_unlock(&m->lock);
+    return m->fmt->pb->error < 0 ? -1 : 0;
+}
+
+/* hdv_tsfix_cb_t: silence was put in. The frames it plays with are "with error". */
+static void fix_silenced(void *user, int64_t pts, int n, int sr)
+{
+    hdvmux_t *m = user;
+    if (!m->anchor_valid)
+        return;
+    int64_t d = (pts - m->anchor_cam) & ((1LL << 33) - 1);
+    if (d >= 1LL << 32)
+        d -= 1LL << 33;
+    double at = m->anchor_out + d / m->dur;
+    pthread_mutex_lock(&m->lock);
+    m->st.audio_padded_samples += (uint64_t)n * 1152;
+    uint64_t before = m->st.frames_error;
+    pthread_mutex_unlock(&m->lock);
+    mark_error(m, (int64_t)floor(at + 0.01), (int64_t)ceil(at + n * 1152.0 * 90000 / sr / m->dur - 0.01), EF_AUDIO);
+    pthread_mutex_lock(&m->lock);
+    m->frames_silenced += m->st.frames_error - before;
+    pthread_mutex_unlock(&m->lock);
+}
+
 /* Writes the items at the head of the queue that are ready (final: waits for the repairs). */
 static void drain(hdvmux_t *m, int final, const hdv_seq_t *si)
 {
@@ -800,8 +945,11 @@ static void drain(hdvmux_t *m, int final, const hdv_seq_t *si)
             if (!done)
                 return;
         }
-        if (!m->header_written) {
+        if (!m->header_written && !m->fix) {
             if (m->header_failed)
+                return;
+            /* AUX-V's timecode and date: a later GOP's where the first one's pack was lost */
+            if (!final && m->aux_stream && (!m->tc_known || !m->rec_date[0]) && m->gops_seen < 5)
                 return;
             /* wait for the audio's parameters a little, as a demuxer probes */
             double fr = (double)si->fps_num / si->fps_den;
@@ -835,7 +983,9 @@ static void drain(hdvmux_t *m, int final, const hdv_seq_t *si)
             }
         }
         AVRational vtb = { si->fps_den, si->fps_num };
-        if (it->kind == ITEM_PASS) {
+        if (m->fix && !(it->kind == ITEM_SPAN && it->job.failed)) {
+            fix_item(m, it);
+        } else if (it->kind == ITEM_PASS) {
             AVPacket *pkt = av_packet_alloc();
             for (int i = 0; i < it->pics.n && pkt; i++) {
                 hdv_pic_t *p = &it->pics.p[i];
@@ -875,7 +1025,7 @@ static void drain(hdvmux_t *m, int final, const hdv_seq_t *si)
             mark_error(m, it->out_start, it->out_start + it->frames, EF_VIDEO);
 
         /* audio up to the end of this item, through its clock */
-        if (it->cam0 != NOPTS) {
+        if (it->cam0 != NOPTS && !m->fix) {
             m->anchor_cam = it->cam0;
             m->anchor_out = it->out_start;
             m->anchor_valid = 1;
@@ -883,7 +1033,8 @@ static void drain(hdvmux_t *m, int final, const hdv_seq_t *si)
         int64_t cam_end = NOPTS;
         if (m->anchor_valid)
             cam_end = m->anchor_cam + (int64_t)llround((m->video_end - m->anchor_out) * m->dur);
-        drain_audio(m, cam_end, 0, si);
+        if (!m->fix)
+            drain_audio(m, cam_end, 0, si);
 
         m->head = it->next;
         if (!m->head)
@@ -1040,6 +1191,8 @@ static void span_close(hdvmux_t *m, int64_t next_cam, const hdv_seq_t *si)
     j->repeated = repeated;
     j->seq = *si;
     j->gop_len = m->gop_len;
+    j->no_b = m->no_b;
+    it->tc = m->hdr_tc;
     it->out_start = m->frame_pos;
     it->frames = total;
     it->cam0 = origin;
@@ -1068,6 +1221,14 @@ static void span_close(hdvmux_t *m, int64_t next_cam, const hdv_seq_t *si)
         behind(m, "repairing damaged pictures");
 }
 
+/* The packets of g, and of what is in front of it, belong to it. */
+static void item_packets(item_t *it, const hdv_gop_t *g)
+{
+    it->end_pkt = g->end_pkt;
+    it->vpid = g->vpid;
+    it->apid = g->apid;
+}
+
 static item_t *span_new(hdvmux_t *m)
 {
     item_t *it = calloc(1, sizeof(*it));
@@ -1084,6 +1245,7 @@ static void span_add(hdvmux_t *m, hdv_gop_t *g, int drop_lead)
 {
     job_t *j = &m->span->job;
     hdv_pics_t *p = &g->pics;
+    item_packets(m->span, g);
     int lead = drop_lead && p->n && p->p[0].type == 1 ? p->p[0].tr : 0;
     int64_t end = NOPTS;
     int added = 0;
@@ -1136,21 +1298,52 @@ static void gop_drop_lead(hdv_pics_t *g, int lead)
     g->n = w;
 }
 
-/* The timecode for the timecode track, from the GOP header of the first good GOP: that of the GOP's
- * first picture in display order, of which `drop` are left out. The GOP goes to frame_pos. Zeros in
- * every header are what a camera without timecode writes (hdv_gop_time_nonzero()). */
-static void take_timecode(hdvmux_t *m, const hdv_pic_t *p, int drop)
+/* The timecode for the timecode track, of the first good GOP: AUX-V's, else the GOP header's; both are
+ * that of the GOP's first picture in display order, of which `drop` are left out. The GOP goes to
+ * frame_pos. Zeros in every header are what a camera without timecode there writes
+ * (hdv_gop_time_nonzero()). And the recording date. */
+static void take_timecode(hdvmux_t *m, const hdv_gop_t *g, const hdv_pic_t *p, int drop)
 {
-    if (m->tc_known || p->gop_off < 0 || (size_t)p->gop_off + 8 > p->len)
+    const hdv_auxv_t *x = g->has_aux ? &g->aux : NULL;
+    if (!m->rec_date[0] && x && x->date_valid && x->time_valid)
+        snprintf(m->rec_date, sizeof(m->rec_date), "%04d-%02d-%02d %02d:%02d:%02d", x->year % 10000, x->month % 100,
+                 x->day % 100, x->hour % 100, x->minute % 100, x->second % 100);
+    if (m->tc_known)
+        return;
+    if (x && x->tc_valid) {
+        m->tc_drop = x->drop_frame;
+        m->tc_h = x->hours;
+        m->tc_m = x->minutes;
+        m->tc_s = x->seconds;
+        m->tc_f = x->frames;
+        m->tc_known = 1;
+    } else if (p->gop_off >= 0 && (size_t)p->gop_off + 8 <= p->len) {
+        const uint8_t *t = p->data + p->gop_off + 4;
+        m->tc_drop = t[0] >> 7;
+        m->tc_h = (t[0] >> 2) & 31;
+        m->tc_m = (t[0] & 3) << 4 | t[1] >> 4;
+        m->tc_s = (t[1] & 7) << 3 | t[2] >> 5;
+        m->tc_f = (t[2] & 31) << 1 | t[3] >> 7;
+        m->tc_known = m->tc_h || m->tc_m || m->tc_s || m->tc_f;
+    }
+    m->tc_back = m->frame_pos - drop;
+}
+
+/* Transport stream: the timecode in the GOP header of a whole GOP whose first picture in display
+ * order is frame `at`, to go on with in the headers of a repair (repair_timecode()). */
+static void header_timecode(hdvmux_t *m, const hdv_pic_t *p, int64_t at, const hdv_seq_t *si)
+{
+    if (p->gop_off < 0 || (size_t)p->gop_off + 8 > p->len)
         return;
     const uint8_t *t = p->data + p->gop_off + 4;
-    m->tc_drop = t[0] >> 7;
-    m->tc_h = (t[0] >> 2) & 31;
-    m->tc_m = (t[0] & 3) << 4 | t[1] >> 4;
-    m->tc_s = (t[1] & 7) << 3 | t[2] >> 5;
-    m->tc_f = (t[2] & 31) << 1 | t[3] >> 7;
-    m->tc_back = m->frame_pos - drop;
-    m->tc_known = m->tc_h || m->tc_m || m->tc_s || m->tc_f;
+    int hh = (t[0] >> 2) & 31, mm = (t[0] & 3) << 4 | t[1] >> 4, ss = (t[1] & 7) << 3 | t[2] >> 5,
+        ff = (t[2] & 31) << 1 | t[3] >> 7;
+    AVRational rate = { si->fps_num, si->fps_den };
+    m->hdr_tc.zero = !(hh || mm || ss || ff);
+    m->hdr_tc.known = hh < 24 && mm < 60 && ss < 60 &&
+                      av_timecode_init_from_components(&m->hdr_tc.tc, rate, (t[0] >> 7) && si->fps_den == 1001 ?
+                                                       AV_TIMECODE_FLAG_DROPFRAME : 0, hh, mm, ss, ff, NULL) >= 0;
+    m->hdr_tc.at = at;
 }
 
 /* A GOP whose frames are all back from the decoder: passed through, or repaired. */
@@ -1161,6 +1354,9 @@ static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
     m->dur = 90000.0 * si->fps_den / si->fps_num;
     double fps = (double)si->fps_num / si->fps_den;
     int first_of_file = m->gops_seen++ == 0;
+    if (first_of_file)
+        m->first_pkt = gp->p[0].pkt;
+    m->aux_stream |= g->aux_stream;
 
     /* whole? an I picture first, temporal_references 0..n-1, decodable in this order, no
      * packet lost */
@@ -1169,7 +1365,9 @@ static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
     memset(seen, 0, sizeof(seen));
     for (int i = 0; i < gp->n && valid; i++) {
         const hdv_pic_t *p = &gp->p[i];
-        if (p->damaged || p->type < 1 || p->type > 3 || p->tr >= gp->n || seen[p->tr] ||
+        /* (the end of a capture may cut the last GOP: pictures after these are missing, no damage) */
+        int cut = m->fix && g->last && p->tr >= gp->n && p->tr <= HDV_MAX_GOP_PICS;
+        if (p->damaged || p->type < 1 || p->type > 3 || (p->tr >= gp->n && !cut) || seen[p->tr] ||
             p->tr < i - 1 || (i > 0 && p->type == 1))
             valid = 0;
         else
@@ -1193,7 +1391,9 @@ static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
     }
     /* the leading B pictures refer to a picture this file does not have: they will be left out,
      * and the decoder (which had nothing before them, or another recording) is not asked about them */
-    int no_ref = first_of_file || jump || (!m->prev_pass_ok && !m->span);
+    int no_ref = first_of_file || jump;
+    if (m->fix && gp->p[0].pts != NOPTS && gp->p[0].dts != NOPTS && valid && gp->p[0].tr == 0 && gp->n > 1)
+        m->no_b = ((gp->p[0].pts - gp->p[0].dts) & ((1LL << 33) - 1)) == 0;
 
     /* what the decoder says: every picture back, none concealed */
     int dec_bad = g->dec_error;
@@ -1201,6 +1401,17 @@ static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
         int skip = no_ref && i > 0 && gp->p[i].type == 3 && gp->p[0].type == 1 && gp->p[i].tr < gp->p[0].tr;
         if (!skip && !hdv_pic_ok(g, i))
             dec_bad = 1;
+    }
+
+    /* A repair handed over in parts ended right in front of this GOP: the leading B pictures refer to
+     * its last picture, so they are a repair of their own. */
+    if (valid && !no_ref && !gap && !dec_bad && !m->prev_pass_ok && !m->span && lead > 0 && !closed) {
+        if (!(m->span = span_new(m))) {
+            set_error(m, PIN_ERR_NOMEM);
+            return;
+        }
+        item_packets(m->span, g);
+        m->span->end_pkt = gp->p[0].pkt;    /* (it has no packets of its own) */
     }
 
     {
@@ -1256,7 +1467,7 @@ static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
             if (lead > 0 && !closed)
                 drop = lead;
         }
-    } else if (no_ref && lead > 0 && !closed) {
+    } else if (no_ref && lead > 0 && !closed && !m->fix) {
         drop = lead;
     }
     if (drop) {
@@ -1265,7 +1476,7 @@ static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
             m->pics_dropped += (uint64_t)drop;
     }
     m->span_took_lead = 0;
-    take_timecode(m, &gp->p[0], drop);
+    take_timecode(m, g, &gp->p[0], drop);
 
     item_t *it = calloc(1, sizeof(*it));
     if (!it) {
@@ -1279,6 +1490,14 @@ static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
     it->out_start = m->frame_pos;
     it->cam0 = cam != NOPTS ? cam + (int64_t)llround(drop * m->dur) : NOPTS;
     it->bytes = hdv_pics_bytes(&it->pics);
+    if (m->fix) {
+        item_packets(it, g);
+        it->jump = jump;
+        it->as_it_came = !drop && it->pics.p[0].pes_start && g->end_exact;
+        header_timecode(m, &it->pics.p[0], it->out_start - drop, si);
+        if (it->as_it_came)
+            hdv_pics_free(&it->pics);   /* hdv_tsfix has the packets */
+    }
     m->frame_pos += it->frames;
     m->last_cam_end = it->cam0 != NOPTS ? it->cam0 + (int64_t)llround(it->frames * m->dur) : NOPTS;
     m->prev_pass_ok = 1;
@@ -1349,8 +1568,10 @@ static void *dec_main(void *arg)
                 pthread_cond_broadcast(&m->enc_wake);
                 pthread_mutex_unlock(&m->lock);
                 drain(m, 1, &last_seq);
-                if (get_error(m) == PIN_OK)
+                if (get_error(m) == PIN_OK && !m->fix)
                     drain_audio(m, NOPTS, 1, &last_seq);
+                if (get_error(m) == PIN_OK && m->fix && hdv_tsfix_finish(m->fix) < 0)
+                    set_error(m, PIN_ERR_IO);
             }
             hdv_gop_free(g);
             ended = 1;
@@ -1404,17 +1625,18 @@ static void on_gop(void *user, hdv_gop_t *g)
 static void on_audio(void *user, const uint8_t *d, int len, int64_t cam, int sr, int ch, int kbps)
 {
     hdvmux_t *m = user;
-    uint8_t *c = malloc((size_t)len);
-    if (!c)
+    uint8_t *c = m->fix ? NULL : malloc((size_t)len);     /* (hdv_tsfix takes care of the audio) */
+    if (!c && !m->fix)
         return;
-    memcpy(c, d, (size_t)len);
+    if (c)
+        memcpy(c, d, (size_t)len);
     pthread_mutex_lock(&m->lock);
     if (!m->a_sr) {
         m->a_sr = sr;
         m->a_ch = ch;
         m->a_kbps = kbps;
     }
-    if (sr == m->a_sr && ch == m->a_ch && m->aq_n == m->aq_cap) {
+    if (c && sr == m->a_sr && ch == m->a_ch && m->aq_n == m->aq_cap) {
         int cap = m->aq_cap ? m->aq_cap * 2 : 64;
         aframe_t *q = realloc(m->aq, (size_t)cap * sizeof(*q));
         if (q) {
@@ -1422,7 +1644,7 @@ static void on_audio(void *user, const uint8_t *d, int len, int64_t cam, int sr,
             m->aq_cap = cap;
         }
     }
-    if (sr == m->a_sr && ch == m->a_ch && m->aq_n < m->aq_cap) {
+    if (c && sr == m->a_sr && ch == m->a_ch && m->aq_n < m->aq_cap) {
         m->aq[m->aq_n++] = (aframe_t){ c, len, cam };
         c = NULL;
     }
@@ -1448,7 +1670,10 @@ static pin_status_t hdvmux_open(pin_sink_t *s, const char *path, const pin_sink_
      * an hour of HDV). A capture that ends uncleanly (kill, power loss, pulled drive, ENOSPC at
      * the trailer) leaves an mdat that no player can open; MKV stays readable. */
     const char *muxer = m->format == PIN_FMT_HDV_MOV ? "mov" : "matroska";
-    avformat_alloc_output_context2(&m->fmt, NULL, muxer, path);
+    if (m->format == PIN_FMT_HDV_TS_REPAIR)
+        m->fmt = avformat_alloc_context();      /* no muxer: only its file is used */
+    else
+        avformat_alloc_output_context2(&m->fmt, NULL, muxer, path);
     if (!m->fmt)
         return PIN_ERR_CODEC;
     int rc;
@@ -1462,6 +1687,11 @@ static pin_status_t hdvmux_open(pin_sink_t *s, const char *path, const pin_sink_
     if (rc < 0)
         return PIN_ERR_IO;
     m->file_created = 1;
+    if (m->format == PIN_FMT_HDV_TS_REPAIR) {
+        hdv_tsfix_cb_t fcb = { fix_write, fix_silenced, m };
+        if (!(m->fix = hdv_tsfix_create(&fcb)))
+            return PIN_ERR_NOMEM;
+    }
     hdv_demux_cb_t cb = { on_gop, on_audio, on_error, m };
     m->dmx = hdv_demux_create(&cb, params->interlaced ? params->top_field_first != 0 : -1);
     if (!m->dmx)
@@ -1492,6 +1722,10 @@ static pin_status_t hdvmux_write_unit(pin_sink_t *s, const uint8_t *data, size_t
     pin_status_t e = get_error(m);
     if (e != PIN_OK)
         return e;
+    if (m->fix && hdv_tsfix_push(m->fix, data, len) < 0) {
+        set_error(m, PIN_ERR_NOMEM);
+        return PIN_ERR_NOMEM;
+    }
     hdv_demux_feed(m->dmx, data, len);
     int pmt_audio = hdv_demux_pmt_audio(m->dmx);
     pthread_mutex_lock(&m->lock);
@@ -1606,6 +1840,7 @@ static pin_status_t hdvmux_close(pin_sink_t *s)
     }
     hdv_decoder_free(m->dec);
     hdv_demux_free(m->dmx);
+    hdv_tsfix_free(m->fix);
     for (int i = 0; i < m->aq_n; i++)
         free(m->aq[i].data);
     free(m->aq);
@@ -1633,7 +1868,7 @@ static void hdvmux_get_status(pin_sink_t *s, pin_sink_status_t *out)
 
 pin_sink_t *sink_hdvmux_create(pin_format_t format)
 {
-    if (format != PIN_FMT_HDV_MOV && format != PIN_FMT_HDV_MKV)
+    if (!pin_fmt_hdv_repairs(format))
         return NULL;
     pin_sink_t *s = calloc(1, sizeof(*s));
     hdvmux_t *m = calloc(1, sizeof(*m));
@@ -1655,7 +1890,7 @@ pin_sink_t *sink_hdvmux_create(pin_format_t format)
     s->write_unit = hdvmux_write_unit;
     s->close = hdvmux_close;
     s->get_status = hdvmux_get_status;
-    s->supports_title = 1;
+    s->supports_title = format != PIN_FMT_HDV_TS_REPAIR;    /* (there the session puts it into the stream) */
     return s;
 }
 

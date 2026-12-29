@@ -121,10 +121,8 @@ static void pat_pmt_scan_one(const uint8_t *pkt, hdv_pid_map_t *map)
              * with the same mp2 decoder. */
             if ((stream_type == 0x03 || stream_type == 0x04) && audio_pid < 0)
                 audio_pid = es_pid;
-            /* Sony/Canon HDV AUX-V/AUX-A private streams are commonly
-             * signalled with stream_type 0xA0/0xA1; best-effort, see
-             * header comment. */
-            if ((stream_type == 0xA0 || stream_type == 0xA1) && aux_pid < 0)
+            /* AUX-V (IEC 61834-11 Table 62); 0xA0 is AUX-A, which a Canon lists first */
+            if (stream_type == 0xA1 && aux_pid < 0)
                 aux_pid = es_pid;
             es += 5 + es_info_length;
         }
@@ -415,4 +413,143 @@ size_t hdv_find_sequence_header(const uint8_t *es, size_t len)
 int hdv_gop_time_nonzero(const hdv_gop_time_t *g)
 {
     return g && g->found && (g->hours || g->minutes || g->seconds || g->pictures);
+}
+
+/* ---- AUX-V (IEC 61834-11 8.3.6 Table 43, 8.7.10.2 Table 72) ------------- */
+
+/* Two BCD digits, the tens in the bits of tens_mask above the units: -1 if they are none. */
+static int bcd(uint8_t b, int tens_mask)
+{
+    int tens = (b >> 4) & tens_mask, units = b & 0x0F;
+    return tens > 9 || units > 9 ? -1 : tens * 10 + units;
+}
+
+static int within(int v, int lo, int hi)
+{
+    return v >= lo && v <= hi;
+}
+
+/* The video frame pack at b: keyword, length, then the fields; b[i] is byte i + 1 of Table 43. */
+static int video_frame_pack(const uint8_t *b, hdv_auxv_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    int rate = b[21] & 0x0F;                /* frame_rate_code: 25 or 29.97 Hz, else no HDV2 pack */
+    if (rate != 3 && rate != 4)
+        return 0;
+    if (b[5] == 0xFF || (b[6] & 0x0F) == 5)
+        return 0;                           /* the end of a recording: about no picture */
+    out->dts = (int64_t)b[10] | (int64_t)b[11] << 8 | (int64_t)b[12] << 16 | (int64_t)b[13] << 24 |
+               (int64_t)(b[14] & 1) << 32;
+    out->rec_start = !(b[43] & 0x20);       /* REC ST: 0 = included */
+    int pe = b[30];                         /* which of the three parts are valid */
+    if (pe & 1) {
+        out->frames = bcd(b[31], 3);
+        out->seconds = bcd(b[32], 7);
+        out->minutes = bcd(b[33], 7);
+        out->hours = bcd(b[34], 3);
+        /* (the flag is always 1 at 25 Hz, where there is no drop frame) */
+        out->drop_frame = rate == 4 && (b[31] & 0x40);
+        out->tc_valid = within(out->hours, 0, 23) && within(out->minutes, 0, 59) &&
+                        within(out->seconds, 0, 59) && within(out->frames, 0, rate == 4 ? 29 : 24);
+    }
+    if (pe & 2) {
+        int year = bcd(b[38], 0xF);
+        out->day = bcd(b[36], 3);
+        out->month = bcd(b[37], 1);
+        out->year = 2000 + year;            /* HDV is of 2003 */
+        out->date_valid = within(out->day, 1, 31) && within(out->month, 1, 12) && year >= 0;
+    }
+    if (pe & 4) {
+        out->second = bcd(b[40], 7);
+        out->minute = bcd(b[41], 7);
+        out->hour = bcd(b[42], 3);
+        out->time_valid = within(out->hour, 0, 23) && within(out->minute, 0, 59) && within(out->second, 0, 59);
+    }
+    return 1;
+}
+
+/* The length of a PES packet by its header, 0 when it cannot be told yet. */
+static size_t pes_whole(const uint8_t *pes, size_t len)
+{
+    return len < 6 ? 0 : 6 + ((size_t)pes[4] << 8 | pes[5]);
+}
+
+int hdv_auxv_parse(const uint8_t *pes, size_t len, hdv_auxv_t *out)
+{
+    if (!pes || !out || len < 6 || pes[0] || pes[1] || pes[2] != 1 || pes[3] != 0xBF)
+        return 0;
+    size_t end = pes_whole(pes, len);
+    if (end > len)
+        return 0;
+    for (size_t i = 6; i + 2 <= end;) {
+        int key = pes[i];
+        /* 00h-3Fh: four bytes; 40h-7Fh: as many as the byte after the keyword says */
+        size_t n = key < 0x40 ? 5 : 2 + (size_t)pes[i + 1];
+        if (key > 0x7F || i + n > end)
+            return 0;
+        if (key == 0x44)
+            return n >= 2 + 0x39 && video_frame_pack(pes + i, out);
+        i += n;
+    }
+    return 0;
+}
+
+static void auxv_done(hdv_auxv_reader_t *r)
+{
+    r->on = 0;
+    hdv_auxv_t a;
+    if (hdv_auxv_parse(r->pes, r->len, &a))
+        r->pack[r->n++ % HDV_AUXV_KEEP] = a;
+}
+
+void hdv_auxv_feed(hdv_auxv_reader_t *r, const uint8_t *ts_packets, size_t n_packets, int pid)
+{
+    if (!r || !ts_packets)
+        return;
+    if (pid < 0)
+        pid = HDV_AUX_PID_DEFAULT;
+    for (size_t i = 0; i < n_packets; i++) {
+        const uint8_t *pkt = ts_packets + i * HDV_TS_PACKET_SIZE;
+        if (pkt[0] != HDV_TS_SYNC_BYTE || ts_pid(pkt) != pid)
+            continue;
+        size_t plen;
+        int off = ts_payload(pkt, &plen, NULL);
+        if (pkt[1] & 0x80) {
+            r->on = 0;
+            continue;
+        }
+        if (off < 0)
+            continue;
+        int cc = pkt[3] & 0x0F;
+        if (pkt[1] & 0x40) {
+            r->on = 1;
+            r->len = 0;
+        } else if (r->on && cc != ((r->cc + 1) & 0x0F)) {
+            r->on = 0;
+        }
+        r->cc = cc;
+        if (!r->on)
+            continue;
+        if (r->len + plen > sizeof(r->pes))
+            plen = sizeof(r->pes) - r->len;
+        memcpy(r->pes + r->len, pkt + off, plen);
+        r->len += plen;
+        size_t whole = pes_whole(r->pes, r->len);
+        if (whole > sizeof(r->pes))
+            r->on = 0;
+        else if (whole && r->len >= whole)
+            auxv_done(r);
+    }
+}
+
+const hdv_auxv_t *hdv_auxv_find(const hdv_auxv_reader_t *r, int64_t dts)
+{
+    if (!r)
+        return NULL;
+    for (unsigned k = 1; k <= HDV_AUXV_KEEP && k <= r->n; k++) {   /* the latest first */
+        const hdv_auxv_t *a = &r->pack[(r->n - k) % HDV_AUXV_KEEP];
+        if (((a->dts ^ dts) & ((1LL << 33) - 1)) == 0)
+            return a;
+    }
+    return NULL;
 }

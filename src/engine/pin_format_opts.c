@@ -40,6 +40,16 @@ int pin_fmt_always_splits(pin_format_t f)
     return f == PIN_FMT_HDV_MOV || f == PIN_FMT_HDV_MKV;
 }
 
+int pin_fmt_hdv_repairs(pin_format_t f)
+{
+    return f == PIN_FMT_HDV_MOV || f == PIN_FMT_HDV_MKV || f == PIN_FMT_HDV_TS_REPAIR;
+}
+
+int pin_fmt_is_hdv_ts(pin_format_t f)
+{
+    return f == PIN_FMT_HDV_TS || f == PIN_FMT_HDV_TS_REPAIR;
+}
+
 static int is_dv(pin_format_t f)
 {
     return f == PIN_FMT_DV_H264_MKV || f == PIN_FMT_DV_HEVC_MKV;
@@ -141,6 +151,15 @@ pin_status_t pin_fmt_options(pin_format_t f, pin_format_options_t *out)
         COPY(out->timecode_track_help,
              "Editing programs then show the tape's timecode instead of starting every clip at 00:00:00:00.");
     }
+
+    if (f == PIN_FMT_HDV_TS)
+        COPY(out->note, "An exact copy of the tape, including any errors.");
+    else if (f == PIN_FMT_HDV_TS_REPAIR)
+        COPY(out->note, "Damaged frames are re-encoded, everything else stays exactly as on the tape. Works better in "
+                        "editing programs, but is not lossless and hides where the damage was.");
+    else if (pin_fmt_hdv_repairs(f))
+        COPY(out->note, "Damaged frames are re-encoded, all others are copied unchanged. Works better in editing "
+                        "programs, but is not lossless and hides where the damage was.");
 
     if (pin_fmt_is_hwenc(f)) {
         if (is_dv(f))

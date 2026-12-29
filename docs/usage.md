@@ -165,11 +165,12 @@ held frames are appended to the previous file instead, so a few odd frames
 with a weird timecode at the end of a scene or tape don't leave a tiny file
 behind (the very first file is always created). Only content-triggered splits
 are deferred this way; a hard size limit would not be. Details:
-`src/engine/pin_split.h`. HDV has only the GOP timecode: a break counts after three
-GOPs, and the new file starts with PAT, PMT and the picture that opens the GOP where
-the new timecode begins ([hdv.md](reference/hdv.md#scene-split---split)). HDV to MOV / MKV always
+`src/engine/pin_split.h`. HDV: the timecode, recording date and rec start mark the camera recorded, and its clock; a break counts
+after three GOPs, and the new file starts with PAT, PMT and the picture that opens the GOP where
+the new recording begins ([hdv.md](reference/hdv.md#scene-split---split)). HDV to MOV / MKV always
 splits, `--split` or not: those files are written live with damaged GOPs repaired and
-timestamps from 0 ([hdv.md](reference/hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)).
+timestamps from 0 ([hdv.md](reference/hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)). The repaired transport stream
+(`--format hdv-ts-repair`) keeps the tape's timing and splits only if asked to.
 
 **Tapes that mix formats.** The capture follows the stream: DV <-> HDV, PAL <-> NTSC,
 DV's 4:3 / 16:9 and audio mode (sample rate, channels, 12 / 16 bit), HDV's size, frame
@@ -404,7 +405,7 @@ as video, so every "err" frame is in at least one line:
 |---|---|---|
 | DV | an audio block missing, with the error code, or muted | any other: STA status, a missing video, VAUX, subcode or header block |
 | HDV `.m2t` | gap, transport error or bad sync byte on the audio PID | any other: the picture's own damage or its reference's, data lost in transit (which PID is unknown; if audio went too, its counter shows it), damage on PAT / PMT / AUX |
-| HDV MOV / MKV | audio replaced by silence | re-encoded picture |
+| HDV MOV / MKV, repaired `.m2t` | audio replaced by silence | re-encoded picture |
 
 The fields are in `pin_status_snapshot_t` (`frames_error_video` / `_audio`, "Frame counters by cause", `head_blocks` / `head_bad`, `device_buffer_peak` / `_avg`, `usb_bytes_per_s`).
 

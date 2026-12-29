@@ -206,7 +206,7 @@ pin_stop_reason_t pin_stop_writer_failure(pin_format_t fmt, pin_status_t last_er
     if (!detail || !cap)
         return PIN_STOP_WRITE_ERROR;
     detail[0] = 0;
-    int hdv = fmt == PIN_FMT_HDV_MOV || fmt == PIN_FMT_HDV_MKV;
+    int hdv = pin_fmt_hdv_repairs(fmt);
     const char *raw = hdv ? "the raw transport stream (.m2t)" : "raw DV (.dv)";
     switch (sink_fail) {
     case PIN_SINK_FAIL_NO_AUDIO:
@@ -231,10 +231,10 @@ pin_stop_reason_t pin_stop_writer_failure(pin_format_t fmt, pin_status_t last_er
         if (sink_fail == PIN_SINK_FAIL_REENCODE_BEHIND) {
             snprintf(detail, cap, "checking and repairing the HDV stream could not keep "
                      "up with the capture (too slow a computer, or too much damage); capture to the "
-                     "raw transport stream (.m2t) instead");
+                     "format \"Raw transport stream\" (.m2t) instead");
             return PIN_STOP_ERROR;
         }
-        if (fmt == PIN_FMT_HDV_MOV || fmt == PIN_FMT_HDV_MKV) {
+        if (hdv) {
             snprintf(detail, cap, "repairing a damaged part of the HDV stream failed");
             return PIN_STOP_ERROR;
         }

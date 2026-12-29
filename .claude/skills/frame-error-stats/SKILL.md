@@ -66,7 +66,7 @@ Traps (all learned the hard way):
 - The HDV replay (`replay_run_ts()`) hands what precedes the first video PES
   (SDT, PAT, PMT) to the write callback only, like the reassembler's PAT/PMT
   unit: on `dv_on_unit()` it would count as a picture with a PES error.
-- HDV into MOV / MKV is different: its frames are not "with error" at arrival
+- HDV into MOV / MKV and the repaired transport stream (`pin_fmt_hdv_repairs()`) is different: its frames are not "with error" at arrival
   (`dv_on_unit()` counts them with err 0); the file's sink counts them itself
   (`sink_hdvmux.c`: re-encoded frames, frames repeated for lost pictures, frames whose
   audio was replaced by silence; `pin_sink_status_t.frames_error` / `frames_repeated`).
