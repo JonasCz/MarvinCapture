@@ -4431,6 +4431,9 @@ static void start_capture_now(pin_session_t *s, uint16_t camera_node)
     }
 }
 
+/* After a capture's PLAY a deck still shown stopped is taken as starting for so long. */
+#define PLAY_SHOWN_STOPPED_S 10.0
+
 /* A capture that sent PLAY itself (start_deck) and waits for the first frame to open its file.
  * Caller holds the lock. */
 static int waiting_first_frame(const pin_session_t *s)
@@ -8455,6 +8458,12 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         pin_vidfmt_label(s->height, out->video_fps_num, out->video_fps_den,
                          out->video_interlaced, out->video_label, sizeof(out->video_label));
     out->progress_percent = -1;
+    /* A capture's own PLAY and no frame yet. The deck may still be shown stopped: the next
+     * status poll has not answered, or the deck is still starting. */
+    const int no_frame_yet = waiting_first_frame(s) ||
+                             (s->state == PIN_STATE_CAPTURING && s->frames == 0);
+    const int play_starting = no_frame_yet && s->start_play_sent && s->deck == PIN_DECK_STOPPED &&
+                              pin_session_now() - s->start_play_s < PLAY_SHOWN_STOPPED_S;
     if (s->state == PIN_STATE_PREPARING) {
         snprintf(out->detail, sizeof(out->detail), "%s", s->step_text[0] ? s->step_text : "Preparing the device");
         double expect = g_prepare_expected_s[s->input == PIN_INPUT_DV ? 0 : 1];
@@ -8468,6 +8477,17 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
          * what to do next), like the status bar (pin_format_status_short()), until the next one */
         pin_ui_stop_status_text(out->stop_text, s->stop_reason, s->stop_no_video, s->input, s->signal,
                                 s->camera_present, s->deck, out->detail, sizeof(out->detail));
+    } else if (!s->signal && s->input == PIN_INPUT_DV && s->camera_present != 0 &&
+               (s->state == PIN_STATE_CAPTURING || waiting_first_frame(s)) &&
+               (s->deck == PIN_DECK_PLAYING || play_starting)) {
+        /* playing, nothing arrives: the gap after the rewind-first, else a blank part or the
+         * end of the recording. Before the READY text below: right after the rewind the capture
+         * is usually still READY, waiting for its first frame; the frame count is then still the
+         * last capture's */
+        snprintf(out->detail, sizeof(out->detail), "%s",
+                 pin_ui_dv_playing_no_signal_text(
+                     s->capture_opts.start_deck && s->capture_opts.rewind_first && s->rewind_done,
+                     !no_frame_yet && s->frames > 0, s->capture_opts.idle_stop_minutes > 0));
     } else if (!s->signal && s->input == PIN_INPUT_DV &&
                (s->state == PIN_STATE_READY || s->state == PIN_STATE_REWINDING ||
                 (s->state == PIN_STATE_CAPTURING &&
@@ -8476,16 +8496,6 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
          * the generic "no signal" */
         snprintf(out->detail, sizeof(out->detail), "%s",
                  pin_ui_dv_no_signal_text(s->state, s->camera_present, s->deck));
-    } else if (!s->signal && s->input == PIN_INPUT_DV &&
-               (s->state == PIN_STATE_CAPTURING || waiting_first_frame(s)) &&
-               s->deck == PIN_DECK_PLAYING) {
-        /* playing, nothing arrives: the gap after the rewind-first, else a blank part or the
-         * end of the recording. Right after the rewind the capture is usually still READY,
-         * waiting for its first frame; the frame count is then still the last capture's */
-        snprintf(out->detail, sizeof(out->detail), "%s",
-                 pin_ui_dv_playing_no_signal_text(
-                     s->capture_opts.start_deck && s->capture_opts.rewind_first && s->rewind_done,
-                     !waiting_first_frame(s) && s->frames > 0, s->capture_opts.idle_stop_minutes > 0));
     } else if (s->state == PIN_STATE_READY && !s->signal && s->input != PIN_INPUT_DV) {
         snprintf(out->detail, sizeof(out->detail),
                  "No video signal on the %s input. Check the cable and that the source is running.",
