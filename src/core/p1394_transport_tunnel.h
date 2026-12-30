@@ -71,10 +71,13 @@ typedef struct {
 
 /* dv image registers the transport reads (docs/reference/fpga-dv.md#registers) */
 #define P1394_DV_R_IDENT   0x20   /* 'D', 'V', HDL revision, build options */
+#define P1394_DV_R_OFF_WHY 0x3b   /* R: why the PCI layer went off (sticky): b0 interlock, b1 keep-alive, b2 host, b3 GNT#;
+                                   * 3c-3f the status word (b3:0 of 3c: the fault code) */
 #define P1394_DV_R_STATUS  0x41   /* status: b1 fault, b5 keep-alive expired, b7 BAR0 inside the target window */
 #define P1394_DV_ST_FAULT          0x02   /* b1: fault */
 #define P1394_DV_ST_INTA           0x08   /* b3 (dv rev 7, dvout rev 3): FW3226 INTA# (pad 126) live, 1 = high (not asserted) */
-#define P1394_DV_ST_KEEPALIVE      0x20   /* b5: keep-alive expired (no I2C for 2.2 s: the layer switched off) */
+#define P1394_DV_ST_KEEPALIVE      0x20   /* b5: keep-alive expired (no I2C for 2.2 s: the layer switched off). Live: the
+                                          * next I2C access clears it, so what stays to be read is b1, and 3b b1 */
 #define P1394_DV_ST_BAR0_IN_WINDOW 0x80
 /* phase 2 (docs/reference/fpga-dv.md#isochronous-receive): the IR parser (dv_ir.v) */
 #define P1394_DV_R_IR_CTL     0x98   /* RW: b0 parser on (0 resets it), b1 forward the descriptor writebacks as events */
@@ -270,7 +273,10 @@ typedef struct {
     unsigned long long last_io_ms;
     unsigned long keepalives;
     uint8_t status41;
-    int layer_off;               /* 41 b5 (keep-alive expired) or b1 (fault) seen: link_init again */
+    int layer_off;               /* the layer is off: 41 b5 (keep-alive expired) or b1 (fault) seen, or a cycle refused.
+                                  * Logged once; PCI cycles fail at once from then on; link_init again */
+    char layer_why[96];          /* ... why (p1394_tunnel_layer_text), "" while it is on */
+    int fault_pending;           /* a fault notice came: the next pump reads 41 whatever the traffic */
 
     /* isochronous receive (ir_start / ir_stop): the records arrive on stream type 1, which is not the
      * transport's business (src/engine/marvin_dvrec.h rebuilds the DV / HDV stream from them) */
@@ -316,6 +322,9 @@ void p1394_tunnel_dma_write(p1394_tunnel_t *t, uint32_t addr, unsigned be, uint3
  * least every ~1 s. 1 = a read was done, 0 = not needed, -1 = the read failed or the layer is off
  * (t->layer_off; 41 in t->status41). */
 int p1394_tunnel_keepalive(marvin_hw_1394_t *l);
+
+/* Why the PCI layer is off, for people: registers 3b and 3c. Returns out. */
+const char *p1394_tunnel_layer_text(uint8_t off_why, uint8_t code, char *out, size_t cap);
 
 /* The GUID we publish (marvin_hw_read_guid: the vendor config op 80 03, or our firmware's INFO), in the
  * VENDOR DRIVER's order (owner 2026-12-19): the 8 stored bytes are the EUI-64 least significant byte

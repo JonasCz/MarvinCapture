@@ -42,6 +42,7 @@
 #include "p1394_transport_tunnel.h"
 #include "marvin_log.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -146,8 +147,57 @@ static const char *status_name(unsigned s)
     return s < sizeof(n) / sizeof(n[0]) ? n[s] : "unknown";
 }
 
+const char *p1394_tunnel_layer_text(uint8_t off_why, uint8_t code, char *out, size_t cap)
+{
+    static const char *const codes[] = {
+        NULL, "a PCI cycle did not end (watchdog)", "another driver on AD", "another driver on C/BE#",
+        "another driver on FRAME# / IRDY#", "another driver on TRDY# / DEVSEL# / STOP#", NULL, "another driver on PAR"
+    };
+    code &= 0x0f;
+    if (code < sizeof(codes) / sizeof(codes[0]) && codes[code])
+        snprintf(out, cap, "PCI fault: %s", codes[code]);
+    else if (off_why & 0x02)
+        snprintf(out, cap, "keep-alive expired: the computer did not talk to the device for 2 s");
+    else if (off_why & 0x01)
+        snprintf(out, cap, "the device's interlock (PA3) switched it off");
+    else if (off_why & 0x08)
+        snprintf(out, cap, "PCI fault: another driver on GNT#");
+    else if (off_why & 0x04)
+        snprintf(out, cap, "switched off by the computer");
+    else
+        snprintf(out, cap, "reason unknown (fault code %u)", code);
+    return out;
+}
+
+/* The image's PCI layer is off or faulted: no register, AV/C command or picture gets through until the link
+ * comes up again. Says why, once; p1394_tunnel_t.layer_off stops everything after it (run()). */
+static void layer_lost(p1394_tunnel_t *t, const char *seen_by)
+{
+    if (t->layer_off)
+        return;
+    t->layer_off = 1;
+    uint8_t b[8] = { 0 };       /* 3b why, 3c-3f status word, 40, 41, 42 */
+    t->last_io_ms = p1394_now_ms();
+    if (!t->io.reg_read || t->io.reg_read(t->io.user, P1394_DV_R_OFF_WHY, b, sizeof(b)) != 0) {
+        snprintf(t->layer_why, sizeof(t->layer_why), "reason unknown, its registers cannot be read");
+        marvin_logf(MARVIN_LOG_ERROR, "p1394 tunnel: FAULT: the device's FireWire side (PCI layer) is off (%s; seen by: %s)\n",
+                    t->layer_why, seen_by);
+        return;
+    }
+    p1394_tunnel_layer_text(b[0], b[1], t->layer_why, sizeof(t->layer_why));
+    marvin_logf(MARVIN_LOG_ERROR, "p1394 tunnel: FAULT: the device's FireWire side (PCI layer) is off: %s (seen by: %s; "
+                "registers 3b = %02x, 3c-3f = %02x %02x %02x %02x, 40 = %02x, 41 = %02x, 42 = %02x). Nothing gets "
+                "through until the link is brought up again\n", t->layer_why, seen_by, b[0], b[1], b[2], b[3], b[4],
+                b[5], b[6], b[7]);
+}
+
 static int run(p1394_tunnel_t *t, marvin_pci_entry_t *e, marvin_pci_reply_t *r, const char *what)
 {
+    if (t->layer_off && e->op == MARVIN_PCI_OP_CYCLE) {
+        t->cycle_errors++;              /* it would be refused: reported once (layer_lost()) */
+        t->last_status = MARVIN_PCI_ST_REFUSED;
+        return -1;
+    }
     t->entries++;
     t->last_io_ms = p1394_now_ms();   /* an entry is I2C traffic: it feeds the image's keep-alive */
     if (t->io.entry(t->io.user, e, r) != 0) {
@@ -176,6 +226,8 @@ static int run(p1394_tunnel_t *t, marvin_pci_entry_t *e, marvin_pci_reply_t *r, 
             marvin_logf(MARVIN_LOG_ERROR, "p1394 tunnel: %s: status %u (%s)\n", what, r->status,
                         status_name(r->status));
         }
+        if (r->status == MARVIN_PCI_ST_FAULT || r->status == MARVIN_PCI_ST_REFUSED)
+            layer_lost(t, what);
         return -1;
     }
     return 0;
@@ -278,9 +330,10 @@ static int keepalive(p1394_tunnel_t *t)
 {
     if (!t->cfg.keepalive_ms || !t->io.reg_read)
         return 0;
-    if (t->last_io_ms && p1394_now_ms() - t->last_io_ms < t->cfg.keepalive_ms)
-        return 0;
+    if (!t->fault_pending && t->last_io_ms && p1394_now_ms() - t->last_io_ms < t->cfg.keepalive_ms)
+        return t->layer_off ? -1 : 0;
     uint8_t st = 0;
+    t->fault_pending = 0;
     t->keepalives++;
     if (img_read(t, P1394_DV_R_STATUS, &st, 1) != 0) {
         marvin_logf(MARVIN_LOG_ERROR, "p1394 tunnel: keep-alive read of register 41 failed\n");
@@ -289,11 +342,8 @@ static int keepalive(p1394_tunnel_t *t)
     t->status41 = st;
     if (t->cfg.int_mask && t->int_armed && !(st & P1394_DV_ST_INTA))
         t->inta_pending = 1;      /* INTA# low: a notice may have been missed */
-    if ((st & (P1394_DV_ST_KEEPALIVE | P1394_DV_ST_FAULT)) && !t->layer_off) {
-        t->layer_off = 1;
-        marvin_logf(MARVIN_LOG_ERROR, "p1394 tunnel: the dv PCI layer is off (41 = %02x:%s%s); bring the link up again\n", st,
-                    (st & P1394_DV_ST_KEEPALIVE) ? " keep-alive expired" : "", (st & P1394_DV_ST_FAULT) ? " fault" : "");
-    }
+    if (st & (P1394_DV_ST_KEEPALIVE | P1394_DV_ST_FAULT))
+        layer_lost(t, "register 41");
     return t->layer_off ? -1 : 1;
 }
 
@@ -558,6 +608,7 @@ void p1394_tunnel_record(marvin_hw_1394_t *l, unsigned rtype, const uint8_t *p, 
         } else if (p[0] == 2) {
             t->fault_notices++;
             t->last_fault = p[1];
+            t->fault_pending = 1;        /* the next pump reads register 41 (no register access from inside a record) */
         } else if (p[0] == 3) {
             t->events_lost++;
             marvin_logf(MARVIN_LOG_WARN, "p1394 tunnel: the image dropped event records (not read in time; %lu so far)\n",
@@ -1055,6 +1106,8 @@ static int tun_link_init(marvin_hw_1394_t *l)
     t->ev_valid = 0;
 
     t->layer_off = 0;
+    t->fault_pending = 0;
+    t->layer_why[0] = 0;
     t->int_armed = 0;
     t->inta_pending = 0;
     if (c->pci_setup && pci_setup(t) != 0)

@@ -51,6 +51,7 @@ add_library(marvin_engine_pure STATIC
     marvin_monbuf.c
     marvin_retry.c
     marvin_retry_fifo.c
+    marvin_spool.c
     marvin_retry_section.c
     marvin_retry_merge.c
     marvin_retry_sound.c
@@ -114,6 +115,7 @@ if(MARVIN_BUILD_TESTS)
     marvin_engine_test(test_hdv_aux)
     marvin_engine_test(test_marvin_scene)
     marvin_engine_test(test_marvin_holdback)
+    marvin_engine_test(test_marvin_spool)
     marvin_engine_test(test_marvin_fmtwatch)
     marvin_engine_test(test_marvin_tapesys)
     marvin_engine_test(test_marvin_naming)

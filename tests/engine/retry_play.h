@@ -193,6 +193,7 @@ static int retry_play(const char *text, play_result_t *res)
     marvin_retry_cfg_t c;
     marvin_retry_cfg_defaults(&c);
     play_setup(e, n, &c);
+    c.spool_waits = 1;
     marvin_retry_t *r = marvin_retry_new(&c, play_release, NULL);
     if (getenv("MARVIN_TEST_LOG"))
         marvin_retry_set_log(r, on_log, NULL);

@@ -191,6 +191,10 @@ and NTSC composite. "In code" = covered by ctest on synthetic data only.
 
 ### App open path and FireWire
 
+- 2026-12-30, not run on hardware: the bus served while the worker waits for a drive (`off_thread()` / `serve_link()`: a
+  capture's end with a long writer queue, an output drive that spins up), a layer fault ending a capture (write
+  register 3b in mid-capture), a long retry with the temporary file on a slow drive. The fault of that day was most likely
+  the keep-alive (that log did not have 3b / 3c; the new error line does).
 - Open path per model: takeover without re-enumeration (500-USB, 700-USB), an open when our firmware already
   runs, the POWER cycle before the first image load, a missing or wrong image file (the message), close and
   reopen, a replug; how long the open takes. Android (`-d fd:N`; the Deluxe cannot be opened from a descriptor).

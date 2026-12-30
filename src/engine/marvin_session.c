@@ -1010,11 +1010,58 @@ static void closer_collect(marvin_session_t *s)
     }
 }
 
+/* Serves the FireWire bus for up to ms, for the worker while it waits for something: the camera waits ~100 ms for our
+ * write responses, and the device switches its FireWire side off after 2 s without us. -1: no link, or not
+ * the worker (nothing was done, no time has passed). The lock may be held. */
+static int serve_link(marvin_session_t *s, unsigned ms)
+{
+    if (!s->dvlink || !s->worker_started || !pthread_equal(pthread_self(), s->worker_thread) ||
+        !marvin_dvlink_is_up(s->dvlink) || marvin_dvlink_failure(s->dvlink))
+        return -1;
+    return marvin_dvlink_service(s->dvlink, ms) < 0 ? -1 : 0;
+}
+
+typedef struct {
+    void (*fn)(void *arg);
+    void *arg;
+    int done;   /* __atomic */
+} off_thread_t;
+
+static void *off_thread_main(void *p)
+{
+    off_thread_t *o = p;
+    o->fn(o->arg);
+    __atomic_store_n(&o->done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+/* Runs fn, which may wait for a drive (one that spins up takes 10 s), on a thread of its own and returns when it is
+ * done; the link is served meanwhile. The caller may hold the lock: fn has the session to itself then, and must
+ * not take the lock. */
+static void off_thread(marvin_session_t *s, void (*fn)(void *arg), void *arg)
+{
+    off_thread_t o = { fn, arg, 0 };
+    pthread_t th;
+    if (marvin_thread_create_normal(&th, off_thread_main, &o) != 0) {
+        fn(arg);
+        return;
+    }
+    while (!__atomic_load_n(&o.done, __ATOMIC_ACQUIRE) && serve_link(s, 2) == 0)
+        ;
+    pthread_join(th, NULL);
+}
+
+static void closer_wait_fn(void *arg)
+{
+    marvin_closer_wait(arg);
+}
+
 /* Every file handed over is closed and counted. Caller holds the lock (the
  * closer never takes it). */
 static void closer_drain(marvin_session_t *s)
 {
-    marvin_closer_wait(s->closer);
+    if (marvin_closer_busy(s->closer))
+        off_thread(s, closer_wait_fn, s->closer);
     closer_collect(s);
 }
 
@@ -1030,7 +1077,7 @@ static void closer_drain_unlocked(marvin_session_t *s)
         return;
     set_state(s, MARVIN_STATE_STOPPING);
     marvin_session_unlock(s);
-    marvin_closer_wait(s->closer);
+    off_thread(s, closer_wait_fn, s->closer);
     marvin_session_lock(s);
 }
 
@@ -2023,6 +2070,20 @@ static void open_failed(marvin_session_t *s, marvin_status_t st, const char *tex
     set_error(s, st, text);
 }
 
+typedef struct {
+    marvin_sink_t *sink;
+    const char *path;
+    const marvin_sink_params_t *params;
+    marvin_status_t st;
+} sink_open_t;
+
+/* The sink looks at the folder (the file itself is made on the writer's thread, marvin_sink_lazy). */
+static void sink_open_fn(void *arg)
+{
+    sink_open_t *o = arg;
+    o->st = o->sink->open(o->sink, o->path, o->params);
+}
+
 static void open_sink_for_scene(marvin_session_t *s)
 {
     /* numbered: scene split, a first number, or the files after a format change */
@@ -2115,7 +2176,9 @@ static void open_sink_for_scene(marvin_session_t *s)
     params.timecode_track = s->capture_opts.timecode_track;
     params.ffv1_compression = MARVIN_FFV1_SMALLEST;  /* always; marvin_capture_opts_t.ffv1_compression is ignored */
 
-    marvin_status_t st = s->sink->open(s->sink, path, &params);
+    sink_open_t so = { s->sink, path, &params, MARVIN_OK };
+    off_thread(s, sink_open_fn, &so);
+    marvin_status_t st = so.st;
     s->files_opened++;
     if (st == MARVIN_OK && s->test_open_fail && s->files_opened == s->test_open_fail)
         st = MARVIN_ERR_IO;  /* test seam MARVIN_TEST_OPEN_FAIL: the drive refuses this file */
@@ -2913,6 +2976,9 @@ static void retry_release(void *user, uint8_t *data, size_t len, const void *met
 /* About 5 s of HDV: well below what sink_hdvmux.c fails at (6 s of frames waiting for a repair, 64 MB for the check). */
 #define RETRY_SINK_MAX ((size_t)16 << 20)
 
+/* The most the retry engine lets go at once: 14 DV frames for each one that arrives */
+#define RETRY_PIECE_BYTES ((size_t)2 << 20)
+
 /* How much the retry engine may let go now: the writer queue must not overflow when a held
  * section of up to minutes of tape goes at once. Caller holds the lock. */
 static void retry_budget(marvin_session_t *s)
@@ -2921,6 +2987,9 @@ static void retry_budget(marvin_session_t *s)
         return;
     size_t room = SIZE_MAX;
     if (s->writer) {
+        /* a piece at a time: every frame let go is looked at again on this thread */
+        const size_t front = marvin_retry_front_bytes(s->retry);
+        const size_t piece = front > RETRY_PIECE_BYTES ? front : RETRY_PIECE_BYTES;
         marvin_writer_stats_t wst;
         marvin_writer_get_stats(s->writer, &wst);
         /* and what the sink has taken but not written yet: HDV to MOV / MKV decodes every picture to check it, slower than
@@ -2940,6 +3009,8 @@ static void retry_budget(marvin_session_t *s)
             room = full / 2;
         if (room > sink_room)
             room = sink_room;
+        if (room > piece)
+            room = piece;
     }
     marvin_retry_set_release_budget(s->retry, room);
 }
@@ -3967,6 +4038,12 @@ static void retry_start(marvin_session_t *s, uint16_t camera_node)
     retry_log_learned(s, "known before this capture");
 }
 
+/* Removes the temporary file, too. */
+static void retry_free_fn(void *arg)
+{
+    marvin_retry_free(arg);
+}
+
 /* The capture ended: keep the counts for the status and what was learned about the deck. */
 static void retry_end(marvin_session_t *s)
 {
@@ -3978,7 +4055,7 @@ static void retry_end(marvin_session_t *s)
     marvin_retry_get_learned(s->retry, &s->retry_learned);
     retry_log_learned(s, "learned after this capture");
     marvin_retry_log_totals(s->retry);
-    marvin_retry_free(s->retry);
+    off_thread(s, retry_free_fn, s->retry);
     s->retry = NULL;
 }
 
@@ -4062,6 +4139,15 @@ static void level_analog_file(marvin_session_t *s)
                     (unsigned long long)(s->av_samples - pad_samples));
 }
 
+/* The whole of it on a thread of its own (off_thread()): the output drive has just failed. */
+static void rescue_fn(void *arg)
+{
+    marvin_session_t *s = arg;
+    rescue_open(s);
+    marvin_retry_flush(s->retry);
+    rescue_close(s);
+}
+
 static void finish_file(marvin_session_t *s)
 {
     if (s->retry && s->sink) {
@@ -4090,14 +4176,13 @@ static void finish_file(marvin_session_t *s)
             if (s->writer)
                 marvin_writer_get_stats(s->writer, &wst);
             if (!s->writer || wst.failed || marvin_session_now() - stuck_since > 10.0) {
-                rescue_open(s);
-                marvin_retry_flush(s->retry);
-                rescue_close(s);
+                off_thread(s, rescue_fn, s);
                 break;
             }
             set_state(s, MARVIN_STATE_STOPPING);
             marvin_session_unlock(s);
-            sleep_ms(5);
+            if (serve_link(s, 5) != 0)
+                sleep_ms(5);
             marvin_session_lock(s);
         }
         s->finishing = 0;
@@ -4293,6 +4378,7 @@ static void minutes_text(int n, char *out, size_t cap)
 static int stream_failed(marvin_session_t *s, int lst)
 {
     int gone = !marvin_hw_device_responds(&s->dev);
+    const char *link_why = gone ? NULL : marvin_dvlink_failure(s->dvlink);  /* USB is fine, the FireWire side is off */
     if (gone) {
         s->bu_open = 0;        /* a replugged unit runs the vendor firmware again: take it over anew */
         s->bu.mode = MARVIN_HW_MODE_NONE;
@@ -4303,9 +4389,10 @@ static int stream_failed(marvin_session_t *s, int lst)
      * core logged the failing transfer; this is the session around it */
     marvin_session_lock(s);
     double now = marvin_session_now();
-    marvin_logf(MARVIN_LOG_ERROR, "session: USB stream failed (read loop status %d): device %s; state %d, "
+    marvin_logf(MARVIN_LOG_ERROR, "session: %s failed%s%s (status %d): device %s; state %d, "
                 "stream kind %d, %s; %.1f s since the last data, %.1f s since the pass began; "
                 "capture: %llu frames (%llu dropped, %llu with errors), last timecode %s; retry %s\n",
+                link_why ? "the device's FireWire link" : "USB stream", link_why ? ": " : "", link_why ? link_why : "",
                 lst, gone ? "does not answer (gone)" : "still answers (the stream failed, not the device)",
                 (int)s->state, (int)s->stream_kind, s->sink ? "file open" : "no file open",
                 s->last_data_s > 0 ? now - s->last_data_s : -1.0,
@@ -4316,12 +4403,15 @@ static int stream_failed(marvin_session_t *s, int lst)
     marvin_session_unlock(s);
     if (gone)
         snprintf(detail, sizeof(detail), "the %s was disconnected", name);
+    else if (link_why)
+        snprintf(detail, sizeof(detail), "the FireWire side of the %s failed (%s)", name, link_why);
     else
         snprintf(detail, sizeof(detail), "the USB connection to the %s failed", name);
     marvin_session_lock(s);
     capture_end(s, gone ? MARVIN_STOP_DEVICE_LOST : MARVIN_STOP_ERROR, detail, 0);
     set_error(s, gone ? MARVIN_ERR_UNPLUGGED : MARVIN_ERR_USB,
               gone ? "The capture device was disconnected. Reconnect it to continue."
+              : link_why ? "The FireWire side of the capture device failed. A tape that was playing may still be playing."
                    : "The USB connection to the capture device failed.");
     marvin_session_unlock(s);
     return gone;
@@ -4370,6 +4460,19 @@ static void test_seams_read(marvin_session_t *s)
     g_test_sink_delay_ms = (int)test_seam("MARVIN_TEST_SINK_DELAY_MS");
 }
 
+typedef struct {
+    char dir[MARVIN_PATH_MAX];
+    int fat32;
+} fat32_ask_t;
+
+static void fat32_fn(void *arg)
+{
+    fat32_ask_t *a = arg;
+    uint64_t free_bytes = 0;
+    if (fat32_and_free(a->dir, &free_bytes, &a->fat32) != 0)
+        a->fat32 = 0;
+}
+
 /* The largest file the capture's output drive takes (FAT32: 4 GiB less a byte), 0 for none or
  * standard output. Caller holds the lock. */
 static uint64_t output_file_limit(marvin_session_t *s)
@@ -4379,11 +4482,10 @@ static uint64_t output_file_limit(marvin_session_t *s)
     uint64_t seam = test_seam("MARVIN_TEST_FAT32_LIMIT");
     if (seam)
         return seam;
-    char dir[MARVIN_PATH_MAX];
-    dir_of(s->naming_base, dir, sizeof(dir));
-    uint64_t free_bytes = 0;
-    int fat32 = 0;
-    return fat32_and_free(dir, &free_bytes, &fat32) == 0 && fat32 ? MARVIN_FAT32_FILE_MAX : 0;
+    fat32_ask_t a = { .fat32 = 0 };
+    dir_of(s->naming_base, a.dir, sizeof(a.dir));
+    off_thread(s, fat32_fn, &a);
+    return a.fat32 ? MARVIN_FAT32_FILE_MAX : 0;
 }
 
 /* Actually opens the sink and enters CAPTURING, once the stream's kind
@@ -5364,6 +5466,7 @@ static void dv_units_record(void *user, unsigned stream, unsigned rtype, const u
 }
 
 #define DV_SERVICE_MS 10u     /* one turn of the DV loop: pump, records, tick */
+#define DV_TAKE_RECORDS 500u  /* ... at most so many records: 2 frames, more only wait when it is behind */
 
 /* One pass of the DV loop on a running link: records -> units, the bus served, the watchdog, the
  * session's tick (dv_tick: commands, deck, bus watch, stop rules). Returns 0 when loop_stop asked
@@ -5376,7 +5479,7 @@ static int dv_loop(marvin_session_t *s, dv_ctx_t *ctx)
          * reads (marvin_dvlink_service with 0 ms: one read of the event drain, then the AT queue) */
         if (marvin_dvlink_service(s->dvlink, 0) < 0)
             return -1;
-        unsigned n = marvin_dvlink_take_iso(s->dvlink, dv_units_record, dv_units_usb_loss, ctx->units, 2000);
+        unsigned n = marvin_dvlink_take_iso(s->dvlink, dv_units_record, dv_units_usb_loss, ctx->units, DV_TAKE_RECORDS);
         if (n) {
             marvin_session_lock(s);
             s->last_data_s = marvin_session_now();

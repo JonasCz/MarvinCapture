@@ -1190,7 +1190,7 @@ static int fdo_pump(void *u, unsigned timeout_ms, char *why, size_t cap)
         return -1;
     }
     if (x->t.layer_off) {
-        snprintf(why, cap, "the image's PCI layer went off (register 41: keep-alive or fault)");
+        snprintf(why, cap, "the device's FireWire side went off: %s", x->t.layer_why);
         return -1;
     }
     fdo_publish(x);

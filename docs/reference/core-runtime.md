@@ -158,7 +158,7 @@ the source (`p1394_find_camera`, its name, our connection to its oPCR[0], its ch
 watchdog (`marvin_dvcap_wd`). Above it `dv_tick` (deck, rewind / PLAY / stop rules, retry, timecode, bus watch,
 frame-error stats) and `marvin_deck` (async AV/C served every 10 ms loop turn) are the same as before.
 
-- **Records:** the reader puts the IR records into an 8 MB ring (~2 s of DV) the session's worker drains. Replies and DMA
+- **Records:** the reader puts the IR records into a 32 MB ring (~9 s of DV) the session's worker drains. Replies and DMA
   events come over I2C, read by the same worker ([host-1394.md](host-1394.md#event-records-and-stream-loss)).
 - **Units:** `marvin_dvunits` turns IR records into the session's units: DV frames from `marvin_dvrec` (the first
   partial frame after a start and a partial frame at the end are dropped); HDV pictures cut at the video
@@ -172,6 +172,14 @@ frame-error stats) and `marvin_deck` (async AV/C served every 10 ms loop turn) a
   never decrements a count of 0. Basis: IEC 61883-1 (connections restored by their owner within 1 s of a
   reset) and Linux `cmp_connection_update()`. One core function, `p1394_restore_connection` (with
   `p1394_node_guid`), also used by MarvinFpgaTool `fw-dv-capture`.
+- **No drive on the session's worker:** it serves the bus, and the image switches its FireWire side off after 2 s
+  without I2C. Files are created, written and finished on the writer and closer threads, the retry's temporary file on
+  its own (`marvin_spool`), free space comes from `marvin_freeprobe`. What the worker has to wait for (the folder and FAT32
+  checks before a file, the files finishing at a capture's end, the rescue file) runs on a helper thread
+  (`off_thread()` in `marvin_session.c`), and the worker serves the bus meanwhile (`serve_link()`). The log file
+  (`marvin_diag`) is still written by the thread that logs, so it is complete after a crash.
+- **The device's FireWire side off** (2026-12-30: a capture went on for 5 minutes as "no signal"): the first refused PCI cycle ends the capture
+  with an error that names the reason ([host-1394.md](host-1394.md#keep-alive)).
 - **FCP write responses first:** `dv_loop` serves the bus (`marvin_dvlink_service(0)`: queued event records,
   owed write responses) before IR records and before the watchdog's I2C reads; a camera's split timeout is
   ~100 ms (the IEEE 1394 SPLIT_TIMEOUT default). The log says how late
@@ -407,7 +415,7 @@ and hands every other packet to the waiting command (`marvin_hw_ep1_put`; the co
 | Path | USB thread does | Off it |
 |---|---|---|
 | `marvin_hw_fpkt_read_loop` (core) | reap, count, copy into a `marvin_usbring` (cfg `ring_bytes`) or call `cb`, resubmit | `cb` and `tick` on the loop's **worker** (`marvin_thread_create_normal`), fed in arrival order |
-| `marvin_dvlink` (app DV) | the copy | marvin_fpkt parsing on the worker (8 MB ring) |
+| `marvin_dvlink` (app DV) | the copy | marvin_fpkt parsing on the worker (8 MB ring), then the 32 MB record ring |
 | `marvin_asrc_anacap` (app analog) | `marvin_usbring_put` only | the run thread takes from the ring |
 | MarvinFpgaTool stream commands | the copy | marvin_fpkt, records, file writes on the worker; `--ring-mb N` (default 64) |
 | `marvin_aplayout` `od_events`, `marvin_dvout` `fdo_writer_main` (OUT) | events / chunk copies only; boosted | - |

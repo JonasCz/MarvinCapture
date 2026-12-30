@@ -193,6 +193,11 @@ static void *reader_main(void *arg)
     return NULL;
 }
 
+const char *marvin_dvlink_failure(const marvin_dvlink_t *lk)
+{
+    return lk && lk->t.layer_off ? lk->t.layer_why : NULL;
+}
+
 /* --- setup ---------------------------------------------------------------------------------------- */
 
 marvin_dvlink_t *marvin_dvlink_new(const marvin_dvlink_cfg_t *cfg)
@@ -220,7 +225,7 @@ marvin_dvlink_t *marvin_dvlink_new(const marvin_dvlink_cfg_t *cfg)
         marvin_logf(MARVIN_LOG_INFO, "dvlink: FX2 firmware ZEROLENIN: %s\n", zl ? "yes" : "no");
     }
     if (!lk->cfg.iso_ring_bytes)
-        lk->cfg.iso_ring_bytes = 8u << 20;
+        lk->cfg.iso_ring_bytes = 32u << 20;
     lk->l = cfg->link;
     lk->ring_cap = lk->cfg.iso_ring_bytes;
     lk->ring = malloc(lk->ring_cap);
@@ -485,7 +490,7 @@ void marvin_dvlink_source_text(uint16_t node, const char *vendor, const char *mo
 
 void marvin_dvlink_release_source(marvin_dvlink_t *lk)
 {
-    if (lk->connected && lk->up) {
+    if (lk->connected && lk->up && !lk->t.layer_off) {
         uint32_t v = 0;
         if (p1394_disconnect(lk->l, lk->node, &v) != 0)
             marvin_logf(MARVIN_LOG_WARN, "dvlink: releasing the source's oPCR[0] failed\n");
@@ -627,7 +632,7 @@ int marvin_dvlink_service(marvin_dvlink_t *lk, unsigned ms)
         reset = 1;
     }
     if (lk->t.layer_off) {
-        marvin_logf(MARVIN_LOG_WARN, "dvlink: the DV image's PCI layer went off (41 = %02x)\n", lk->t.status41);
+        marvin_logf(MARVIN_LOG_ERROR, "dvlink: the FireWire link is lost: %s\n", lk->t.layer_why);
         return -1;
     }
     if (lk->thread_running && lk->reader_done)

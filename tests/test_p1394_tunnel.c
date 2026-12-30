@@ -860,7 +860,34 @@ static void test_keepalive(void)
     M.keepalive_limit_ms = 80;
     CHECK(p1394_link_init(&l) == 0, "link init");
     p1394_sleep_ms(150);
-    CHECK(p1394_tunnel_keepalive(&l) == -1 && T.layer_off && (T.status41 & P1394_DV_ST_KEEPALIVE), "reported");
+    CHECK(p1394_tunnel_keepalive(&l) == -1 && T.layer_off && (T.status41 & P1394_DV_ST_FAULT), "reported");
+    CHECK(strstr(T.layer_why, "keep-alive expired") != NULL, "with its reason");
+
+    /* ... and so does the first refused cycle: steady traffic keeps the keep-alive read away (a capture ran on
+     * for 5 minutes like that, 2026-12-30) */
+    cfg.keepalive_ms = 10000;
+    setup(&l, &cfg);
+    M.keepalive_limit_ms = 80;
+    CHECK(p1394_link_init(&l) == 0 && !T.layer_off && !T.layer_why[0], "link init");
+    p1394_sleep_ms(150);
+    CHECK(p1394_reg_read(&l, P1394_OHCI_SELF_ID_COUNT, &v) != 0 && T.layer_off &&
+          strstr(T.layer_why, "keep-alive expired") != NULL, "a refused cycle: the layer is off");
+    unsigned long ent = T.entries;
+    CHECK(p1394_reg_write(&l, P1394_OHCI_INT_MASK_CLEAR, 1) != 0 && T.entries == ent, "nothing is tried after it");
+    CHECK(p1394_tunnel_keepalive(&l) == -1, "still off");
+    CHECK(p1394_link_init(&l) == 0 && !T.layer_off && !T.layer_why[0], "a new link init brings it back");
+
+    /* a fault notice: register 41 is read by the next pump, whatever the traffic */
+    static const uint8_t notice[6] = { 2, 0x26, 0, 0, 0, 0 };
+    p1394_tunnel_record(&l, 4, notice, sizeof(notice));
+    unsigned long before = M.reg41_reads;
+    p1394_pump(&l, 0);
+    CHECK(M.reg41_reads == before + 1 && !T.layer_off, "looked at; the layer is on");
+
+    char txt[96];
+    CHECK(strstr(p1394_tunnel_layer_text(0, 0x12, txt, sizeof(txt)), "AD") != NULL, "text: a readback fault");
+    CHECK(strstr(p1394_tunnel_layer_text(0x02, 0x11, txt, sizeof(txt)), "watchdog") != NULL, "text: the fault first");
+    CHECK(strstr(p1394_tunnel_layer_text(0x04, 0x16, txt, sizeof(txt)), "by the computer") != NULL, "text: host");
     printf("ok: keep-alive (%lu register reads in 300 ms idle)\n", kreads);
 }
 

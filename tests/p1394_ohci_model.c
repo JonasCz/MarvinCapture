@@ -674,8 +674,11 @@ int p1394_ohci_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
         if (a == 0x20) v = m->ident_id[0];
         else if (a == 0x21) v = m->ident_id[1];
         else if (a == 0x22) v = (uint8_t)m->ident_rev;
-        else if (a == 0x41) v = (uint8_t)((m->bar0_in_window ? 0x80 : 0) | (m->keepalive_expired ? 0x20 : 0) |
+        else if (a == 0x41) v = (uint8_t)((m->bar0_in_window ? 0x80 : 0) | (m->keepalive_expired ? 0x02 : 0) |
                                           (p1394_ohci_inta_n(m) ? 0x08 : 0));
+        /* as the image: the read itself clears 41 b5; the fault (code 6) and its reason stay */
+        else if (a == 0x3b) v = m->keepalive_expired ? 0x02 : 0;
+        else if (a == 0x3c) v = m->keepalive_expired ? 0x16 : 0;
         else if (a == 0x98) v = m->dv98;
         else if (a == 0x99) v = m->dv99;
         else if (a == 0x9a) v = m->dv9a;

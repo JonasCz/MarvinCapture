@@ -159,6 +159,8 @@ typedef struct {
     int slow;           /* DV: re-reads play in slow motion (see above) */
     int gentle;         /* wear of deck and tape counts three times as much when plans are compared (marvin_retryplan.h) */
     char spool_dir[1024]; /* folder of the temporary file ("" = the current one) */
+    int spool_waits;    /* tests: units go when they are due, waiting for the drive if need be (a simulated tape runs a
+                           thousand times faster than a real one, the drive does not) */
 } marvin_retry_cfg_t;
 
 /* Limits and defaults (also what the GUIs offer). */
@@ -410,6 +412,9 @@ int marvin_retry_busy(const marvin_retry_t *r);
 /* The session may let go of at most this much more now (writer queue room); the engine keeps
  * the rest and tries again on the next push / tick. SIZE_MAX = no limit (the default). */
 void marvin_retry_set_release_budget(marvin_retry_t *r, size_t bytes);
+
+/* The size of what goes next (a DV frame, an HDV GOP), 0 for nothing held: a smaller budget lets nothing go. */
+size_t marvin_retry_front_bytes(const marvin_retry_t *r);
 
 void marvin_retry_get_stats(const marvin_retry_t *r, marvin_retry_stats_t *out);
 

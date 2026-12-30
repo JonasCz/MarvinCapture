@@ -25,6 +25,7 @@ drives the deck for it (`retry_tick()` in `src/engine/marvin_session.c`).
 |---|---|
 | `marvin_retry.[ch]` | API, settings, what comes in (push, tick), flush, HDV continuity counters |
 | `marvin_retry_fifo.c` | the held frames: slots, the temporary file, letting them go; keys |
+| `marvin_spool.[ch]` | the temporary file on a thread of its own |
 | `marvin_retry_section.c` | sections and attempts, when to go back, edges of recordings, scene changes |
 | `marvin_retry_merge.c` | grading what arrives, merging a re-read into what is held |
 | `marvin_retry_sound.c` | the late sound of a slow re-read |
@@ -448,8 +449,13 @@ What is held in the temporary file must go into the output yet, and needs as muc
 (less what the capture keeps in reserve) falls below the held tape plus 1 GiB, what is held is re-read and written,
 in every mode.
 
-If the temporary file cannot be written (drive full, no permission), the engine goes on in memory,
-with sections only (`retry_stats.spool_failed`).
+The temporary file is written and read on a thread of its own (`marvin_spool`), so a slow drive never holds up the
+capture thread, which also serves the FireWire link. Tape stays in memory until it is written; what is about to go to
+the output, and what a re-read is about to be merged into, is read back ahead. Tape that is due but not back yet goes
+with a later frame. `MARVIN_TEST_SPOOL_DELAY_MS` makes every read and write take that long.
+
+If the temporary file cannot be written (drive full, no permission), or more than 256 MB wait for the drive, the
+engine goes on in memory, with sections only (`retry_stats.spool_failed`, a line in the log).
 
 While it winds back and re-reads, the no-signal timeout and the time limit stand still, the status
 says what it does (`retry_phase`, `marvin_format_retry_status()`: "Retry 2/3: rewinding 14s, 5 bad frames", "winding forward",

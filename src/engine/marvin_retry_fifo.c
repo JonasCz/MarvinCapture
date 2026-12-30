@@ -19,11 +19,6 @@
 /* Retry of bad tape sections: the held frames, the temporary file they go to, their release; keys. */
 
 #include "marvin_retry_priv.h"
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <unistd.h>
-#endif
 
 /* a - b in key units, for DTS modulo 2^33 */
 int64_t rt_key_diff(const marvin_retry_t *r, int64_t a, int64_t b)
@@ -92,41 +87,88 @@ int rt_dts_follows(const marvin_retry_t *r, int64_t a, int64_t b, int between)
 
 /* ---- the temporary file ----------------------------------------------- */
 
+/* Kept in memory of what is in the file: the slots about to be let go and those around the re-read. */
+#define SPOOL_KEEP ((size_t)64 << 20)
+/* So much waiting in memory for the drive (70 s of DV): it is too slow for this */
+#define SPOOL_WAITING_MAX ((size_t)256 << 20)
+#define READ_AHEAD ((size_t)16 << 20)
+
+/* The file itself is made on the spool's own thread: a folder that cannot be written shows later (rt_spool_check()). */
 int rt_spool_open(marvin_retry_t *r)
 {
-    if (r->sf)
+    if (r->sp)
         return 0;
     if (r->spool_failed)
         return -1;
-    static unsigned seq;
-    const char *dir = r->cfg.spool_dir[0] ? r->cfg.spool_dir : ".";
-    size_t dl = strlen(dir);
-    int sep = dl && (dir[dl - 1] == '/' || dir[dl - 1] == '\\');
-#ifdef _WIN32
-    const unsigned long pid = (unsigned long)GetCurrentProcessId();
-#else
-    const unsigned long pid = (unsigned long)getpid();
-#endif
-    /* a name of this process's own, and never a file that is there: another process may hold one in the same folder */
-    do
-        snprintf(r->spath, sizeof(r->spath), "%s%s.marvin-retry-%lu-%u.tmp", dir, sep ? "" : "/", pid, ++seq);
-    while (marvin_fs_exists(r->spath));
-    r->sf = marvin_fs_fopen(r->spath, "w+b");
-    if (!r->sf) {
+    r->sp = marvin_spool_open(r->cfg.spool_dir, SPOOL_KEEP);
+    if (!r->sp) {
         r->spool_failed = 1;
         return -1;
     }
-    r->send = 0;
     return 0;
 }
 
-void rt_spool_close(marvin_retry_t *r)
+/* The drive is full, failing or too slow: RAM from here on, and no more holding the whole tape. */
+void rt_spool_check(marvin_retry_t *r)
 {
-    if (r->sf) {
-        fclose(r->sf);
-        r->sf = NULL;
-        marvin_fs_remove(r->spath);
+    if (!r->sp || r->spool_failed)
+        return;
+    const int failed = marvin_spool_failed(r->sp);
+    if (!failed && marvin_spool_waiting(r->sp) <= SPOOL_WAITING_MAX)
+        return;
+    r->spool_failed = 1;
+    r->whole = 0;
+    rt_rlog(r, "retry: the temporary file %s: held tape stays in memory from here on\n",
+            failed ? "cannot be written" : "is written too slowly");
+}
+
+static void slot_want(marvin_retry_t *r, const slot_t *s)
+{
+    for (int j = 0; j < s->n; j++)
+        if (s->u[j].blk)
+            marvin_spool_want(r->sp, s->u[j].blk);
+}
+
+static void slots_want(marvin_retry_t *r, int from, int to)
+{
+    for (int i = from < 0 ? 0 : from; i < to && i < r->n; i++)
+        slot_want(r, r->s[i]);
+}
+
+/* DV: what a re-read is merged into, and the sound around it, back in memory before the deck gets there. (A GOP is
+ * replaced as a whole.) */
+void rt_spool_ahead(marvin_retry_t *r)
+{
+    if (!r->sp || r->hdv || r->phase == MARVIN_RETRY_IDLE || r->phase == MARVIN_RETRY_HOLDING ||
+        (r->ahead_need == r->need && r->ahead_cursor == r->cursor))
+        return;
+    r->ahead_need = r->need;
+    r->ahead_cursor = r->cursor;
+    slots_want(r, r->need - 60, r->need + 60);
+    if (r->cursor >= 0)
+        slots_want(r, r->cursor - 75, r->cursor + 50);
+}
+
+/* How many of the first `limit` slots can go without waiting for the drive; the ones after them are asked for. */
+int rt_front_ready(marvin_retry_t *r, int limit)
+{
+    if (!r->sp || r->cfg.spool_waits)
+        return limit;
+    int ready = -1;
+    size_t ahead = 0;
+    for (int i = 0; i < limit && ahead < READ_AHEAD; i++) {
+        const slot_t *s = r->s[i];
+        slot_want(r, s);
+        ahead += s->bytes;
+        for (int j = 0; j < s->n && ready < 0; j++)
+            if (s->u[j].blk && !marvin_spool_ready(r->sp, s->u[j].blk))
+                ready = i;
+        if (i == limit - 1 && ready < 0)
+            ready = limit;
+        else if (ahead >= READ_AHEAD && ready < 0)
+            ready = i + 1;
     }
+    return ready < 0 ? 0 : ready;
 }
 
 int rt_spool_wanted(const marvin_retry_t *r)
@@ -143,40 +185,32 @@ int rt_spool_wanted(const marvin_retry_t *r)
 /* Stores len bytes for a unit: in the file when it is wanted and works, else in RAM. */
 static int unit_put(marvin_retry_t *r, unit_t *d, const uint8_t *src, size_t len, int disk)
 {
-    d->data = NULL;
-    d->off = -1;
+    d->blk = NULL;
     d->len = len;
-    if (disk && rt_spool_open(r) == 0) {
-        if (SEEK64(r->sf, r->send) == 0 && fwrite(src, 1, len, r->sf) == len) {
-            d->off = r->send;
-            r->send += (int64_t)len;
-            return 0;
-        }
-        /* the drive is full or failing: RAM from here on, and no more holding the whole tape */
-        r->spool_failed = 1;
-        r->whole = 0;
-    }
     d->data = malloc(len ? len : 1);
     if (!d->data)
         return -1;
     memcpy(d->data, src, len);
+    if (disk && rt_spool_open(r) == 0 && (d->blk = marvin_spool_put(r->sp, d->data, len)) != NULL)
+        d->data = NULL;
     return 0;
 }
 
-/* The unit's bytes: its RAM copy, or read into buf (grown as needed). NULL on a read error. */
+/* The unit's bytes: its RAM copy, or copied into buf (grown as needed); waits for the drive when they are not back in
+ * memory yet (rt_front_ready(), rt_spool_ahead()). NULL on a read error. */
 uint8_t *rt_unit_get(marvin_retry_t *r, const unit_t *d, uint8_t **buf, size_t *cap)
 {
     if (d->data)
         return d->data;
+    if (!d->blk)
+        return NULL;
     if (*cap < d->len) {
         uint8_t *b = realloc(*buf, d->len);
         if (!b) return NULL;
         *buf = b;
         *cap = d->len;
     }
-    if (!r->sf || SEEK64(r->sf, d->off) != 0 || fread(*buf, 1, d->len, r->sf) != d->len)
-        return NULL;
-    return *buf;
+    return marvin_spool_get(r->sp, d->blk, *buf) == 0 ? *buf : NULL;
 }
 
 /* Writes a mended unit back where it is kept. */
@@ -185,10 +219,9 @@ void rt_unit_set(marvin_retry_t *r, unit_t *d, const uint8_t *src)
     if (d->data) {
         if (d->data != src)
             memcpy(d->data, src, d->len);
-        return;
+    } else if (d->blk) {
+        marvin_spool_set(r->sp, d->blk, src);
     }
-    if (r->sf && SEEK64(r->sf, d->off) == 0)
-        fwrite(src, 1, d->len, r->sf);
 }
 
 /* ---- slots ------------------------------------------------------------ */
@@ -203,6 +236,7 @@ void rt_slot_free(slot_t *s)
     if (!s) return;
     for (int i = 0; i < s->n; i++) {
         free(s->u[i].data);
+        marvin_spool_free(s->u[i].blk);
         free(s->u[i].meta);
     }
     free(s->u);
@@ -222,7 +256,6 @@ int rt_slot_add(marvin_retry_t *r, slot_t *s, const marvin_retry_unit_t *u, int 
     unit_t *d = &s->u[s->n];
     d->meta = u->meta_len ? malloc(u->meta_len) : NULL;
     if ((u->meta_len && !d->meta) || unit_put(r, d, u->data, u->len, disk) != 0) {
-        free(d->data);
         free(d->meta);
         return -1;
     }
@@ -260,13 +293,8 @@ void rt_slot_spool(marvin_retry_t *r, slot_t *s)
         unit_t *d = &s->u[i];
         if (!d->data)
             continue;
-        uint8_t *ram = d->data;
-        if (unit_put(r, d, ram, d->len, 1) == 0 && !d->data)
-            free(ram);
-        else if (d->data != ram) {
-            free(d->data);      /* unit_put fell back to a new RAM copy: keep the old one */
-            d->data = ram;
-        }
+        if (rt_spool_open(r) == 0 && (d->blk = marvin_spool_put(r->sp, d->data, d->len)) != NULL)
+            d->data = NULL;
     }
 }
 
@@ -317,16 +345,6 @@ static void count_missing(marvin_retry_t *r, const slot_t *s)
     r->out_read = s->read;
 }
 
-/* Whether any held unit is in the temporary file. */
-static int file_in_use(const marvin_retry_t *r)
-{
-    for (int i = 0; i < r->n; i++)
-        for (int j = 0; j < r->s[i]->n; j++)
-            if (!r->s[i]->u[j].data)
-                return 1;
-    return 0;
-}
-
 void rt_release_front(marvin_retry_t *r, int k)
 {
     for (int i = 0; i < k; i++) {
@@ -350,8 +368,6 @@ void rt_release_front(marvin_retry_t *r, int k)
     r->need = r->need > k ? r->need - k : 0;
     r->passed -= k;
     if (r->sec_start < 0) r->sec_start = 0;
-    if (r->send > 0 && !file_in_use(r))
-        r->send = 0;    /* the temporary file starts over */
 }
 
 /* How many of the oldest slots may go now: everything older than the anchor margin, but not an
@@ -364,6 +380,7 @@ void rt_release_ready(marvin_retry_t *r)
     if (r->phase != MARVIN_RETRY_IDLE)
         limit = r->sec_start;
     double newest = r->pos;
+    limit = rt_front_ready(r, limit);
     size_t spent = 0;
     int k = 0;
     while (k < limit) {

@@ -24,6 +24,8 @@
 #include "retry_sim.h"
 #include "retry_play.h"
 
+#include <time.h>
+
 static tape_t *mode_tape(int n);
 
 static void test_clean(void)
@@ -1193,6 +1195,13 @@ static void test_file_storage(void)
     CHECK(check_complete(t, &g_out, "file storage") == 0, "file storage: mended");
     CHECK(!st.spool_failed && st.rewinds == 2 && st.sections_fixed == 1, "file storage: works like RAM");
     tape_free(t);
+    /* a folder that cannot be written: in memory, nothing lost */
+    t = tape_new(900, 0);
+    for (int k = 300; k < 306; k++) t->trans[k] = k < 303 ? 1 : 2;
+    snprintf(c.spool_dir, sizeof(c.spool_dir), "no/such/folder");
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "no temporary file") == 0 && st.sections_fixed == 1, "no temporary file: mended all the same");
+    tape_free(t);
 }
 
 static void test_auto_turns_whole(void)
@@ -2200,6 +2209,71 @@ static void test_budget(void)
     free(frame);
 }
 
+/* A slow drive (10 ms and more for every read and write) with the held tape in the temporary file: no call waits for it, and
+ * everything goes in order as it comes back. */
+static double wall(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void slow_drive(const char *ms)
+{
+#ifdef _WIN32
+    _putenv_s("MARVIN_TEST_SPOOL_DELAY_MS", ms);
+#else
+    setenv("MARVIN_TEST_SPOOL_DELAY_MS", ms, 1);
+#endif
+}
+
+static void test_slow_drive(void)
+{
+    const struct timespec nap = { .tv_nsec = 5000000 };
+    memset(&g_out, 0, sizeof(g_out));
+    g_out.last_cc = -1;
+    marvin_retry_cfg_t c; cfg_def(&c);
+    c.storage = MARVIN_RETRY_STORE_FILE;
+    slow_drive("10");
+    marvin_retry_t *r = marvin_retry_new(&c, on_release, &g_out);
+    uint8_t *frame = malloc(FRAME_LEN);
+    marvin_retry_set_release_budget(r, 0);
+    double t0 = wall();
+    for (int k = 0; k < 200; k++) {
+        marvin_retry_unit_t u;
+        memset(&u, 0, sizeof(u));
+        make_dv(frame, k, 0);
+        u.data = frame; u.len = FRAME_LEN; u.fps = FPS; u.meta = &k; u.meta_len = sizeof(k);
+        u.key_valid = 1; u.key = KEY_BASE + k;
+        marvin_retry_push(r, k / FPS, &u);
+    }
+    CHECK(wall() - t0 < 1.5, "slow drive: 200 frames taken in less time than 200 writes need");
+    while (marvin_spool_waiting(r->sp) && wall() - t0 < 60)
+        nanosleep(&nap, NULL);
+    CHECK(marvin_spool_ready(r->sp, r->s[0]->u[0].blk) && !marvin_spool_ready(r->sp, r->s[140]->u[0].blk),
+          "slow drive: what goes next is in memory, the rest only in the file");
+    double longest = 0;
+    int left, calls = 0;
+    t0 = wall();
+    do {
+        const double a = wall();
+        marvin_retry_set_release_budget(r, SIZE_MAX);
+        left = marvin_retry_flush_some(r);
+        const double took = wall() - a;
+        longest = took > longest ? took : longest;
+        calls++;
+        if (left)
+            nanosleep(&nap, NULL);
+    } while (left && wall() - t0 < 60);
+    CHECK(left == 0 && g_out.n == 200 && calls > 5, "slow drive: all of it, as it comes back");
+    CHECK(longest < 1.5, "slow drive: no call waits for all of it");
+    for (int i = 0; i < g_out.n; i++)
+        if (g_out.idx[i] != i) { CHECK(0, "slow drive: in order"); break; }
+    marvin_retry_free(r);
+    free(frame);
+    slow_drive("0");
+}
+
 static void test_dropout_0(void) { g_part = 0; g_parts = 3; test_dropout(); g_part = 0; g_parts = 1; }
 static void test_dropout_1(void) { g_part = 1; g_parts = 3; test_dropout(); g_part = 0; g_parts = 1; }
 static void test_dropout_2(void) { g_part = 2; g_parts = 3; test_dropout(); g_part = 0; g_parts = 1; }
@@ -2265,6 +2339,7 @@ static const struct { void (*fn)(void); double cost; } TESTS[] = {
     { test_dense_then_sparse, 1.7 },
     { test_whole_tape, 1 },
     { test_file_storage, 0.2 },
+    { test_slow_drive, 6 },
     { test_auto_turns_whole, 1.9 },
     { test_auto_lone_spots, 8 },
     { test_auto_bad_stretch, 3 },
@@ -2412,6 +2487,7 @@ int main(int argc, char **argv)
     test_dense_then_sparse();
     test_whole_tape();
     test_file_storage();
+    test_slow_drive();
     test_auto_turns_whole();
     test_auto_stays_sections();
     test_slow_reread();

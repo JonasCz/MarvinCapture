@@ -778,7 +778,9 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
     memset(o, 0, sizeof(*o));
     o->last_cc = -1;
     marvin_retry_cc_fix_init(&o->cc);
-    marvin_retry_t *r = marvin_retry_new(cfg, on_release, o);
+    marvin_retry_cfg_t waits = *cfg;
+    waits.spool_waits = 1;
+    marvin_retry_t *r = marvin_retry_new(&waits, on_release, o);
     g_log_n = 0;
     g_log[0] = 0;
     marvin_retry_set_log(r, on_log, NULL);

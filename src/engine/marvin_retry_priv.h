@@ -30,7 +30,6 @@
 #ifndef MARVIN_RETRY_PRIV_H
 #define MARVIN_RETRY_PRIV_H
 
-#define _FILE_OFFSET_BITS 64
 #include "marvin_retry.h"
 #include "dv_error.h"
 #include "dv_audio.h"
@@ -41,7 +40,7 @@
 #include "marvin_flightrec.h"
 #include "marvin_retryplan.h"
 #include "marvin_tapemap.h"
-#include "../core/marvin_fs.h"
+#include "marvin_spool.h"
 #include <stdarg.h>
 
 #include <limits.h>
@@ -50,12 +49,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifdef _WIN32
-#define SEEK64(f, o) _fseeki64((f), (o), SEEK_SET)
-#else
-#define SEEK64(f, o) fseeko((f), (off_t)(o), SEEK_SET)
-#endif
 
 #define SND_FRAMES 750        /* frames whose late sound is kept (up to 17 MB); it is mended in pieces of that */
 #define SND_KEEP 100          /* ... which overlap by this many */
@@ -129,8 +122,8 @@
                                  round 2 for 3 */
 
 typedef struct {
-    uint8_t *data;          /* NULL: in the temporary file at off */
-    int64_t off;
+    uint8_t *data;          /* NULL: with the temporary file (which has it in memory until it is written) */
+    marvin_spool_block_t *blk;
     size_t len;
     void *meta;
 } unit_t;
@@ -526,10 +519,9 @@ struct marvin_retry {
     double end_sec_pos;     /* the tape position where that recording ended */
 
     /* the temporary file */
-    FILE *sf;
-    char spath[1200];
-    int64_t send;
+    marvin_spool_t *sp;
     int spool_failed;
+    int ahead_need, ahead_cursor;   /* what rt_spool_ahead() last asked for */
     uint8_t *iobuf, *mbuf;
     size_t iocap, mcap;
 
@@ -549,7 +541,9 @@ int rt_key_skips(const marvin_retry_t *r, int64_t a, int64_t b);
 int rt_key_near(const marvin_retry_t *r, int64_t a, int64_t b);
 int rt_dts_follows(const marvin_retry_t *r, int64_t a, int64_t b, int between);
 int rt_spool_open(marvin_retry_t *r);
-void rt_spool_close(marvin_retry_t *r);
+void rt_spool_check(marvin_retry_t *r);
+void rt_spool_ahead(marvin_retry_t *r);
+int rt_front_ready(marvin_retry_t *r, int limit);
 int rt_spool_wanted(const marvin_retry_t *r);
 uint8_t *rt_unit_get(marvin_retry_t *r, const unit_t *d, uint8_t **buf, size_t *cap);
 void rt_unit_set(marvin_retry_t *r, unit_t *d, const uint8_t *src);

@@ -627,7 +627,7 @@ void rt_judge_slot(marvin_retry_t *r, int i, double now)
 /* What is held has to go into the output file yet, and that needs as much again. */
 static int disk_short(const marvin_retry_t *r)
 {
-    return r->disk_free != UINT64_MAX && r->sf && r->disk_free < (uint64_t)r->held_bytes + DISK_SPARE;
+    return r->disk_free != UINT64_MAX && r->sp && r->disk_free < (uint64_t)r->held_bytes + DISK_SPARE;
 }
 
 /* nosig: seconds the signal has been away (0 while it is there). */

@@ -145,7 +145,7 @@ void marvin_retry_free(marvin_retry_t *r)
             free(r->snd->pcm[c]);
     free(r->snd);
     free(r->mutebuf);
-    rt_spool_close(r);
+    marvin_spool_close(r->sp);
     free(r);
 }
 
@@ -194,6 +194,11 @@ unsigned marvin_retry_search_operand(const marvin_retry_t *r)
 void marvin_retry_set_release_budget(marvin_retry_t *r, size_t bytes)
 {
     r->budget = bytes;
+}
+
+size_t marvin_retry_front_bytes(const marvin_retry_t *r)
+{
+    return r->n ? r->s[0]->bytes : 0;
 }
 
 int marvin_retry_busy(const marvin_retry_t *r)
@@ -318,6 +323,8 @@ void marvin_retry_push(marvin_retry_t *r, double now, const marvin_retry_unit_t 
                              : r->as_n ? MARVIN_FR_ASIDE : MARVIN_FR_DROPPED);
         break;
     }
+    rt_spool_check(r);
+    rt_spool_ahead(r);
     rt_release_ready(r);
 }
 
@@ -419,6 +426,7 @@ marvin_retry_action_t marvin_retry_tick(marvin_retry_t *r, double now, const mar
         r->act = MARVIN_RETRY_ACT_NONE;
         rt_handed_out(r, now, a);
     }
+    rt_spool_ahead(r);
     rt_release_ready(r);
     return a;
 }
@@ -487,7 +495,8 @@ int marvin_retry_flush_some(marvin_retry_t *r)
         r->s[r->n - 1]->complete = 1;
     size_t spent = 0;
     int k = 0;
-    while (k < r->n) {
+    const int ready = rt_front_ready(r, r->n);
+    while (k < ready) {
         size_t b = r->s[k]->bytes;
         if (r->budget != SIZE_MAX && spent + b > r->budget)
             break;
@@ -537,8 +546,8 @@ void marvin_retry_get_stats(const marvin_retry_t *r, marvin_retry_stats_t *out)
         out->cycle_s = marvin_plan_visit(&d, 0.5).time;
     }
     out->whole = r->whole;
-    out->spooling = r->sf != NULL && rt_spool_wanted(r);
-    out->spool_bytes = r->send > 0 ? (uint64_t)r->send : 0;
+    out->spooling = r->sp != NULL && rt_spool_wanted(r);
+    out->spool_bytes = r->sp ? marvin_spool_bytes(r->sp) : 0;
     out->spool_failed = r->spool_failed;
     /* the search in use: the one winding now, else the first that worked */
     int op = r->way >= 0 && r->way < MARVIN_DM_FWD && r->st.rewinds ? r->way : -1;

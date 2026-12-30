@@ -68,7 +68,7 @@ typedef struct {
                                     * packet). With a device, marvin_dvlink_new clamps it to 512 B (more
                                     * transfers, same bytes queued) unless bu's firmware advertises
                                     * FX2FW_FEAT_ZEROLENIN (marvin_hw_mode_usbq_fw) */
-    unsigned iso_ring_bytes;       /* IR record ring (default 8 MB: ~2 s of DV) */
+    unsigned iso_ring_bytes;       /* IR record ring (default 32 MB: ~9 s of DV) */
 } marvin_dvlink_cfg_t;
 
 typedef struct {
@@ -137,6 +137,9 @@ unsigned marvin_dvlink_take_iso(marvin_dvlink_t *lk, marvin_fpkt_record_fn fn, v
  * restored). Returns 0, 1 when a bus reset was seen in this call, -1 when the image's layer went
  * off or the USB reader stopped (the link is gone: down + up again). */
 int marvin_dvlink_service(marvin_dvlink_t *lk, unsigned ms);
+
+/* Why the device's FireWire side went off (marvin_dvlink_service returned -1 for it), NULL when it did not. */
+const char *marvin_dvlink_failure(const marvin_dvlink_t *lk);
 
 /* The IR watchdog, about every 100 ms while IR runs (cheap otherwise: it returns at once). 1 when it
  * restarted IR (the caller then restarts its record parser: marvin_dvunits_ir_restart), 0 when not,
