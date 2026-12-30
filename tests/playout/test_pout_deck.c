@@ -40,7 +40,7 @@ static int g_failures = 0;
  * 00:59:59:24 is not on the tape). */
 #define REC_LEN 750
 #define REC_B_START_FRAMES (3600 * 25)
-static int fake_tc_of_frame(void *ctx, int64_t f, pin_tc_t *tc)
+static int fake_tc_of_frame(void *ctx, int64_t f, marvin_tc_t *tc)
 {
     (void)ctx;
     if (f < 0 || f >= 2 * REC_LEN)
@@ -53,7 +53,7 @@ static int fake_tc_of_frame(void *ctx, int64_t f, pin_tc_t *tc)
     tc->sep = ':';
     return 0;
 }
-static int64_t fake_frame_of_tc(void *ctx, const pin_tc_t *tc)
+static int64_t fake_frame_of_tc(void *ctx, const marvin_tc_t *tc)
 {
     (void)ctx;
     int64_t n = (((int64_t)tc->h * 60 + tc->m) * 60 + tc->s) * 25 + tc->f;
@@ -128,7 +128,7 @@ static void test_play_pause(void)
     }
     CHECK(ok, "play gives consecutive frames whatever the clock does");
     CHECK(pout_deck_position(&d, t) == 301, "position follows the output calls");
-    pin_tc_t tc;
+    marvin_tc_t tc;
     CHECK(pout_deck_timecode(&d, t, &tc) == 0 && tc.s == 12 && tc.f == 1 && tc.m == 0 && tc.h == 0,
           "timecode of frame 301 is 00:00:12:01");
     /* a clock that steps back changes nothing */
@@ -211,7 +211,7 @@ static void test_wind(void)
     CHECK(pout_deck_state(&d, 12.4) == POUT_DECK_FF, "still winding before the end");
     CHECK(pout_deck_state(&d, 12.6) == POUT_DECK_STOP, "FF at the end stops");
     CHECK(pout_deck_position(&d, 12.6) == 1499, "clamped at the last frame");
-    pin_tc_t tc;
+    marvin_tc_t tc;
     CHECK(pout_deck_timecode(&d, 12.6, &tc) == 0 && tc.h == 1 && tc.m == 0 && tc.s == 29 && tc.f == 24, "timecode at the end");
 
     pout_deck_rew(&d, 20.0);
@@ -308,7 +308,7 @@ static void test_search(void)
     pout_deck_t d;
     fresh(&d, 0);
     int64_t f = -1;
-    pin_tc_t tc;
+    marvin_tc_t tc;
 
     /* frame search forward: 0 -> 1000: starts at 0.5 s, 1000/750 s of winding, 1.5 s settle */
     pout_deck_search_frame(&d, 20.0, 1000);
@@ -329,17 +329,17 @@ static void test_search(void)
     CHECK(pout_deck_state(&d, 34.0) == POUT_DECK_PAUSE && pout_deck_position(&d, 34.0) == 100, "arrived paused at 100");
 
     /* by timecode, across the gap (frame 100 in recording A, the target in recording B) */
-    pin_tc_t want = { 1, 0, 5, 0, ':' };
+    marvin_tc_t want = { 1, 0, 5, 0, ':' };
     CHECK(pout_deck_search_tc(&d, 40.0, &want) == 0, "search 01:00:05:00");
     CHECK(pout_deck_state(&d, 40.5) == POUT_DECK_FF, "forward");
     CHECK(pout_deck_state(&d, 44.0) == POUT_DECK_PAUSE, "done");
     CHECK(pout_deck_position(&d, 44.0) == 750 + 125, "frame of 01:00:05:00");
-    CHECK(pout_deck_timecode(&d, 44.0, &tc) == 0 && pin_tc_compare(&tc, &want) == 0, "timecode matches");
+    CHECK(pout_deck_timecode(&d, 44.0, &tc) == 0 && marvin_tc_compare(&tc, &want) == 0, "timecode matches");
 
     /* a timecode in the gap or beyond the tape is refused and nothing moves */
-    pin_tc_t gap = { 0, 30, 0, 0, ':' };
+    marvin_tc_t gap = { 0, 30, 0, 0, ':' };
     CHECK(pout_deck_search_tc(&d, 50.0, &gap) == -1, "gap timecode refused");
-    pin_tc_t beyond = { 2, 0, 0, 0, ':' };
+    marvin_tc_t beyond = { 2, 0, 0, 0, ':' };
     CHECK(pout_deck_search_tc(&d, 50.0, &beyond) == -1, "timecode past the tape refused");
     CHECK(pout_deck_state(&d, 50.1) == POUT_DECK_PAUSE && pout_deck_position(&d, 50.1) == 875, "deck unchanged");
 
@@ -367,12 +367,12 @@ static void test_search(void)
     CHECK(pout_deck_state(&d, 1.4) == POUT_DECK_FF && pout_deck_state(&d, 1.6) == POUT_DECK_PAUSE, "no settle");
 }
 
-static int same_tc(const pin_tc_t *a, const pin_tc_t *b)
+static int same_tc(const marvin_tc_t *a, const marvin_tc_t *b)
 {
     return a->h == b->h && a->m == b->m && a->s == b->s && a->f == b->f;
 }
 
-/* The host queues ~0.5 s of output (pin_dvout): the timecode of PLAY follows what goes out. */
+/* The host queues ~0.5 s of output (marvin_dvout): the timecode of PLAY follows what goes out. */
 static void test_output_lag(void)
 {
     pout_deck_t d;
@@ -384,7 +384,7 @@ static void test_output_lag(void)
     fake_ops(&ops);
     tm.output_lag = 10.0 / ops.fps;
     pout_deck_init(&d, &ops, &tm, 0);
-    pin_tc_t tc, want;
+    marvin_tc_t tc, want;
     int64_t f = 0;
     pout_deck_search_frame(&d, 0, 20);
     CHECK(pout_deck_state(&d, 60.0) == POUT_DECK_PAUSE, "paused at frame 20");

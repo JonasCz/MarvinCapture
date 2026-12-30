@@ -1,7 +1,7 @@
 // usbtest (design id 6): the USB stress test image (MarvinUSBtest) of the Pinnacle 500/700/510/710-USB
 // (EP1C3T144C8). Generated records and audio through acap's FIFOs and packetizer: the stream is acap's
 // (format version 2, stream type 3, audio packets on both routes, register 05 b4), every byte of it
-// predictable (usbtest_gen.v; the verifier: src/engine/pin_usbtest.c). No analog part is touched.
+// predictable (usbtest_gen.v; the verifier: src/engine/marvin_usbtest.c). No analog part is touched.
 //
 // SAFETY: the only outputs are FD (144, 1-7; driven only while streams are enabled), SLRD 127
 // ("an audio packet waits", acap_pkt.v), SLWR 128, PKTEND 130 (0), FIFOADR 131/132, SLOE 133 (0) and

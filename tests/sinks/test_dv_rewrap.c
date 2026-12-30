@@ -37,8 +37,8 @@
  */
 
 #include "test_util.h"
-#include "../../src/sinks/pin_sink.h"
-#include "../../src/engine/pin_stop.h"
+#include "../../src/sinks/marvin_sink.h"
+#include "../../src/engine/marvin_stop.h"
 #include "../../src/sinks/sinks_internal.h"
 #include "../../src/engine/dv_subcode.h"
 
@@ -184,17 +184,17 @@ static int64_t demux_one_frame_pair1(const uint8_t *data, size_t len, int16_t **
     return (int64_t)(buflen / (2 * (size_t)(ch_out ? *ch_out : 2)));
 }
 
-static void write_via_sink(pin_format_t fmt, const char *path, const pin_sink_params_t *params,
+static void write_via_sink(marvin_format_t fmt, const char *path, const marvin_sink_params_t *params,
                            collect_ctx_t *frames)
 {
-    pin_sink_t *s = pin_sink_create(fmt);
+    marvin_sink_t *s = marvin_sink_create(fmt);
     CHECK(s);
-    CHECK(s->open(s, path, params) == PIN_OK);
+    CHECK(s->open(s, path, params) == MARVIN_OK);
     for (size_t i = 0; i < frames->n; i++) {
-        pin_status_t rc = s->write_unit(s, frames->frames[i], frames->lens[i]);
-        CHECK(rc == PIN_OK);
+        marvin_status_t rc = s->write_unit(s, frames->frames[i], frames->lens[i]);
+        CHECK(rc == MARVIN_OK);
     }
-    CHECK(s->close(s) == PIN_OK);
+    CHECK(s->close(s) == MARVIN_OK);
 }
 
 /* Opens a rewrapped file and checks stream layout/metadata. Returns the
@@ -333,7 +333,7 @@ static int count_audio(const char *path, int64_t *vpkts, int64_t *asamples)
 
 /* The first `blank` frames have no audio: the file still gets its audio, from the first frame
  * that has it, with silence for the frames before. With `blank` past the hold the stream counts
- * as one without audio: the sink fails fast (PIN_SINK_FAIL_NO_AUDIO) at the frame that ends the
+ * as one without audio: the sink fails fast (MARVIN_SINK_FAIL_NO_AUDIO) at the frame that ends the
  * hold, and the frames held before it are in a finished file without sound. */
 static void run_late_audio(const collect_ctx_t *src, int is_pal, int blank, int expect_audio)
 {
@@ -347,28 +347,28 @@ static void run_late_audio(const collect_ctx_t *src, int is_pal, int blank, int 
             blank_audio(c.frames[c.n - 1], c.lens[c.n - 1]);
     }
     CHECK((int)c.n > blank + 2);
-    pin_sink_params_t params = { 0 };
+    marvin_sink_params_t params = { 0 };
     params.width = 720;
     params.height = is_pal ? 576 : 480;
     params.fps_num = is_pal ? 25 : 30000;
     params.fps_den = is_pal ? 1 : 1001;
-    params.kind = PIN_KIND_DV;
+    params.kind = MARVIN_KIND_DV;
     for (int f = 0; f < 2 && !expect_audio; f++) {
         const char *path = f ? "test_dv_noaudio.mov" : "test_dv_noaudio.avi";
-        pin_sink_t *s = pin_sink_create(f ? PIN_FMT_DV_MOV : PIN_FMT_DV_AVI);
-        CHECK(s && s->open(s, path, &params) == PIN_OK);
+        marvin_sink_t *s = marvin_sink_create(f ? MARVIN_FMT_DV_MOV : MARVIN_FMT_DV_AVI);
+        CHECK(s && s->open(s, path, &params) == MARVIN_OK);
         size_t i = 0;
-        pin_status_t rc = PIN_OK;
-        for (; i < c.n && rc == PIN_OK; i++)
+        marvin_status_t rc = MARVIN_OK;
+        for (; i < c.n && rc == MARVIN_OK; i++)
             rc = s->write_unit(s, c.frames[i], c.lens[i]);
-        CHECK_EQ_I(rc, PIN_ERR_CODEC);
+        CHECK_EQ_I(rc, MARVIN_ERR_CODEC);
         CHECK_EQ_I((int64_t)i, (int64_t)DV_HOLD_MAX);      /* refused at the frame that ends the hold */
-        pin_sink_status_t st;
+        marvin_sink_status_t st;
         s->get_status(s, &st);
-        CHECK_EQ_I(st.fail_reason, PIN_SINK_FAIL_NO_AUDIO);
+        CHECK_EQ_I(st.fail_reason, MARVIN_SINK_FAIL_NO_AUDIO);
         CHECK_EQ_I(st.units_written, (int64_t)DV_HOLD_MAX - 1);
-        CHECK_EQ_I(s->write_unit(s, c.frames[i], c.lens[i]), PIN_ERR_CODEC);   /* and stays failed */
-        CHECK_EQ_I(s->close(s), PIN_ERR_CODEC);
+        CHECK_EQ_I(s->write_unit(s, c.frames[i], c.lens[i]), MARVIN_ERR_CODEC);  /* and stays failed */
+        CHECK_EQ_I(s->close(s), MARVIN_ERR_CODEC);
         int64_t vp, as;
         CHECK_EQ_I(count_audio(path, &vp, &as), 0);
         CHECK_EQ_I(vp, (int64_t)DV_HOLD_MAX - 1);
@@ -377,7 +377,7 @@ static void run_late_audio(const collect_ctx_t *src, int is_pal, int blank, int 
     }
     for (int f = 0; f < 2 && expect_audio; f++) {
         const char *path = f ? "test_dv_late.mov" : "test_dv_late.avi";
-        write_via_sink(f ? PIN_FMT_DV_MOV : PIN_FMT_DV_AVI, path, &params, &c);
+        write_via_sink(f ? MARVIN_FMT_DV_MOV : MARVIN_FMT_DV_AVI, path, &params, &c);
         int64_t vp, as;
         int na = count_audio(path, &vp, &as);
         printf("  late audio (%d blank): %s %d audio streams, %lld samples\n", blank, path, na,
@@ -428,13 +428,13 @@ static void run_one(const char *trace_path, const char *tag)
 
     dv_frame_info_t info;
     CHECK(dv_subcode_parse_frame(frames.frames[0], frames.lens[0], &info) == 0);
-    pin_aspect_t aspect = (info.aspect.valid && info.aspect.is_16_9) ? PIN_ASPECT_16_9 : PIN_ASPECT_4_3;
+    marvin_aspect_t aspect = (info.aspect.valid && info.aspect.is_16_9) ? MARVIN_ASPECT_16_9 : MARVIN_ASPECT_4_3;
 
     int sar_num, sar_den;
-    pin_sink_sar_for(PIN_KIND_DV, is_pal, aspect, 720, is_pal ? 576 : 480, &sar_num, &sar_den);
+    marvin_sink_sar_for(MARVIN_KIND_DV, is_pal, aspect, 720, is_pal ? 576 : 480, &sar_num, &sar_den);
 
-    pin_sink_params_t params = {
-        .kind = PIN_KIND_DV,
+    marvin_sink_params_t params = {
+        .kind = MARVIN_KIND_DV,
         .width = 720,
         .height = is_pal ? 576 : 480,
         .fps_num = is_pal ? 25 : 30000,
@@ -444,13 +444,13 @@ static void run_one(const char *trace_path, const char *tag)
         .aspect = aspect,
         .sample_aspect_num = sar_num,
         .sample_aspect_den = sar_den,
-        .colour_matrix = PIN_MATRIX_BT601,
+        .colour_matrix = MARVIN_MATRIX_BT601,
     };
     snprintf(params.title, sizeof(params.title), "marvin-core sink test (%s)", tag);
 
-    write_via_sink(PIN_FMT_DV_AVI, avi_path, &params, &frames);
+    write_via_sink(MARVIN_FMT_DV_AVI, avi_path, &params, &frames);
     params.timecode_track = 1;
-    write_via_sink(PIN_FMT_DV_MOV, mov_path, &params, &frames);
+    write_via_sink(MARVIN_FMT_DV_MOV, mov_path, &params, &frames);
 
     char tc[32];
     snprintf(tc, sizeof(tc), "%02d:%02d:%02d%c%02d", info.timecode.hour, info.timecode.minute,
@@ -459,7 +459,7 @@ static void run_one(const char *trace_path, const char *tag)
     check_timing(mov_path, (int64_t)valid_frames, params.fps_num, params.fps_den,
                  info.timecode.valid ? tc : NULL);
     params.timecode_track = 0;
-    write_via_sink(PIN_FMT_DV_MOV, "test_dv_notc.mov", &params, &frames);
+    write_via_sink(MARVIN_FMT_DV_MOV, "test_dv_notc.mov", &params, &frames);
     check_timing("test_dv_notc.mov", (int64_t)valid_frames, params.fps_num, params.fps_den, NULL);
 
     int64_t avi_asamples, mov_asamples;
@@ -478,7 +478,7 @@ static void run_one(const char *trace_path, const char *tag)
         CHECK_EQ_I(avi_asamples, mov_asamples);
 
         /* A/V duration match: sink_rewrap.c keeps every track within half
-         * a frame of the video timeline (pin_dv_audio_fit()), whatever the
+         * a frame of the video timeline (marvin_dv_audio_fit()), whatever the
          * audio mode and whatever damaged units the capture has (this
          * check runs before the damaged-unit early-return below, so it
          * covers NTSC too, not just PAL). */
@@ -500,7 +500,7 @@ static void run_one(const char *trace_path, const char *tag)
          * that frame's span; see sink_rewrap.c's rewrap_dv_extract_audio()
          * comment for why that can happen and why it's not data loss this
          * test should fail on). Both the sink and this loop place each
-         * frame's slice with pin_dv_audio_fit(), so alignment never drifts
+         * frame's slice with marvin_dv_audio_fit(), so alignment never drifts
          * even across a padded frame. */
         AVFormatContext *afc = NULL;
         CHECK(avformat_open_input(&afc, avi_path, NULL, NULL) >= 0);
@@ -541,7 +541,7 @@ static void run_one(const char *trace_path, const char *tag)
             int64_t avail = demux_one_frame_pair1(frames.frames[fi], frames.lens[fi], &frame_pcm,
                                                   &frame_ch);
             int64_t take, pad;
-            pin_dv_audio_fit(cumulative, avail, target_after, one_frame, &take, &pad);
+            marvin_dv_audio_fit(cumulative, avail, target_after, one_frame, &take, &pad);
             int64_t need = take + pad;
 
             if (pad == 0 && need > 0) {
@@ -606,13 +606,13 @@ static void run_mixed_hold(const char *ntsc_trace, const char *pal_trace)
             break;
         }
     CHECK_EQ_I((int64_t)c.n, DV_HOLD_MAX);
-    pin_sink_params_t params = { 0 };
+    marvin_sink_params_t params = { 0 };
     params.width = 720;
     params.height = 480;
     params.fps_num = 30000;
     params.fps_den = 1001;
-    params.kind = PIN_KIND_DV;
-    write_via_sink(PIN_FMT_DV_AVI, "test_dv_mixed_hold.avi", &params, &c);
+    params.kind = MARVIN_KIND_DV;
+    write_via_sink(MARVIN_FMT_DV_AVI, "test_dv_mixed_hold.avi", &params, &c);
     AVFormatContext *fc = NULL;
     CHECK(avformat_open_input(&fc, "test_dv_mixed_hold.avi", NULL, NULL) == 0);
     AVPacket *pkt = av_packet_alloc();
@@ -638,7 +638,7 @@ static void run_mixed_hold(const char *ntsc_trace, const char *pal_trace)
 int main(int argc, char **argv)
 {
     CHECK(argc == 3);   /* <pal.dv> <ntsc.dv> */
-    if (!pin_test_have_fixture(argv[1]) || !pin_test_have_fixture(argv[2]))
+    if (!marvin_test_have_fixture(argv[1]) || !marvin_test_have_fixture(argv[2]))
         return 0;
     run_one(argv[1], "pal");
     run_one(argv[2], "ntsc");

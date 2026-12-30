@@ -28,7 +28,7 @@ Type 1, payload:
 | 2 count | (counter + i) & 255 |
 | 3 zero | 00 |
 
-Audio sample n (u32, from 0): L = n[15:0], R = ~{n[7:0], n[15:8]} ^ n[31:16]. Verifier: `src/engine/pin_usbtest.c`.
+Audio sample n (u32, from 0): L = n[15:0], R = ~{n[7:0], n[15:8]} ^ n[31:16]. Verifier: `src/engine/marvin_usbtest.c`.
 
 ## Registers
 

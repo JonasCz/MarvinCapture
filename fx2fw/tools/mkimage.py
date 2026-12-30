@@ -9,7 +9,7 @@ Checks (exit 1 on failure):
   - every byte of the image lies in 0x0000..code-size-1 (never in the xdata
     area, the audio ring or 0xE000+; the host loader writes only
     [0, len) of this image);
-  - the image starts with LJMP (0x02), as pinnacle_fx2_validate() requires;
+  - the image starts with LJMP (0x02), as marvin_hw_fx2_validate() requires;
   - the descriptor block 0x0060-0x01AF and the info block 0x01B0-0x01CF are
     not overlapped by code (they are ABS areas: the linker does not stop it);
   - the start-up has its GSFINAL jump to fw_main (we have no C main());

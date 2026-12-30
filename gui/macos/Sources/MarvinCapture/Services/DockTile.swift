@@ -17,7 +17,7 @@ import AppKit
 import CMarvinCore
 
 /// The Dock icon as the taskbar button of the Windows app: a progress bar along the bottom of the icon
-/// (mode and value from the core, `pin_status_progress`, red while an error banner is open, like
+/// (mode and value from the core, `marvin_status_progress`, red while an error banner is open, like
 /// MainWindow.UpdateTaskbar) and a "REC" badge while a capture runs (the Windows red overlay dot).
 /// Also owns the Dock bounce for a capture that ended in the background (FlashIfInBackground).
 ///
@@ -29,7 +29,7 @@ import CMarvinCore
 final class DockTile {
     private let tile = NSApp.dockTile
     private let view = DockTileView()
-    private var shownMode: pin_progress_mode_t?
+    private var shownMode: marvin_progress_mode_t?
     private var shownFraction = -1.0
     private var shownBadge: String?
     private var dump: DockDump?
@@ -43,17 +43,17 @@ final class DockTile {
     }
 
     /// Mode, fraction and badge for the model's state right now (also used by the dump hook).
-    static func state(of model: WindowModel) -> (mode: pin_progress_mode_t, fraction: Double, badge: String?) {
+    static func state(of model: WindowModel) -> (mode: marvin_progress_mode_t, fraction: Double, badge: String?) {
         var mode = model.progressMode
         var fraction = model.progressFraction
         // An open error banner (device / capture failure) shows red until dismissed.
         if model.infoOpen && model.infoSeverity == .error {
-            mode = PIN_PROGRESS_ERROR
+            mode = MARVIN_PROGRESS_ERROR
             fraction = 1
         }
         switch mode {
-        case PIN_PROGRESS_ERROR: fraction = 1
-        case PIN_PROGRESS_NORMAL, PIN_PROGRESS_PAUSED: fraction = min(max(fraction, 0), 1)
+        case MARVIN_PROGRESS_ERROR: fraction = 1
+        case MARVIN_PROGRESS_NORMAL, MARVIN_PROGRESS_PAUSED: fraction = min(max(fraction, 0), 1)
         default: fraction = 0
         }
         return (mode, fraction, model.isCapturing ? capturingBadge : nil)
@@ -74,7 +74,7 @@ final class DockTile {
         view.fraction = s.fraction
         view.frame = NSRect(origin: .zero, size: tile.size)
         // With no progress the plain system icon is used (no custom view to keep drawn).
-        tile.contentView = s.mode == PIN_PROGRESS_NONE ? nil : view
+        tile.contentView = s.mode == MARVIN_PROGRESS_NONE ? nil : view
         tile.badgeLabel = s.badge
         tile.display()
         dump?.write(view: view, mode: s.mode, fraction: s.fraction, badge: s.badge, size: tile.size)
@@ -97,14 +97,14 @@ final class DockTile {
 
 /// The icon with the progress bar. Drawn at whatever size the Dock tile has (128 pt usually).
 final class DockTileView: NSView {
-    var mode: pin_progress_mode_t = PIN_PROGRESS_NONE
+    var mode: marvin_progress_mode_t = MARVIN_PROGRESS_NONE
     var fraction = 0.0
 
     override var isFlipped: Bool { false }
 
     override func draw(_ dirtyRect: NSRect) {
         NSApp.applicationIconImage.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1)
-        guard mode != PIN_PROGRESS_NONE else { return }
+        guard mode != MARVIN_PROGRESS_NONE else { return }
 
         let h = (bounds.height * 0.10).rounded()
         let bar = NSRect(x: (bounds.width * 0.14).rounded(), y: (bounds.height * 0.07).rounded(),
@@ -119,9 +119,9 @@ final class DockTileView: NSView {
         var color = NSColor.systemGreen
         var amount = fraction
         switch mode {
-        case PIN_PROGRESS_PAUSED: color = .systemYellow
-        case PIN_PROGRESS_ERROR: color = .systemRed; amount = 1
-        case PIN_PROGRESS_INDETERMINATE: color = NSColor.systemGreen.withAlphaComponent(0.4); amount = 1
+        case MARVIN_PROGRESS_PAUSED: color = .systemYellow
+        case MARVIN_PROGRESS_ERROR: color = .systemRed; amount = 1
+        case MARVIN_PROGRESS_INDETERMINATE: color = NSColor.systemGreen.withAlphaComponent(0.4); amount = 1
         default: break
         }
         let inner = bar.insetBy(dx: 2, dy: 2)
@@ -151,7 +151,7 @@ final class DockDump {
 
     private init(path: String) { self.path = path }
 
-    func write(view: DockTileView, mode: pin_progress_mode_t, fraction: Double, badge: String?, size: NSSize) {
+    func write(view: DockTileView, mode: marvin_progress_mode_t, fraction: Double, badge: String?, size: NSSize) {
         count += 1
         let w = Int(size.width), h = Int(size.height)
         guard let rep = NSBitmapImageRep(
@@ -185,13 +185,13 @@ final class DockDump {
         try? text.write(toFile: path + ".txt", atomically: true, encoding: .utf8)
     }
 
-    private static func modeName(_ m: pin_progress_mode_t) -> String {
+    private static func modeName(_ m: marvin_progress_mode_t) -> String {
         switch m {
-        case PIN_PROGRESS_NONE: "none"
-        case PIN_PROGRESS_INDETERMINATE: "indeterminate"
-        case PIN_PROGRESS_NORMAL: "normal"
-        case PIN_PROGRESS_PAUSED: "paused"
-        case PIN_PROGRESS_ERROR: "error"
+        case MARVIN_PROGRESS_NONE: "none"
+        case MARVIN_PROGRESS_INDETERMINATE: "indeterminate"
+        case MARVIN_PROGRESS_NORMAL: "normal"
+        case MARVIN_PROGRESS_PAUSED: "paused"
+        case MARVIN_PROGRESS_ERROR: "error"
         default: "?"
         }
     }

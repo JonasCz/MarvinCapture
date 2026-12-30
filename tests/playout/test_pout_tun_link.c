@@ -16,7 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pout_tun_link: the virtual deck's target side on a pinnacle_1394_t, over a fake transport whose
+/* pout_tun_link: the virtual deck's target side on a marvin_hw_1394_t, over a fake transport whose
  * pump injects AR request records and whose at_send captures the AT packets (acked at once). Checks
  * the exact response headers and bytes: write responses to FCP commands, AV/C responses written to
  * the sender's FCP_RESPONSE (quadlet and block), a quadlet read of oMPR, a compare-swap lock on
@@ -144,13 +144,13 @@ static void inj_read_quadlet(uint16_t src, unsigned tl, uint32_t off)
     put32le(r + 12, (unsigned)P1394_EVT_ACK_PENDING << 16);
 }
 
-static int f_reg_write(pinnacle_1394_t *l, uint16_t off, uint32_t val)
+static int f_reg_write(marvin_hw_1394_t *l, uint16_t off, uint32_t val)
 {
     (void)l; (void)off; (void)val;
     return 0;
 }
 
-static int f_reg_read_send(pinnacle_1394_t *l, uint16_t off)
+static int f_reg_read_send(marvin_hw_1394_t *l, uint16_t off)
 {
     uint32_t v = 0;
     if (off == P1394_OHCI_NODE_ID)
@@ -161,7 +161,7 @@ static int f_reg_read_send(pinnacle_1394_t *l, uint16_t off)
     return 0;
 }
 
-static int f_pump(pinnacle_1394_t *l, unsigned timeout_ms)
+static int f_pump(marvin_hw_1394_t *l, unsigned timeout_ms)
 {
     (void)timeout_ms;
     int n = 0;
@@ -213,7 +213,7 @@ static void irm_answer(const uint32_t hdr[4], const uint8_t *payload)
     }
 }
 
-static int f_at_send(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_len, const uint8_t *payload,
+static int f_at_send(marvin_hw_1394_t *l, const uint32_t hdr[4], unsigned hdr_len, const uint8_t *payload,
                      unsigned plen)
 {
     if (g_nsent < 64) {
@@ -235,7 +235,7 @@ static int f_at_send(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_len
 
 static uint32_t g_selfid[5];
 
-static int f_self_ids(pinnacle_1394_t *l, const uint32_t **q, unsigned *n)
+static int f_self_ids(marvin_hw_1394_t *l, const uint32_t **q, unsigned *n)
 {
     (void)l;
     /* node 0: link on, contender (the IRM); node 1 (us): link on, not a contender */
@@ -260,7 +260,7 @@ static const p1394_transport_ops_t FAKE_OPS = {
 
 /* --- the deck behind it ---------------------------------------------------------------------- */
 
-static int fake_tc_of_frame(void *ctx, int64_t f, pin_tc_t *tc)
+static int fake_tc_of_frame(void *ctx, int64_t f, marvin_tc_t *tc)
 {
     (void)ctx;
     if (f < 0 || f >= 1500)
@@ -273,7 +273,7 @@ static int fake_tc_of_frame(void *ctx, int64_t f, pin_tc_t *tc)
     return 0;
 }
 
-static int64_t fake_frame_of_tc(void *ctx, const pin_tc_t *tc)
+static int64_t fake_frame_of_tc(void *ctx, const marvin_tc_t *tc)
 {
     (void)ctx;
     int64_t n = (((int64_t)tc->h * 60 + tc->m) * 60 + tc->s) * 25 + tc->f;
@@ -334,8 +334,8 @@ static void dump(const char *what)
                g_sent[i].hdr[1], g_sent[i].hdr[2], g_sent[i].hdr[3], g_sent[i].plen);
 }
 
-static pinnacle_1394_t g_l;
-static pinnacle_device_t g_dev;
+static marvin_hw_1394_t g_l;
+static marvin_hw_device_t g_dev;
 
 static pout_tun_link_t *setup(void)
 {

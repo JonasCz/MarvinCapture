@@ -119,7 +119,7 @@ int hdv_sdt_packet(const hdv_psi_t *psi, const char *provider, const char *name,
 size_t hdv_ts_count_pid(const uint8_t *ts_packets, size_t n_packets, int pid);
 
 /* Copies the TS packets that are not on pid to out (room for n_packets), in their order;
- * returns how many. A titled raw TS leaves the stream's own SDT out this way (pin_session.c). */
+ * returns how many. A titled raw TS leaves the stream's own SDT out this way (marvin_session.c). */
 size_t hdv_ts_drop_pid(const uint8_t *ts_packets, size_t n_packets, int pid, uint8_t *out);
 
 /* Scans PAT (PID 0) and, once found, the PMT, across as many TS packets as

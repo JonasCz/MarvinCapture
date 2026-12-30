@@ -1,10 +1,10 @@
 // acap_coder: the lossless line coder of araw (docs/reference/fpga-acap.md#the-line-coder-in-araw, bitstream
-// docs/reference/codec.md, golden model src/engine/pin_codec.c + pin_acap_code_raw()).
+// docs/reference/codec.md, golden model src/engine/marvin_codec.c + marvin_acap_code_raw()).
 //
 // A stream coder inside the producer (acap_vprod): a raw record's bytes in (S-Video pairs: two lanes;
 // decimated: one lane), the coded payload out, strictly in order: the 4-byte lane-set header (known at
 // the record's start), then one bitstream with the lanes' blocks interleaved (lane 0 block 0, lane 1
-// block 0, lane 0 block 1, ...; pin_codec_encode_ilv):
+// block 0, lane 0 block 1, ...; marvin_codec_encode_ilv):
 //
 //   0-3    lane set: pred0 | pred1 << 4, block code << 5, n | SWAP << 12 | 3 << 13
 //   4 ..   the bitstream, padded with zeros to a byte

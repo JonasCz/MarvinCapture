@@ -179,10 +179,10 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let menu = NSMenu(title: "Dock")
         menu.addItem(own("Start Capture", #selector(dockStart(_:))))
         menu.addItem(own("Stop Capture", #selector(dockStop(_:))))
-        let recents = Pin.deviceRecents()
+        let recents = Marvin.deviceRecents()
         if !recents.isEmpty {
             menu.addItem(.separator())
-            menu.addItem(.sectionHeader(title: Pin.deviceRecentHeading()))
+            menu.addItem(.sectionHeader(title: Marvin.deviceRecentHeading()))
             for r in recents {
                 let i = own(r.text, #selector(openRecentDevice(_:)))
                 i.representedObject = r.value
@@ -220,19 +220,19 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     @objc private func newWindow(_ sender: Any?) { NewWindow.open(reportingTo: model) }
     @objc private func chooseOutputFolder(_ sender: Any?) { model?.chooseOutputFolder() }
     /// "Relabel Device…": a name for the selected unit, shown in the device list in place of its
-    /// serial (stored in this computer's settings by the core, pin_device_label_set).
+    /// serial (stored in this computer's settings by the core, marvin_device_label_set).
     @objc private func relabelDevice(_ sender: Any?) {
         guard let m = model, let dev = m.selectedDevice else { return }
         Task { @MainActor in
-            let fallback = Pin.deviceLabelDefault(serial: dev.serial, id: dev.id)
+            let fallback = Marvin.deviceLabelDefault(serial: dev.serial, id: dev.id)
             guard let text = await Alerts.shared.askText(
-                title: Pin.deviceLabelTitle(), message: Pin.deviceLabelHelp(), text: dev.shortId,
-                placeholder: fallback, maxLength: Pin.deviceLabelMax,
-                reset: (fallback, Pin.deviceLabelResetHelp()),
+                title: Marvin.deviceLabelTitle(), message: Marvin.deviceLabelHelp(), text: dev.shortId,
+                placeholder: fallback, maxLength: Marvin.deviceLabelMax,
+                reset: (fallback, Marvin.deviceLabelResetHelp()),
                 buttons: [.init(title: "Save"), .init(title: "Cancel")]) else { return }
-            let st = Pin.setDeviceLabel(serial: dev.serial, id: dev.id, text)
-            if st != PIN_OK {
-                m.showInfo("Could not save the label", Pin.errorText(st), .error)
+            let st = Marvin.setDeviceLabel(serial: dev.serial, id: dev.id, text)
+            if st != MARVIN_OK {
+                m.showInfo("Could not save the label", Marvin.errorText(st), .error)
                 return
             }
             m.refreshDevices()
@@ -256,12 +256,12 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     @objc private func openWebsite(_ sender: Any?) { NSWorkspace.shared.open(Self.websiteURL) }
     /// The core's log file in the app the system opens .log files with (Console, unless changed).
     @objc private func openLogFile(_ sender: Any?) {
-        guard let path = Pin.logFilePath() else { return }
+        guard let path = Marvin.logFilePath() else { return }
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
     /// Finder on the log files' folder, the current one selected.
     @objc private func openLogFolder(_ sender: Any?) {
-        guard let path = Pin.logFilePath() else { return }
+        guard let path = Marvin.logFilePath() else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
@@ -282,7 +282,7 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
             return true
         }
         if action == #selector(openLogFile(_:)) || action == #selector(openLogFolder(_:)) {
-            return Pin.logFilePath() != nil
+            return Marvin.logFilePath() != nil
         }
         guard let m = model else { return false }
         item.state = .off

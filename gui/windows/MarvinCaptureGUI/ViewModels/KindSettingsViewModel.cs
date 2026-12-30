@@ -5,14 +5,14 @@ using PinnacleCapture.Interop;
 namespace PinnacleCapture.ViewModels;
 
 /// <summary>
-/// Bindable wrapper around pin_format_info_t. XAML bindings need a
+/// Bindable wrapper around marvin_format_info_t. XAML bindings need a
 /// reference type with plain properties; the raw struct (with fixed
 /// buffers) stays inside.
 /// </summary>
 public sealed partial class FormatItem
 {
-    public PinFormatInfo Info { get; }
-    public PinFormat Format => Info.Format;
+    public MarvinFormatInfo Info { get; }
+    public MarvinFormat Format => Info.Format;
     public string Label { get; }
     public string Extension { get; }
     public bool SupportsTitle => Info.SupportsTitle != 0;
@@ -24,7 +24,7 @@ public sealed partial class FormatItem
     /// <summary>The format always splits into scenes (HDV MOV / MKV): the option is checked and disabled.</summary>
     public bool SceneSplitForced => Info.SceneSplitForced != 0;
 
-    public FormatItem(PinFormatInfo info)
+    public FormatItem(MarvinFormatInfo info)
     {
         Info = info;
         Label = info.Label;
@@ -38,11 +38,11 @@ public sealed partial class FormatItem
 /// One tab of the "Settings for: DV | HDV" TabView: format (with its settings behind the
 /// gear, <see cref="FormatOptions"/>), aspect (disabled for a format that stores none), scene
 /// split, the two stops and the error repair (check box; mode, retry settings and slow play speed behind
-/// the gear, each tab its own). Modes, texts and rules come from the core (pin_repair_*, pin_slow_speed_*).
+/// the gear, each tab its own). Modes, texts and rules come from the core (marvin_repair_*, marvin_slow_speed_*).
 /// </summary>
 public sealed partial class KindSettingsViewModel : ObservableObject
 {
-    public PinKind Kind { get; }
+    public MarvinKind Kind { get; }
     public string TabHeader { get; }
 
     public ObservableCollection<FormatItem> Formats { get; } = new();
@@ -69,7 +69,7 @@ public sealed partial class KindSettingsViewModel : ObservableObject
 
     /// <summary>A saved or command-line format that the list may not have yet: the H.264 / HEVC
     /// entries only appear once the encoder probe is done (<see cref="RefreshFormats"/>).</summary>
-    private PinFormat? _wantedFormat;
+    private MarvinFormat? _wantedFormat;
 
     /// <summary>The user's choice; kept (and saved) while a format that always splits shows the option checked.</summary>
     [ObservableProperty]
@@ -90,7 +90,7 @@ public sealed partial class KindSettingsViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(EffectiveRepairMode), nameof(RepairModeIndex), nameof(RepairText), nameof(RepairRetries),
                               nameof(RepairSlow), nameof(StopAfterLabel), nameof(StopNoSignalLabel))]
-    private PinRepairMode _repairMode;
+    private MarvinRepairMode _repairMode;
 
     /// <summary>The speed for slow play the user chose (Native.SlowSpeedValue; 0 = Auto), kept while the deck does not have it.</summary>
     [ObservableProperty]
@@ -112,12 +112,12 @@ public sealed partial class KindSettingsViewModel : ObservableObject
     public string RepairLabel => $"{TabHeader} error repair";
     public string RepairModeHeader => $"{RepairLabel} mode";
 
-    public PinRepairMode EffectiveRepairMode => Native.RepairModeEffective(Kind, RepairMode, DeckSlowPlay);
+    public MarvinRepairMode EffectiveRepairMode => Native.RepairModeEffective(Kind, RepairMode, DeckSlowPlay);
 
     /// <summary>The modes in the drop-down: the first <see cref="RepairModeCount"/> of the core's (HDV: only "Retry errors").</summary>
-    public int RepairModeCount => Kind == PinKind.Hdv ? 1 : (int)PinRepairMode.Count;
+    public int RepairModeCount => Kind == MarvinKind.Hdv ? 1 : (int)MarvinRepairMode.Count;
     public bool HasRepairModes => RepairModeCount > 1;
-    public bool RepairModeAllowed(int mode) => Native.RepairModeAllowed(Kind, (PinRepairMode)mode, DeckSlowPlay);
+    public bool RepairModeAllowed(int mode) => Native.RepairModeAllowed(Kind, (MarvinRepairMode)mode, DeckSlowPlay);
 
     /// <summary>The drop-down: shows what applies, takes only what can be chosen.</summary>
     public int RepairModeIndex
@@ -127,7 +127,7 @@ public sealed partial class KindSettingsViewModel : ObservableObject
         {
             if (value != RepairModeIndex && RepairModeAllowed(value))
             {
-                RepairMode = (PinRepairMode)value;
+                RepairMode = (MarvinRepairMode)value;
             }
         }
     }
@@ -174,7 +174,7 @@ public sealed partial class KindSettingsViewModel : ObservableObject
     public bool RepairEnabled => SelectedFormat?.SupportsRetry ?? false;
 
     /// <summary>Into the capture options. The retry winds the deck: only with <paramref name="startDeck"/>.</summary>
-    public void ApplyRepair(ref PinCaptureOpts o, bool startDeck)
+    public void ApplyRepair(ref MarvinCaptureOpts o, bool startDeck)
     {
         RetryOptions.ApplyTo(ref o);
         Native.RepairApply(ref o, Kind, RepairOn && RepairEnabled, RepairMode, Native.SlowSpeedValue(SlowSpeedIndex), DeckSlowPlay);
@@ -184,7 +184,7 @@ public sealed partial class KindSettingsViewModel : ObservableObject
         }
     }
 
-    /// <summary>Aspect override for this kind (PinAspect order: Auto, 4:3, 16:9): the user's choice, kept
+    /// <summary>Aspect override for this kind (MarvinAspect order: Auto, 4:3, 16:9): the user's choice, kept
     /// (and saved) while the drop-down is disabled, so it comes back with a format that stores an aspect.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(EffectiveAspect))]
@@ -195,12 +195,12 @@ public sealed partial class KindSettingsViewModel : ObservableObject
 
     /// <summary>The aspect this kind's files and its preview use: the choice, or Auto while the
     /// drop-down is disabled (a disabled control never has an effect).</summary>
-    public PinAspect EffectiveAspect => AspectEnabled ? (PinAspect)AspectIndex : PinAspect.Auto;
+    public MarvinAspect EffectiveAspect => AspectEnabled ? (MarvinAspect)AspectIndex : MarvinAspect.Auto;
 
     /// <summary>The drop-down's tooltip, from the core: what it does for the selected format, or why it is disabled.</summary>
     public string AspectHelp => SelectedFormat is null ? "" : Native.FormatAspectHelp(SelectedFormat.Format);
 
-    /// <summary>The selected format always splits into scenes (the core's pin_format_info_t.scene_split_forced).</summary>
+    /// <summary>The selected format always splits into scenes (the core's marvin_format_info_t.scene_split_forced).</summary>
     public bool SplitForced => SelectedFormat?.SceneSplitForced ?? false;
 
     /// <summary>What the check box shows: checked while the format forces it, else the user's choice.</summary>
@@ -233,11 +233,11 @@ public sealed partial class KindSettingsViewModel : ObservableObject
     /// <summary>The check box's tooltip, from the core: what it does, or why it is always on.</summary>
     public string SplitHelp => SelectedFormat is null ? "" : Native.FormatSceneSplitHelp(SelectedFormat.Format);
 
-    public string SettingsPrefix => Kind == PinKind.Dv ? "dv" : "hdv";
+    public string SettingsPrefix => Kind == MarvinKind.Dv ? "dv" : "hdv";
 
-    /// <summary>The list stays empty until <see cref="RefreshFormats"/>: pin_formats() would run the
+    /// <summary>The list stays empty until <see cref="RefreshFormats"/>: marvin_formats() would run the
     /// encoder probe on the UI thread.</summary>
-    public KindSettingsViewModel(PinKind kind, string tabHeader, FormatChoices choices)
+    public KindSettingsViewModel(MarvinKind kind, string tabHeader, FormatChoices choices)
     {
         Kind = kind;
         TabHeader = tabHeader;
@@ -273,7 +273,7 @@ public sealed partial class KindSettingsViewModel : ObservableObject
         return Formats.Count > 0 ? Formats[0] : null;
     }
 
-    public void ApplyFormat(PinFormat format)
+    public void ApplyFormat(MarvinFormat format)
     {
         _wantedFormat = format;
         foreach (var f in Formats)

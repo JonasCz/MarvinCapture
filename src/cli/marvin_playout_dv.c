@@ -19,12 +19,12 @@
 /*
  * MarvinPlayoutDV -- DV / HDV playout over FireWire as a virtual deck (docs/reference/playout.md).
  * A thin shell like MarvinCaptureCLI: the command line, the help text, the status line and the exit
- * codes live in the core (pin_dvplay_*); this file runs the playout, prints its state and turns
- * Ctrl+C into pin_dvplay_request_stop(). It links nothing but marvin-core. Human output goes to
+ * codes live in the core (marvin_dvplay_*); this file runs the playout, prints its state and turns
+ * Ctrl+C into marvin_dvplay_request_stop(). It links nothing but marvin-core. Human output goes to
  * stderr; only --help and --version print to stdout.
  */
 
-#include "pin_api.h"
+#include "marvin_api.h"
 
 #include <signal.h>
 #include <stdarg.h>
@@ -127,7 +127,7 @@ static void say_line(int to_core_log, const char *line)
         fflush(g_log);
     }
     if (to_core_log && g_core_log)
-        pin_log_file_write(line);
+        marvin_log_file_write(line);
     if (g_quiet)
         return;
     finish_inplace();
@@ -139,7 +139,7 @@ static void say_line(int to_core_log, const char *line)
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char *fmt, ...)
 {
-    char line[PIN_PATH_MAX + 256];
+    char line[MARVIN_PATH_MAX + 256];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(line, sizeof(line), fmt, ap);
@@ -147,10 +147,10 @@ static void say(const char *fmt, ...)
     say_line(1, line);
 }
 
-static void show(const pin_dvplay_status_t *st, int inplace)
+static void show(const marvin_dvplay_status_t *st, int inplace)
 {
     char line[512];
-    pin_format_dvplay_status(st, line, sizeof(line));
+    marvin_format_dvplay_status(st, line, sizeof(line));
     if (!inplace || g_quiet) {
         say("%s", line);
         return;
@@ -172,13 +172,13 @@ static void show(const pin_dvplay_status_t *st, int inplace)
 static void print_log_events(int debug)
 {
     static const char *const names[] = { "debug", "info", "warning", "error" };
-    pin_event_t ev;
+    marvin_event_t ev;
     for (;;) {
         memset(&ev, 0, sizeof(ev));
         ev.size = sizeof(ev);
-        if (!pin_poll_event(NULL, &ev))
+        if (!marvin_poll_event(NULL, &ev))
             break;
-        if (ev.kind != PIN_EVT_LOG || !(debug || ev.a >= 2))
+        if (ev.kind != MARVIN_EVT_LOG || !(debug || ev.a >= 2))
             continue;
         size_t n = strlen(ev.text);
         while (n > 0 && (ev.text[n - 1] == '\n' || ev.text[n - 1] == '\r'))
@@ -229,43 +229,43 @@ int main(int argc, char **argv)
             atexit(restore_console_cp);
     }
 #endif
-    pin_dvplay_cmdline_t c;
+    marvin_dvplay_cmdline_t c;
     memset(&c, 0, sizeof(c));
     c.size = sizeof(c);
     char err[256] = "";
-    if (pin_dvplay_parse_args(argc - 1, (const char *const *)(argv + 1), &c, err, sizeof(err)) != PIN_OK) {
+    if (marvin_dvplay_parse_args(argc - 1, (const char *const *)(argv + 1), &c, err, sizeof(err)) != MARVIN_OK) {
         fprintf(stderr, "error: %s\n", err[0] ? err : "bad arguments");
         return 1;
     }
     if (c.help) {
-        fputs(pin_dvplay_help(), stdout);
+        fputs(marvin_dvplay_help(), stdout);
         return 0;
     }
     if (c.version) {
-        printf("MarvinPlayoutDV %s (%s)\n", pin_app_version(), pin_version_string());
+        printf("MarvinPlayoutDV %s (%s)\n", marvin_app_version(), marvin_version_string());
         return 0;
     }
     const int inplace = ISATTY_STDERR() && !c.debug;
-    pin_set_log_level(c.debug ? 0 : 2);
+    marvin_set_log_level(c.debug ? 0 : 2);
     if (c.log_path[0] && !(g_log = fopen(c.log_path, "w")))
         fprintf(stderr, "warning: cannot write the log file %s\n", c.log_path);
-    char core_log[PIN_PATH_MAX] = "";
-    if (pin_log_file_start(NULL, "MarvinPlayoutDV", core_log, sizeof(core_log)) == PIN_OK) {
+    char core_log[MARVIN_PATH_MAX] = "";
+    if (marvin_log_file_start(NULL, "MarvinPlayoutDV", core_log, sizeof(core_log)) == MARVIN_OK) {
         g_core_log = 1;
         say("Log: %s", core_log);
     }
     install_interrupt_handler();
 
     int rc;
-    pin_dvplay_t *p = NULL;
-    pin_status_t st = pin_dvplay_start(c.device[0] ? c.device : NULL, &c.opts, &p);
+    marvin_dvplay_t *p = NULL;
+    marvin_status_t st = marvin_dvplay_start(c.device[0] ? c.device : NULL, &c.opts, &p);
     print_log_events(c.debug);
-    if (st != PIN_OK) {
-        say("error: cannot start the DV playout: %s", pin_strerror(st));
-        rc = st == PIN_ERR_ARG || st == PIN_ERR_IO || st == PIN_ERR_CODEC ? 1 : 2;
+    if (st != MARVIN_OK) {
+        say("error: cannot start the DV playout: %s", marvin_strerror(st));
+        rc = st == MARVIN_ERR_ARG || st == MARVIN_ERR_IO || st == MARVIN_ERR_CODEC ? 1 : 2;
     } else {
         say("Playing %s out over FireWire (Ctrl+C ends it)", c.opts.path);
-        pin_dvplay_status_t ds;
+        marvin_dvplay_status_t ds;
         int last_state = -1, cancelled = 0;
         double next = 0;
         const double period = inplace ? 0.2 : 1.0;
@@ -273,13 +273,13 @@ int main(int argc, char **argv)
             if (g_interrupts && !cancelled) {
                 cancelled = 1;
                 say("Stopping the playout...");
-                pin_dvplay_request_stop(p);
+                marvin_dvplay_request_stop(p);
             }
             memset(&ds, 0, sizeof(ds));
             ds.size = sizeof(ds);
-            pin_dvplay_get_status(p, &ds);
+            marvin_dvplay_get_status(p, &ds);
             print_log_events(c.debug);
-            if (ds.state == PIN_DVPLAY_ENDED || ds.state == PIN_DVPLAY_FAILED)
+            if (ds.state == MARVIN_DVPLAY_ENDED || ds.state == MARVIN_DVPLAY_FAILED)
                 break;
             double t = now_s();
             if ((int)ds.state != last_state) {
@@ -293,19 +293,19 @@ int main(int argc, char **argv)
             }
             sleep_ms(50);
         }
-        pin_dvplay_stop(p);
+        marvin_dvplay_stop(p);
         print_log_events(c.debug);
         finish_inplace();
         show(&ds, 0);
-        rc = pin_dvplay_exit_code(&ds, cancelled);
+        rc = marvin_dvplay_exit_code(&ds, cancelled);
     }
     if (rc != 0 && rc != 130 && core_log[0])
         say("Log: %s", core_log);
     if (g_core_log) {
         char ec[32];
         snprintf(ec, sizeof(ec), "exit code %d", rc);
-        pin_log_file_write(ec);
-        pin_log_file_stop();
+        marvin_log_file_write(ec);
+        marvin_log_file_stop();
     }
     if (g_log)
         fclose(g_log);

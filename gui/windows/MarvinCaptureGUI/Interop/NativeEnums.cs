@@ -1,11 +1,11 @@
 namespace PinnacleCapture.Interop;
 
-// Every enum in pin_api.h is a plain C enum, which is `int`-sized under every
+// Every enum in marvin_api.h is a plain C enum, which is `int`-sized under every
 // ABI this project targets (MSVC/UCRT64 gcc on Windows). Backing them with
 // `int` here keeps struct layout and by-value parameter passing identical to
 // the C side.
 
-public enum PinStatus : int
+public enum MarvinStatus : int
 {
     Ok = 0,
     ErrAbi,
@@ -25,11 +25,11 @@ public enum PinStatus : int
     ErrCodec,
     ErrNoMem,
     ErrInternal,
-    ErrUnsupported, // not available in this build / on this model (pin_input_available says why)
+    ErrUnsupported, // not available in this build / on this model (marvin_input_available says why)
     ErrUnplugged,   // the unit was unplugged during the session (state Error; reconnect and reopen)
 }
 
-public enum PinDevState : int
+public enum MarvinDevState : int
 {
     Ready = 0,
     Preparing,
@@ -39,8 +39,8 @@ public enum PinDevState : int
     Unsupported,
 }
 
-/// <summary>pin_progress_mode_t: what the taskbar progress should show.</summary>
-public enum PinProgressMode : int
+/// <summary>marvin_progress_mode_t: what the taskbar progress should show.</summary>
+public enum MarvinProgressMode : int
 {
     None = 0,
     Indeterminate,
@@ -49,7 +49,7 @@ public enum PinProgressMode : int
     Error,
 }
 
-public enum PinState : int
+public enum MarvinState : int
 {
     Closed = 0,
     Preparing,
@@ -60,14 +60,14 @@ public enum PinState : int
     Error,
 }
 
-public enum PinInput : int
+public enum MarvinInput : int
 {
     Dv = 0,
     SVideo,
     Composite,
 }
 
-public enum PinStd : int
+public enum MarvinStd : int
 {
     Auto = 0,
     Pal,
@@ -81,7 +81,7 @@ public enum PinStd : int
     Count,
 }
 
-public enum PinControl : int
+public enum MarvinControl : int
 {
     Brightness = 0,
     Contrast,
@@ -89,7 +89,7 @@ public enum PinControl : int
     Hue,
     Sharpness,
     AudioGain,
-    // the decoder's further options, in display order (pin_api.h)
+    // the decoder's further options, in display order (marvin_api.h)
     VideoAgc,
     VideoGain,
     WhitePeak,
@@ -103,7 +103,7 @@ public enum PinControl : int
     Prefilter,
     PeakingCentre,
     // which decoder, and the software decoder's options (appended; display order from
-    // pin_decoder_option_list)
+    // marvin_decoder_option_list)
     Decoder,
     SwAutoGain,
     Reserved1, // unused: was the line TBC toggle (removed); kept so the numbers after it stay
@@ -118,14 +118,14 @@ public enum PinControl : int
     FirstDecoderOption = VideoAgc,
 }
 
-public enum PinControlKind : int
+public enum MarvinControlKind : int
 {
     Slider = 0,
     Toggle,
     Choice,
 }
 
-public enum PinDeckState : int
+public enum MarvinDeckState : int
 {
     Unknown = 0,
     Stopped,
@@ -137,7 +137,7 @@ public enum PinDeckState : int
     NoTape,
 }
 
-public enum PinDeckCmd : int
+public enum MarvinDeckCmd : int
 {
     Play = 0,
     Pause,
@@ -147,8 +147,8 @@ public enum PinDeckCmd : int
     Eject,  // LOAD MEDIUM eject; only on a deck that has it (status DeckCanEject)
 }
 
-/// <summary>pin_capture_action_t: which capture button a pin_capture_action_allowed() question is about.</summary>
-public enum PinCaptureAction : int
+/// <summary>marvin_capture_action_t: which capture button a marvin_capture_action_allowed() question is about.</summary>
+public enum MarvinCaptureAction : int
 {
     StartManual = 0,
     StartAuto,
@@ -156,7 +156,7 @@ public enum PinCaptureAction : int
     StopTape,
 }
 
-public enum PinFormat : int
+public enum MarvinFormat : int
 {
     AnalogAvi = 0,
     AnalogFfv1Mkv,
@@ -166,8 +166,8 @@ public enum PinFormat : int
     HdvTs,
     HdvMov,
     HdvMkv,
-    // Appended: lossy, with the system's (normally hardware) encoder; listed by pin_formats()
-    // only where the encoder opened (pin_encoders_probe).
+    // Appended: lossy, with the system's (normally hardware) encoder; listed by marvin_formats()
+    // only where the encoder opened (marvin_encoders_probe).
     AnalogH264Mkv,
     AnalogHevcMkv,
     DvH264Mkv,
@@ -176,15 +176,15 @@ public enum PinFormat : int
     Count,
 }
 
-/// <summary>pin_deinterlace_t: the H.264 / HEVC formats' handling of interlaced video.</summary>
-public enum PinDeinterlace : int
+/// <summary>marvin_deinterlace_t: the H.264 / HEVC formats' handling of interlaced video.</summary>
+public enum MarvinDeinterlace : int
 {
     KeepFields = 0,     // each interlaced frame encoded as one progressive picture
     DoubleRate = 1,     // bwdif: every field becomes a frame (25i -> 50p, 29.97i -> 59.94p)
 }
 
-/// <summary>pin_ffv1_compression_t: FFV1's coder settings, all lossless.</summary>
-public enum PinFfv1Compression : int
+/// <summary>marvin_ffv1_compression_t: FFV1's coder settings, all lossless.</summary>
+public enum MarvinFfv1Compression : int
 {
     Fast = 0,
     Smaller,
@@ -192,56 +192,56 @@ public enum PinFfv1Compression : int
     LevelCount,
 }
 
-public enum PinKind : int
+public enum MarvinKind : int
 {
     Analog = 0,
     Dv,
     Hdv,
 }
 
-public enum PinAspect : int
+public enum MarvinAspect : int
 {
     Auto = 0,
     Aspect4x3,
     Aspect16x9,
 }
 
-public enum PinEventKind : int
+public enum MarvinEventKind : int
 {
     State = 0,
     FileOpened,
     FileClosed,
     Scene,
-    Retry,          // the retry of bad sections changed what it does: A = PinRetryPhase, Text = status line (was Pass)
+    Retry,          // the retry of bad sections changed what it does: A = MarvinRetryPhase, Text = status line (was Pass)
     Deck,
     InputFormat,
     Log,
     Error,
     Done,
     Devices,
-    CaptureEnded,   // A = PinStopReason, Text = ready-made sentence
+    CaptureEnded,   // A = MarvinStopReason, Text = ready-made sentence
     Step,           // command-line script: A = step index, Text = its description
-    NoVideo,        // a capture that did not end abnormally got no video: A = PinStopReason, Text = sentence
+    NoVideo,        // a capture that did not end abnormally got no video: A = MarvinStopReason, Text = sentence
     Message,        // command-line script: a line of a step's report (--list-play-modes)
 }
 
-/// <summary>What damage makes the capture re-read a section (pin_retry_on_t).</summary>
-public enum PinRetryOn : int
+/// <summary>What damage makes the capture re-read a section (marvin_retry_on_t).</summary>
+public enum MarvinRetryOn : int
 {
     AnyDamage = 0,
     Uncorrected = 1,
 }
 
-/// <summary>How the capture retries (pin_retry_mode_api_t).</summary>
-public enum PinRetryMode : int
+/// <summary>How the capture retries (marvin_retry_mode_api_t).</summary>
+public enum MarvinRetryMode : int
 {
     Auto = 0,
     EachSection = 1,
     WholeTape = 2,
 }
 
-/// <summary>pin_repair_mode_t: what "DV error repair" / "HDV error repair" does.</summary>
-public enum PinRepairMode : int
+/// <summary>marvin_repair_mode_t: what "DV error repair" / "HDV error repair" does.</summary>
+public enum MarvinRepairMode : int
 {
     Retry = 0,
     RetrySlow,
@@ -250,24 +250,24 @@ public enum PinRepairMode : int
     Count,
 }
 
-/// <summary>How a retry winds the tape back (pin_retry_back_t).</summary>
-public enum PinRetryBack : int
+/// <summary>How a retry winds the tape back (marvin_retry_back_t).</summary>
+public enum MarvinRetryBack : int
 {
     Auto = 0,
     Rewind = 1,
     Search = 2,
 }
 
-/// <summary>Where held tape is kept (pin_retry_storage_t).</summary>
-public enum PinRetryStorage : int
+/// <summary>Where held tape is kept (marvin_retry_storage_t).</summary>
+public enum MarvinRetryStorage : int
 {
     Auto = 0,   // memory for a short hold, the temporary file for a long one
     File = 1,
     Memory = 2,
 }
 
-/// <summary>What the retry of bad sections is doing (pin_retry_state_t).</summary>
-public enum PinRetryPhase : int
+/// <summary>What the retry of bad sections is doing (marvin_retry_state_t).</summary>
+public enum MarvinRetryPhase : int
 {
     Idle = 0,
     Holding,
@@ -277,8 +277,8 @@ public enum PinRetryPhase : int
     Rereading,
 }
 
-/// <summary>Why a capture ended (pin_stop_reason_t).</summary>
-public enum PinStopReason : int
+/// <summary>Why a capture ended (marvin_stop_reason_t).</summary>
+public enum MarvinStopReason : int
 {
     None = 0,
     User,
@@ -296,7 +296,7 @@ public enum PinStopReason : int
     DecodeSlow,     // analog: the computer could not keep up (software decoder too slow); suggests the hardware decoder
 }
 
-public enum PinMatrix : int
+public enum MarvinMatrix : int
 {
     Bt601 = 0,
     Bt709,

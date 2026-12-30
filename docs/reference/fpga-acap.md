@@ -23,9 +23,9 @@ record producer, `acap_rice.v` coder A, `acap_coder.v` araw's line coder, `acap_
 `acap_pkt.v` packetizer, `acap_aud.v` audio packets, `acap_diag.v` diagnostics); shared `fpga/common/`
 (`afifo.v`, `ac97_cap.v` + `ac97_fe.v` AC-link, `regs_common.v`); bench
 `fpga/sim/tb_acap.v` + `gen_acap_stim.py` + `check_acap.py` (+ `check_acapdiag.py`, `check_aclink.py`),
-run by `fpga/sim/run_acap.sh`; host `src/engine/pin_ajoin.{c,h}` (joins audio and video),
-`pin_acapline.{c,h}` (coder A), `pin_acap.{c,h}` (parser + decoder), `pin_acapout`
-(capture outputs), `pin_acapdiag` (diagnostics), tests in `tests/engine/test_pin_acap*.c`.
+run by `fpga/sim/run_acap.sh`; host `src/engine/marvin_ajoin.{c,h}` (joins audio and video),
+`marvin_acapline.{c,h}` (coder A), `marvin_acap.{c,h}` (parser + decoder), `marvin_acapout`
+(capture outputs), `marvin_acapdiag` (diagnostics), tests in `tests/engine/test_marvin_acap*.c`.
 
 ## What it does
 
@@ -131,11 +131,11 @@ record and costs nothing. With the coder on, 864-pair records would fit too (not
   that arrived since the previous packet's header. An invalid sample 2-15 of packet p is reported in packet
   p + 1.
 - Partial packets are never sent: the last 0-14 samples of a stream do not arrive.
-- **Host:** `pin_ajoin` holds each record until the audio has reached the next record's index, then delivers
+- **Host:** `marvin_ajoin` holds each record until the audio has reached the next record's index, then delivers
   the record and its samples; a record goes out with a hole when a later audio packet has arrived, and is given
   up without samples after 200 ms of records ahead of the audio. At the end of a stream, records past the
   last audio sample (more than 134) are not delivered ([analog-engine.md](analog-engine.md#capture-pipeline);
-  `src/engine/pin_ajoin.h`).
+  `src/engine/marvin_ajoin.h`).
 
 ## Registers
 
@@ -259,7 +259,7 @@ EP 0x81 or EP 0x86.
 
 Coder A (`acap_rice.v`; acap and `acap_pll`, always on; register 3e = 2; `acap_diag` has no room for it and sends raw lines): every video line
 of a record is coded on its own, lossless, no block RAM. Bitstream: [codec.md](codec.md#coder-a-acap); the
-reference encoder and the decoder are `src/engine/pin_acapline.{c,h}`. A coded record has byte 5 b7 set and
+reference encoder and the decoder are `src/engine/marvin_acapline.{c,h}`. A coded record has byte 5 b7 set and
 its payload is the bitstream; a decoder must get exactly `line_len` bytes from exactly the payload. One output
 field of up to 8 bits leaves per cycle; a longer code (up to 20 bits) stops the pipeline and the producer.
 `acap_diag` has no coder (no room).
@@ -269,9 +269,9 @@ field of up to 8 bits leaves per cycle; a longer code (up to 20 bits) stops the 
 `acap_coder.v`, araw only: a record filter between the producer and the record FIFO. With register 2a != 0
 it codes every **raw record with a payload**: S-Video pairs as two lanes (Y, C), decimated composite as
 one lane ([Composite coding](#composite-coding)); level 0 passes through. The bitstream is
-[codec.md](codec.md) (lane-lines, interleaved blocks), bit-exact with `pin_codec`; the reference encoder
-for whole records is `pin_acap_code_raw`, the host decoder `pin_acap` (`on_raw` gets the decoded bytes,
-flags `PIN_ACAP_RAW_CODED` / `BADCODE`) and `pin_rawdec` (multi-threaded).
+[codec.md](codec.md) (lane-lines, interleaved blocks), bit-exact with `marvin_codec`; the reference encoder
+for whole records is `marvin_acap_code_raw`, the host decoder `marvin_acap` (`on_raw` gets the decoded bytes,
+flags `MARVIN_ACAP_RAW_CODED` / `BADCODE`) and `marvin_rawdec` (multi-threaded).
 
 Layers in araw: adaptive Rice (exponential-decay mean, quotient cap 12 + 8-bit escape), per-block raw
 escape (block 32; worst case raw + 1 bit per 32 samples + 4 bytes), **MED on Y** (level 3) or LEFT
@@ -303,11 +303,11 @@ lane-0 samples and needs `pairs_per_line` = register 23-24. Integrity is the USB
 
 Which byte of a pair is Y depends on where the pair counter started ([Y/C order](#yc-order)), and the coder
 must know it (2a b3): with Y and C on the wrong lanes colour bars code at 1.25x instead of 2.6x. It costs no
-FPGA logic: the host starts with the coder off, `pin_acap` finds the phase from Y's sync tips over 4 lines
-(8 records, ~0.25 ms; `pin_acap_raw_phase`), the host writes 2a = `pin_acap_coder_reg(3, ntsc, phase)` and
+FPGA logic: the host starts with the coder off, `marvin_acap` finds the phase from Y's sync tips over 4 lines
+(8 records, ~0.25 ms; `marvin_acap_raw_phase`), the host writes 2a = `marvin_acap_coder_reg(3, ntsc, phase)` and
 the coder starts at the next record (1-D until MED has its reference). No sync tips (no signal) = phase
-unknown: code with b3 = 0 (still lossless, less compression) after 0.5 s and keep watching. `pin_acap`
-delivers Y first whenever it knows the phase (`raw_y_first`, `PIN_ACAP_RAW_SWAPPED`), else the bytes as
+unknown: code with b3 = 0 (still lossless, less compression) after 0.5 s and keep watching. `marvin_acap`
+delivers Y first whenever it knows the phase (`raw_y_first`, `MARVIN_ACAP_RAW_SWAPPED`), else the bytes as
 they came (`PHASE_UNKNOWN`). The phase can change only at a CLK record (the LLC side moves whole pairs);
 the host follows it then.
 
@@ -337,8 +337,8 @@ same sample), so a record carries one lane of CVBS samples at 13.5 MS/s. araw co
 one-lane path (`CODER_DECI` = 1, +13 LEs; shipped since 2026-12-20): lane 0 is LEFT / MED with the ring
 holding one line of composite (MED's reference is the sample `line_pairs` earlier), lane 1 is "none"
 (15), 2a b2 / b3 are ignored. Register 3d b5 says the image does it; the host switches composite coding on
-only then (`pin_acap_coder_lanes(svideo, r3d)`: 2 S-Video, 1 composite, 0 = leave composite uncoded), with
-2a = `pin_acap_coder_reg(3, ntsc, -1)` (03 / 07) at the stream start: one lane has no phase.
+only then (`marvin_acap_coder_lanes(svideo, r3d)`: 2 S-Video, 1 composite, 0 = leave composite uncoded), with
+2a = `marvin_acap_coder_reg(3, ntsc, -1)` (03 / 07) at the stream start: one lane has no phase.
 
 **Why MED and no CVBS predictor:** the subcarrier (4.4336 MHz at 13.5 MS/s, 3.045 samples per cycle; PAL
 phase -90 degrees per line) defeats every cheap predictor about equally. Measured offline (432-sample
@@ -405,29 +405,29 @@ araw coder ratios in simulation (432-pair records, lane-set header included): S-
 ## Host capture sequence
 
 `MarvinFpgaTool fw-acap-capture` (`src/cli/marvin_fpga.c`, usage in
-[fpga-tool.md](fpga-tool.md)) and the app's source `src/engine/pin_asrc_anacap.c` run the same
-sequence (pure parts in `pin_acapout`):
+[fpga-tool.md](fpga-tool.md)) and the app's source `src/engine/marvin_asrc_anacap.c` run the same
+sequence (pure parts in `marvin_acapout`):
 
 1. The image (manifest identity, IFCLK 48 MHz with PRST# held, power-up when cold), alt 3, on the CPU
    [audio route](stream-format.md#audio-routes) AUDIO ON, registers 00-03 (design 2 or 4), 3d / 3e,
    33, PA3 low; streams off (araw: its coder too).
 2. SAA7113: CE pulsed low (5 ms, then 60 ms), the vendor bring-up's writes
-   (`pinnacle_analog_decoder_regs`; composite `02 = c0`, S-Video `c9`); araw then `11 |= 0a` (VIPB, ADC
+   (`marvin_hw_analog_decoder_regs`; composite `02 = c0`, S-Video `c9`); araw then `11 |= 0a` (VIPB, ADC
    bypass) and `13 = 00`.
-3. Image registers 20-2b (`pin_acapout_image_regs`: araw `20 = 01`, composite `09` = decimated; the AC-link
+3. Image registers 20-2b (`marvin_acapout_image_regs`: araw `20 = 01`, composite `09` = decimated; the AC-link
    gate 20 b6 closed), register 05 b4 = the audio route (Deluxe: 1). acap needs no coder register.
-4. The codec (`pin_acapout_codec_next`): if BIT_CLK already runs (30 b2), open the gate; a codec that
+4. The codec (`marvin_acapout_codec_next`): if BIT_CLK already runs (30 b2), open the gate; a codec that
    answers (30 b0 within 1 s) is **not reset**. Otherwise RESET# (PD3) low 5 ms **with the gate closed**, the
    gate opens once BIT_CLK runs, then ready is awaited (failure: no audio; `fw-power cycle` recovers). Then
    the AC'97 set-up through 2c-2f (record source stereo mix, line-in 0 dB), read back. Why the gate:
    SYNC or SDATA_OUT high at RESET# release puts the codec in test mode (BIT_CLK never starts); ungated,
    39 of 40 resets failed so.
 5. Reads queued on all three endpoints, then the stream (FIFORESET, 04 = 01); records and audio packets
-   into `pin_ajoin`, joined into `pin_acap`; araw S-Video switches the coder on once the phase is known,
+   into `marvin_ajoin`, joined into `marvin_acap`; araw S-Video switches the coder on once the phase is known,
    composite at once. Stop: AUDIO OFF, then 04 = 0, then alt 0 ([audio path](fx2-firmware.md#audio-path)).
 
 **Loop-through** (the app only; units with the ADV717x: 700, 710, Deluxe): after step 4 the encoder is reset
-(PD1 low 10 ms, then 50 ms) and set up as aplay sets it (`pin_aplayout_adv_regs`, then the TR0 toggle 88 /
+(PD1 low 10 ms, then 50 ms) and set up as aplay sets it (`marvin_aplayout_adv_regs`, then the TR0 toggle 88 /
 08). It reads the decoder's BT.656 from the shared pixel bus on LLC (subordinate mode 0, timing from the EAV /
 SAV codes), so the input appears on composite and S-video out while the source is open; a standard change
 sets it up again. araw holds it in reset (the bus carries raw samples), so does close, and so does settings
@@ -444,7 +444,7 @@ minutes, so dark scenes do not raise it. In between the gain is left alone: ever
 The rest of this section is about the fixed gain and the start value.
 
 araw captures at a **fixed -3 dB** (the SAA7113's minimum; `--gain DB` -3..6, `--gain agc` = the vendor
-AGC): 0x03 GAFIX with 0x04 / 0x05 = 0 (`PIN_ACAPOUT_BYPASS_GAIN_DB10`). Why: with the AGC the S-Video sync
+AGC): 0x03 GAFIX with 0x04 / 0x05 = 0 (`MARVIN_ACAPOUT_BYPASS_GAIN_DB10`). Why: with the AGC the S-Video sync
 tips clipped at 0 in bypass (ycdec `tipclip` 0.999, it asked for -5 dB) and the gain ramped for ~1.9 s
 after every start (CE pulse); the AGC's targets are for the decoder path, not the ADC codes in bypass. At
 -3 dB line-locked sync tips sit at 14-17, peaks ~208. acap (BT.656) keeps the AGC.
@@ -461,7 +461,7 @@ after every start (CE pulse); the AGC's targets are for the decoder path, not th
   samples concealed as in the session, see [analog-engine.md](analog-engine.md) "Audio gaps"). `BASE.txt`: key = value lines (input, standard, sample rate, layout, Y phase,
   counters, records, lost records, the coder register and ratio, the measured LLC pairs per audio sample).
 - Summary and exit codes: [fpga-tool.md](fpga-tool.md). Composite LONG-only rows (an over-long line, its
-  first 1440 bytes kept) are good rows (`pin_acap_config_t.long_ok`, `lines_truncated`); other flags still
+  first 1440 bytes kept) are good rows (`marvin_acap_config_t.long_ok`, `lines_truncated`); other flags still
   reject the frame.
 
 ## LLC glitch on the 500 and the drive fix
@@ -523,8 +523,8 @@ alike, so the FX2 timing rules hold).
 
 ### Trailer and registers
 
-Record byte 5 b6 = 1: 12 trailer bytes after the video (`pin_acap` strips it, `on_diag` ->
-`pin_acapdiag`).
+Record byte 5 b6 = 1: 12 trailer bytes after the video (`marvin_acap` strips it, `on_diag` ->
+`marvin_acapdiag`).
 
 | Trailer byte | Field |
 |---|---|
@@ -550,7 +550,7 @@ period-start toggle, b16 detection, b17 injector active.
 
 ### Reading the evidence
 
-Host: `pin_acapdiag` (report, statistics, `pin_acapdiag_trace_analyse`); `fw-acap-capture` with the
+Host: `marvin_acapdiag` (report, statistics, `marvin_acapdiag_trace_analyse`); `fw-acap-capture` with the
 diag image prints it; `acap_packets --diag packets.txt` runs it on a dump. **L + 1 with a + detection** =
 a stray edge at the FPGA. **L +- 1 without a detection and dN = L** = most likely the SAA7113's own line (or
 a sub-threshold step: lower register 39 and repeat). **dN != L** = a runt seen by only one of the two. A
@@ -620,14 +620,14 @@ hardware the same day.
   table are not involved.
 - **The "lost" count at the end was a stop artefact:** at the stop each endpoint had a partly filled read in
   flight; it was cancelled and its data thrown away, and the flush counted the other endpoint's packets
-  past the cut as lost. Fixed: cancelled reads deliver their data (`pinnacle_fpkt.c`), the summary counts a
+  past the cut as lost. Fixed: cancelled reads deliver their data (`marvin_hw_fpkt.c`), the summary counts a
   cut at the stop apart from loss.
 - **The real losses were VDROP stubs and dropped records:** the host's read queue ran **empty** (one
   endpoint ran on alone for exactly one transfer, then the FPGA dropped). Mac: pauses of ~0.25-0.4 s at a
   30 s wall-clock period, caused by **file writes on the USB thread** (`fw-acap-capture` wrote AVI / WAV /
   dump inside the completion callback; without files 0 drops, with files 189 drops / 141 VDROP in 300 s).
   Linux: VDROP every second with 64 KiB reads and deep C-states. Fixed: a ring + worker thread (as the app),
-  the per-mode queue (8 KiB reads), `pin_thread_boost`; after: 0 drops / 0 VDROP / 0 fill on both, endpoints
+  the per-mode queue (8 KiB reads), `marvin_thread_boost`; after: 0 drops / 0 VDROP / 0 fill on both, endpoints
   equal. Held-thread statistics (longest interval between completions, longest callback) now show a stalled
   event thread, which "longest time with no read queued" could not.
 - Forced host stalls (old 16 x 64 KiB queue): 50 ms nothing lost; 150 ms acap lost 71 ms of audio; audio
@@ -655,7 +655,7 @@ records).
 - **acap test pattern:** 50 frames byte-exact against the generator formula. Bars match the vendor capture
   of the same signal (line 150: 176/128/128, 160/45/142, ...).
 - **Coder losslessness on hardware:** every coded record of recorded streams re-encoded bit-exact by
-  `pin_acap_code_raw`: 94,437 (bars), 249,846 (real content), 1,249,474 (S-Video 40 s, rev 5) and
+  `marvin_acap_code_raw`: 94,437 (bars), 249,846 (real content), 1,249,474 (S-Video 40 s, rev 5) and
   1,248,263 / 622,556 / 623,458 (composite, araw and araw_pll): 0 mismatches. Ratios: S-Video bars
   3.37-3.67x, real content 2.95-3.03x (180 s, 5.6 M records, 0 flags); composite colour bars 1.47-1.50x.
   Without a phase (free-running SAA7113, b3 = 0): 1.66x, still bit-exact.

@@ -18,14 +18,14 @@
 import PackageDescription
 
 // MarvinCapture for macOS: a SwiftUI/AppKit front end over marvin-core
-// (src/api/pin_api.h). Built by scripts/build.sh, which passes the core's
+// (src/api/marvin_api.h). Built by scripts/build.sh, which passes the core's
 // library directory:  swift build -Xlinker -L<build>/core
 // (`swift build` alone only links when given that -L).
 let package = Package(
     name: "MarvinCapture",
     platforms: [.macOS(.v15)],
     targets: [
-        // pin_api.h as Swift module CMarvinCore (module map, no header copy).
+        // marvin_api.h as Swift module CMarvinCore (module map, no header copy).
         .systemLibrary(name: "CMarvinCore", path: "Sources/CMarvinCore"),
         .executableTarget(
             name: "MarvinCapture",

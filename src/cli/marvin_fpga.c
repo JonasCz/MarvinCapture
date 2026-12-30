@@ -21,41 +21,41 @@
  * (docs/reference/stream-format.md) with per-stream statistics, the analog / DV capture and playout
  * tests; the boot-EEPROM dump (ee-dump) and the offline decoder (parse).
  *
- * The USB thread runs pinnacle_fpkt_read_loop() and only reaps, copies and resubmits; the loop's
- * worker thread (cfg ring_bytes, --ring-mb) feeds pin_fpkt (CRC, merge, records) and writes the
+ * The USB thread runs marvin_hw_fpkt_read_loop() and only reaps, copies and resubmits; the loop's
+ * worker thread (cfg ring_bytes, --ring-mb) feeds marvin_fpkt (CRC, merge, records) and writes the
  * files; the main thread prints the status once a second. --ring-mb 0 puts it all back on the USB
  * thread (the round-13 behaviour, for an A/B). */
 
 #include "avi_writer.h"
 #include "marvin_fpga_dvout.h"   /* FW_DV_OUT_DESIGN (load gates) */
-#include "pin_acap.h"
-#include "pin_acapout.h"
-#include "pin_ajoin.h"
-#include "pin_acapdiag.h"
-#include "pin_aplay.h"
-#include "pin_deck.h"
-#include "pin_devsel.h"
-#include "pin_u32_unwrap.h"
-#include "pin_dvcap.h"
-#include "pin_dvrec.h"
-#include "pin_fpkt.h"
-#include "pin_fs.h"
-#include "pin_images.h"
-#include "pin_log.h"
-#include "pin_pci.h"
-#include "pin_thread_boost.h"
-#include "pinnacle_analog.h"
-#include "pinnacle_bootee.h"
-#include "pinnacle_cfg.h"
-#include "pinnacle_enum.h"
-#include "pinnacle_fpkt.h"
-#include "pinnacle_fx2ram.h"
-#include "pinnacle_fx2ram_files.h"
-#include "pinnacle_fx2fw.h"
+#include "marvin_acap.h"
+#include "marvin_acapout.h"
+#include "marvin_ajoin.h"
+#include "marvin_acapdiag.h"
+#include "marvin_aplay.h"
+#include "marvin_deck.h"
+#include "marvin_devsel.h"
+#include "marvin_u32_unwrap.h"
+#include "marvin_dvcap.h"
+#include "marvin_dvrec.h"
+#include "marvin_fpkt.h"
+#include "marvin_fs.h"
+#include "marvin_images.h"
+#include "marvin_log.h"
+#include "marvin_pci.h"
+#include "marvin_thread_boost.h"
+#include "marvin_hw_analog.h"
+#include "marvin_hw_bootee.h"
+#include "marvin_hw_cfg.h"
+#include "marvin_hw_enum.h"
+#include "marvin_hw_fpkt.h"
+#include "marvin_hw_fx2ram.h"
+#include "marvin_hw_fx2ram_files.h"
+#include "marvin_hw_fx2fw.h"
 #include "fx2fw_proto.h"
-#include "pinnacle_lock.h"
-#include "pinnacle_mode.h"
-#include "pinnacle_1394.h"
+#include "marvin_hw_lock.h"
+#include "marvin_hw_mode.h"
+#include "marvin_hw_1394.h"
 #include "p1394_transport.h"
 #include "p1394_transport_tunnel.h"
 #include "p1394_transport_i2c_fx2fw.h"
@@ -79,10 +79,10 @@ static const char *g_argv0;
 
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
-static void log_sink(pin_log_level_t level, const char *msg, void *user)
+static void log_sink(marvin_log_level_t level, const char *msg, void *user)
 {
     (void)user;
-    if (level == PIN_LOG_DEBUG && !g_debug)
+    if (level == MARVIN_LOG_DEBUG && !g_debug)
         return;
     fwrite(msg, 1, strlen(msg), stderr);
 }
@@ -181,7 +181,7 @@ static void usage(void)
 "                 ring around the first detection); prints the per-line evidence and statistics\n"
 "  fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force] [--dev-image]\n"
 "                 refused unless it is one this build ships (its SHA-256 is in the image manifest,\n"
-"                 src/core/pin_images_manifest.c) for its design, and unless IMAGE.rbf.lint (scripts/re/\n"
+"                 src/core/marvin_images_manifest.c) for its design, and unless IMAGE.rbf.lint (scripts/re/\n"
 "                 lint_rbf.py) holds its CRC-32 (--force: a listed image without the .lint; --dev-image: an\n"
 "                 unlisted image, only with a passing .lint; dv / dvout: the .lint within their pads).\n"
 "                 PRST# asserted, the image's IFCLK (dv 30 MHz, acap / aplay 48 MHz), PS load, PRST# released only for dv. --design or the file name\n"
@@ -202,7 +202,7 @@ static void usage(void)
 "                 running dv; another image running: the shipped dv is loaded, said so), link up as\n"
 "                 fw-1394 up, the source (the first other node with an oMPR, or --node) connected on its\n"
 "                 oPCR[0], IR on the oPCR's channel (else 63; --channel overrides),\n"
-"                 --play: AV/C PLAY after the start, STOP at the end. Stream 1 -> pin_dvrec -> PATH.dv\n"
+"                 --play: AV/C PLAY after the start, STOP at the end. Stream 1 -> marvin_dvrec -> PATH.dv\n"
 "                 (whole DIF frames, as the app's raw DV sink) / PATH.m2t (188-byte TS packets); a status\n"
 "                 line a second, then the summary: frames, DBC breaks (1394 side) vs USB loss, empty packets\n"
 "                 skipped, framing overhead, throughput. IR restarted by itself (bounded) on a lasting\n"
@@ -226,7 +226,7 @@ static void usage(void)
 "                 --queue-ms N (OUT data queued, 10-500, default 500; with --stall-ms alone a short queue),\n"
 "                 --zero-len (underruns as zero-length packets), --no-debt, --no-cycle-match (start at once).\n"
 "                 The engine is the\n"
-"                 app's too (pin_dvplay_*, MarvinPlayoutDV). Threads: the link (drain, AV/C,\n"
+"                 app's too (marvin_dvplay_*, MarvinPlayoutDV). Threads: the link (drain, AV/C,\n"
 "                 the per-second IT status) is pumped about every 1 ms beside the stream, the stream\n"
 "                 never waits for it. A bus reset stops the stream; the virtual deck keeps running (frames\n"
 "                 played meanwhile are not sent, counted in the summary). One INFO line per FCP\n"
@@ -262,7 +262,7 @@ static void usage(void)
 "Common stream options (fw-stream, fw-acap-capture, fw-1394, fw-dv-capture):\n"
 "  --ep2-only          single-endpoint mode: register 05 b4 set, reads on EP 0x82 only\n"
 "  --transfers N       transfers queued per endpoint (default 16; fw-acap-capture: the core's acap / araw\n"
-"                      queue table, pinnacle_mode_usbq; 1..8192)\n"
+"                      queue table, marvin_hw_mode_usbq; 1..8192)\n"
 "  --transfer-kb N     size of each (default 64, fw-acap-capture the table's; a transfer completes when\n"
 "                      full or at a zero-length packet; dv: 512 B unless the firmware advertises ZEROLENIN)\n"
 "  --ring-mb N         the USB thread hands the data to a worker through an N MiB ring (default 64; the\n"
@@ -280,12 +280,12 @@ static void usage(void)
 /* ------------------------------------------------------------------ argument helpers */
 
 /* The serial as on the box label ("61702907": the IEEE GUID's low word in decimal; owner's rule,
- * pin_devsel_serial_text) from the GUID in IEEE order (hi = 00308d12, lo = 03ad82fb on the 500). */
+ * marvin_devsel_serial_text) from the GUID in IEEE order (hi = 00308d12, lo = 03ad82fb on the 500). */
 static const char *sn_ieee(uint32_t hi, uint32_t lo, char *buf, size_t cap)
 {
     char hex[17];
     snprintf(hex, sizeof(hex), "%08X%08X", (unsigned)hi, (unsigned)lo);
-    pin_devsel_serial_text(hex, buf, cap);
+    marvin_devsel_serial_text(hex, buf, cap);
     return buf;
 }
 
@@ -297,7 +297,7 @@ static const char *sn_stored(const uint8_t g[8], char *buf, size_t cap)
     snprintf(hex, sizeof(hex), "%02X%02X%02X%02X%02X%02X%02X%02X", g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]);
     sn_ieee((uint32_t)g[7] << 24 | (uint32_t)g[6] << 16 | (uint32_t)g[5] << 8 | g[4],
             (uint32_t)g[3] << 24 | (uint32_t)g[2] << 16 | (uint32_t)g[1] << 8 | g[0], buf, cap);
-    if (!pin_devsel_serial_unique(hex)) {
+    if (!marvin_devsel_serial_unique(hex)) {
         size_t n = strlen(buf);
         snprintf(buf + n, cap > n ? cap - n : 0, " (not unique)");
     }
@@ -405,7 +405,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--any-design")) o->any_design = 1;
         else if (!strcmp(a, "--expect-design")) {
             NEEDV();
-            if (!(o->expect_design = pin_image_design_by_name(v))) {
+            if (!(o->expect_design = marvin_image_design_by_name(v))) {
                 fprintf(stderr, "error: --expect-design NAME: dv, acap, aplay, araw, dvout, an "
                         "image name or a hex id\n");
                 return -1;
@@ -472,14 +472,14 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--chunk")) {
             NEEDV();
             o->chunk = (unsigned)atoi(v);
-            if (o->chunk < 2 || o->chunk > PINNACLE_FX2RAM_CHUNK_MAX || (o->chunk & 1)) {
+            if (o->chunk < 2 || o->chunk > MARVIN_HW_FX2RAM_CHUNK_MAX || (o->chunk & 1)) {
                 fprintf(stderr, "error: --chunk N (even, 2..4096)\n");
                 return -1;
             }
         }
         else if (!strcmp(a, "--design")) {
             NEEDV();
-            if (parse_hex(v, 0xf, &o->design) && !(o->design = pin_image_design_by_name(v))) {
+            if (parse_hex(v, 0xf, &o->design) && !(o->design = marvin_image_design_by_name(v))) {
                 fprintf(stderr, "error: --design HEX (1..e) or a design name (dv, acap, aplay, araw, dvout, ...)\n");
                 return -1;
             }
@@ -501,11 +501,11 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
 /* ------------------------------------------------------------------ device */
 
 typedef struct {
-    pinnacle_lock_t *lock;
-    pinnacle_device_t dev;
-    pinnacle_fpkt_t f;
+    marvin_hw_lock_t *lock;
+    marvin_hw_device_t dev;
+    marvin_hw_fpkt_t f;
     int open;
-    pinnacle_fx2fw_t *fw;         /* fw-stream: register access through our firmware (I2C op) */
+    marvin_hw_fx2fw_t *fw;        /* fw-stream: register access through our firmware (I2C op) */
 } devctx_t;
 
 /* register access for run_stream: our firmware's I2C op */
@@ -513,31 +513,31 @@ static int rs_wr(devctx_t *d, uint8_t reg, uint8_t v)
 {
     uint8_t b[2] = { reg, v };
     int acked = 0;
-    return pinnacle_fx2fw_i2c_write(d->fw, PINNACLE_FPKT_I2C, b, 2, &acked) == PINNACLE_FX2FW_OK && acked == 2 ? 0 : -1;
+    return marvin_hw_fx2fw_i2c_write(d->fw, MARVIN_HW_FPKT_I2C, b, 2, &acked) == MARVIN_HW_FX2FW_OK && acked == 2 ? 0 : -1;
 }
 
 static int rs_rd(devctx_t *d, uint8_t reg, uint8_t *v, unsigned n)
 {
-    return pinnacle_fx2fw_i2c_read(d->fw, PINNACLE_FPKT_I2C, &reg, 1, v, (int)n) == PINNACLE_FX2FW_OK ? 0 : -1;
+    return marvin_hw_fx2fw_i2c_read(d->fw, MARVIN_HW_FPKT_I2C, &reg, 1, v, (int)n) == MARVIN_HW_FX2FW_OK ? 0 : -1;
 }
 
 static int dev_open(devctx_t *d, const char *want)
 {
     memset(d, 0, sizeof(*d));
-    char id[PINNACLE_ENUM_ID_MAX] = "", err[512];
-    pin_device_info_t info;
-    if (pin_devsel_choose(PINNACLE_OUT_DV, want, id, sizeof(id), &info, err, sizeof(err)) != 0) {
+    char id[MARVIN_HW_ENUM_ID_MAX] = "", err[512];
+    marvin_device_info_t info;
+    if (marvin_devsel_choose(MARVIN_HW_OUT_DV, want, id, sizeof(id), &info, err, sizeof(err)) != 0) {
         fprintf(stderr, "error: %s\n", err);
         return -1;
     }
-    pinnacle_status_t st = pinnacle_lock_acquire(id, &d->lock);
-    if (st != PINNACLE_OK) {
-        fprintf(stderr, "error: the device %s is %s\n", id, st == PINNACLE_ERR_BUSY ? "in use" : "not lockable");
+    marvin_hw_status_t st = marvin_hw_lock_acquire(id, &d->lock);
+    if (st != MARVIN_HW_OK) {
+        fprintf(stderr, "error: the device %s is %s\n", id, st == MARVIN_HW_ERR_BUSY ? "in use" : "not lockable");
         return -1;
     }
-    if ((st = pinnacle_open_by_id(&d->dev, id)) != PINNACLE_OK) {
-        fprintf(stderr, "error: cannot open %s: %s\n", id, pinnacle_strerror(st));
-        pinnacle_lock_release(d->lock);
+    if ((st = marvin_hw_open_by_id(&d->dev, id)) != MARVIN_HW_OK) {
+        fprintf(stderr, "error: cannot open %s: %s\n", id, marvin_hw_strerror(st));
+        marvin_hw_lock_release(d->lock);
         return -1;
     }
     d->open = 1;
@@ -548,9 +548,9 @@ static int dev_open(devctx_t *d, const char *want)
 static void dev_close(devctx_t *d)
 {
     if (d->open)
-        pinnacle_close(&d->dev);
+        marvin_hw_close(&d->dev);
     if (d->lock)
-        pinnacle_lock_release(d->lock);
+        marvin_hw_lock_release(d->lock);
     memset(d, 0, sizeof(*d));
 }
 
@@ -575,18 +575,18 @@ static int named_prefix(const char *path, const char *prefix)
     return !strncmp(b, prefix, strlen(prefix));
 }
 
-/* The dv image (design 1) drives PCI pads and FD: same rule, its own lists (pin_pci_lint_dv_ok). */
+/* The dv image (design 1) drives PCI pads and FD: same rule, its own lists (marvin_pci_lint_dv_ok). */
 static int dv_lint_ok(const char *image)
 {
-    pin_fpkt_lint_t lt;
+    marvin_fpkt_lint_t lt;
     char why[200];
-    int lr = pin_fpkt_lint_read(image, &lt);
-    if (lr != PIN_FPKT_LINT_OK) {
+    int lr = marvin_fpkt_lint_read(image, &lt);
+    if (lr != MARVIN_FPKT_LINT_OK) {
         fprintf(stderr, "error: not loaded as the dv image: %s (--force does not apply to PCI images)\n",
-                pin_fpkt_lint_text(lr));
+                marvin_fpkt_lint_text(lr));
         return -1;
     }
-    if (!pin_pci_lint_dv_ok(&lt, why, sizeof(why))) {
+    if (!marvin_pci_lint_dv_ok(&lt, why, sizeof(why))) {
         fprintf(stderr, "error: not loaded as the dv image: %s\n", why);
         return -1;
     }
@@ -594,33 +594,33 @@ static int dv_lint_ok(const char *image)
     return 0;
 }
 
-/* The image's identity (pin_images.h): one this build ships, listed in the manifest for o->design
+/* The image's identity (marvin_images.h): one this build ships, listed in the manifest for o->design
  * (0: any; o->design then becomes the listed one). No revisions: app, firmware and bitstreams ship
  * together. An unlisted image only with --dev-image and a passing .lint (--force does not apply to
  * it); an image listed for another design is refused either way. Returns 0 to go on. */
 static int image_identity(opts_t *o)
 {
-    const pin_image_entry_t *m = NULL;
+    const marvin_image_entry_t *m = NULL;
     char why[600];
-    int r = pin_image_verify_file(o->image, o->design, &m, why, sizeof(why));
-    if (r == PIN_IMAGE_OK) {
+    int r = marvin_image_verify_file(o->image, o->design, &m, why, sizeof(why));
+    if (r == MARVIN_IMAGE_OK) {
         fprintf(stderr, "Image identity: %s (design %x), sha256 %.16s..., listed in this build's manifest\n",
                 m->name, m->design, m->sha256);
         o->design = m->design;
         return 0;
     }
     fprintf(stderr, "error: %s\n", why);
-    if (r == PIN_IMAGE_UNREADABLE || r == PIN_IMAGE_OTHER_DESIGN)
+    if (r == MARVIN_IMAGE_UNREADABLE || r == MARVIN_IMAGE_OTHER_DESIGN)
         return -1;
     if (!o->dev_image) {
         fprintf(stderr, "Not loaded. (Developers: --dev-image loads an unlisted image if its .lint passes.)\n");
         return -1;
     }
-    pin_fpkt_lint_t lt;
-    int lr = pin_fpkt_lint_read(o->image, &lt);
-    if (lr != PIN_FPKT_LINT_OK) {
+    marvin_fpkt_lint_t lt;
+    int lr = marvin_fpkt_lint_read(o->image, &lt);
+    if (lr != MARVIN_FPKT_LINT_OK) {
         fprintf(stderr, "error: not loaded: --dev-image needs a passing .lint: %s (--force does not apply)\n",
-                pin_fpkt_lint_text(lr));
+                marvin_fpkt_lint_text(lr));
         return -1;
     }
     fprintf(stderr, "--dev-image: loading it as a development image (not in the manifest; its .lint passes)\n");
@@ -631,12 +631,12 @@ static int image_identity(opts_t *o)
 /* The lint result and its pad lists. Returns 0 to go on with the load. */
 static int lint_report(const opts_t *o)
 {
-    pin_fpkt_lint_t lt;
-    int lr = pin_fpkt_lint_read(o->image, &lt);
-    fprintf(stderr, "Image file: %s (CRC-32 %08x): %s\n", o->image, lt.image_crc, pin_fpkt_lint_text(lr));
-    if (lr == PIN_FPKT_LINT_NO_IMAGE)
+    marvin_fpkt_lint_t lt;
+    int lr = marvin_fpkt_lint_read(o->image, &lt);
+    fprintf(stderr, "Image file: %s (CRC-32 %08x): %s\n", o->image, lt.image_crc, marvin_fpkt_lint_text(lr));
+    if (lr == MARVIN_FPKT_LINT_NO_IMAGE)
         return -1;
-    if (lr == PIN_FPKT_LINT_OK) {
+    if (lr == MARVIN_FPKT_LINT_OK) {
         if (lt.has_lists) {
             fprintf(stderr, "Pads the image may drive (from the .lint):\n");
             print_pads("allow", lt.allow, lt.nallow);
@@ -655,12 +655,12 @@ static int lint_report(const opts_t *o)
 /* ------------------------------------------------------------------ streaming */
 
 typedef struct {
-    pin_fpkt_t *p;
-    pin_ajoin_t *j;            /* fw-acap-capture, parse: records + audio packets (NULL: no audio path) */
+    marvin_fpkt_t *p;
+    marvin_ajoin_t *j;         /* fw-acap-capture, parse: records + audio packets (NULL: no audio path) */
     pthread_mutex_t mu;
     FILE *out, *raw;
     unsigned dump;
-    unsigned dumped[PIN_FPKT_STREAMS];
+    unsigned dumped[MARVIN_FPKT_STREAMS];
     int write_error;
     uint64_t payload_bytes;
     /* per-command record handling (fw-acap-capture, fw-1394, fw-dv-capture) */
@@ -693,15 +693,15 @@ static int on_data(void *user, unsigned ep, const uint8_t *data, size_t len)
     sctx_t *c = user;
     pthread_mutex_lock(&c->mu);
     if (c->raw) {
-        uint8_t h[8] = { pinnacle_fpkt_ep_addr(ep), 0, 0, 0, (uint8_t)len, (uint8_t)(len >> 8), (uint8_t)(len >> 16),
+        uint8_t h[8] = { marvin_hw_fpkt_ep_addr(ep), 0, 0, 0, (uint8_t)len, (uint8_t)(len >> 8), (uint8_t)(len >> 16),
                          (uint8_t)(len >> 24) };
         if (fwrite(h, 1, 8, c->raw) != 8 || fwrite(data, 1, len, c->raw) != len)
             c->write_error = 1;
     }
     if (c->j)
-        pin_ajoin_feed(c->j, c->p, ep, data, len, mono_ms());
+        marvin_ajoin_feed(c->j, c->p, ep, data, len, mono_ms());
     else
-        pin_fpkt_feed(c->p, ep, data, len, mono_ms());
+        marvin_fpkt_feed(c->p, ep, data, len, mono_ms());
     pthread_mutex_unlock(&c->mu);
     return 0;
 }
@@ -710,7 +710,7 @@ static void on_tick(void *user)
 {
     sctx_t *c = user;
     pthread_mutex_lock(&c->mu);
-    pin_fpkt_poll(c->p, mono_ms());
+    marvin_fpkt_poll(c->p, mono_ms());
     pthread_mutex_unlock(&c->mu);
 }
 
@@ -719,16 +719,16 @@ static unsigned g_audio_ring_max;   /* the FX2's audio ring: the most packets he
 typedef struct {
     devctx_t *d;
     sctx_t *c;
-    pinnacle_fpkt_loop_cfg_t cfg;
-    pinnacle_fpkt_loop_stats_t stats;
-    pinnacle_status_t st;
+    marvin_hw_fpkt_loop_cfg_t cfg;
+    marvin_hw_fpkt_loop_stats_t stats;
+    marvin_hw_status_t st;
     volatile int done;          /* the read loop returned (the thread can be joined at once) */
 } usb_arg_t;
 
 static void *usb_main(void *arg)
 {
     usb_arg_t *u = arg;
-    u->st = pinnacle_fpkt_read_loop(&u->d->f, &u->cfg, on_data, u->c, &g_stop, &u->stats);
+    u->st = marvin_hw_fpkt_read_loop(&u->d->f, &u->cfg, on_data, u->c, &g_stop, &u->stats);
     if (u->stats.no_device)
         fprintf(stderr, "USB reader: the unit is gone (unplugged or powered off)\n");
     if (u->stats.stuck_transfers || u->stats.cancel_failed)
@@ -745,7 +745,7 @@ static const char *stream_name(unsigned s)
 }
 
 /* The audio path's counters; returns 1 if samples were lost or anything was wrong. */
-static int print_join(const pin_ajoin_stats_t *s, FILE *fp)
+static int print_join(const marvin_ajoin_stats_t *s, FILE *fp)
 {
     fprintf(fp, "audio packets: %llu (malformed %llu, of another stream %llu; codec not ready %llu, invalid slot %llu, "
             "samples lost before it %llu); samples %llu, lost %llu in %llu gap(s), the longest %llu (%.1f ms), late "
@@ -760,7 +760,7 @@ static int print_join(const pin_ajoin_stats_t *s, FILE *fp)
 }
 
 /* Prints the counters; returns 1 if anything is wrong (CRC errors, loss, framing). */
-static int print_stats(const pin_fpkt_stats_t *s, FILE *fp)
+static int print_stats(const marvin_fpkt_stats_t *s, FILE *fp)
 {
     int bad = 0;
     fprintf(fp, "packets: EP 0x82 %llu, EP 0x86 %llu; CRC errors %llu / %llu; bad headers %llu; short bytes %llu\n",
@@ -769,8 +769,8 @@ static int print_stats(const pin_fpkt_stats_t *s, FILE *fp)
             (unsigned long long)s->bad_headers, (unsigned long long)s->short_bytes);
     if (s->crc_errors[0] || s->crc_errors[1] || s->bad_headers || s->short_bytes)
         bad = 1;
-    for (unsigned i = 0; i < PIN_FPKT_STREAMS; i++) {
-        const pin_fpkt_stream_stats_t *t = &s->stream[i];
+    for (unsigned i = 0; i < MARVIN_FPKT_STREAMS; i++) {
+        const marvin_fpkt_stream_stats_t *t = &s->stream[i];
         if (!t->packets && !t->lost && !t->duplicates)
             continue;
         fprintf(fp, "stream %u (%s): %llu packets, %llu lost in %llu runs (%llu given up by time/window; "
@@ -795,21 +795,21 @@ static int print_stats(const pin_fpkt_stats_t *s, FILE *fp)
 static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int *bad_out,
                       int (*poll)(devctx_t *d, sctx_t *c, double t, int second))
 {
-    pinnacle_status_t st;
+    marvin_hw_status_t st;
     /* register 05 written whole every time (never a stale value): flag select 0 = FLAGB, both
      * endpoints or EP2 only */
-    uint8_t fx2 = (uint8_t)(o->ep2_only || o->audio_route == 2 ? PIN_FPKT_FX2_EP2_ONLY : 0);
-    if (rs_wr(d, PIN_FPKT_REG_FX2, fx2) != 0)
+    uint8_t fx2 = (uint8_t)(o->ep2_only || o->audio_route == 2 ? MARVIN_FPKT_FX2_EP2_ONLY : 0);
+    if (rs_wr(d, MARVIN_FPKT_REG_FX2, fx2) != 0)
         return EXIT_DEVICE;
 
-    pin_fpkt_config_t pc;
+    marvin_fpkt_config_t pc;
     memset(&pc, 0, sizeof(pc));
     pc.expect_design = d->f.design;
     pc.endpoints = o->ep2_only || o->audio_route == 2 ? 1 : 2;
     pc.timeout_ms = o->timeout_ms;
     pc.on_record = on_record;
     pc.user = c;
-    c->p = pin_fpkt_new(&pc);
+    c->p = marvin_fpkt_new(&pc);
     if (!c->p) {
         fprintf(stderr, "error: out of memory\n");
         return EXIT_DEVICE;
@@ -822,14 +822,14 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     u.c = c;
     u.cfg.transfers = o->transfers;
     u.cfg.transfer_bytes = o->transfer_bytes ? o->transfer_bytes : o->transfer_kb ? o->transfer_kb * 1024 : 512;
-    if (d->f.design == PIN_FPKT_DESIGN_DV &&
-        pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, d->fw && pinnacle_fx2fw_has_zerolenin(d->fw), &u.cfg.transfer_bytes, NULL))
+    if (d->f.design == MARVIN_FPKT_DESIGN_DV &&
+        marvin_hw_mode_usbq_fw(MARVIN_HW_MODE_DV, d->fw && marvin_hw_fx2fw_has_zerolenin(d->fw), &u.cfg.transfer_bytes, NULL))
         fprintf(stderr, "warning: dv stream: reads of 512 B, not %u (the FX2 firmware does not advertise ZEROLENIN: "
                 "larger reads lose data at idle)\n", o->transfer_bytes ? o->transfer_bytes : o->transfer_kb * 1024);
     u.cfg.ep2_only = o->ep2_only;
     if (o->audio_route == 1) {
-        pinnacle_usbq_t aq;
-        pinnacle_mode_usbq(PINNACLE_MODE_ACAP, pinnacle_platform_build(), 0, 0, &aq);
+        marvin_hw_usbq_t aq;
+        marvin_hw_mode_usbq(MARVIN_HW_MODE_ACAP, marvin_hw_platform_build(), 0, 0, &aq);
         u.cfg.audio_transfers = aq.audio_transfers;
     } else if (o->audio_route == 2) {
         /* the video on EP 0x82 alone: both endpoints' reads there; EP 0x86: one read per USB packet of audio */
@@ -848,11 +848,11 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     g_stop = 0;
     if (o->audio_route == 1) {
         /* before the streams (04 b0) and after SET_INTERFACE 3; its packets need the reads queued below */
-        pinnacle_fx2fw_err_t ae = pinnacle_fx2fw_audio(d->fw, FX2FW_AUDIO_ON, NULL);
-        if (ae != PINNACLE_FX2FW_OK) {
-            fprintf(stderr, "error: the FX2 firmware's audio path (AUDIO on): %s (%s)\n", pinnacle_fx2fw_strerror(ae),
-                    pinnacle_fx2fw_status_name(d->fw->last_status));
-            pinnacle_fx2fw_audio(d->fw, FX2FW_AUDIO_OFF, NULL);   /* only the reply may have been lost */
+        marvin_hw_fx2fw_err_t ae = marvin_hw_fx2fw_audio(d->fw, FX2FW_AUDIO_ON, NULL);
+        if (ae != MARVIN_HW_FX2FW_OK) {
+            fprintf(stderr, "error: the FX2 firmware's audio path (AUDIO on): %s (%s)\n", marvin_hw_fx2fw_strerror(ae),
+                    marvin_hw_fx2fw_status_name(d->fw->last_status));
+            marvin_hw_fx2fw_audio(d->fw, FX2FW_AUDIO_OFF, NULL);  /* only the reply may have been lost */
             return EXIT_DEVICE;
         }
     }
@@ -860,10 +860,10 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     pthread_create(&ut, NULL, usb_main, &u);
     sleep_ms(100);   /* the reads are queued before the image starts sending */
     int code = EXIT_OK;
-    st = rs_wr(d, PIN_FPKT_REG_CTRL, 0) || pinnacle_fx2fw_fifo_reset(d->fw) != PINNACLE_FX2FW_OK ||
-         rs_wr(d, PIN_FPKT_REG_CTRL, ctrl) ? PINNACLE_ERR_USB_TRANSFER : PINNACLE_OK;
-    if (st != PINNACLE_OK) {
-        fprintf(stderr, "error: cannot start the streams: %s\n", pinnacle_strerror(st));
+    st = rs_wr(d, MARVIN_FPKT_REG_CTRL, 0) || marvin_hw_fx2fw_fifo_reset(d->fw) != MARVIN_HW_FX2FW_OK ||
+         rs_wr(d, MARVIN_FPKT_REG_CTRL, ctrl) ? MARVIN_HW_ERR_USB_TRANSFER : MARVIN_HW_OK;
+    if (st != MARVIN_HW_OK) {
+        fprintf(stderr, "error: cannot start the streams: %s\n", marvin_hw_strerror(st));
         g_stop = 1;
         code = EXIT_DEVICE;
     }
@@ -878,18 +878,18 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
             break;
         if (second) {
             pthread_mutex_lock(&c->mu);
-            pin_fpkt_stats_t s = *pin_fpkt_stats(c->p);
+            marvin_fpkt_stats_t s = *marvin_fpkt_stats(c->p);
             pthread_mutex_unlock(&c->mu);
             uint64_t b = s.bytes[0] + s.bytes[1];
             uint64_t lost = 0, pk = 0;
-            for (int i = 0; i < PIN_FPKT_STREAMS; i++) {
+            for (int i = 0; i < MARVIN_FPKT_STREAMS; i++) {
                 lost += s.stream[i].lost;
                 pk += s.stream[i].packets;
             }
             /* a held USB thread: the longest interval between full completions (per endpoint) and in a
              * completion this second, the wall clock to match against other logs */
             unsigned wg[2], wc[2], we;
-            pinnacle_fpkt_loop_window(&u.stats, wg, wc, &we);
+            marvin_hw_fpkt_loop_window(&u.stats, wg, wc, &we);
             char wall[16];
             fprintf(stderr, "%6.1f s  %6.2f MB/s  packets %llu (82: %llu, 86: %llu)  CRC err %llu  lost %llu  "
                     "usb gap %u/%u ms cb %u/%u us ev %u ms  ring drop %llu  [%s]\n",
@@ -897,7 +897,7 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
                     (unsigned long long)s.packets[0], (unsigned long long)s.packets[1],
                     (unsigned long long)(s.crc_errors[0] + s.crc_errors[1]), (unsigned long long)lost, wg[0], wg[1],
                     wc[0], wc[1], we, (unsigned long long)u.stats.ring_dropped_transfers,
-                    pinnacle_fpkt_wallclock(wall_ms_(), wall, sizeof(wall)));
+                    marvin_hw_fpkt_wallclock(wall_ms_(), wall, sizeof(wall)));
             bytes_l = b;
             tl = now;
         }
@@ -906,29 +906,29 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     /* the test source off first (the image flushes what it holds within 1 ms), then the streams
      * off, then give the last packets a moment to arrive */
     if (o->audio_route == 1) {
-        /* first of all: a stream that stops while the FX2 reads a packet leaves garbage (pinnacle_fx2fw.h) */
-        pinnacle_fx2fw_audio_t as;
-        if (pinnacle_fx2fw_audio(d->fw, FX2FW_AUDIO_OFF, &as) != PINNACLE_FX2FW_OK)
+        /* first of all: a stream that stops while the FX2 reads a packet leaves garbage (marvin_hw_fx2fw.h) */
+        marvin_hw_fx2fw_audio_t as;
+        if (marvin_hw_fx2fw_audio(d->fw, FX2FW_AUDIO_OFF, &as) != MARVIN_HW_FX2FW_OK)
             fprintf(stderr, "warning: AUDIO off: no answer\n");
         else if (as.max > g_audio_ring_max)
             g_audio_ring_max = as.max;
     }
-    if (ctrl & PIN_FPKT_CTRL_TEST) {
-        rs_wr(d, PIN_FPKT_REG_CTRL, (uint8_t)(ctrl & ~PIN_FPKT_CTRL_TEST));
+    if (ctrl & MARVIN_FPKT_CTRL_TEST) {
+        rs_wr(d, MARVIN_FPKT_REG_CTRL, (uint8_t)(ctrl & ~MARVIN_FPKT_CTRL_TEST));
         sleep_ms(50);
     }
-    rs_wr(d, PIN_FPKT_REG_CTRL, 0);
+    rs_wr(d, MARVIN_FPKT_REG_CTRL, 0);
     sleep_ms(50);
     g_stop = 1;
     pthread_join(ut, NULL);
-    if (u.st != PINNACLE_OK) {
-        fprintf(stderr, "error: USB read: %s\n", pinnacle_strerror(u.st));
+    if (u.st != MARVIN_HW_OK) {
+        fprintf(stderr, "error: USB read: %s\n", marvin_hw_strerror(u.st));
         code = EXIT_DEVICE;
     }
-    pin_fpkt_flush(c->p);
+    marvin_fpkt_flush(c->p);
     if (c->j)
-        pin_ajoin_flush(c->j);
-    const pin_fpkt_stats_t *s = pin_fpkt_stats(c->p);
+        marvin_ajoin_flush(c->j);
+    const marvin_fpkt_stats_t *s = marvin_fpkt_stats(c->p);
     uint64_t total = s->bytes[0] + s->bytes[1];
     fprintf(stderr, "\n%.1f s, %.2f MB on the USB (%.2f MB/s), %.2f MB of record payload (%.2f MB/s)\n", elapsed,
             total / 1e6, elapsed > 0 ? total / elapsed / 1e6 : 0, c->payload_bytes / 1e6,
@@ -937,12 +937,12 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
             "%u / %u ms\n", (unsigned long long)u.stats.transfers[0], (unsigned long long)u.stats.transfers[1],
             (unsigned long long)u.stats.stalls, u.stats.max_queue_empty_ms[0], u.stats.max_queue_empty_ms[1]);
     char th[700];
-    fprintf(stderr, "%s\n", pinnacle_fpkt_loop_summary(&u.stats, th, sizeof(th)));
+    fprintf(stderr, "%s\n", marvin_hw_fpkt_loop_summary(&u.stats, th, sizeof(th)));
     if (u.stats.queued_at_start[0] + u.stats.queued_at_start[1] < u.cfg.transfers * (o->ep2_only || o->audio_route == 2 ? 1u : 2u))
         fprintf(stderr, "warning: only %u + %u reads could be queued\n", u.stats.queued_at_start[0],
                 u.stats.queued_at_start[1]);
     int bad = print_stats(s, stderr);
-    if (c->j && print_join(pin_ajoin_stats(c->j), stderr))
+    if (c->j && print_join(marvin_ajoin_stats(c->j), stderr))
         bad = 1;
     if (o->audio_route == 1)
         fprintf(stderr, "FX2 audio ring: at most %u of %u packets held (%.1f ms)\n", g_audio_ring_max, FX2FW_AUDIO_RING,
@@ -955,9 +955,9 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     uint32_t pk = 0, dr = 0;
     uint8_t fl = 0;
     uint8_t b4[4];
-    if (rs_rd(d, PIN_FPKT_REG_PACKETS, b4, 4) == 0 && ((pk = b4[0] | b4[1] << 8 | (uint32_t)b4[2] << 16 | (uint32_t)b4[3] << 24), 1) &&
-        rs_rd(d, PIN_FPKT_REG_DROPPED, b4, 4) == 0 && ((dr = b4[0] | b4[1] << 8 | (uint32_t)b4[2] << 16 | (uint32_t)b4[3] << 24), 1) &&
-        rs_rd(d, PIN_FPKT_REG_FLAGS, &fl, 1) == 0)
+    if (rs_rd(d, MARVIN_FPKT_REG_PACKETS, b4, 4) == 0 && ((pk = b4[0] | b4[1] << 8 | (uint32_t)b4[2] << 16 | (uint32_t)b4[3] << 24), 1) &&
+        rs_rd(d, MARVIN_FPKT_REG_DROPPED, b4, 4) == 0 && ((dr = b4[0] | b4[1] << 8 | (uint32_t)b4[2] << 16 | (uint32_t)b4[3] << 24), 1) &&
+        rs_rd(d, MARVIN_FPKT_REG_FLAGS, &fl, 1) == 0)
         fprintf(stderr, "image: %u packets sent, %u records dropped (since configuration)%s\n", pk, dr,
                 (fl & 0x10) ? ", a stream overflowed" : "");
     if (c->write_error) {
@@ -977,12 +977,12 @@ static int cmd_stream(devctx_t *d, const opts_t *o)
     if (o->out && !(c.out = fopen(o->out, "wb"))) { perror(o->out); return EXIT_USAGE; }
     if (o->raw && !(c.raw = fopen(o->raw, "wb"))) { perror(o->raw); return EXIT_USAGE; }
     int bad = 0;
-    int code = run_stream(d, o, &c, (uint8_t)(o->ctrl ? o->ctrl : PIN_FPKT_CTRL_STREAMS), &bad, NULL);
+    int code = run_stream(d, o, &c, (uint8_t)(o->ctrl ? o->ctrl : MARVIN_FPKT_CTRL_STREAMS), &bad, NULL);
     if (c.out)
         fclose(c.out);
     if (c.raw)
         fclose(c.raw);
-    pin_fpkt_free(c.p);
+    marvin_fpkt_free(c.p);
     return code != EXIT_OK ? code : bad ? EXIT_CHECK : EXIT_OK;
 }
 
@@ -990,7 +990,7 @@ static int cmd_stream(devctx_t *d, const opts_t *o)
 
 static void parse_to_join(void *ctx, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
 {
-    pin_ajoin_on_record(ctx, stream, rtype, p, len);
+    marvin_ajoin_on_record(ctx, stream, rtype, p, len);
 }
 
 static int cmd_parse(const char *path, const opts_t *o)
@@ -1004,14 +1004,14 @@ static int cmd_parse(const char *path, const opts_t *o)
     memset(&c, 0, sizeof(c));
     c.dump = o->dump;
     if (o->out && !(c.out = fopen(o->out, "wb"))) { perror(o->out); fclose(fp); return EXIT_USAGE; }
-    pin_fpkt_config_t pc;
+    marvin_fpkt_config_t pc;
     memset(&pc, 0, sizeof(pc));
     pc.endpoints = o->ep2_only ? 1 : 2;
     pc.timeout_ms = 0xffffffffu;   /* no clock offline: the two-endpoint rule and the flush only */
     pc.on_record = on_record;
     pc.user = &c;
-    c.p = pin_fpkt_new(&pc);
-    c.j = pin_ajoin_new(NULL);   /* used once there is an audio packet or an analog image's one */
+    c.p = marvin_fpkt_new(&pc);
+    c.j = marvin_ajoin_new(NULL);  /* used once there is an audio packet or an analog image's one */
     c.on_record_extra = parse_to_join;
     c.extra_ctx = c.j;
     int analog = 0;
@@ -1033,27 +1033,27 @@ static int cmd_parse(const char *path, const opts_t *o)
             fprintf(stderr, "warning: %s ends in the middle of a transfer\n", path);
             break;
         }
-        if (h[0] != 0x81 && len >= PIN_FPKT_SIZE) {
-            pin_fpkt_header_t ph;
-            analog |= pin_fpkt_parse_header(buf, 0, &ph) == PIN_FPKT_OK &&
-                      (ph.design == PIN_FPKT_DESIGN_ACAP || ph.design == PIN_FPKT_DESIGN_ARAW);
+        if (h[0] != 0x81 && len >= MARVIN_FPKT_SIZE) {
+            marvin_fpkt_header_t ph;
+            analog |= marvin_fpkt_parse_header(buf, 0, &ph) == MARVIN_FPKT_OK &&
+                      (ph.design == MARVIN_FPKT_DESIGN_ACAP || ph.design == MARVIN_FPKT_DESIGN_ARAW);
         }
         if (h[0] == 0x81 || analog)
-            pin_ajoin_feed(c.j, c.p, h[0] == 0x81 ? PIN_AJOIN_EP_AUDIO : h[0] == 0x86, buf, len, 0);
+            marvin_ajoin_feed(c.j, c.p, h[0] == 0x81 ? MARVIN_AJOIN_EP_AUDIO : h[0] == 0x86, buf, len, 0);
         else
-            pin_fpkt_feed(c.p, h[0] == 0x86, buf, len, 0);
+            marvin_fpkt_feed(c.p, h[0] == 0x86, buf, len, 0);
     }
     fclose(fp);
     free(buf);
-    pin_fpkt_flush(c.p);
-    pin_ajoin_flush(c.j);
-    int bad = code == EXIT_OK && print_stats(pin_fpkt_stats(c.p), stdout);
-    if (code == EXIT_OK && analog && print_join(pin_ajoin_stats(c.j), stdout))
+    marvin_fpkt_flush(c.p);
+    marvin_ajoin_flush(c.j);
+    int bad = code == EXIT_OK && print_stats(marvin_fpkt_stats(c.p), stdout);
+    if (code == EXIT_OK && analog && print_join(marvin_ajoin_stats(c.j), stdout))
         bad = 1;
-    pin_ajoin_free(c.j);
+    marvin_ajoin_free(c.j);
     if (c.out)
         fclose(c.out);
-    pin_fpkt_free(c.p);
+    marvin_fpkt_free(c.p);
     return code != EXIT_OK ? code : bad ? EXIT_CHECK : EXIT_OK;
 }
 
@@ -1107,7 +1107,7 @@ static int find_eeprom_image(const char *name, char *out, size_t cap)
     return -1;
 }
 
-static void fx2_print_report(const pinnacle_fx2ram_report_t *r)
+static void fx2_print_report(const marvin_hw_fx2ram_report_t *r)
 {
     printf("Compared %u bytes (range %04x-%04x): %u differ, %u unexpected%s\n", r->cmp.compared, r->first,
            r->end ? r->end - 1u : 0u, r->cmp.mismatches, r->cmp.unexpected,
@@ -1119,9 +1119,9 @@ static void fx2_print_report(const pinnacle_fx2ram_report_t *r)
         printf("  ... %u more\n", r->cmp.mismatches - r->cmp.ndiffs);
 }
 
-static int fx2_session(devctx_t *d, const opts_t *o, pinnacle_fx2ram_t *s)
+static int fx2_session(devctx_t *d, const opts_t *o, marvin_hw_fx2ram_t *s)
 {
-    if (pinnacle_fx2ram_attach(s, &d->dev, d->lock) != PINNACLE_FX2RAM_OK) {
+    if (marvin_hw_fx2ram_attach(s, &d->dev, d->lock) != MARVIN_HW_FX2RAM_OK) {
         fprintf(stderr, "error: cannot use the device for FX2 RAM access\n");
         return -1;
     }
@@ -1135,28 +1135,28 @@ static int fx2_session(devctx_t *d, const opts_t *o, pinnacle_fx2ram_t *s)
  * own next to it (refused if that exists too), then renamed (file checked again just before). */
 static int ee_write_new(const char *file, const uint8_t *buf, size_t n)
 {
-    if (pin_fs_exists(file)) {
+    if (marvin_fs_exists(file)) {
         fprintf(stderr, "error: %s exists: not overwritten (give a new name)\n", file);
         return -1;
     }
     char tmp[1200];
     snprintf(tmp, sizeof(tmp), "%s.%ld-%ld.tmp", file, (long)time(NULL), (long)clock());
-    if (pin_fs_exists(tmp)) {
+    if (marvin_fs_exists(tmp)) {
         fprintf(stderr, "error: the temp file %s exists: nothing written\n", tmp);
         return -1;
     }
-    FILE *f = pin_fs_fopen(tmp, "wb");
+    FILE *f = marvin_fs_fopen(tmp, "wb");
     int ok = f && fwrite(buf, 1, n, f) == n;
     if (f && fclose(f) != 0)
         ok = 0;
-    if (ok && pin_fs_exists(file)) {
+    if (ok && marvin_fs_exists(file)) {
         fprintf(stderr, "error: %s appeared meanwhile: not overwritten\n", file);
-        pin_fs_remove(tmp);
+        marvin_fs_remove(tmp);
         return -1;
     }
-    if (!ok || pin_fs_rename(tmp, file) != 0) {
+    if (!ok || marvin_fs_rename(tmp, file) != 0) {
         fprintf(stderr, "error: cannot write %s\n", file);
-        pin_fs_remove(tmp);
+        marvin_fs_remove(tmp);
         return -1;
     }
     return 0;
@@ -1170,39 +1170,39 @@ static int ee_write_new(const char *file, const uint8_t *buf, size_t n)
  * the bus speed first (else the current one). */
 static int cmd_ee_dump_deluxe(devctx_t *d, const opts_t *o, const char *file)
 {
-    pinnacle_fx2fw_t c;
-    pinnacle_fx2fw_attach(&c, &d->dev);
-    pinnacle_fx2fw_probe_t p;
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fx2fw_attach(&c, &d->dev);
+    marvin_hw_fx2fw_probe_t p;
     /* a PROBE only (as fw-probe): no PA3 or other port change, the running image keeps its state */
-    pinnacle_fx2fw_drain(&c, 20, 8);
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_probe(&c, 150, &p);
-    if (e != PINNACLE_FX2FW_OK) {
+    marvin_hw_fx2fw_drain(&c, 20, 8);
+    marvin_hw_fx2fw_err_t e = marvin_hw_fx2fw_probe(&c, 150, &p);
+    if (e != MARVIN_HW_FX2FW_OK) {
         fprintf(stderr, "error: our firmware does not run on this Deluxe (%s): MarvinFpgaTool fw-load --full --yes "
-                "first\n", pinnacle_fx2fw_strerror(e));
+                "first\n", marvin_hw_fx2fw_strerror(e));
         return EXIT_DEVICE;
     }
     if (o->i2c_speed) {
         uint8_t ctl = 0;
-        if ((e = pinnacle_fx2fw_i2c_speed(&c, o->i2c_speed == 400, &ctl)) != PINNACLE_FX2FW_OK) {
-            fprintf(stderr, "error: I2C speed %u kHz: %s\n", o->i2c_speed, pinnacle_fx2fw_strerror(e));
+        if ((e = marvin_hw_fx2fw_i2c_speed(&c, o->i2c_speed == 400, &ctl)) != MARVIN_HW_FX2FW_OK) {
+            fprintf(stderr, "error: I2C speed %u kHz: %s\n", o->i2c_speed, marvin_hw_fx2fw_strerror(e));
             return EXIT_DEVICE;
         }
     }
-    static uint8_t ee[2][PINNACLE_DELUXE_EE_SIZE];
+    static uint8_t ee[2][MARVIN_HW_DELUXE_EE_SIZE];
     char why[256] = "";
     uint8_t i2ctl = 0;
     for (int pass = 0; pass < 2; pass++) {
-        if (pinnacle_deluxe_ee_read_fw(&c, ee[pass], &i2ctl, why, sizeof(why)) != 0) {
+        if (marvin_hw_deluxe_ee_read_fw(&c, ee[pass], &i2ctl, why, sizeof(why)) != 0) {
             fprintf(stderr, "error: read %d: %s\n", pass + 1, why);
             return EXIT_DEVICE;
         }
         printf("Read %d: %u bytes (our firmware, I2C_READ a0, %u reads of %u bytes, I2C %s kHz)\n", pass + 1,
-               PINNACLE_DELUXE_EE_SIZE, PINNACLE_DELUXE_EE_SIZE / PINNACLE_DELUXE_EE_CHUNK, PINNACLE_DELUXE_EE_CHUNK,
+               MARVIN_HW_DELUXE_EE_SIZE, MARVIN_HW_DELUXE_EE_SIZE / MARVIN_HW_DELUXE_EE_CHUNK, MARVIN_HW_DELUXE_EE_CHUNK,
                (i2ctl & 1) ? "400" : "100");
     }
-    if (memcmp(ee[0], ee[1], PINNACLE_DELUXE_EE_SIZE)) {
+    if (memcmp(ee[0], ee[1], MARVIN_HW_DELUXE_EE_SIZE)) {
         unsigned nd = 0, first = 0;
-        for (unsigned a = PINNACLE_DELUXE_EE_SIZE; a-- > 0;)
+        for (unsigned a = MARVIN_HW_DELUXE_EE_SIZE; a-- > 0;)
             if (ee[0][a] != ee[1][a]) {
                 nd++;
                 first = a;
@@ -1211,73 +1211,73 @@ static int cmd_ee_dump_deluxe(devctx_t *d, const opts_t *o, const char *file)
         return EXIT_CHECK;
     }
     uint32_t gh = 0, gl = 0;
-    int have = pinnacle_read_guid(&d->dev, &gh, &gl) == PINNACLE_OK;
+    int have = marvin_hw_read_guid(&d->dev, &gh, &gl) == MARVIN_HW_OK;
     printf("Unit GUID (core): %s", have ? "" : "not readable (GUID not cross-checked)\n");
     if (have)
         printf("%08x%08x\n", gh, gl);
     uint8_t info[64];
-    if (pinnacle_fx2fw_info(&c, info) == PINNACLE_FX2FW_OK && !memcmp(info, FX2FW_INFO_MAGIC, 4)) {
+    if (marvin_hw_fx2fw_info(&c, info) == MARVIN_HW_FX2FW_OK && !memcmp(info, FX2FW_INFO_MAGIC, 4)) {
         const uint8_t *g = info + FX2FW_INFO_OFF_GUID;
         printf("INFO block GUID (stashed at the load): %02x%02x%02x%02x%02x%02x%02x%02x\n", g[0], g[1], g[2], g[3], g[4],
                g[5], g[6], g[7]);
     }
-    if (pinnacle_deluxe_ee_check(ee[0], PINNACLE_DELUXE_EE_SIZE, have, gh, gl, why, sizeof(why)) != 0) {
+    if (marvin_hw_deluxe_ee_check(ee[0], MARVIN_HW_DELUXE_EE_SIZE, have, gh, gl, why, sizeof(why)) != 0) {
         printf("RESULT: the dump fails the check: %s: nothing written\n", why);
         return EXIT_CHECK;
     }
     printf("Check: %02x header, VID 2304 PID 0206, GUID at 74-7f valid (74-77 == 7c-7f)%s\n", ee[0][0],
            have ? " and = the unit's" : "");
-    if (ee_write_new(file, ee[0], PINNACLE_DELUXE_EE_SIZE) != 0)
+    if (ee_write_new(file, ee[0], MARVIN_HW_DELUXE_EE_SIZE) != 0)
         return EXIT_DEVICE;
     printf("Wrote %s (%u bytes). Keep it as docs/datasheets/fx2-eeprom/deluxe-<serial>.bin\n", file,
-           PINNACLE_DELUXE_EE_SIZE);
+           MARVIN_HW_DELUXE_EE_SIZE);
     printf("RESULT: ok\n");
     return EXIT_OK;
 }
 
-/* ee-dump: the boot EEPROM through the vendor firmware's op 80 02 (pinnacle_bootee.h; read-only,
- * no I2C bytes built here). Two full reads must agree; the result must pass pinnacle_bootee_check
+/* ee-dump: the boot EEPROM through the vendor firmware's op 80 02 (marvin_hw_bootee.h; read-only,
+ * no I2C bytes built here). Two full reads must agree; the result must pass marvin_hw_bootee_check
  * before FILE is written (via a temp name of its own, never over an existing file). When ee700.bin is
  * found (always needed on a 510 / 710: refused without it), read 1 first compares the vendor code op
  * 80 runs with it: 0xA0 reads are defined only with the 8051 held, so the core holds it (CPUCS = 1),
  * reads, releases it, and follows the re-enumeration that the restarted vendor firmware makes to the
- * re-opened handle in d->dev (pinnacle_bootee_read_dev with d->lock; any FPGA image is lost), where
+ * re-opened handle in d->dev (marvin_hw_bootee_read_dev with d->lock; any FPGA image is lost), where
  * f8 must answer 65 again before op 80. The Deluxe: cmd_ee_dump_deluxe. */
 static int cmd_ee_dump(devctx_t *d, const opts_t *o, const char *file)
 {
     uint16_t pid = d->dev.model->pid;
-    if (pin_fs_exists(file)) {
+    if (marvin_fs_exists(file)) {
         fprintf(stderr, "error: %s exists: not overwritten (give a new name)\n", file);
         return EXIT_USAGE;
     }
-    if (d->dev.model->fx2_board == PINNACLE_MODEL_FX2_DELUXE)
+    if (d->dev.model->fx2_board == MARVIN_HW_MODEL_FX2_DELUXE)
         return cmd_ee_dump_deluxe(d, o, file);
     if (o->i2c_speed) {
         fprintf(stderr, "error: --i2c-speed only on the Deluxe (the vendor firmware sets its own)\n");
         return EXIT_USAGE;
     }
-    if (!pinnacle_bootee_model_ok(pid)) {
+    if (!marvin_hw_bootee_model_ok(pid)) {
         fprintf(stderr, "error: PID %04x (%s) has no 24LC64 boot EEPROM at 0x51: refused\n", pid, d->dev.model->name);
         return EXIT_USAGE;
     }
     /* the reference code for the op-80 check (ee700.bin) */
-    pinnacle_fx2ram_image_t *ref = NULL;
+    marvin_hw_fx2ram_image_t *ref = NULL;
     {
         char rpath[1200];
-        static uint8_t rb[PINNACLE_BOOTEE_SIZE + 1];
+        static uint8_t rb[MARVIN_HW_BOOTEE_SIZE + 1];
         long n = find_eeprom_image("ee700.bin", rpath, sizeof(rpath)) == 0 ? read_whole(rpath, rb, sizeof(rb)) : -1;
-        if (n == (long)PINNACLE_BOOTEE_SIZE && (ref = pinnacle_fx2ram_image_new()) != NULL &&
-            pinnacle_fx2ram_parse_c2(rb, (size_t)n, PINNACLE_FX2RAM_CODE_END_LP, ref, NULL, 0) != PINNACLE_FX2RAM_OK) {
+        if (n == (long)MARVIN_HW_BOOTEE_SIZE && (ref = marvin_hw_fx2ram_image_new()) != NULL &&
+            marvin_hw_fx2ram_parse_c2(rb, (size_t)n, MARVIN_HW_FX2RAM_CODE_END_LP, ref, NULL, 0) != MARVIN_HW_FX2RAM_OK) {
             free(ref);
             ref = NULL;
         }
-        if (!ref && pinnacle_bootee_needs_code_check(pid)) {
+        if (!ref && marvin_hw_bootee_needs_code_check(pid)) {
             fprintf(stderr, "error: PID %04x has no known dump: its vendor op-80 code is checked against ee700.bin "
                     "first, which was not found (docs/datasheets/fx2-eeprom): refused\n", pid);
             return EXIT_USAGE;
         }
     }
-    static uint8_t ee[2][PINNACLE_BOOTEE_SIZE];
+    static uint8_t ee[2][MARVIN_HW_BOOTEE_SIZE];
     char why[256] = "";
     uint8_t vv = 0;
     if (ref) {
@@ -1287,31 +1287,31 @@ static int cmd_ee_dump(devctx_t *d, const opts_t *o, const char *file)
     }
     for (int pass = 0; pass < 2; pass++) {
         int checked = 0;
-        pinnacle_fx2ram_back_t b;
+        marvin_hw_fx2ram_back_t b;
         /* A 510 / 710 (no known dump) has its op-80 code checked before EVERY pass, since the core refuses
          * op 80 there without the check (round 13: pass 2 was refused); a 500 / 700 once (pass 1). */
-        const pinnacle_fx2ram_image_t *pref = (pass == 0 || pinnacle_bootee_needs_code_check(pid)) ? ref : NULL;
-        pinnacle_status_t st = pinnacle_bootee_read_dev(&d->dev, d->lock, pref, ee[pass], &vv,
-                                                        &checked, &b, why, sizeof(why));
+        const marvin_hw_fx2ram_image_t *pref = (pass == 0 || marvin_hw_bootee_needs_code_check(pid)) ? ref : NULL;
+        marvin_hw_status_t st = marvin_hw_bootee_read_dev(&d->dev, d->lock, pref, ee[pass], &vv,
+                                                          &checked, &b, why, sizeof(why));
         if (pref && (b.waited_ms || b.reenumerated || b.back))
             printf("Re-enumeration: %s after %.2f s%s\n",
                    b.reenumerated ? (b.seen_gone ? "yes (it left USB)" : "yes (a new device)") : "none seen",
                    b.waited_ms / 1000.0, b.reopened ? ", handle re-opened" : "");
-        if (st != PINNACLE_OK) {
+        if (st != MARVIN_HW_OK) {
             fprintf(stderr, "error: read %d: %s\n", pass + 1, why);
             free(ref);
             return EXIT_DEVICE;
         }
         if (pass == 0)
-            printf("Vendor op-80 code (%u ranges, read with the 8051 held) %s\n", pinnacle_bootee_code_range_count,
+            printf("Vendor op-80 code (%u ranges, read with the 8051 held) %s\n", marvin_hw_bootee_code_range_count,
                    checked ? "identical to ee700.bin" : "not checked (ee700.bin not found; 500 / 700 only)");
         printf("Read %d: %u bytes (vendor firmware f8 %02x, %u op-80 reads of %u bytes)\n", pass + 1,
-               PINNACLE_BOOTEE_SIZE, vv, PINNACLE_BOOTEE_SIZE / PINNACLE_BOOTEE_CHUNK, PINNACLE_BOOTEE_CHUNK);
+               MARVIN_HW_BOOTEE_SIZE, vv, MARVIN_HW_BOOTEE_SIZE / MARVIN_HW_BOOTEE_CHUNK, MARVIN_HW_BOOTEE_CHUNK);
     }
     free(ref);
-    if (memcmp(ee[0], ee[1], PINNACLE_BOOTEE_SIZE)) {
+    if (memcmp(ee[0], ee[1], MARVIN_HW_BOOTEE_SIZE)) {
         unsigned nd = 0, first = 0;
-        for (unsigned a = PINNACLE_BOOTEE_SIZE; a-- > 0;)
+        for (unsigned a = MARVIN_HW_BOOTEE_SIZE; a-- > 0;)
             if (ee[0][a] != ee[1][a]) {
                 nd++;
                 first = a;
@@ -1320,25 +1320,25 @@ static int cmd_ee_dump(devctx_t *d, const opts_t *o, const char *file)
         return EXIT_CHECK;
     }
     uint32_t gh = 0, gl = 0;
-    int have = pinnacle_read_guid(&d->dev, &gh, &gl) == PINNACLE_OK;
+    int have = marvin_hw_read_guid(&d->dev, &gh, &gl) == MARVIN_HW_OK;
     printf("Unit GUID: %s", have ? "" : "not readable (GUID not cross-checked)\n");
     if (have)
         printf("%08x%08x\n", gh, gl);
-    if (pinnacle_bootee_check(ee[0], PINNACLE_BOOTEE_SIZE, pid, have, gh, gl, why, sizeof(why)) != 0) {
+    if (marvin_hw_bootee_check(ee[0], MARVIN_HW_BOOTEE_SIZE, pid, have, gh, gl, why, sizeof(why)) != 0) {
         printf("RESULT: the dump fails the check: %s: nothing written\n", why);
         return EXIT_CHECK;
     }
-    printf("Check: C2, VID 2304 PID %04x, CPUCS = 0, GUID at %04x %s\n", pid, PINNACLE_BOOTEE_GUID,
+    printf("Check: C2, VID 2304 PID %04x, CPUCS = 0, GUID at %04x %s\n", pid, MARVIN_HW_BOOTEE_GUID,
            have ? "= the unit's" : "present");
-    if (ee_write_new(file, ee[0], PINNACLE_BOOTEE_SIZE) != 0)
+    if (ee_write_new(file, ee[0], MARVIN_HW_BOOTEE_SIZE) != 0)
         return EXIT_DEVICE;
-    printf("Wrote %s (%u bytes)\n", file, PINNACLE_BOOTEE_SIZE);
-    const char *name = pinnacle_fx2ram_eeprom_name(pid);
+    printf("Wrote %s (%u bytes)\n", file, MARVIN_HW_BOOTEE_SIZE);
+    const char *name = marvin_hw_fx2ram_eeprom_name(pid);
     char ref_path[1200];
-    static uint8_t known[PINNACLE_BOOTEE_SIZE + 1];
+    static uint8_t known[MARVIN_HW_BOOTEE_SIZE + 1];
     if (name && find_eeprom_image(name, ref_path, sizeof(ref_path)) == 0) {
         long n = read_whole(ref_path, known, sizeof(known));
-        int same = n == (long)PINNACLE_BOOTEE_SIZE && !memcmp(known, ee[0], PINNACLE_BOOTEE_SIZE);
+        int same = n == (long)MARVIN_HW_BOOTEE_SIZE && !memcmp(known, ee[0], MARVIN_HW_BOOTEE_SIZE);
         printf("Known dump %s: %s\n", ref_path, same ? "IDENTICAL" : "DIFFERS");
         if (!same) {
             printf("RESULT: written, but it differs from the known dump of this model (another unit's serial\n"
@@ -1356,27 +1356,27 @@ static int cmd_ee_dump(devctx_t *d, const opts_t *o, const char *file)
 
 /* Like dev_open, but the device list is taken without the GUID probe: that probe sends vendor
  * config ops (80 03 08) which our firmware answers UNKNOWN_OP, so every open would wait for
- * pinnacle_cfg_xfer's stale-reply reads to time out. */
+ * marvin_hw_cfg_xfer's stale-reply reads to time out. */
 static int fw_dev_open(devctx_t *d, const char *want)
 {
     memset(d, 0, sizeof(*d));
-    pin_device_info_t devs[16];
+    marvin_device_info_t devs[16];
     char err[512];
-    int n = pin_devsel_list_quiet(devs, 16), idx = -1;
+    int n = marvin_devsel_list_quiet(devs, 16), idx = -1;
     if (n > 16)
         n = 16;
-    if (pin_devsel_pick(devs, n, PINNACLE_OUT_DV, want, &idx, err, sizeof(err)) != 0) {
+    if (marvin_devsel_pick(devs, n, MARVIN_HW_OUT_DV, want, &idx, err, sizeof(err)) != 0) {
         fprintf(stderr, "error: %s\n", err);
         return -1;
     }
-    pinnacle_status_t st = pinnacle_lock_acquire(devs[idx].id, &d->lock);
-    if (st != PINNACLE_OK) {
-        fprintf(stderr, "error: the device %s is %s\n", devs[idx].id, st == PINNACLE_ERR_BUSY ? "in use" : "not lockable");
+    marvin_hw_status_t st = marvin_hw_lock_acquire(devs[idx].id, &d->lock);
+    if (st != MARVIN_HW_OK) {
+        fprintf(stderr, "error: the device %s is %s\n", devs[idx].id, st == MARVIN_HW_ERR_BUSY ? "in use" : "not lockable");
         return -1;
     }
-    if ((st = pinnacle_open_by_id(&d->dev, devs[idx].id)) != PINNACLE_OK) {
-        fprintf(stderr, "error: cannot open %s: %s\n", devs[idx].id, pinnacle_strerror(st));
-        pinnacle_lock_release(d->lock);
+    if ((st = marvin_hw_open_by_id(&d->dev, devs[idx].id)) != MARVIN_HW_OK) {
+        fprintf(stderr, "error: cannot open %s: %s\n", devs[idx].id, marvin_hw_strerror(st));
+        marvin_hw_lock_release(d->lock);
         d->lock = NULL;
         return -1;
     }
@@ -1387,10 +1387,10 @@ static int fw_dev_open(devctx_t *d, const char *want)
 
 static const char *fw_board_name(int b)
 {
-    return b == PINNACLE_FX2FW_BOARD_MARVIN56 ? "500/510/700/710" : b == PINNACLE_FX2FW_BOARD_DELUXE ? "Deluxe" : "?";
+    return b == MARVIN_HW_FX2FW_BOARD_MARVIN56 ? "500/510/700/710" : b == MARVIN_HW_FX2FW_BOARD_DELUXE ? "Deluxe" : "?";
 }
 
-static void fw_print_probe(const pinnacle_fx2fw_probe_t *p)
+static void fw_print_probe(const marvin_hw_fx2fw_probe_t *p)
 {
     printf("Firmware: ours (MCFW), protocol %u.%u, firmware %u.%u, %s, board %s\n", p->proto_major, p->proto_minor,
            p->fw_major, p->fw_minor, p->variant ? "full" : "minimal", fw_board_name(p->board));
@@ -1402,23 +1402,23 @@ static void fw_print_probe(const pinnacle_fx2fw_probe_t *p)
     if (p->vbus >= 0)
         printf("  USB power (VBUS sense, PC6): %s\n", p->vbus ? "present" : "absent");
     if (p->power != FX2FW_PWR_NA)
-        printf("  FPGA / analog power (PA1): %s\n", pinnacle_fx2fw_power_name(p->power));
+        printf("  FPGA / analog power (PA1): %s\n", marvin_hw_fx2fw_power_name(p->power));
 }
 
 /* The image for fw-load: --ihx FILE, else the embedded one for the unit's board. */
-static pinnacle_fx2ram_image_t *fw_image(const devctx_t *d, const opts_t *o, int board, int *image_board)
+static marvin_hw_fx2ram_image_t *fw_image(const devctx_t *d, const opts_t *o, int board, int *image_board)
 {
-    uint16_t code_end = board == PINNACLE_FX2FW_BOARD_DELUXE ? PINNACLE_FX2RAM_CODE_END_FX2 : PINNACLE_FX2RAM_CODE_END_LP;
+    uint16_t code_end = board == MARVIN_HW_FX2FW_BOARD_DELUXE ? MARVIN_HW_FX2RAM_CODE_END_FX2 : MARVIN_HW_FX2RAM_CODE_END_LP;
     (void)d;
-    pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new();
+    marvin_hw_fx2ram_image_t *img = marvin_hw_fx2ram_image_new();
     if (!img)
         return NULL;
-    *image_board = PINNACLE_FX2FW_BOARD_UNKNOWN;
+    *image_board = MARVIN_HW_FX2FW_BOARD_UNKNOWN;
     if (o->ihx) {
         static char text[1 << 20];
         long n = read_whole(o->ihx, (uint8_t *)text, sizeof(text) - 1);
         char why[200] = "";
-        if (n < 0 || pinnacle_fx2ram_parse_ihx(text, (size_t)n, code_end, img, why, sizeof(why)) != PINNACLE_FX2RAM_OK) {
+        if (n < 0 || marvin_hw_fx2ram_parse_ihx(text, (size_t)n, code_end, img, why, sizeof(why)) != MARVIN_HW_FX2RAM_OK) {
             fprintf(stderr, "error: %s: %s\n", o->ihx, n < 0 ? "cannot read" : why);
             free(img);
             return NULL;
@@ -1426,15 +1426,15 @@ static pinnacle_fx2ram_image_t *fw_image(const devctx_t *d, const opts_t *o, int
         printf("Image: %s (Intel HEX, %u records; board not checked)\n", o->ihx, img->nrecords);
         return img;
     }
-    int variant = o->fw_variant < 0 ? PINNACLE_FX2FW_MINIMAL : o->fw_variant;
-    const pinnacle_fx2fw_blob_t *b = pinnacle_fx2fw_embedded(board, variant);
+    int variant = o->fw_variant < 0 ? MARVIN_HW_FX2FW_MINIMAL : o->fw_variant;
+    const marvin_hw_fx2fw_blob_t *b = marvin_hw_fx2fw_embedded(board, variant);
     if (!b) {
         fprintf(stderr, "error: no embedded %s image for the %s in this build (scripts/fx2fw-embed.sh), give --ihx "
                 "fx2fw/build/<board>-<variant>/fx2fw.ihx\n", variant ? "full" : "minimal", fw_board_name(board));
         free(img);
         return NULL;
     }
-    if (pinnacle_fx2fw_image_from_blob(b, code_end, img) != PINNACLE_FX2FW_OK) {
+    if (marvin_hw_fx2fw_image_from_blob(b, code_end, img) != MARVIN_HW_FX2FW_OK) {
         fprintf(stderr, "error: the embedded image %s does not fit this unit's RAM\n", b->name);
         free(img);
         return NULL;
@@ -1446,21 +1446,21 @@ static pinnacle_fx2ram_image_t *fw_image(const devctx_t *d, const opts_t *o, int
 
 static int fw_takeover(devctx_t *d, const opts_t *o)
 {
-    int board = pinnacle_fx2fw_board_for_model(d->dev.model), image_board;
-    pinnacle_fx2ram_image_t *img = fw_image(d, o, board, &image_board);
+    int board = marvin_hw_fx2fw_board_for_model(d->dev.model), image_board;
+    marvin_hw_fx2ram_image_t *img = fw_image(d, o, board, &image_board);
     if (!img)
         return EXIT_USAGE;
-    pinnacle_fx2ram_t ram;
+    marvin_hw_fx2ram_t ram;
     if (fx2_session(d, o, &ram) != 0) {
         free(img);
         return EXIT_DEVICE;
     }
-    pinnacle_fx2fw_t c;
-    pinnacle_fx2fw_host_io_t hio;
-    pinnacle_fx2fw_attach(&c, &d->dev);
-    pinnacle_fx2fw_host_io(&hio, &d->dev);
-    pinnacle_fx2fw_takeover_opts_t to;
-    pinnacle_fx2fw_takeover_defaults(&to);
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fx2fw_host_io_t hio;
+    marvin_hw_fx2fw_attach(&c, &d->dev);
+    marvin_hw_fx2fw_host_io(&hio, &d->dev);
+    marvin_hw_fx2fw_takeover_opts_t to;
+    marvin_hw_fx2fw_takeover_defaults(&to);
     to.board = board;
     to.image_board = image_board;
     to.pid = d->dev.model ? d->dev.model->pid : 0;
@@ -1469,8 +1469,8 @@ static int fw_takeover(devctx_t *d, const opts_t *o)
     to.reload = o->reload;
     printf("Loading our FX2 firmware into RAM: this REPLACES the running FX2 firmware until the unit is\n"
            "replugged (RAM only; the boot EEPROM is not written).\n");
-    pinnacle_fx2fw_takeover_report_t r;
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_takeover(&c, &ram, &hio, img, &to, &r);
+    marvin_hw_fx2fw_takeover_report_t r;
+    marvin_hw_fx2fw_err_t e = marvin_hw_fx2fw_takeover(&c, &ram, &hio, img, &to, &r);
     free(img);
     if (r.vendor_before)
         printf("Before: vendor firmware (f8 answers %02x)\n", r.vendor_version);
@@ -1479,35 +1479,35 @@ static int fw_takeover(devctx_t *d, const opts_t *o)
                r.other_fw_major, r.other_fw_minor, r.other_proto_major, r.other_proto_minor);
     else if (r.ours_before)
         printf("Before: our firmware already runs\n");
-    if (r.stage >= PINNACLE_FX2FW_STAGE_GUID && to.read_guid && (r.vendor_before || r.ours_before) &&
+    if (r.stage >= MARVIN_HW_FX2FW_STAGE_GUID && to.read_guid && (r.vendor_before || r.ours_before) &&
         (r.guid_ok || r.vendor_before))
         printf("GUID: %s%02x%02x%02x%02x%02x%02x%02x%02x (S/N %s)%s\n", r.guid_ok ? "" : "(none: not stashed) ", r.guid[0],
                r.guid[1], r.guid[2], r.guid[3], r.guid[4], r.guid[5], r.guid[6], r.guid[7],
                sn_stored(r.guid, (char[48]){ 0 }, 48),
-               r.guid_src == PINNACLE_FX2FW_GUID_FROM_INFO ? " (from the running firmware's info block)"
-               : r.guid_src == PINNACLE_FX2FW_GUID_FROM_VENDOR ? " (from the vendor firmware)" : "");
-    if (r.stage >= PINNACLE_FX2FW_STAGE_DESCRIPTORS && r.live_pid) {
+               r.guid_src == MARVIN_HW_FX2FW_GUID_FROM_INFO ? " (from the running firmware's info block)"
+               : r.guid_src == MARVIN_HW_FX2FW_GUID_FROM_VENDOR ? " (from the vendor firmware)" : "");
+    if (r.stage >= MARVIN_HW_FX2FW_STAGE_DESCRIPTORS && r.live_pid) {
         printf("Device: PID %04x, %s speed, HS bmAttributes %02x bMaxPower %02x%s\n", r.live_pid,
                r.high_speed ? "high" : "full", r.hs_attr, r.hs_power,
                r.power_unexpected ? " (not the values expected for this model: used anyway)" : "");
         printf("Descriptors: %s (%u bytes compared)\n", r.desc_ok ? "identical" : "DIFFERENT", r.desc_bytes);
     }
     int loaded = !r.ours_before || to.reload;
-    if (r.stage >= PINNACLE_FX2FW_STAGE_LOAD && loaded) {
+    if (r.stage >= MARVIN_HW_FX2FW_STAGE_LOAD && loaded) {
         fx2_print_report(&r.load);
         printf("CPUCS = 0 %s\n", r.load.released ? "written: our firmware runs from 0000" : "NOT written");
     }
-    if (r.stage >= PINNACLE_FX2FW_STAGE_RESET_STATE && !r.reenumerating && loaded)
+    if (r.stage >= MARVIN_HW_FX2FW_STAGE_RESET_STATE && !r.reenumerating && loaded)
         printf("SET_CONFIGURATION 1 + SET_INTERFACE %d: %s (%u stale EP1 replies drained)\n", to.want_alt,
                r.reset_state_ok ? "OK" : "failed", r.drained);
     if (r.probe_ok)
         fw_print_probe(&r.probe);
     if (r.msg[0])
         printf("%s\n", r.msg);
-    printf("RESULT: %s\n", pinnacle_fx2fw_strerror(e));
-    if (e == PINNACLE_FX2FW_OK)
+    printf("RESULT: %s\n", marvin_hw_fx2fw_strerror(e));
+    if (e == MARVIN_HW_FX2FW_OK)
         return EXIT_OK;
-    return e == PINNACLE_FX2FW_ERR_DESC || e == PINNACLE_FX2FW_ERR_MODEL ? EXIT_CHECK : EXIT_DEVICE;
+    return e == MARVIN_HW_FX2FW_ERR_DESC || e == MARVIN_HW_FX2FW_ERR_MODEL ? EXIT_CHECK : EXIT_DEVICE;
 }
 
 static int fw_hex_list(const char **pos, int from, int npos, uint8_t *out, int max)
@@ -1524,15 +1524,15 @@ static int fw_hex_list(const char **pos, int from, int npos, uint8_t *out, int m
     return n;
 }
 
-static int fw_result(pinnacle_fx2fw_t *c, pinnacle_fx2fw_err_t e)
+static int fw_result(marvin_hw_fx2fw_t *c, marvin_hw_fx2fw_err_t e)
 {
-    if (e == PINNACLE_FX2FW_OK)
+    if (e == MARVIN_HW_FX2FW_OK)
         return EXIT_OK;
-    if (e == PINNACLE_FX2FW_ERR_STATUS)
-        printf("The firmware answered %s\n", pinnacle_fx2fw_status_name(c->last_status));
+    if (e == MARVIN_HW_FX2FW_ERR_STATUS)
+        printf("The firmware answered %s\n", marvin_hw_fx2fw_status_name(c->last_status));
     else
-        printf("error: %s\n", pinnacle_fx2fw_strerror(e));
-    return e == PINNACLE_FX2FW_ERR_ARG || e == PINNACLE_FX2FW_ERR_REFUSED ? EXIT_USAGE : EXIT_DEVICE;
+        printf("error: %s\n", marvin_hw_fx2fw_strerror(e));
+    return e == MARVIN_HW_FX2FW_ERR_ARG || e == MARVIN_HW_FX2FW_ERR_REFUSED ? EXIT_USAGE : EXIT_DEVICE;
 }
 
 static void fw_progress(void *user, uint32_t done, uint32_t total)
@@ -1557,21 +1557,21 @@ static unsigned fw_design_by_name(const char *path)
 
 /* The IFCLK selector (and PRST# release) our firmware loads an image with: a listed image by its
  * manifest entry, an unlisted development image by its name or its .lint's drive-table entry (30 MHz
- * if either says so: pinnacle_fx2fw_dev_image_clock). drive (48 bytes) gets the .lint's drive= ("" if
+ * if either says so: marvin_hw_fx2fw_dev_image_clock). drive (48 bytes) gets the .lint's drive= ("" if
  * none). */
-static int image_clock_of(const char *path, unsigned design, const pin_image_entry_t *listed, int *release,
+static int image_clock_of(const char *path, unsigned design, const marvin_image_entry_t *listed, int *release,
                           char *drive)
 {
     drive[0] = 0;
     if (listed)
-        return pinnacle_fx2fw_image_clock(listed, design, release);
-    pin_fpkt_lint_t lt;
-    if (pin_fpkt_lint_read(path, &lt) == PIN_FPKT_LINT_OK)
+        return marvin_hw_fx2fw_image_clock(listed, design, release);
+    marvin_fpkt_lint_t lt;
+    if (marvin_fpkt_lint_read(path, &lt) == MARVIN_FPKT_LINT_OK)
         snprintf(drive, 48, "%s", lt.drive);
-    return pinnacle_fx2fw_dev_image_clock(path, drive[0] ? drive : NULL, design, release);
+    return marvin_hw_fx2fw_dev_image_clock(path, drive[0] ? drive : NULL, design, release);
 }
 
-static int fw_fpga_load(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
+static int fw_fpga_load(devctx_t *d, marvin_hw_fx2fw_t *c, opts_t *o)
 {
     static uint8_t rbf[1 << 20];
     long n = read_whole(o->image, rbf, sizeof(rbf));
@@ -1581,34 +1581,34 @@ static int fw_fpga_load(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     }
     (void)d;
     unsigned design = o->design;
-    /* IFCLK / PRST# per IMAGE from its manifest entry (core: pinnacle_fx2fw_image_clock) */
-    const pin_image_entry_t *listed = NULL;
+    /* IFCLK / PRST# per IMAGE from its manifest entry (core: marvin_hw_fx2fw_image_clock) */
+    const marvin_image_entry_t *listed = NULL;
     char why[600];
-    if (pin_image_verify("bitstream", design, rbf, (size_t)n, &listed, why, sizeof(why)) != PIN_IMAGE_OK)
+    if (marvin_image_verify("bitstream", design, rbf, (size_t)n, &listed, why, sizeof(why)) != MARVIN_IMAGE_OK)
         listed = NULL;
     /* an unlisted development image (--dev-image; identity and lint were checked in fw_args): its
      * IFCLK from its name or its .lint's drive-table entry, 30 MHz if either says so (core:
-     * pinnacle_fx2fw_dev_image_clock), never 48 MHz by a name accident */
+     * marvin_hw_fx2fw_dev_image_clock), never 48 MHz by a name accident */
     char dbuf[48];
     int release = 0, sel = image_clock_of(o->image, design, listed, &release, dbuf);
     const char *drive = dbuf[0] ? dbuf : NULL;
     printf("%s %s: IFCLK %s MHz, PRST# %s after the load%s%s%s\n", listed ? "Image" : "Development image",
-           listed ? listed->name : pin_image_design_name(design), (sel & FX2FW_IFCLK_48MHZ) ? "48" : "30",
+           listed ? listed->name : marvin_image_design_name(design), (sel & FX2FW_IFCLK_48MHZ) ? "48" : "30",
            release ? "released" : "held", listed ? "" : " (by its name / .lint drive=", listed ? "" : drive ? drive : "-",
            listed ? "" : ")");
-    pinnacle_fx2fw_fpga_t st;
-    pinnacle_fx2fw_err_t e = listed || !o->dev_image
-        ? pinnacle_fx2fw_load_image(c, design, o->dev_image, rbf, (uint32_t)n, o->use_ep2,
-                                    (uint16_t)(o->have_pulse ? o->pulse : 50),
-                                    (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st)
-        : pinnacle_fx2fw_load_dev_image(c, design, o->image, drive, rbf, (uint32_t)n, o->use_ep2,
-                                        (uint16_t)(o->have_pulse ? o->pulse : 50),
-                                        (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st);
+    marvin_hw_fx2fw_fpga_t st;
+    marvin_hw_fx2fw_err_t e = listed || !o->dev_image
+        ? marvin_hw_fx2fw_load_image(c, design, o->dev_image, rbf, (uint32_t)n, o->use_ep2,
+                                     (uint16_t)(o->have_pulse ? o->pulse : 50),
+                                     (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st)
+        : marvin_hw_fx2fw_load_dev_image(c, design, o->image, drive, rbf, (uint32_t)n, o->use_ep2,
+                                         (uint16_t)(o->have_pulse ? o->pulse : 50),
+                                         (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st);
     printf("FPGA: state %u, nSTATUS %u, CONF_DONE %u, overrun %u, remaining %u, shifted %u\n", st.state, st.nstatus,
            st.conf_done, st.overrun, (unsigned)st.remaining, (unsigned)st.shifted);
-    printf("RESULT: %s\n", e == PINNACLE_FX2FW_OK ? "OK" : e == PINNACLE_FX2FW_ERR_STATUS ?
-           pinnacle_fx2fw_status_name(c->last_status) : pinnacle_fx2fw_strerror(e));
-    return e == PINNACLE_FX2FW_OK ? EXIT_OK : EXIT_DEVICE;
+    printf("RESULT: %s\n", e == MARVIN_HW_FX2FW_OK ? "OK" : e == MARVIN_HW_FX2FW_ERR_STATUS ?
+           marvin_hw_fx2fw_status_name(c->last_status) : marvin_hw_fx2fw_strerror(e));
+    return e == MARVIN_HW_FX2FW_OK ? EXIT_OK : EXIT_DEVICE;
 }
 
 /* ------------------------------------------------------------------ the running image (owner 2026-12-19)
@@ -1617,7 +1617,7 @@ static int fw_fpga_load(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
  * nothing said so. Every command that talks to the registers of a specific design checks what runs first
  * (registers 00-01, one I2C read; CONF_DONE) and refuses with what runs, what it needs and how to load it,
  * or loads the shipped image itself where it has an obvious one (fw-dv-capture: dv). --any-design skips the
- * checks (generic register access). Messages: pin_image_running_check / pin_image_design_text. */
+ * checks (generic register access). Messages: marvin_image_running_check / marvin_image_design_text. */
 
 static void opts_default(opts_t *o);
 
@@ -1628,46 +1628,46 @@ static struct {
     unsigned checked_want;
 } G_img;
 
-/* CONF_DONE and registers 00-01 at I2C 0xf0: PIN_RUNNING_*; why gets the reason, *design (may be NULL) the
+/* CONF_DONE and registers 00-01 at I2C 0xf0: MARVIN_RUNNING_*; why gets the reason, *design (may be NULL) the
  * running design id (0: none of ours). A read that fails while PA3 is high (every open raises it) is
  * retried with PA3 low, and PA3 is raised again. */
-static int fw_running(pinnacle_fx2fw_t *c, unsigned want, unsigned *design, char *why, size_t cap)
+static int fw_running(marvin_hw_fx2fw_t *c, unsigned want, unsigned *design, char *why, size_t cap)
 {
-    pinnacle_fx2fw_fpga_t st;
-    int conf = pinnacle_fx2fw_fpga_status(c, &st) == PINNACLE_FX2FW_OK ? (st.conf_done ? 1 : 0) : -1;
+    marvin_hw_fx2fw_fpga_t st;
+    int conf = marvin_hw_fx2fw_fpga_status(c, &st) == MARVIN_HW_FX2FW_OK ? (st.conf_done ? 1 : 0) : -1;
     uint8_t id[2] = { 0, 0 };
     int rd = 0;
     if (conf != 0) {
-        rd = pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 2) == PINNACLE_FX2FW_OK;
+        rd = marvin_hw_fx2fw_i2c_read(c, MARVIN_HW_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 2) == MARVIN_HW_FX2FW_OK;
         uint8_t p[7];
-        if (!rd && pinnacle_fx2fw_port_read(c, p) == PINNACLE_FX2FW_OK && (p[2] & 0x08) && (p[0] & 0x08) &&
-            pinnacle_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) == PINNACLE_FX2FW_OK) {
-            rd = pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 2) == PINNACLE_FX2FW_OK;
-            pinnacle_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_HIGH, NULL);
+        if (!rd && marvin_hw_fx2fw_port_read(c, p) == MARVIN_HW_FX2FW_OK && (p[2] & 0x08) && (p[0] & 0x08) &&
+            marvin_hw_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) == MARVIN_HW_FX2FW_OK) {
+            rd = marvin_hw_fx2fw_i2c_read(c, MARVIN_HW_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 2) == MARVIN_HW_FX2FW_OK;
+            marvin_hw_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_HIGH, NULL);
         }
     }
     if (design)
-        *design = rd && id[0] == PIN_FPKT_MAGIC ? id[1] : 0;
-    return pin_image_running_check(conf, rd, id, want, why, cap);
+        *design = rd && id[0] == MARVIN_FPKT_MAGIC ? id[1] : 0;
+    return marvin_image_running_check(conf, rd, id, want, why, cap);
 }
 
 /* The refusal: "error: CMD refused: WHY: load it with fw-fpga-load FILE[EXTRA] (--any-design skips this
  * check)". want 0: any image of ours. Returns the exit code (no answer: EXIT_DEVICE, else EXIT_CHECK). */
 static int fw_refuse(const char *cmd, int r, const char *why, unsigned want, const char *extra)
 {
-    const pin_image_entry_t *e = want ? pin_image_design_default(want) : NULL;
+    const marvin_image_entry_t *e = want ? marvin_image_design_default(want) : NULL;
     printf("error: %s refused: %s: ", cmd, why);
     if (e)
         printf("load it with fw-fpga-load %s%s", e->file, extra ? extra : "");
     else
         printf("load an image of ours first (fw-fpga-load IMAGE.rbf)%s", extra ? extra : "");
     printf(" (--any-design skips this check)\n");
-    return r == PIN_RUNNING_NO_ANSWER ? EXIT_DEVICE : EXIT_CHECK;
+    return r == MARVIN_RUNNING_NO_ANSWER ? EXIT_DEVICE : EXIT_CHECK;
 }
 
 /* fw-i2c-rd / -wr at f0: an image of ours must run, of the design --expect-design or the script's
  * expect-design names. Checked once until a line changes the image. 0 to go on, else the exit code. */
-static int fw_f0_gate(pinnacle_fx2fw_t *c, const opts_t *o, const char *cmd)
+static int fw_f0_gate(marvin_hw_fx2fw_t *c, const opts_t *o, const char *cmd)
 {
     if (o->any_design)
         return 0;
@@ -1677,9 +1677,9 @@ static int fw_f0_gate(pinnacle_fx2fw_t *c, const opts_t *o, const char *cmd)
     char why[240], t[48];
     unsigned run = 0;
     int r = fw_running(c, want, &run, why, sizeof(why));
-    if (r != PIN_RUNNING_OK)
+    if (r != MARVIN_RUNNING_OK)
         return fw_refuse(cmd, r, why, want, NULL);
-    pin_image_design_text(run, t, sizeof(t));
+    marvin_image_design_text(run, t, sizeof(t));
     printf("(image at f0: %s%s)\n", t, want ? ", as expected" : "");
     G_img.checked = 1;
     G_img.checked_want = want;
@@ -1687,8 +1687,8 @@ static int fw_f0_gate(pinnacle_fx2fw_t *c, const opts_t *o, const char *cmd)
 }
 
 /* The shipped image of a design: its manifest path from the current directory, then firmware/ and the
- * source tree of a development build (pinnacle_mode_find_file). 0 and the path, or -1. */
-static int fw_shipped_path(const pin_image_entry_t *e, char *out, size_t cap)
+ * source tree of a development build (marvin_hw_mode_find_file). 0 and the path, or -1. */
+static int fw_shipped_path(const marvin_image_entry_t *e, char *out, size_t cap)
 {
     FILE *f = fopen(e->file, "rb");
     if (f) {
@@ -1697,19 +1697,19 @@ static int fw_shipped_path(const pin_image_entry_t *e, char *out, size_t cap)
         return 0;
     }
     const char *dirs[] = { "firmware" };
-#ifdef PIN_SOURCE_DIR
-    const char *src = PIN_SOURCE_DIR;
+#ifdef MARVIN_SOURCE_DIR
+    const char *src = MARVIN_SOURCE_DIR;
 #else
     const char *src = NULL;
 #endif
-    return pinnacle_mode_find_file(e, dirs, 1, src, out, cap);
+    return marvin_hw_mode_find_file(e, dirs, 1, src, out, cap);
 }
 
 /* Loads the shipped image of design because another one runs (why): says so, applies the load gates
  * (manifest identity, .lint, the PCI pad gate for dv / dvout) and fw_fpga_load. The exit code. */
-static int fw_autoload(devctx_t *d, pinnacle_fx2fw_t *c, unsigned design, const char *cmd, int r, const char *why)
+static int fw_autoload(devctx_t *d, marvin_hw_fx2fw_t *c, unsigned design, const char *cmd, int r, const char *why)
 {
-    const pin_image_entry_t *e = pin_image_design_default(design);
+    const marvin_image_entry_t *e = marvin_image_design_default(design);
     static char path[1024];
     if (!e || fw_shipped_path(e, path, sizeof(path)) != 0)
         return fw_refuse(cmd, r, why, design, ", or pass IMAGE.rbf (the shipped image was not found here)");
@@ -1719,26 +1719,26 @@ static int fw_autoload(devctx_t *d, pinnacle_fx2fw_t *c, unsigned design, const 
     o.image = path;
     o.design = design;
     if (image_identity(&o) != 0 || lint_report(&o) != 0 ||
-        ((design == PIN_FPKT_DESIGN_DV || design == FW_DV_OUT_DESIGN) && dv_lint_ok(path) != 0))
+        ((design == MARVIN_FPKT_DESIGN_DV || design == FW_DV_OUT_DESIGN) && dv_lint_ok(path) != 0))
         return EXIT_USAGE;
     G_img.checked = 0;
     return fw_fpga_load(d, c, &o);
 }
 
-/* ------------------------------------------------------------------ aplay interlocks (pin_aplay_guard_*) */
+/* ------------------------------------------------------------------ aplay interlocks (marvin_aplay_guard_*) */
 
 /* Which image runs decides whether the interlocks apply, so the readbacks go through this context:
  * read lazily (only when a guard needs a readback) and once, through our firmware's EP1 I2C ops. */
 typedef struct {
     devctx_t *d;
-    pinnacle_fx2fw_t *c;
+    marvin_hw_fx2fw_t *c;
     int state;                 /* 0 not checked yet, 1 aplay, 2 not aplay (or its reg 20 is held clear), -1 unknown */
     const char *note;          /* why state 2 / -1, for the message */
 } aplay_ctx_t;
 
 static int ap_i2c_rd(aplay_ctx_t *a, uint8_t addr, uint8_t reg, uint8_t *v)
 {
-    return pinnacle_fx2fw_i2c_read(a->c, addr, &reg, 1, v, 1) == PINNACLE_FX2FW_OK ? 0 : -1;
+    return marvin_hw_fx2fw_i2c_read(a->c, addr, &reg, 1, v, 1) == MARVIN_HW_FX2FW_OK ? 0 : -1;
 }
 
 static int ap_state(aplay_ctx_t *a)
@@ -1746,8 +1746,8 @@ static int ap_state(aplay_ctx_t *a)
     if (a->state)
         return a->state;
     uint8_t magic = 0, design = 0;
-    pinnacle_fx2fw_fpga_t st;
-    if (pinnacle_fx2fw_fpga_status(a->c, &st) != PINNACLE_FX2FW_OK) {
+    marvin_hw_fx2fw_fpga_t st;
+    if (marvin_hw_fx2fw_fpga_status(a->c, &st) != MARVIN_HW_FX2FW_OK) {
         a->note = "the FPGA status could not be read";
         return a->state = -1;
     }
@@ -1755,31 +1755,31 @@ static int ap_state(aplay_ctx_t *a)
         a->note = "no FPGA image is loaded";
         return a->state = 2;
     }
-    if (ap_i2c_rd(a, PINNACLE_FPKT_I2C, PIN_FPKT_REG_MAGIC, &magic) != 0 ||
-        ap_i2c_rd(a, PINNACLE_FPKT_I2C, PIN_FPKT_REG_DESIGN, &design) != 0) {
+    if (ap_i2c_rd(a, MARVIN_HW_FPKT_I2C, MARVIN_FPKT_REG_MAGIC, &magic) != 0 ||
+        ap_i2c_rd(a, MARVIN_HW_FPKT_I2C, MARVIN_FPKT_REG_DESIGN, &design) != 0) {
         /* PA3 high holds the FPGA's I2C block in reset (no answer at 0xf0), and aplay clears
          * reg 20 b0/b1/b4 (RUN, PIXOE, AC-link) while PA3 is high: nothing to interlock. With
          * PA3 low an image that does not answer cannot be checked: refuse. */
         uint8_t p[7];
-        if (pinnacle_fx2fw_port_read(a->c, p) == PINNACLE_FX2FW_OK && (p[2] & 0x08) && (p[0] & 0x08)) {
+        if (marvin_hw_fx2fw_port_read(a->c, p) == MARVIN_HW_FX2FW_OK && (p[2] & 0x08) && (p[0] & 0x08)) {
             a->note = "PA3 is high: aplay holds reg 20 RUN / PIXOE / AC-link clear";
             return a->state = 2;
         }
         a->note = "an FPGA image is loaded but does not answer at I2C 0xf0 with PA3 low";
         return a->state = -1;
     }
-    if (magic != PIN_FPKT_MAGIC) {
+    if (magic != MARVIN_FPKT_MAGIC) {
         a->note = "the loaded image is not one of ours";
         return a->state = 2;
     }
-    if (design != PIN_FPKT_DESIGN_APLAY) {
+    if (design != MARVIN_FPKT_DESIGN_APLAY) {
         a->note = "the loaded image is not aplay";
         return a->state = 2;
     }
     return a->state = 1;
 }
 
-/* pin_aplay_guard_io_t callbacks: the register as it bears on the interlock; 0 when aplay is not
+/* marvin_aplay_guard_io_t callbacks: the register as it bears on the interlock; 0 when aplay is not
  * running (nothing shares the pixel bus or the AC-link then), -1 when that cannot be told. */
 static int ap_read_saa11(void *user, uint8_t *v)
 {
@@ -1791,7 +1791,7 @@ static int ap_read_saa11(void *user, uint8_t *v)
         *v = 0;
         return 0;
     }
-    return ap_i2c_rd(a, 0x4a, PIN_APLAY_SAA_REG_OUTCTL, v);
+    return ap_i2c_rd(a, 0x4a, MARVIN_APLAY_SAA_REG_OUTCTL, v);
 }
 
 static int ap_read_ctrl20(void *user, uint8_t *v)
@@ -1804,20 +1804,20 @@ static int ap_read_ctrl20(void *user, uint8_t *v)
         *v = 0;
         return 0;
     }
-    return ap_i2c_rd(a, PINNACLE_FPKT_I2C, PIN_APLAY_REG_CTRL, v);
+    return ap_i2c_rd(a, MARVIN_HW_FPKT_I2C, MARVIN_APLAY_REG_CTRL, v);
 }
 
 /* kind 0: FPGA write (reg, data), 1: SAA7113 write (sub, data). Returns 0 to
  * go on; prints the reason and returns -1 when refused. */
 static int aplay_guard(aplay_ctx_t *a, int kind, uint8_t reg, const uint8_t *b, unsigned n)
 {
-    pin_aplay_guard_io_t io = { ap_read_saa11, ap_read_ctrl20, a };
+    marvin_aplay_guard_io_t io = { ap_read_saa11, ap_read_ctrl20, a };
     char why[400];
-    int r = kind == 0 ? pin_aplay_guard_fpga_write(reg, b, n, &io, why, sizeof(why))
-                      : pin_aplay_guard_saa_write(reg, b, n, &io, why, sizeof(why));
-    if (r == PIN_APLAY_GUARD_OK) {
+    int r = kind == 0 ? marvin_aplay_guard_fpga_write(reg, b, n, &io, why, sizeof(why))
+                      : marvin_aplay_guard_saa_write(reg, b, n, &io, why, sizeof(why));
+    if (r == MARVIN_APLAY_GUARD_OK) {
         if (a->state)
-            pin_logf(PIN_LOG_DEBUG, "aplay interlock: checked (%s)\n", a->state == 1 ? "aplay runs" : a->note);
+            marvin_logf(MARVIN_LOG_DEBUG, "aplay interlock: checked (%s)\n", a->state == 1 ? "aplay runs" : a->note);
         return 0;
     }
     fprintf(stderr, "error: refused: %s%s%s%s\n", why, a->state < 0 && a->note ? " (" : "",
@@ -1831,9 +1831,9 @@ static int fw_power_arg(const char *a)
     return !strcmp(a, "up") ? 1 : !strcmp(a, "down") ? 0 : !strcmp(a, "status") ? 2 : !strcmp(a, "cycle") ? 3 : -1;
 }
 
-static void fw_print_power(const pinnacle_fx2fw_power_t *ps)
+static void fw_print_power(const marvin_hw_fx2fw_power_t *ps)
 {
-    printf("Power: %s (PA1 %s, IOA %02x OEA %02x IOD %02x OED %02x)\n", pinnacle_fx2fw_power_name(ps->state),
+    printf("Power: %s (PA1 %s, IOA %02x OEA %02x IOD %02x OED %02x)\n", marvin_hw_fx2fw_power_name(ps->state),
            !(ps->oea & 0x02) ? "not driven" : (ps->ioa & 0x02) ? "high = off" : "low = on", ps->ioa, ps->oea,
            ps->iod, ps->oed);
 }
@@ -1862,7 +1862,7 @@ typedef struct {
  * thread generates the records (ao_fill), resubmits parked transfers, polls the status and prints.
  * mu guards q, the transfers' state and the counters. */
 struct ao_s {
-    pin_aplay_writer_t w;
+    marvin_aplay_writer_t w;
     size_t chunk;
     pthread_mutex_t mu;
     uint8_t *q[2][AO_MAXQ];
@@ -1878,16 +1878,16 @@ struct ao_s {
     volatile int ev_stop;
     libusb_context *ctx;
     uint32_t tl, recs;
-    pin_aplay_window_t win;
+    marvin_aplay_window_t win;
     uint64_t sent[2];
     uint8_t pad[4096];
-    uint8_t pix[PIN_APLAY_LINE_BYTES];
+    uint8_t pix[MARVIN_APLAY_LINE_BYTES];
 };
 
 static void ao_on_chunk(void *user, int ep, const uint8_t *data, size_t len)
 {
     ao_t *a = user;
-    int e = ep == PIN_APLAY_EP_B;
+    int e = ep == MARVIN_APLAY_EP_B;
     uint8_t *b = malloc(len);
     pthread_mutex_lock(&a->mu);
     if (!b || a->qn[e] >= AO_MAXQ) {
@@ -1903,9 +1903,9 @@ static void ao_on_chunk(void *user, int ep, const uint8_t *data, size_t len)
 
 static void ao_line(ao_t *a)
 {
-    uint32_t tl = a->tl++, lpf = pin_aplay_lpf(0), frame = tl / lpf, line = tl % lpf + 1;
-    unsigned n = pin_aplay_line_samples(0, tl);
-    uint64_t s0 = pin_aplay_sample_index(0, tl);
+    uint32_t tl = a->tl++, lpf = marvin_aplay_lpf(0), frame = tl / lpf, line = tl % lpf + 1;
+    unsigned n = marvin_aplay_line_samples(0, tl);
+    uint64_t s0 = marvin_aplay_sample_index(0, tl);
     int16_t lr[16];
     for (unsigned k = 0; k < n; k++) {      /* 1 kHz square-ish sine, -12 dBFS: 48 samples per period */
         uint64_t s = s0 + k;
@@ -1934,9 +1934,9 @@ static void ao_line(ao_t *a)
             if (x & 1) a->pix[2 * x] = cr; else a->pix[2 * x] = cb;
             a->pix[2 * x + 1] = y;
         }
-        np = PIN_APLAY_LINE_BYTES;
+        np = MARVIN_APLAY_LINE_BYTES;
     }
-    if (pin_aplay_add_line(&a->w, tl, lr, n, np ? a->pix : NULL, np) != 0)
+    if (marvin_aplay_add_line(&a->w, tl, lr, n, np ? a->pix : NULL, np) != 0)
         a->err = 1;
 }
 
@@ -1952,7 +1952,7 @@ static void ao_fill(ao_t *a)
             return;
         if (a->lines)
             ao_line(a);
-        else if (pin_aplay_add_raw(&a->w, PIN_APLAY_TAG_PAD, a->pad, 600 + (a->recs++ * 397u) % 3400u) != 0)
+        else if (marvin_aplay_add_raw(&a->w, MARVIN_APLAY_TAG_PAD, a->pad, 600 + (a->recs++ * 397u) % 3400u) != 0)
             a->err = 1;
     }
 }
@@ -2023,12 +2023,12 @@ static unsigned ao_inflight(ao_t *a)
 static void *ao_events(void *arg)
 {
     ao_t *a = arg;
-    pin_thread_boost_t b;
-    pin_thread_boost(&b);
+    marvin_thread_boost_t b;
+    marvin_thread_boost(&b);
     while (!a->ev_stop) {
         struct timeval tv = { 0, 20000 };
         int rc = libusb_handle_events_timeout_completed(a->ctx, &tv, NULL);
-        if (!pinnacle_usb_events_failed(rc, NULL))
+        if (!marvin_hw_usb_events_failed(rc, NULL))
             continue;
         /* nothing completes any more: the main loop stops on err, main prints ev_rc */
         pthread_mutex_lock(&a->mu);
@@ -2037,20 +2037,20 @@ static void *ao_events(void *arg)
         pthread_mutex_unlock(&a->mu);
         break;
     }
-    pin_thread_unboost(&b);
+    marvin_thread_unboost(&b);
     return NULL;
 }
 
-static int ao_rd(pinnacle_fx2fw_t *c, uint8_t reg, uint8_t *v, int n)
+static int ao_rd(marvin_hw_fx2fw_t *c, uint8_t reg, uint8_t *v, int n)
 {
-    return pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, &reg, 1, v, n) == PINNACLE_FX2FW_OK ? 0 : -1;
+    return marvin_hw_fx2fw_i2c_read(c, MARVIN_HW_FPKT_I2C, &reg, 1, v, n) == MARVIN_HW_FX2FW_OK ? 0 : -1;
 }
 
-static int ao_wr(pinnacle_fx2fw_t *c, uint8_t reg, uint8_t v)
+static int ao_wr(marvin_hw_fx2fw_t *c, uint8_t reg, uint8_t v)
 {
     uint8_t b[2] = { reg, v };
     int acked = 0;
-    return pinnacle_fx2fw_i2c_write(c, PINNACLE_FPKT_I2C, b, 2, &acked) == PINNACLE_FX2FW_OK && acked == 2 ? 0 : -1;
+    return marvin_hw_fx2fw_i2c_write(c, MARVIN_HW_FPKT_I2C, b, 2, &acked) == MARVIN_HW_FX2FW_OK && acked == 2 ? 0 : -1;
 }
 
 typedef struct {
@@ -2067,11 +2067,11 @@ static void ao_ext1(uint64_t *tot, uint16_t *last, uint32_t raw, int have)
     *last = r;
 }
 
-static int ao_status(pinnacle_fx2fw_t *c, ao_ext_t *x, pin_aplay_status_t *st)
+static int ao_status(marvin_hw_fx2fw_t *c, ao_ext_t *x, marvin_aplay_status_t *st)
 {
-    uint8_t blk[PIN_APLAY_STATUS_BYTES];
-    if (ao_wr(c, PIN_APLAY_REG_CMD, PIN_APLAY_CMD_LATCH) || ao_rd(c, PIN_APLAY_REG_STATUS, blk, sizeof(blk)) ||
-        pin_aplay_status_decode(st, blk, sizeof(blk)))
+    uint8_t blk[MARVIN_APLAY_STATUS_BYTES];
+    if (ao_wr(c, MARVIN_APLAY_REG_CMD, MARVIN_APLAY_CMD_LATCH) || ao_rd(c, MARVIN_APLAY_REG_STATUS, blk, sizeof(blk)) ||
+        marvin_aplay_status_decode(st, blk, sizeof(blk)))
         return -1;
     ao_ext1(&x->pk, &x->l_pk, st->out_packets, x->have);
     ao_ext1(&x->played, &x->l_played, st->lines_played, x->have);
@@ -2091,20 +2091,20 @@ static double ao_now(void)
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const opts_t *o)
+static int fw_aplay_out(devctx_t *d, marvin_hw_fx2fw_t *c, aplay_ctx_t *ap, const opts_t *o)
 {
     uint8_t r29 = 0;
     if (!o->any_design) {
         /* not auto-loaded: a load resets the player's set-up (SAA7113, encoder, codec, source) */
         char why[240];
-        int r = fw_running(c, PIN_FPKT_DESIGN_APLAY, NULL, why, sizeof(why));
-        if (r != PIN_RUNNING_OK)
-            return fw_refuse("fw-aplay-out", r, why, PIN_FPKT_DESIGN_APLAY,
+        int r = fw_running(c, MARVIN_FPKT_DESIGN_APLAY, NULL, why, sizeof(why));
+        if (r != MARVIN_RUNNING_OK)
+            return fw_refuse("fw-aplay-out", r, why, MARVIN_FPKT_DESIGN_APLAY,
                              ", then set the player up and run it with --pa3-low");
     }
     int lines = o->fill && !strcmp(o->fill, "lines");
-    uint8_t ctrl = (uint8_t)(o->ctrl & ~PIN_APLAY_CTRL_RUN) | (lines ? PIN_APLAY_CTRL_RUN : 0);
-    if (lines && aplay_guard(ap, 0, PIN_APLAY_REG_CTRL, &ctrl, 1) != 0)
+    uint8_t ctrl = (uint8_t)(o->ctrl & ~MARVIN_APLAY_CTRL_RUN) | (lines ? MARVIN_APLAY_CTRL_RUN : 0);
+    if (lines && aplay_guard(ap, 0, MARVIN_APLAY_REG_CTRL, &ctrl, 1) != 0)
         return EXIT_CHECK;
     ao_t *a = calloc(1, sizeof(*a));
     if (!a) return EXIT_DEVICE;
@@ -2112,33 +2112,33 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
     a->ctx = d->dev.usb_ctx;
     a->lines = lines;
     a->single = o->ep2_only;
-    a->win = pin_aplay_default_window(0);
-    pin_aplay_config_t cfg;
-    pin_aplay_config_default(&cfg);
+    a->win = marvin_aplay_default_window(0);
+    marvin_aplay_config_t cfg;
+    marvin_aplay_config_default(&cfg);
     cfg.single_ep = o->ep2_only;
     cfg.vcode = !o->raw_video;
     cfg.on_chunk = ao_on_chunk;
     cfg.user = a;
-    if (pin_aplay_init(&a->w, &cfg) != 0) { free(a); return EXIT_DEVICE; }
-    a->chunk = (size_t)PIN_APLAY_DEF_CHUNK * PIN_APLAY_PACKET;
+    if (marvin_aplay_init(&a->w, &cfg) != 0) { free(a); return EXIT_DEVICE; }
+    a->chunk = (size_t)MARVIN_APLAY_DEF_CHUNK * MARVIN_APLAY_PACKET;
     a->nx = o->transfers > AO_MAXX ? AO_MAXX : o->transfers;
     int code = EXIT_OK;
-    if (ao_wr(c, 0x04, 0) || ao_wr(c, PIN_APLAY_REG_CTRL, 0) ||
-        ao_wr(c, PIN_APLAY_REG_FX2OUT, o->ep2_only ? PIN_APLAY_FX2OUT_EP2ONLY : 0) ||
-        ao_wr(c, PIN_APLAY_REG_CHUNK, PIN_APLAY_DEF_CHUNK - 1) || ao_wr(c, PIN_APLAY_REG_CMD, PIN_APLAY_CMD_RESET) ||
-        (lines && ao_wr(c, PIN_APLAY_REG_SRC, 0x00)) || ao_rd(c, PIN_APLAY_REG_AC_STAT, &r29, 1)) {
+    if (ao_wr(c, 0x04, 0) || ao_wr(c, MARVIN_APLAY_REG_CTRL, 0) ||
+        ao_wr(c, MARVIN_APLAY_REG_FX2OUT, o->ep2_only ? MARVIN_APLAY_FX2OUT_EP2ONLY : 0) ||
+        ao_wr(c, MARVIN_APLAY_REG_CHUNK, MARVIN_APLAY_DEF_CHUNK - 1) || ao_wr(c, MARVIN_APLAY_REG_CMD, MARVIN_APLAY_CMD_RESET) ||
+        (lines && ao_wr(c, MARVIN_APLAY_REG_SRC, 0x00)) || ao_rd(c, MARVIN_APLAY_REG_AC_STAT, &r29, 1)) {
         printf("error: register set-up failed\n");
         code = EXIT_DEVICE;
         goto out;
     }
     printf("aplay: %s stream, %s, reg 29 = %02x (SLRD PLL %s), reg 20 = %02x\n", lines ? "line" : "pad-only",
            o->ep2_only ? "EP 0x02 only" : "EP 0x02 + 0x06", r29, (r29 & 0x08) ? "locked" : "NOT locked", ctrl);
-    if (lines && ao_wr(c, PIN_APLAY_REG_CTRL, ctrl)) { code = EXIT_DEVICE; goto out; }
+    if (lines && ao_wr(c, MARVIN_APLAY_REG_CTRL, ctrl)) { code = EXIT_DEVICE; goto out; }
     if (ao_wr(c, 0x04, 0x01)) { code = EXIT_DEVICE; goto out; }
     /* the records first, then the event thread, then the transfers (each with a ready chunk) */
     ao_fill(a);
     a->ev_stop = 0;
-    if (pin_thread_create_masked(&a->ev, ao_events, a) != 0) { code = EXIT_DEVICE; goto out; }
+    if (marvin_thread_create_masked(&a->ev, ao_events, a) != 0) { code = EXIT_DEVICE; goto out; }
     a->ev_running = 1;
     pthread_mutex_lock(&a->mu);
     for (unsigned k = 0; k < a->nx && !a->err; k++)
@@ -2148,14 +2148,14 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
             x->e = e;
             x->t = libusb_alloc_transfer(0);
             if (!x->t) { a->err = 1; break; }
-            libusb_fill_bulk_transfer(x->t, d->dev.handle, e ? PIN_APLAY_EP_B : PIN_APLAY_EP_A, NULL,
+            libusb_fill_bulk_transfer(x->t, d->dev.handle, e ? MARVIN_APLAY_EP_B : MARVIN_APLAY_EP_A, NULL,
                                       (int)a->chunk, ao_cb, x, 2000);
             if (ao_submit(a, x) == 0) { a->err = 1; break; }   /* ao_fill made more than nx chunks */
         }
     pthread_mutex_unlock(&a->mu);
     ao_ext_t ex;
     memset(&ex, 0, sizeof(ex));
-    pin_aplay_status_t st;
+    marvin_aplay_status_t st;
     memset(&st, 0, sizeof(st));
     double t0 = ao_now(), tpoll = t0, tprint = t0 + 1, secs = o->secs > 0 ? o->secs : 10;
     uint64_t lastsent = 0;
@@ -2231,8 +2231,8 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
     int sok = ao_status(c, &ex, &st) == 0;
     if (sok && st.framing_error)
         ferr = 1;
-    ao_rd(c, PIN_APLAY_REG_AC_STAT, &r29, 1);
-    ao_wr(c, PIN_APLAY_REG_CTRL, 0);
+    ao_rd(c, MARVIN_APLAY_REG_AC_STAT, &r29, 1);
+    ao_wr(c, MARVIN_APLAY_REG_CTRL, 0);
     ao_wr(c, 0x04, 0);
     uint64_t hpk = (a->sent[0] + a->sent[1]) / 512;
     double el = tw - t0;
@@ -2240,7 +2240,7 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
            (unsigned long long)hpk, (unsigned long long)(a->sent[0] / 512), (unsigned long long)(a->sent[1] / 512), el,
            el > 0 ? hpk * 512 / el / 1e6 : 0, stuck ? ", transfers stuck (cancelled)" : "");
     if (lines) {
-        const pin_aplay_venc_t *v = &a->w.venc;
+        const marvin_aplay_venc_t *v = &a->w.venc;
         printf("Video: %s, %llu -> %llu bytes (%.2fx); lines raw %llu, 1-D %llu, 2-D %llu\n",
                o->raw_video ? "uncoded (--raw-video)" : "line coding", (unsigned long long)v->bytes_video,
                (unsigned long long)v->bytes_coded, v->bytes_coded ? (double)v->bytes_video / (double)v->bytes_coded : 0.0,
@@ -2276,7 +2276,7 @@ out:
         }
         while (a->qn[e]) { free(a->q[e][a->qh[e]]); a->qh[e] = (a->qh[e] + 1) % AO_MAXQ; a->qn[e]--; }
     }
-    pin_aplay_free(&a->w);
+    marvin_aplay_free(&a->w);
     if (!a->inflight) free(a);
     return code;
 }
@@ -2288,19 +2288,19 @@ out:
 /* Analog capture with the acap (BT.656) or araw (raw ADC + line coder) image through our firmware, in
  * one process (docs/reference/fpga-acap.md): the image loaded (or the running one), alt 3, PA3 low, the SAA7113 set
  * up over I2C (BT.656, or ADC bypass VIPB = 1 for araw; S-Video or composite), the codec out of reset
- * and set up through 2c-2f, the image registers, then the stream through pin_fpkt / pin_ajoin (records + audio packets) ->
- * pin_acap -> pin_acapout. araw S-Video: the coder starts off; once pin_acap knows the Y / C phase (the sync
- * tips, ~0.25 ms) register 2a = pin_acap_coder_reg(3, ntsc, phase) switches it on (after 0.5 s
+ * and set up through 2c-2f, the image registers, then the stream through marvin_fpkt / marvin_ajoin (records + audio packets) ->
+ * marvin_acap -> marvin_acapout. araw S-Video: the coder starts off; once marvin_acap knows the Y / C phase (the sync
+ * tips, ~0.25 ms) register 2a = marvin_acap_coder_reg(3, ntsc, phase) switches it on (after 0.5 s
  * without a phase: on with Y taken as the 1st byte, rewritten if the phase shows up later). The
  * records are parsed and written on the read loop's worker thread (under sctx_t.mu; the USB thread
  * only copies); the coder control and the status run in the main thread (run_stream's poll). */
 typedef struct {
-    pin_acap_t *a;
-    pin_ajoin_t *j;
+    marvin_acap_t *a;
+    marvin_ajoin_t *j;
     int cpu_audio;              /* the audio comes through the FX2 (EP 0x81) */
-    pin_acapout_tally_t tally;
-    pin_acapout_raw_t *raw;
-    pin_wav_t wav;
+    marvin_acapout_tally_t tally;
+    marvin_acapout_raw_t *raw;
+    marvin_wav_t wav;
     FILE *fwav, *fu8, *fyuv;
     avi_writer_t *avi;
     int16_t *abuf;              /* audio for the AVI since the last frame */
@@ -2316,13 +2316,13 @@ typedef struct {
     double coder_t;
     uint64_t clk_used;          /* raw CLK records counted when the lane bit was last rewritten */
     unsigned lane_rewrites, lane_held;  /* phase changes followed (one per CLK event) / not followed (no CLK) */
-    pin_acapout_stall_t stall;  /* no records for 300 ms */
+    marvin_acapout_stall_t stall;  /* no records for 300 ms */
     /* acap_diag (register 3d b4): the trailers (the read loop's worker, under sctx_t.mu) */
     int diag;
-    pin_acapdiag_stats_t dg;
+    marvin_acapdiag_stats_t dg;
     unsigned i2c_load;          /* register reads per poll (100 ms) while streaming */
     uint64_t i2c_reads, i2c_fail;
-    pin_acapout_level_t level;  /* araw: sample range and sync tips (the read loop's worker, under sctx_t.mu) */
+    marvin_acapout_level_t level;  /* araw: sample range and sync tips (the read loop's worker, under sctx_t.mu) */
 } acapcap_t;
 
 static acapcap_t *g_ac;
@@ -2330,16 +2330,16 @@ static acapcap_t *g_ac;
 static void ac_on_record(void *ctx, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
 {
     acapcap_t *x = ctx;
-    if (stream == 3 && rtype == PIN_ACAP_REC_LINE)
-        pin_acapout_tally(&x->tally, p, len);
-    pin_ajoin_on_record(x->j, stream, rtype, p, len);
+    if (stream == 3 && rtype == MARVIN_ACAP_REC_LINE)
+        marvin_acapout_tally(&x->tally, p, len);
+    marvin_ajoin_on_record(x->j, stream, rtype, p, len);
 }
 
 static void ac_on_audio(void *user, uint64_t first, const int16_t *pcm, unsigned n)
 {
     acapcap_t *x = user;
     (void)first;
-    if (x->fwav && pin_wav_write(&x->wav, pcm, n) != 0)
+    if (x->fwav && marvin_wav_write(&x->wav, pcm, n) != 0)
         x->write_error = 1;
     if (x->avi) {
         if (x->an + n > x->acap) {
@@ -2360,7 +2360,7 @@ static void ac_on_audio(void *user, uint64_t first, const int16_t *pcm, unsigned
 }
 
 static void ac_on_frame(void *user, uint64_t slot, const uint8_t *frame, unsigned line_len, unsigned h,
-                        unsigned flags, const pin_acap_frame_info_t *info)
+                        unsigned flags, const marvin_acap_frame_info_t *info)
 {
     acapcap_t *x = user;
     (void)slot; (void)flags; (void)info;
@@ -2372,7 +2372,7 @@ static void ac_on_frame(void *user, uint64_t slot, const uint8_t *frame, unsigne
         if (x->an && avi_write_audio(x->avi, (const uint8_t *)x->abuf, x->an * 4) != 0)
             x->write_error = 1;
         x->an = 0;
-        pin_acapout_swap_pairs(x->conv, frame, n);   /* UYVY -> YUY2 */
+        marvin_acapout_swap_pairs(x->conv, frame, n);  /* UYVY -> YUY2 */
         if (avi_write_video(x->avi, x->conv, n) != 0)
             x->write_error = 1;
     }
@@ -2381,15 +2381,15 @@ static void ac_on_frame(void *user, uint64_t slot, const uint8_t *frame, unsigne
 static void ac_on_diag(void *user, const uint8_t *rec, unsigned len, const uint8_t *tr)
 {
     acapcap_t *x = user;
-    pin_acapdiag_feed(&x->dg, rec, len, tr);
+    marvin_acapdiag_feed(&x->dg, rec, len, tr);
 }
 
 static void ac_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t *data, unsigned len)
 {
     acapcap_t *x = user;
-    pin_acapout_level_feed(&x->level, flags, data, len);
+    marvin_acapout_level_feed(&x->level, flags, data, len);
     if (x->raw)
-        pin_acapout_raw_record(x->raw, rec, flags, data, len);
+        marvin_acapout_raw_record(x->raw, rec, flags, data, len);
 }
 
 static int ac_wr(devctx_t *d, uint8_t reg, uint8_t v)
@@ -2418,18 +2418,18 @@ static int ac_ac97_wr(devctx_t *d, uint8_t reg, uint16_t val)
     return -1;
 }
 
-static int ac_saa_wr(pinnacle_fx2fw_t *c, uint8_t reg, uint8_t v)
+static int ac_saa_wr(marvin_hw_fx2fw_t *c, uint8_t reg, uint8_t v)
 {
     uint8_t b[2] = { reg, v };
     int acked = 0;
-    if (pinnacle_fx2fw_i2c_write(c, 0x4a, b, 2, &acked) != PINNACLE_FX2FW_OK || acked != 2) {
+    if (marvin_hw_fx2fw_i2c_write(c, 0x4a, b, 2, &acked) != MARVIN_HW_FX2FW_OK || acked != 2) {
         printf("error: SAA7113 register %02x = %02x: not acknowledged (%d of 2 bytes)\n", reg, v, acked);
         return -1;
     }
     return 0;
 }
 
-static pin_u32_unwrap_t g_up; /* IFCLK uptime (register 14-17) unwrapped over the stream */
+static marvin_u32_unwrap_t g_up; /* IFCLK uptime (register 14-17) unwrapped over the stream */
 static int g_up_ok;
 static double g_up_t; /* stream time of the last uptime read */
 
@@ -2443,11 +2443,11 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
         uint8_t ub[4];
         g_up_t = t;
         if (rs_rd(d, 0x14, ub, 4) == 0)
-            pin_u32_unwrap_feed(&g_up, ub[0] | ub[1] << 8 | ub[2] << 16 | (uint32_t)ub[3] << 24);
+            marvin_u32_unwrap_feed(&g_up, ub[0] | ub[1] << 8 | ub[2] << 16 | (uint32_t)ub[3] << 24);
     }
     if (second && x->cpu_audio) {
-        pinnacle_fx2fw_audio_t as;
-        if (pinnacle_fx2fw_audio(d->fw, FX2FW_AUDIO_STATUS, &as) == PINNACLE_FX2FW_OK && as.max > g_audio_ring_max)
+        marvin_hw_fx2fw_audio_t as;
+        if (marvin_hw_fx2fw_audio(d->fw, FX2FW_AUDIO_STATUS, &as) == MARVIN_HW_FX2FW_OK && as.max > g_audio_ring_max)
             g_audio_ring_max = as.max;
     }
     /* I2C as an aggressor (A/B, --i2c-load): reads of the image's read-only registers 30-37 */
@@ -2459,13 +2459,13 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
             x->i2c_fail++;
     }
     pthread_mutex_lock(&c->mu);
-    int ph = pin_acap_raw_phase(x->a);
+    int ph = marvin_acap_raw_phase(x->a);
     uint64_t dg_p = x->dg.det_p, dg_n = x->dg.det_n, dg_long = x->dg.long_lines;
-    pin_acap_stats_t s = *pin_acap_stats(x->a);
-    pin_acapout_tally_t ty = x->tally;
+    marvin_acap_stats_t s = *marvin_acap_stats(x->a);
+    marvin_acapout_tally_t ty = x->tally;
     pthread_mutex_unlock(&c->mu);
     int was = x->stall.in_stall;
-    if (pin_acapout_stall_feed(&x->stall, t, s.records)) {
+    if (marvin_acapout_stall_feed(&x->stall, t, s.records)) {
         if (!was)
             printf("%6.2f s  STALL: no records since %.2f s\n", t, x->stall.last_t);
         if (t - x->stall.last_t >= 2.0) {
@@ -2480,18 +2480,18 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
         int want = x->coder_reg, wph = x->coder_ph, rewrite = 0;
         uint64_t clk = s.raw_line_flag[7];
         if (ph >= 0 && (x->coder_reg < 0 || x->coder_ph < 0)) {
-            want = (int)pin_acap_coder_reg(3, x->ntsc, ph);
+            want = (int)marvin_acap_coder_reg(3, x->ntsc, ph);
             wph = ph;
         } else if (ph >= 0 && ph != x->coder_ph) {
             if (clk > x->clk_used) {
-                want = (int)pin_acap_coder_reg(3, x->ntsc, ph);
+                want = (int)marvin_acap_coder_reg(3, x->ntsc, ph);
                 wph = ph;
                 rewrite = 1;
             } else if (x->lane_held++ == 0) {
                 printf("%6.2f s  Y / C phase changed without a CLK record: lane bit kept\n", t);
             }
         } else if (x->coder_reg < 0 && (t >= 0.5 || x->one_lane)) {
-            want = (int)pin_acap_coder_reg(3, x->ntsc, -1);
+            want = (int)marvin_acap_coder_reg(3, x->ntsc, -1);
             wph = -1;
         }
         if (want != x->coder_reg || rewrite) {
@@ -2534,10 +2534,10 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
 }
 
 /* SAA7113 status byte 0x1f, -1 if it cannot be read */
-static int ac_saa_status(pinnacle_fx2fw_t *c)
+static int ac_saa_status(marvin_hw_fx2fw_t *c)
 {
     uint8_t r = 0;
-    if (pinnacle_fx2fw_i2c_read(c, 0x4a, (const uint8_t[]){ 0x1f }, 1, &r, 1) != PINNACLE_FX2FW_OK)
+    if (marvin_hw_fx2fw_i2c_read(c, 0x4a, (const uint8_t[]){ 0x1f }, 1, &r, 1) != MARVIN_HW_FX2FW_OK)
         return -1;
     return r;
 }
@@ -2545,53 +2545,53 @@ static int ac_saa_status(pinnacle_fx2fw_t *c)
 static FILE *ac_open(const char *base, const char *ext, char *path, size_t cap)
 {
     snprintf(path, cap, "%s.%s", base, ext);
-    FILE *f = pin_fs_fopen(path, "wb");
+    FILE *f = marvin_fs_fopen(path, "wb");
     if (!f)
         perror(path);
     return f;
 }
 
-static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
+static int fw_acap_capture(devctx_t *d, marvin_hw_fx2fw_t *c, opts_t *o)
 {
     int svideo = o->input && !strcmp(o->input, "svideo");
     int ntsc = o->std_name && !strcmp(o->std_name, "ntsc");
     int code = EXIT_OK;
-    pinnacle_fx2fw_err_t e;
+    marvin_hw_fx2fw_err_t e;
 
     /* 1. the image (manifest-gated in fw_args; IFCLK / PRST# per image) */
     if (o->image && (code = fw_fpga_load(d, c, o)) != EXIT_OK)
         return code;
     /* 2. alt 3 (streaming), PA3 low (the FPGA's I2C block running) */
-    int rc = libusb_set_interface_alt_setting(d->dev.handle, PINNACLE_INTERFACE_NUM, 3);
+    int rc = libusb_set_interface_alt_setting(d->dev.handle, MARVIN_HW_INTERFACE_NUM, 3);
     if (rc) {
         printf("error: SET_INTERFACE 3: %s\n", libusb_error_name(rc));
         return EXIT_DEVICE;
     }
-    if ((e = pinnacle_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL)) != PINNACLE_FX2FW_OK) {
+    if ((e = marvin_hw_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL)) != MARVIN_HW_FX2FW_OK) {
         printf("PA3 low: ");
         return fw_result(c, e);
     }
     /* 3. which image runs */
     uint8_t id[4] = { 0 }, b3d = 0, b3e = 0;
     {
-        int rd = pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) == PINNACLE_FX2FW_OK;
+        int rd = marvin_hw_fx2fw_i2c_read(c, MARVIN_HW_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) == MARVIN_HW_FX2FW_OK;
         char why[240], t[48];
-        int r = pin_image_running_check(-1, rd, id, 0, why, sizeof(why));
-        if (r == PIN_RUNNING_OK && id[1] != PIN_FPKT_DESIGN_ACAP && id[1] != PIN_FPKT_DESIGN_ARAW) {
-            pin_image_design_text(id[1], t, sizeof(t));
+        int r = marvin_image_running_check(-1, rd, id, 0, why, sizeof(why));
+        if (r == MARVIN_RUNNING_OK && id[1] != MARVIN_FPKT_DESIGN_ACAP && id[1] != MARVIN_FPKT_DESIGN_ARAW) {
+            marvin_image_design_text(id[1], t, sizeof(t));
             snprintf(why, sizeof(why), "the running image is %s; this needs acap (design 2) or araw (design 4)", t);
-            r = PIN_RUNNING_OTHER_DESIGN;
+            r = MARVIN_RUNNING_OTHER_DESIGN;
         }
-        if (r == PIN_RUNNING_OK && id[2] != PIN_FPKT_VERSION_ANALOG) {
-            pin_image_design_text(id[1], t, sizeof(t));
+        if (r == MARVIN_RUNNING_OK && id[2] != MARVIN_FPKT_VERSION_ANALOG) {
+            marvin_image_design_text(id[1], t, sizeof(t));
             snprintf(why, sizeof(why), "the running image is %s of another build (HDL revision %u, format %u; this "
-                     "build reads %u)", t, id[3], id[2], PIN_FPKT_VERSION_ANALOG);
-            r = PIN_RUNNING_OTHER_DESIGN;
+                     "build reads %u)", t, id[3], id[2], MARVIN_FPKT_VERSION_ANALOG);
+            r = MARVIN_RUNNING_OTHER_DESIGN;
         }
-        if (r != PIN_RUNNING_OK) {
+        if (r != MARVIN_RUNNING_OK) {
             printf("error: fw-acap-capture refused: %s: pass the image (fw-acap-capture fpga/acap/out/acap.rbf, or "
                    "fpga/acap/out/araw.rbf for raw samples)\n", why);
-            return r == PIN_RUNNING_NO_ANSWER ? EXIT_DEVICE : EXIT_CHECK;
+            return r == MARVIN_RUNNING_NO_ANSWER ? EXIT_DEVICE : EXIT_CHECK;
         }
     }
     d->f.dev = &d->dev;
@@ -2600,7 +2600,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     d->f.version = id[2];
     d->f.revision = id[3];
     d->fw = c;
-    int is_raw = id[1] == PIN_FPKT_DESIGN_ARAW;
+    int is_raw = id[1] == MARVIN_FPKT_DESIGN_ARAW;
     rs_rd(d, 0x3d, &b3d, 1);
     rs_rd(d, 0x3e, &b3e, 1);
     printf("Image: %s (design %x, format %u, HDL revision %u), build %02x, coder id %u\n", is_raw ? "araw" : "acap",
@@ -2609,7 +2609,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         printf("error: --test-pattern is acap's generator (araw has none)\n");
         return EXIT_USAGE;
     }
-    int diag = !is_raw && (b3d & PIN_ACAPDIAG_3D_DIAG);
+    int diag = !is_raw && (b3d & MARVIN_ACAPDIAG_3D_DIAG);
     if (!diag && (o->diag_inject >= 0 || o->diag_thresh >= 0 || o->diag_trace)) {
         printf("error: --diag-* need the acap_diag image (register 3d b4; 3d = %02x)\n", b3d);
         return EXIT_USAGE;
@@ -2620,7 +2620,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     }
     if (o->i2c_speed) {
         uint8_t i2ctl = 0;
-        if ((e = pinnacle_fx2fw_i2c_speed(c, o->i2c_speed == 400, &i2ctl)) != PINNACLE_FX2FW_OK) {
+        if ((e = marvin_hw_fx2fw_i2c_speed(c, o->i2c_speed == 400, &i2ctl)) != MARVIN_HW_FX2FW_OK) {
             printf("I2C speed: ");
             return fw_result(c, e);
         }
@@ -2628,7 +2628,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     }
     /* S-Video: two lanes (Y, C), on once the Y / C phase is known; composite (decimated, one byte per
      * pair): one lane, on at once, if the image codes one-lane records (3d b5, docs/reference/fpga-acap.md#composite-coding) */
-    unsigned coder_lanes = is_raw ? pin_acap_coder_lanes(svideo, b3d) : 0;
+    unsigned coder_lanes = is_raw ? marvin_acap_coder_lanes(svideo, b3d) : 0;
     int coder_on = coder_lanes && !(o->coder && !strcmp(o->coder, "off"));
     if (is_raw && !coder_lanes && o->coder && !strcmp(o->coder, "on"))
         printf("Note: this araw image codes two-lane S-Video records only (register 3d b5 = 0): composite stays "
@@ -2636,71 +2636,71 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     if (!is_raw && o->coder)
         printf("Note: --coder is araw's (acap's lines are always coded): ignored\n");
     /* the audio's way: through the FX2 where its firmware can, else (or asked for) straight to EP 0x86 */
-    int cpu_audio = pinnacle_fx2fw_has_audio(c) && !o->audio_direct && !o->ep2_only;
+    int cpu_audio = marvin_hw_fx2fw_has_audio(c) && !o->audio_direct && !o->ep2_only;
     printf("Audio: %s\n", cpu_audio ? "through the FX2 (EP 0x81)" : "direct (EP 0x86; the video on EP 0x82 alone)");
     if (coder_on && b3e != 1)
         printf("Warning: register 3e = %u, not the line coder (1)\n", b3e);
 
     /* 4. streams off, coder off */
-    if (ac_wr(d, PIN_FPKT_REG_CTRL, 0) || (is_raw && ac_wr(d, 0x2a, 0)))
+    if (ac_wr(d, MARVIN_FPKT_REG_CTRL, 0) || (is_raw && ac_wr(d, 0x2a, 0)))
         return EXIT_DEVICE;
 
     /* 5. SAA7113: chip reset (CE), the bring-up's set-up; araw: ADC bypass (0x11 VIPB + OEYC), 0x13 ADLSB 0 */
-    pinnacle_analog_config_t acfg;
-    pinnacle_analog_config_defaults(&acfg);
-    acfg.input = svideo ? PINNACLE_INPUT_SVIDEO : PINNACLE_INPUT_COMPOSITE;
-    acfg.standard = ntsc ? PINNACLE_STD_NTSC : PINNACLE_STD_PAL;
+    marvin_hw_analog_config_t acfg;
+    marvin_hw_analog_config_defaults(&acfg);
+    acfg.input = svideo ? MARVIN_HW_INPUT_SVIDEO : MARVIN_HW_INPUT_COMPOSITE;
+    acfg.standard = ntsc ? MARVIN_HW_STD_NTSC : MARVIN_HW_STD_PAL;
     /* araw (ADC bypass): a fixed front-end gain; the AGC clipped the sync tips at 0 and ramped for
      * ~1.9 s after every start (docs/reference/fpga-acap.md#hardware-results). acap (BT.656): the vendor AGC. */
     int agc = !is_raw || (o->gain && !strcmp(o->gain, "agc"));
     if (!agc) {
         acfg.picture.video_agc = 0;
-        acfg.picture.video_gain = o->gain ? (int)(atof(o->gain) * 10 + (atof(o->gain) < 0 ? -0.5 : 0.5)) : PIN_ACAPOUT_BYPASS_GAIN_DB10;
+        acfg.picture.video_gain = o->gain ? (int)(atof(o->gain) * 10 + (atof(o->gain) < 0 ? -0.5 : 0.5)) : MARVIN_ACAPOUT_BYPASS_GAIN_DB10;
         if (acfg.picture.video_gain < -30 || acfg.picture.video_gain > 60) {
             printf("error: --gain %s: -3 .. 6 dB, or agc\n", o->gain);
             return EXIT_USAGE;
         }
     }
-    if (pinnacle_fx2fw_line(c, FX2FW_LINE_SAA_CE, FX2FW_LEVEL_LOW, NULL) != PINNACLE_FX2FW_OK)
+    if (marvin_hw_fx2fw_line(c, FX2FW_LINE_SAA_CE, FX2FW_LEVEL_LOW, NULL) != MARVIN_HW_FX2FW_OK)
         return EXIT_DEVICE;
     sleep_ms(5);
-    if (pinnacle_fx2fw_line(c, FX2FW_LINE_SAA_CE, FX2FW_LEVEL_HIGH, NULL) != PINNACLE_FX2FW_OK)
+    if (marvin_hw_fx2fw_line(c, FX2FW_LINE_SAA_CE, FX2FW_LEVEL_HIGH, NULL) != MARVIN_HW_FX2FW_OK)
         return EXIT_DEVICE;
     sleep_ms(60);
-    uint8_t regs[PINNACLE_SAA7113_SETUP_MAX][2];
-    size_t nr = pinnacle_analog_decoder_regs(&acfg, regs, PINNACLE_SAA7113_SETUP_MAX);
+    uint8_t regs[MARVIN_HW_SAA7113_SETUP_MAX][2];
+    size_t nr = marvin_hw_analog_decoder_regs(&acfg, regs, MARVIN_HW_SAA7113_SETUP_MAX);
     for (size_t i = 0; i < nr; i++)
         if (ac_saa_wr(c, regs[i][0], regs[i][1]))
             return EXIT_DEVICE;
-    uint8_t r11 = pinnacle_saa7113_reg(&acfg, 0x11);
+    uint8_t r11 = marvin_hw_saa7113_reg(&acfg, 0x11);
     if (is_raw && (ac_saa_wr(c, 0x11, (uint8_t)(r11 | 0x0a)) || ac_saa_wr(c, 0x13, 0x00)))
         return EXIT_DEVICE;
     printf("SAA7113: %zu registers (%s, %s%s), 0x11 = %02x, gain %s", nr + (is_raw ? 2 : 0), svideo ? "S-Video" : "composite",
            ntsc ? "NTSC" : "PAL", is_raw ? ", ADC bypass" : ", BT.656", is_raw ? r11 | 0x0a : r11, agc ? "AGC" : "fixed ");
     if (!agc)
-        printf("%.1f dB (0x03-0x05 = %02x %02x %02x)", acfg.picture.video_gain / 10.0, pinnacle_saa7113_reg(&acfg, 0x03),
-               pinnacle_saa7113_reg(&acfg, 0x04), pinnacle_saa7113_reg(&acfg, 0x05));
+        printf("%.1f dB (0x03-0x05 = %02x %02x %02x)", acfg.picture.video_gain / 10.0, marvin_hw_saa7113_reg(&acfg, 0x03),
+               marvin_hw_saa7113_reg(&acfg, 0x04), marvin_hw_saa7113_reg(&acfg, 0x05));
     printf("\n");
     /* --saa-reg RR=VV: test overrides after the set-up (e.g. 11=04: VPO off), read back */
     for (unsigned i = 0; i < o->n_saa_reg; i++) {
         uint8_t rb = 0;
         if (ac_saa_wr(c, o->saa_reg[i][0], o->saa_reg[i][1]))
             return EXIT_DEVICE;
-        int rok = pinnacle_fx2fw_i2c_read(c, 0x4a, &o->saa_reg[i][0], 1, &rb, 1) == PINNACLE_FX2FW_OK;
+        int rok = marvin_hw_fx2fw_i2c_read(c, 0x4a, &o->saa_reg[i][0], 1, &rb, 1) == MARVIN_HW_FX2FW_OK;
         printf("SAA7113 override: %02x = %02x (read back %s%02x)\n", o->saa_reg[i][0], o->saa_reg[i][1],
                rok ? "" : "FAILED ", rb);
     }
 
     /* 6. image registers */
-    pin_acapout_mode_t m;
+    marvin_acapout_mode_t m;
     memset(&m, 0, sizeof(m));
     m.raw = is_raw;
     m.ntsc = ntsc;
     m.test_pattern = o->test_pattern;
     m.decimate = is_raw && !svideo;
     m.video_off = o->video_off;
-    uint8_t ir[PIN_ACAPOUT_REGS_MAX][2];
-    size_t ni = pin_acapout_image_regs(&m, ir, PIN_ACAPOUT_REGS_MAX);
+    uint8_t ir[MARVIN_ACAPOUT_REGS_MAX][2];
+    size_t ni = marvin_acapout_image_regs(&m, ir, MARVIN_ACAPOUT_REGS_MAX);
     for (size_t i = 0; i < ni; i++)
         if (ac_wr(d, ir[i][0], ir[i][1]))
             return EXIT_DEVICE;
@@ -2709,38 +2709,38 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
      * BIT_CLK already runs, open it and see whether the codec answers (no reset); else, or if it does
      * not answer, RESET# (PD3) is pulsed with the gate closed, and the gate opens once BIT_CLK runs */
     uint8_t r20 = ir[0][1], r30 = 0;
-    pin_acapout_codec_t cs;
-    pin_acapout_codec_init(&cs);
+    marvin_acapout_codec_t cs;
+    marvin_acapout_codec_init(&cs);
     for (;;) {
-        pin_acapout_codec_step_t st = cs.step;
-        if (st == PIN_ACAPOUT_CODEC_DONE || st == PIN_ACAPOUT_CODEC_FAIL)
+        marvin_acapout_codec_step_t st = cs.step;
+        if (st == MARVIN_ACAPOUT_CODEC_DONE || st == MARVIN_ACAPOUT_CODEC_FAIL)
             break;
         unsigned poll = 0;
-        if (st == PIN_ACAPOUT_CODEC_RESET) {
+        if (st == MARVIN_ACAPOUT_CODEC_RESET) {
             if (ac_wr(d, 0x20, r20) ||
-                pinnacle_fx2fw_line(c, FX2FW_LINE_CODEC_RST, FX2FW_LEVEL_LOW, NULL) != PINNACLE_FX2FW_OK)
+                marvin_hw_fx2fw_line(c, FX2FW_LINE_CODEC_RST, FX2FW_LEVEL_LOW, NULL) != MARVIN_HW_FX2FW_OK)
                 return EXIT_DEVICE;
             sleep_ms(5);
-            if (pinnacle_fx2fw_line(c, FX2FW_LINE_CODEC_RST, FX2FW_LEVEL_HIGH, NULL) != PINNACLE_FX2FW_OK)
+            if (marvin_hw_fx2fw_line(c, FX2FW_LINE_CODEC_RST, FX2FW_LEVEL_HIGH, NULL) != MARVIN_HW_FX2FW_OK)
                 return EXIT_DEVICE;
-        } else if (st == PIN_ACAPOUT_CODEC_OPEN) {
-            if (ac_wr(d, 0x20, (uint8_t)(r20 | PIN_ACAPOUT_R20_ACLINK)))
+        } else if (st == MARVIN_ACAPOUT_CODEC_OPEN) {
+            if (ac_wr(d, 0x20, (uint8_t)(r20 | MARVIN_ACAPOUT_R20_ACLINK)))
                 return EXIT_DEVICE;
-        } else if (st != PIN_ACAPOUT_CODEC_CHECK) {
+        } else if (st != MARVIN_ACAPOUT_CODEC_CHECK) {
             poll = 10;
             sleep_ms(poll);
         }
         if (rs_rd(d, 0x30, &r30, 1) != 0)
             return EXIT_DEVICE;
-        pin_acapout_codec_next(&cs, r30, poll);
+        marvin_acapout_codec_next(&cs, r30, poll);
     }
     printf("Register 30 = %02x: codec %s, AC'97 %s, BIT_CLK %s, LLC %s; %s\n", r30, (r30 & 1) ? "ready" : "NOT READY",
            (r30 & 2) ? "busy" : "idle", (r30 & 4) ? "running" : "MISSING", (r30 & 8) ? "running" : "MISSING",
-           cs.step != PIN_ACAPOUT_CODEC_DONE ? "codec bring-up FAILED" :
+           cs.step != MARVIN_ACAPOUT_CODEC_DONE ? "codec bring-up FAILED" :
            cs.skipped_reset ? "the codec was running: no reset" : cs.resets > 1 ? "two resets" : "after a reset");
-    if (cs.step == PIN_ACAPOUT_CODEC_DONE) {
-        for (unsigned i = 0; i < pin_acapout_ac97_init_n; i++)
-            if (ac_ac97_wr(d, (uint8_t)pin_acapout_ac97_init[i][0], pin_acapout_ac97_init[i][1]))
+    if (cs.step == MARVIN_ACAPOUT_CODEC_DONE) {
+        for (unsigned i = 0; i < marvin_acapout_ac97_init_n; i++)
+            if (ac_ac97_wr(d, (uint8_t)marvin_acapout_ac97_init[i][0], marvin_acapout_ac97_init[i][1]))
                 return EXIT_DEVICE;
     } else {
         printf("Warning: no audio (the codec does not answer); `fw-power cycle` recovers a codec "
@@ -2755,7 +2755,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     if (o->codec_hold) {
         /* A/B: the codec held in reset (PD3 low, gate closed first): BIT_CLK stops, no codec activity at all;
          * the next fw-acap-capture resets it again (gated) */
-        if (pinnacle_fx2fw_line(c, FX2FW_LINE_CODEC_RST, FX2FW_LEVEL_LOW, NULL) != PINNACLE_FX2FW_OK)
+        if (marvin_hw_fx2fw_line(c, FX2FW_LINE_CODEC_RST, FX2FW_LEVEL_LOW, NULL) != MARVIN_HW_FX2FW_OK)
             return EXIT_DEVICE;
         sleep_ms(5);
         rs_rd(d, 0x30, &r30, 1);
@@ -2763,20 +2763,20 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                (r30 & 4) ? "STILL RUNNING" : "stopped");
     }
     if (diag) {
-        if (o->diag_thresh >= 0 && ac_wr(d, PIN_ACAPDIAG_REG_THRESH, (uint8_t)o->diag_thresh))
+        if (o->diag_thresh >= 0 && ac_wr(d, MARVIN_ACAPDIAG_REG_THRESH, (uint8_t)o->diag_thresh))
             return EXIT_DEVICE;
-        if (ac_wr(d, PIN_ACAPDIAG_REG_INJECT, (uint8_t)pin_acapdiag_inject_reg(o->diag_inject >= 0,
+        if (ac_wr(d, MARVIN_ACAPDIAG_REG_INJECT, (uint8_t)marvin_acapdiag_inject_reg(o->diag_inject >= 0,
                                                                              o->diag_inject >= 0 ? (unsigned)o->diag_inject : 0)) ||
-            ac_wr(d, PIN_ACAPDIAG_REG_TRACE, 0x0d))    /* arm the trace: trigger on + and - detections */
+            ac_wr(d, MARVIN_ACAPDIAG_REG_TRACE, 0x0d))  /* arm the trace: trigger on + and - detections */
             return EXIT_DEVICE;
         uint8_t th = 0;
-        rs_rd(d, PIN_ACAPDIAG_REG_THRESH, &th, 1);
+        rs_rd(d, MARVIN_ACAPDIAG_REG_THRESH, &th, 1);
         printf("acap_diag: detection threshold %u, FD injector %s, trace armed\n", th,
                o->diag_inject < 0 ? "off" : o->diag_inject == 0 ? "all bits every idle cycle" :
                o->diag_inject == 1 ? "all bits every 2nd idle cycle" : o->diag_inject == 2 ? "FD0 (pad 7)" : "FD7 (pad 144)");
     }
 
-    /* 8. host side: pin_acap and the outputs */
+    /* 8. host side: marvin_acap and the outputs */
     acapcap_t *x = calloc(1, sizeof(*x));
     if (!x)
         return EXIT_DEVICE;
@@ -2790,53 +2790,53 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     x->coder_ph = -1;
     x->diag = diag;
     x->i2c_load = o->i2c_load;
-    pin_acapout_level_init(&x->level, 0x30);   /* pin_acap's phase threshold */
+    marvin_acapout_level_init(&x->level, 0x30);  /* marvin_acap's phase threshold */
     {
-        pin_acapdiag_config_t dc;
+        marvin_acapdiag_config_t dc;
         /* the IFCLK the image runs at: a *30 dev build by its name (the dev-image rule), else 48 MHz */
-        pin_acapdiag_config(&dc, ntsc, o->image && !(pinnacle_fx2fw_dev_image_clock(o->image, NULL, PIN_FPKT_DESIGN_ACAP,
-                                                                                    NULL) & FX2FW_IFCLK_48MHZ) ? 30 : 48);
-        pin_acapdiag_init(&x->dg, &dc);
+        marvin_acapdiag_config(&dc, ntsc, o->image && !(marvin_hw_fx2fw_dev_image_clock(o->image, NULL, MARVIN_FPKT_DESIGN_ACAP,
+                                                                                        NULL) & FX2FW_IFCLK_48MHZ) ? 30 : 48);
+        marvin_acapdiag_init(&x->dg, &dc);
     }
-    pin_acapout_stall_init(&x->stall, 300);
-    pin_acap_config_t pc;
+    marvin_acapout_stall_init(&x->stall, 300);
+    marvin_acap_config_t pc;
     if (ntsc)
-        pin_acap_config_ntsc(&pc);
+        marvin_acap_config_ntsc(&pc);
     else
-        pin_acap_config_pal(&pc);
+        marvin_acap_config_pal(&pc);
     pc.raw_pairs = 432;
     pc.on_audio = ac_on_audio;
     pc.on_raw = ac_on_raw;
     pc.on_frame = ac_on_frame;
     pc.on_diag = diag ? ac_on_diag : NULL;
     pc.user = x;
-    pin_acapout_tally_init(&x->tally);
+    marvin_acapout_tally_init(&x->tally);
     char path[1200];
     sctx_t sc;
     memset(&sc, 0, sizeof(sc));
     int bad = 0;
     double secs = 0;
-    if (!(x->a = pin_acap_new(&pc))) {
+    if (!(x->a = marvin_acap_new(&pc))) {
         code = EXIT_DEVICE;
         goto out;
     }
-    pin_ajoin_config_t jc;
+    marvin_ajoin_config_t jc;
     memset(&jc, 0, sizeof(jc));
-    jc.on_record = pin_acap_on_record;
-    jc.on_audio = pin_acap_on_audio;
+    jc.on_record = marvin_acap_on_record;
+    jc.on_audio = marvin_acap_on_audio;
     jc.user = x->a;
-    if (!(x->j = pin_ajoin_new(&jc))) {
+    if (!(x->j = marvin_ajoin_new(&jc))) {
         code = EXIT_DEVICE;
         goto out;
     }
-    unsigned height = pin_acap_height(x->a);
+    unsigned height = marvin_acap_height(x->a);
     if (o->out) {
-        if (!(x->fwav = ac_open(o->out, "wav", path, sizeof(path))) || pin_wav_open(&x->wav, x->fwav, 48000, 2)) {
+        if (!(x->fwav = ac_open(o->out, "wav", path, sizeof(path))) || marvin_wav_open(&x->wav, x->fwav, 48000, 2)) {
             code = EXIT_USAGE;
             goto out;
         }
         if (is_raw) {
-            if (!(x->fu8 = ac_open(o->out, "u8", path, sizeof(path))) || !(x->raw = pin_acapout_raw_new(x->fu8, 0))) {
+            if (!(x->fu8 = ac_open(o->out, "u8", path, sizeof(path))) || !(x->raw = marvin_acapout_raw_new(x->fu8, 0))) {
                 code = EXIT_USAGE;
                 goto out;
             }
@@ -2863,7 +2863,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     sc.on_record_extra = ac_on_record;
     sc.extra_ctx = x;
     sc.j = x->j;
-    if (o->raw && !(sc.raw = pin_fs_fopen(o->raw, "wb"))) {
+    if (o->raw && !(sc.raw = marvin_fs_fopen(o->raw, "wb"))) {
         perror(o->raw);
         code = EXIT_USAGE;
         goto out;
@@ -2874,18 +2874,18 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     if (so.secs <= 0)
         so.secs = 10;
     secs = so.secs;
-    /* the USB queue: the core's per-mode table for this platform (pinnacle_mode_usbq, the app's), with
+    /* the USB queue: the core's per-mode table for this platform (marvin_hw_mode_usbq, the app's), with
      * --transfers / --transfer-kb as overrides (docs/reference/fpga-acap.md#usb-loss-findings item 3; it was 16 x 64 KiB) */
     {
-        pinnacle_usbq_t q;
-        if (pinnacle_mode_usbq_pick(is_raw ? PINNACLE_MODE_ARAW : PINNACLE_MODE_ACAP, pinnacle_platform_build(),
-                                    o->have_transfers ? o->transfers : 0,
-                                    o->have_transfer_kb ? o->transfer_kb * 1024u : 0, &q) == 0 &&
+        marvin_hw_usbq_t q;
+        if (marvin_hw_mode_usbq_pick(is_raw ? MARVIN_HW_MODE_ARAW : MARVIN_HW_MODE_ACAP, marvin_hw_platform_build(),
+                                     o->have_transfers ? o->transfers : 0,
+                                     o->have_transfer_kb ? o->transfer_kb * 1024u : 0, &q) == 0 &&
             ((so.transfers = q.transfers), (so.transfer_bytes = q.transfer_bytes), 1))
             printf("USB queue: %u x %u B per endpoint, covers ~%u ms at %u kB/s (%s%s%s)\n", so.transfers,
                    so.transfer_bytes, q.queued_ms, q.rate_kBps,
                    o->have_transfers || o->have_transfer_kb ? "flags over the " : "", is_raw ? "araw" : "acap",
-                   " row of pinnacle_mode_usbq");
+                   " row of marvin_hw_mode_usbq");
     }
     if (o->i2c_load)
         printf("I2C load during the stream: %u register reads (8 bytes) every 100 ms\n", o->i2c_load);
@@ -2893,12 +2893,12 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     char saa_txt[96];
     int saa0 = ac_saa_status(c);
     unsigned saa_wait = 0;
-    while (saa0 >= 0 && !pin_acapout_saa_locked((uint8_t)saa0) && saa_wait < 500) {
+    while (saa0 >= 0 && !marvin_acapout_saa_locked((uint8_t)saa0) && saa_wait < 500) {
         sleep_ms(50);
         saa_wait += 50;
         saa0 = ac_saa_status(c);
     }
-    pin_acapout_saa_text(saa0, saa_txt, sizeof saa_txt);
+    marvin_acapout_saa_text(saa0, saa_txt, sizeof saa_txt);
     printf("SAA7113 at the start: %s%s\n", saa_txt, saa_wait ? " (after a wait for the lock)" : "");
     printf("Streaming %.1f s: %s, %s %s%s%s\n", so.secs, is_raw ? "raw" : "BT.656", svideo ? "S-Video" : "composite",
            ntsc ? "NTSC" : "PAL", is_raw ? (!coder_on ? ", coder off" : coder_lanes == 1 ? ", coder MED (one lane, composite), on at once"
@@ -2911,13 +2911,13 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     int up_ok = rs_rd(d, 0x14, up0, 4) == 0;
     g_up_ok = up_ok;
     g_up_t = 0.0;
-    g_up = (pin_u32_unwrap_t){ 0 };
-    pin_u32_unwrap_feed(&g_up, up_ok ? up0[0] | up0[1] << 8 | up0[2] << 16 | (uint32_t)up0[3] << 24 : 0);
+    g_up = (marvin_u32_unwrap_t){ 0 };
+    marvin_u32_unwrap_feed(&g_up, up_ok ? up0[0] | up0[1] << 8 | up0[2] << 16 | (uint32_t)up0[3] << 24 : 0);
     uint64_t up_t0 = mono_ms();
-    code = run_stream(d, &so, &sc, PIN_FPKT_CTRL_STREAMS, &bad, ac_poll);
+    code = run_stream(d, &so, &sc, MARVIN_FPKT_CTRL_STREAMS, &bad, ac_poll);
     up_ok = up_ok && g_up_ok && rs_rd(d, 0x14, up1, 4) == 0;
     if (up_ok)
-        pin_u32_unwrap_feed(&g_up, up1[0] | up1[1] << 8 | up1[2] << 16 | (uint32_t)up1[3] << 24);
+        marvin_u32_unwrap_feed(&g_up, up1[0] | up1[1] << 8 | up1[2] << 16 | (uint32_t)up1[3] << 24);
     uint64_t up_t1 = mono_ms();
     int saa1 = ac_saa_status(c);   /* the SAA7113's status at the end */
     uint8_t cdcmax = 0, pll35 = 0;
@@ -2929,31 +2929,31 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         ac_wr(d, 0x2a, 0);
     uint8_t dgr[7] = { 0 };
     int dgr_ok = 0;
-    static uint8_t tbytes[PIN_ACAPDIAG_TRACE_N * 4];
+    static uint8_t tbytes[MARVIN_ACAPDIAG_TRACE_N * 4];
     int trace_ok = 0;
     if (diag) {
-        ac_wr(d, PIN_ACAPDIAG_REG_INJECT, 0);
-        dgr_ok = rs_rd(d, PIN_ACAPDIAG_REG_DETP, dgr, 7) == 0;
+        ac_wr(d, MARVIN_ACAPDIAG_REG_INJECT, 0);
+        dgr_ok = rs_rd(d, MARVIN_ACAPDIAG_REG_DETP, dgr, 7) == 0;
         if (dgr_ok && (dgr[4] & 2)) {
             trace_ok = 1;
-            for (unsigned pg = 0; pg < PIN_ACAPDIAG_TRACE_N / PIN_ACAPDIAG_TRACE_PAGE && trace_ok; pg++) {
+            for (unsigned pg = 0; pg < MARVIN_ACAPDIAG_TRACE_N / MARVIN_ACAPDIAG_TRACE_PAGE && trace_ok; pg++) {
                 uint8_t *q = tbytes + pg * 128;
-                if (ac_wr(d, PIN_ACAPDIAG_REG_PAGE, (uint8_t)pg) || rs_rd(d, PIN_ACAPDIAG_REG_WINDOW, q, 64) != 0 ||
-                    rs_rd(d, PIN_ACAPDIAG_REG_WINDOW + 64, q + 64, 64) != 0)
+                if (ac_wr(d, MARVIN_ACAPDIAG_REG_PAGE, (uint8_t)pg) || rs_rd(d, MARVIN_ACAPDIAG_REG_WINDOW, q, 64) != 0 ||
+                    rs_rd(d, MARVIN_ACAPDIAG_REG_WINDOW + 64, q + 64, 64) != 0)
                     trace_ok = 0;
             }
         }
     }
     if (sc.p) {
-        /* the stream ended in run_stream (pin_fpkt flushed): close the frame and the audio */
-        pin_acap_flush(x->a);
+        /* the stream ended in run_stream (marvin_fpkt flushed): close the frame and the audio */
+        marvin_acap_flush(x->a);
     }
 
     /* 10. summary */
     {
-        const pin_acap_stats_t *s = pin_acap_stats(x->a);
-        const pin_acapout_tally_t *t = &x->tally;
-        const pin_ajoin_stats_t *js = pin_ajoin_stats(x->j);
+        const marvin_acap_stats_t *s = marvin_acap_stats(x->a);
+        const marvin_acapout_tally_t *t = &x->tally;
+        const marvin_ajoin_stats_t *js = marvin_ajoin_stats(x->j);
         printf("\nRecords: %llu (malformed %llu, other %llu)\n", (unsigned long long)js->records,
                (unsigned long long)s->malformed, (unsigned long long)js->unknown);
         print_join(js, stdout);
@@ -3002,8 +3002,8 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    (unsigned long long)s->raw_coded_2d, ratio, (unsigned long long)s->raw_coded_bytes,
                    (unsigned long long)s->raw_badcode, (unsigned long long)s->raw_noref);
             printf("  Y / C phase: %d (%s), set %llu times, records delivered before it was known %llu; coder %s",
-                   pin_acap_raw_phase(x->a), pin_acap_raw_phase(x->a) < 0 ? "unknown" :
-                   pin_acap_raw_phase(x->a) ? "Y 2nd byte on VPO" : "Y 1st byte on VPO",
+                   marvin_acap_raw_phase(x->a), marvin_acap_raw_phase(x->a) < 0 ? "unknown" :
+                   marvin_acap_raw_phase(x->a) ? "Y 2nd byte on VPO" : "Y 1st byte on VPO",
                    (unsigned long long)s->raw_phase_changes, (unsigned long long)s->raw_phase_unknown,
                    x->coder_reg < 0 ? "not switched on" : "2a = ");
             if (x->coder_reg >= 0)
@@ -3031,16 +3031,16 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    (unsigned long long)s->line_flag[2], (unsigned long long)s->line_flag[3],
                    (unsigned long long)s->line_flag[4], (unsigned long long)s->line_flag[5],
                    (unsigned long long)s->line_flag[6], (unsigned long long)s->line_flag[7]);
-        pin_acapout_saa_text(saa0, saa_txt, sizeof saa_txt);
+        marvin_acapout_saa_text(saa0, saa_txt, sizeof saa_txt);
         printf("SAA7113: start %s; ", saa_txt);
-        pin_acapout_saa_text(saa1, saa_txt, sizeof saa_txt);
+        marvin_acapout_saa_text(saa1, saa_txt, sizeof saa_txt);
         printf("end %s\n", saa_txt);
         if (is_raw) {
-            const pin_acapout_level_t *lv = &x->level;
+            const marvin_acapout_level_t *lv = &x->level;
             printf("Raw level: samples %u..%u over %llu bytes; sync tips (below %02x): %llu samples, %llu of %llu "
                    "records with %u or more\n", lv->samples ? lv->min : 0, lv->samples ? lv->max : 0,
                    (unsigned long long)lv->samples, lv->thr, (unsigned long long)lv->tip_samples,
-                   (unsigned long long)lv->tip_records, (unsigned long long)lv->records, PIN_ACAPOUT_TIP_MIN);
+                   (unsigned long long)lv->tip_records, (unsigned long long)lv->records, MARVIN_ACAPOUT_TIP_MIN);
             printf("Slot grid: from the stream start (raw records have no frame starts)\n");
         } else {
             printf("Slot grid: %s, slot 0 at sample %llu (lead-in %llu samples, %llu records, restarted %llu time(s) "
@@ -3073,30 +3073,30 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    (unsigned long long)x->i2c_fail);
         if (diag) {
             static char rep[16384];
-            pin_acapdiag_report(&x->dg, secs / 3600.0, rep, sizeof rep);
+            marvin_acapdiag_report(&x->dg, secs / 3600.0, rep, sizeof rep);
             fputs(rep, stdout);
             if (dgr_ok)
                 printf("  registers: + detections %u, - %u (this stream), threshold %u, trace %s\n",
                        dgr[0] | dgr[1] << 8, dgr[2], dgr[3], (dgr[4] & 2) ? "frozen" : (dgr[4] & 1) ? "triggered" : "not triggered");
             if (trace_ok) {
-                uint32_t raw[PIN_ACAPDIAG_TRACE_N], ord[PIN_ACAPDIAG_TRACE_N];
-                pin_acapdiag_trace_t tr;
+                uint32_t raw[MARVIN_ACAPDIAG_TRACE_N], ord[MARVIN_ACAPDIAG_TRACE_N];
+                marvin_acapdiag_trace_t tr;
                 unsigned wa = dgr[5] | (unsigned)(dgr[6] >> 7) << 8;
-                pin_acapdiag_trace_entries(tbytes, raw);
-                pin_acapdiag_trace_analyse(raw, wa, x->dg.c.window * 3 / 2, &tr, ord);
+                marvin_acapdiag_trace_entries(tbytes, raw);
+                marvin_acapdiag_trace_analyse(raw, wa, x->dg.c.window * 3 / 2, &tr, ord);
                 printf("  trace: detection at entry %u; N steps %+.2f LLC edges at entry %d; within +-8 cycles: SLWR %u, "
                        "FD edges %u, SDATA_OUT edges %u, SCL edges %u, SDA edges %u (whole trace: SLWR %u, FD edges %u)\n",
                        tr.det, tr.step, tr.step_at, tr.slwr8, tr.fde8, tr.sdo8, tr.scl8, tr.sda8, tr.slwr_all, tr.fde_all);
                 if (o->diag_trace) {
-                    FILE *ft = pin_fs_fopen(o->diag_trace, "w");
+                    FILE *ft = marvin_fs_fopen(o->diag_trace, "w");
                     if (ft) {
                         fprintf(ft, "# acap_diag trace, oldest first: entry N[5:0] FDedges SLWR FIFOADR1 SDO SCL SDA PST DET INJ\n");
-                        for (unsigned i = 0; i < PIN_ACAPDIAG_TRACE_N; i++) {
+                        for (unsigned i = 0; i < MARVIN_ACAPDIAG_TRACE_N; i++) {
                             uint32_t e = ord[i];
-                            fprintf(ft, "%u %u %u %u %u %u %u %u %u %u %u\n", i, PIN_ACAPDIAG_T_N(e), PIN_ACAPDIAG_T_FDE(e),
-                                    !!(e & PIN_ACAPDIAG_T_SLWR), !!(e & PIN_ACAPDIAG_T_FA1), !!(e & PIN_ACAPDIAG_T_SDO),
-                                    !!(e & PIN_ACAPDIAG_T_SCL), !!(e & PIN_ACAPDIAG_T_SDA), !!(e & PIN_ACAPDIAG_T_PST),
-                                    !!(e & PIN_ACAPDIAG_T_DET), !!(e & PIN_ACAPDIAG_T_INJ));
+                            fprintf(ft, "%u %u %u %u %u %u %u %u %u %u %u\n", i, MARVIN_ACAPDIAG_T_N(e), MARVIN_ACAPDIAG_T_FDE(e),
+                                    !!(e & MARVIN_ACAPDIAG_T_SLWR), !!(e & MARVIN_ACAPDIAG_T_FA1), !!(e & MARVIN_ACAPDIAG_T_SDO),
+                                    !!(e & MARVIN_ACAPDIAG_T_SCL), !!(e & MARVIN_ACAPDIAG_T_SDA), !!(e & MARVIN_ACAPDIAG_T_PST),
+                                    !!(e & MARVIN_ACAPDIAG_T_DET), !!(e & MARVIN_ACAPDIAG_T_INJ));
                         }
                         fclose(ft);
                         printf("  trace written to %s\n", o->diag_trace);
@@ -3116,16 +3116,16 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                s->audio_samples / 48000.0, (unsigned long long)s->audio_received, (unsigned long long)s->audio_fill,
                (unsigned long long)s->audio_gaps, (unsigned long long)s->audio_jumps);
         if (x->raw) {
-            if (pin_acapout_raw_finish(x->raw) != 0)
+            if (marvin_acapout_raw_finish(x->raw) != 0)
                 x->write_error = 1;
-            const pin_acapout_raw_stats_t *rs = pin_acapout_raw_stats(x->raw);
+            const marvin_acapout_raw_stats_t *rs = marvin_acapout_raw_stats(x->raw);
             printf("%s.u8: %llu bytes, %llu records (%llu filled with the last pair), Y first: held until known %llu, "
                    "as they came (phase unknown) %llu\n", o->out, (unsigned long long)rs->bytes,
                    (unsigned long long)rs->records, (unsigned long long)rs->fill_records, (unsigned long long)rs->held,
                    (unsigned long long)rs->unknown);
             FILE *ft = ac_open(o->out, "txt", path, sizeof(path));
             if (ft) {
-                pin_acapout_txt_t tt;
+                marvin_acapout_txt_t tt;
                 memset(&tt, 0, sizeof(tt));
                 tt.base = o->out;
                 tt.source = "MarvinFpgaTool fw-acap-capture, araw image";
@@ -3142,7 +3142,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                 tt.audio_fill = s->audio_fill;
                 tt.pairs_per_sample = s->audio_samples ? (double)s->raw_next * pc.raw_pairs / (double)s->audio_samples : 0;
                 tt.seconds = secs;
-                if (pin_acapout_write_txt(ft, &tt, rs) != 0)
+                if (marvin_acapout_write_txt(ft, &tt, rs) != 0)
                     x->write_error = 1;
                 fclose(ft);
             }
@@ -3155,7 +3155,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         if (x->fwav)
             printf("%s.wav: %llu frames (48 kHz stereo)\n", o->out, (unsigned long long)x->wav.frames);
         char nowhy[200];
-        int input = pin_acapout_input_ok(is_raw, o->test_pattern, &x->level, saa0, saa1, nowhy, sizeof nowhy);
+        int input = marvin_acapout_input_ok(is_raw, o->test_pattern, &x->level, saa0, saa1, nowhy, sizeof nowhy);
         if (!input)
             printf("NO INPUT: %s\n", nowhy);
         int fault = bad || s->malformed || s->raw_badcode || s->lines_badcode || s->audio_jumps || x->stall.stalls;
@@ -3173,7 +3173,7 @@ out:
     if (x->avi && avi_close(x->avi) != 0 && code == EXIT_OK)
         code = EXIT_CHECK;
     if (x->fwav) {
-        if (pin_wav_close(&x->wav) != 0 && code == EXIT_OK)
+        if (marvin_wav_close(&x->wav) != 0 && code == EXIT_OK)
             code = EXIT_CHECK;
         fclose(x->fwav);
     }
@@ -3184,11 +3184,11 @@ out:
     if (sc.raw)
         fclose(sc.raw);
     if (sc.p)
-        pin_fpkt_free(sc.p);
-    pin_acapout_raw_free(x->raw);
-    pin_ajoin_free(x->j);
+        marvin_fpkt_free(sc.p);
+    marvin_acapout_raw_free(x->raw);
+    marvin_ajoin_free(x->j);
     if (x->a)
-        pin_acap_free(x->a);
+        marvin_acap_free(x->a);
     free(x->abuf);
     free(x->conv);
     free(x);
@@ -3205,7 +3205,7 @@ out:
 
 static struct {
     devctx_t *d;
-    pinnacle_fx2fw_t *c;
+    marvin_hw_fx2fw_t *c;
     /* the stream reader */
     sctx_t sc;
     usb_arg_t u;
@@ -3214,17 +3214,17 @@ static struct {
     uint64_t lost_seen;
     /* the link */
     int up;
-    pinnacle_1394_t l;
+    marvin_hw_1394_t l;
     p1394_tunnel_t t;
     p1394_tunnel_i2c_io_t s;
     unsigned long incoming;
     unsigned resets_seen;
     /* fw-dv-capture: stream-1 records (stream thread, sc.mu held), event loss notice (main thread),
-     * USB read set-up (0 = fw-1394's 64 x 512 bytes), the final pin_fpkt counters (kept at streams off) */
-    pin_fpkt_record_fn iso_fn;
+     * USB read set-up (0 = fw-1394's 64 x 512 bytes), the final marvin_fpkt counters (kept at streams off) */
+    marvin_fpkt_record_fn iso_fn;
     void *iso_user;
     unsigned transfers, stall_ms, stall_every_ms;
-    pin_fpkt_stats_t last_stats;
+    marvin_fpkt_stats_t last_stats;
     int have_last_stats;
 } F;
 
@@ -3232,14 +3232,14 @@ static struct {
 static void f1394_on_record(void *ctx, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
 {
     (void)ctx;
-    if (stream == PIN_FPKT_ST_ISO && F.iso_fn) {
+    if (stream == MARVIN_FPKT_ST_ISO && F.iso_fn) {
         F.iso_fn(F.iso_user, stream, rtype, p, len);
         return;
     }
 }
 
 /* p1394_tunnel_io_t.poll: the event drain */
-static int f1394_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
+static int f1394_poll(void *user, marvin_hw_1394_t *l, unsigned timeout_ms)
 {
     int n = p1394_tunnel_i2c_drain_poll(user, l, timeout_ms);
     uint64_t lost = F.s.drain_gaps + F.s.pend_over + F.t.events_lost;
@@ -3269,21 +3269,21 @@ static int f1394_stream_on(void)
     devctx_t *d = F.d;
     if (F.streaming)
         return 0;
-    int rc = libusb_set_interface_alt_setting(d->dev.handle, PINNACLE_INTERFACE_NUM, 3);
+    int rc = libusb_set_interface_alt_setting(d->dev.handle, MARVIN_HW_INTERFACE_NUM, 3);
     if (rc) {
         printf("fw-1394: SET_INTERFACE 3: %s\n", libusb_error_name(rc));
         return -1;
     }
-    if (pinnacle_fx2fw_line(F.c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) != PINNACLE_FX2FW_OK) {
+    if (marvin_hw_fx2fw_line(F.c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) != MARVIN_HW_FX2FW_OK) {
         printf("fw-1394: PA3 low failed\n");
         return -1;
     }
     uint8_t id[4] = { 0 };
-    int rd = pinnacle_fx2fw_i2c_read(F.c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) == PINNACLE_FX2FW_OK;
+    int rd = marvin_hw_fx2fw_i2c_read(F.c, MARVIN_HW_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) == MARVIN_HW_FX2FW_OK;
     char why[240];
-    int r = pin_image_running_check(-1, rd, id, PIN_FPKT_DESIGN_DV, why, sizeof(why));
-    if (r != PIN_RUNNING_OK) {
-        fw_refuse("fw-1394", r, why, PIN_FPKT_DESIGN_DV, NULL);
+    int r = marvin_image_running_check(-1, rd, id, MARVIN_FPKT_DESIGN_DV, why, sizeof(why));
+    if (r != MARVIN_RUNNING_OK) {
+        fw_refuse("fw-1394", r, why, MARVIN_FPKT_DESIGN_DV, NULL);
         return -1;
     }
     d->f.dev = &d->dev;
@@ -3292,19 +3292,19 @@ static int f1394_stream_on(void)
     d->f.version = id[2];
     d->f.revision = id[3];
     d->fw = F.c;
-    if (rs_wr(d, 0x55, 0x06) != 0 || rs_wr(d, PIN_FPKT_REG_FX2, 0) != 0)
+    if (rs_wr(d, 0x55, 0x06) != 0 || rs_wr(d, MARVIN_FPKT_REG_FX2, 0) != 0)
         return -1;
 
     memset(&F.sc, 0, sizeof(F.sc));
-    pin_fpkt_config_t pc;
+    marvin_fpkt_config_t pc;
     memset(&pc, 0, sizeof(pc));
-    pc.expect_design = PIN_FPKT_DESIGN_DV;
+    pc.expect_design = MARVIN_FPKT_DESIGN_DV;
     pc.endpoints = 2;
     pc.timeout_ms = 1000;
     pc.on_record = on_record;
     pc.user = &F.sc;
     F.sc.on_record_extra = f1394_on_record;
-    if (!(F.sc.p = pin_fpkt_new(&pc)))
+    if (!(F.sc.p = marvin_fpkt_new(&pc)))
         return -1;
     pthread_mutex_init(&F.sc.mu, NULL);
     F.lost_seen = 0;
@@ -3321,8 +3321,8 @@ static int f1394_stream_on(void)
     pthread_create(&F.ut, NULL, usb_main, &F.u);
     F.streaming = 1;
     sleep_ms(100);
-    if (rs_wr(d, PIN_FPKT_REG_CTRL, 0) || pinnacle_fx2fw_fifo_reset(F.c) != PINNACLE_FX2FW_OK ||
-        rs_wr(d, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS)) {
+    if (rs_wr(d, MARVIN_FPKT_REG_CTRL, 0) || marvin_hw_fx2fw_fifo_reset(F.c) != MARVIN_HW_FX2FW_OK ||
+        rs_wr(d, MARVIN_FPKT_REG_CTRL, MARVIN_FPKT_CTRL_STREAMS)) {
         printf("fw-1394: cannot start the streams\n");
         return -1;
     }
@@ -3335,11 +3335,11 @@ static void f1394_stream_off(void)
     if (!F.streaming)
         return;
     int stop = g_stop;
-    rs_wr(F.d, PIN_FPKT_REG_CTRL, 0);
+    rs_wr(F.d, MARVIN_FPKT_REG_CTRL, 0);
     sleep_ms(50);
     g_stop = 1;
-    /* bounded: the read loop returns within ~2 s of the stop even with stuck transfers (pinnacle_fpkt
-     * PINNACLE_FPKT_CANCEL_MS); if it still has not, the thread is abandoned (the tool exits anyway) */
+    /* bounded: the read loop returns within ~2 s of the stop even with stuck transfers (marvin_hw_fpkt
+     * MARVIN_HW_FPKT_CANCEL_MS); if it still has not, the thread is abandoned (the tool exits anyway) */
     uint64_t tj = mono_ms();
     while (!F.u.done && mono_ms() - tj < 5000)
         sleep_ms(10);
@@ -3347,7 +3347,7 @@ static void f1394_stream_off(void)
         printf("fw-1394: the USB reader did not stop within 5 s: abandoned (stream statistics as far as known)\n");
         pthread_detach(F.ut);
         pthread_mutex_lock(&F.sc.mu);
-        F.last_stats = *pin_fpkt_stats(F.sc.p);
+        F.last_stats = *marvin_fpkt_stats(F.sc.p);
         F.have_last_stats = 1;
         pthread_mutex_unlock(&F.sc.mu);
         F.streaming = 0;            /* F.sc.p stays allocated: the abandoned thread may still use it */
@@ -3359,14 +3359,14 @@ static void f1394_stream_off(void)
     if (F.u.stats.stuck_transfers)
         printf("fw-1394: %u USB read(s) never completed after their cancellation (left behind)\n",
                F.u.stats.stuck_transfers);
-    pin_fpkt_flush(F.sc.p);
-    F.last_stats = *pin_fpkt_stats(F.sc.p);
+    marvin_fpkt_flush(F.sc.p);
+    F.last_stats = *marvin_fpkt_stats(F.sc.p);
     F.have_last_stats = 1;
-    int bad = print_stats(pin_fpkt_stats(F.sc.p), stdout);
+    int bad = print_stats(marvin_fpkt_stats(F.sc.p), stdout);
     printf("fw-1394: streams off%s; event drain: %lu reads, %lu records, %lu gaps, %lu errors, %lu stray replies\n",
            bad ? " (stream errors above)" : "", F.s.drain_reads, F.s.drain_records, F.s.drain_gaps, F.s.drain_errors,
            F.s.stray_replies);
-    pin_fpkt_free(F.sc.p);
+    marvin_fpkt_free(F.sc.p);
     pthread_mutex_destroy(&F.sc.mu);
     F.sc.p = NULL;
     F.streaming = 0;
@@ -3424,7 +3424,7 @@ static int f1394_up(void)
     if (f1394_stream_on() != 0)
         return -1;
     uint32_t sh = 0, sl = 0, gh, gl;
-    if (pinnacle_read_guid(&d->dev, &sh, &sl) != PINNACLE_OK)
+    if (marvin_hw_read_guid(&d->dev, &sh, &sl) != MARVIN_HW_OK)
         printf("fw-1394: no GUID from the firmware's info block: the fallback GUID is used\n");
     p1394_init(&F.l, &d->dev);
     p1394_tunnel_i2c_t bus;
@@ -3691,17 +3691,17 @@ static int f1394_cmd(const opts_t *o, const char **pos, int npos)
 
 /* DV / HDV capture with the dv image (HDL revision 3, docs/reference/fpga-dv.md#isochronous-receive), one process:
  * the fw-1394 link (f1394_up: alt 3, PA3 low, streams on, link_init), the source on its oPCR[0]
- * (p1394_find_camera / p1394_connect, as the app's pinnacle_stream_start), p1394_ir_start on its
- * channel (else 63), AV/C PLAY / STOP through pin_deck. The image's records of stream 1 go, in the
- * stream thread (F.sc.mu held), through pin_dvrec into PATH.dv (whole DIF frames, missing blocks
+ * (p1394_find_camera / p1394_connect, as the app's marvin_hw_stream_start), p1394_ir_start on its
+ * channel (else 63), AV/C PLAY / STOP through marvin_deck. The image's records of stream 1 go, in the
+ * stream thread (F.sc.mu held), through marvin_dvrec into PATH.dv (whole DIF frames, missing blocks
  * zero-filled: what the app's raw DV sink writes) / PATH.m2t (188-byte TS packets); a stream-1 loss
- * on USB (pin_fpkt lost / FPGA-dropped / framing) is reported to pin_dvrec before the next record.
+ * on USB (marvin_fpkt lost / FPGA-dropped / framing) is reported to marvin_dvrec before the next record.
  * The main thread serves the bus (pump, owed responses, bus resets, keep-alive) and once a second
  * reads the parser's status (99 desync, 9a) and the IR ContextControl (dead / not running: the
- * context is restarted, pin_dvrec reset). Ctrl-C ends the capture cleanly (its own flag: the bus stays served). */
+ * context is restarted, marvin_dvrec reset). Ctrl-C ends the capture cleanly (its own flag: the bus stays served). */
 
 typedef struct {
-    pin_dvrec_t *rec;
+    marvin_dvrec_t *rec;
     char base[1024];              /* output path without extension; "" = nothing written */
     FILE *fdv, *fts;
     int write_error;
@@ -3732,7 +3732,7 @@ static FILE *dvc_open(dvcap_t *x, const char *ext)
 {
     char path[1100];
     snprintf(path, sizeof(path), "%s.%s", x->base, ext);
-    FILE *f = pin_fs_fopen(path, "wb");
+    FILE *f = marvin_fs_fopen(path, "wb");
     if (!f) {
         perror(path);
         x->write_error = 1;
@@ -3743,7 +3743,7 @@ static FILE *dvc_open(dvcap_t *x, const char *ext)
     return f;
 }
 
-/* pin_dvrec callbacks: stream thread */
+/* marvin_dvrec callbacks: stream thread */
 static void dvc_on_frame(void *user, const uint8_t *frame, unsigned len, unsigned missing, unsigned flags)
 {
     dvcap_t *x = user;
@@ -3763,32 +3763,32 @@ static void dvc_on_ts(void *user, const uint8_t *ts, uint32_t sph)
     (void)sph;
     if (!x->base[0] || x->write_error || (!x->fts && !(x->fts = dvc_open(x, "m2t"))))
         return;
-    if (fwrite(ts, 1, PIN_DVREC_TS_PACKET, x->fts) != PIN_DVREC_TS_PACKET)
+    if (fwrite(ts, 1, MARVIN_DVREC_TS_PACKET, x->fts) != MARVIN_DVREC_TS_PACKET)
         x->write_error = 1;
-    x->ts_bytes += PIN_DVREC_TS_PACKET;
+    x->ts_bytes += MARVIN_DVREC_TS_PACKET;
 }
 
-static void dvc_on_event(void *user, const pin_dvrec_event_t *ev)
+static void dvc_on_event(void *user, const marvin_dvrec_event_t *ev)
 {
     dvcap_t *x = user;
-    const pin_dvrec_cip_t *c = &ev->cip;
-    if (ev->kind == PIN_DVREC_EV_FORMAT)
+    const marvin_dvrec_cip_t *c = &ev->cip;
+    if (ev->kind == MARVIN_DVREC_EV_FORMAT)
         x->fmt = (int)c->fmt;
     if (x->printed >= 40) {
         if (x->printed++ == 40)
-            printf("%6.2f s  (further pin_dvrec events are counted only)\n", dvc_t(x));
+            printf("%6.2f s  (further marvin_dvrec events are counted only)\n", dvc_t(x));
         return;
     }
     x->printed++;
     unsigned long long r = (unsigned long long)ev->record;
     switch (ev->kind) {
-    case PIN_DVREC_EV_FORMAT:
+    case MARVIN_DVREC_EV_FORMAT:
         printf("%6.2f s  format: FMT %02x (%s), FDF %02x%s, DBS %u, FN %u, SPH %u, SID %u, DBC %u (record %llu)\n",
-               dvc_t(x), c->fmt, c->fmt == PIN_DVREC_FMT_DV ? "DV" : c->fmt == PIN_DVREC_FMT_MPEG2TS ? "MPEG-2 TS" : "?",
-               c->fdf, c->fmt == PIN_DVREC_FMT_DV ? ((c->fdf & 0x80) ? " 625/50" : " 525/60") : "", c->dbs, c->fn, c->sph,
+               dvc_t(x), c->fmt, c->fmt == MARVIN_DVREC_FMT_DV ? "DV" : c->fmt == MARVIN_DVREC_FMT_MPEG2TS ? "MPEG-2 TS" : "?",
+               c->fdf, c->fmt == MARVIN_DVREC_FMT_DV ? ((c->fdf & 0x80) ? " 625/50" : " 525/60") : "", c->dbs, c->fn, c->sph,
                c->sid, c->dbc, r);
         break;
-    case PIN_DVREC_EV_DBC_BREAK:
+    case MARVIN_DVREC_EV_DBC_BREAK:
         if (ev->bus_reset)
             printf("%6.2f s  gap after the bus reset (not a loss): DBC +%u mod 256%s%llu packet(s), %u whole frame(s) "
                    "not received (record %llu, DBC now %u)\n", dvc_t(x), ev->blocks_lost, ev->resolved ? ", " : ", not resolved; ",
@@ -3801,14 +3801,14 @@ static void dvc_on_event(void *user, const pin_dvrec_event_t *ev)
             printf("%6.2f s  DBC break: %u data block(s) lost on the 1394 side, mod 256 (record %llu, DBC now %u)\n",
                    dvc_t(x), ev->blocks_lost, r, c->dbc);
         break;
-    case PIN_DVREC_EV_BAD_STATUS:
+    case MARVIN_DVREC_EV_BAD_STATUS:
         printf("%6.2f s  record type 3: the previous packet was bad (xferStatus / cut by an overflow): its blocks "
                "dropped (record %llu)\n", dvc_t(x), r);
         break;
-    case PIN_DVREC_EV_USB_LOSS:
+    case MARVIN_DVREC_EV_USB_LOSS:
         printf("%6.2f s  USB-side loss on stream 1: DBC unknown until the next full CIP\n", dvc_t(x));
         break;
-    case PIN_DVREC_EV_BYTE_ORDER:
+    case MARVIN_DVREC_EV_BYTE_ORDER:
         printf("%6.2f s  CIP with swapped EOH bits (record %llu): the payload byte order is wrong\n", dvc_t(x), r);
         break;
     default:
@@ -3821,16 +3821,16 @@ static void dvc_on_event(void *user, const pin_dvrec_event_t *ev)
 static void dvc_on_iso(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
 {
     dvcap_t *x = user;
-    const pin_fpkt_stream_stats_t *s = &pin_fpkt_stats(F.sc.p)->stream[PIN_FPKT_ST_ISO];
+    const marvin_fpkt_stream_stats_t *s = &marvin_fpkt_stats(F.sc.p)->stream[MARVIN_FPKT_ST_ISO];
     uint64_t bad = s->lost + s->dropped + s->framing_errors;
     if (bad != x->s1_bad_seen) {
         x->s1_bad_seen = bad;
-        pin_dvrec_loss(x->rec);
+        marvin_dvrec_loss(x->rec);
     }
     x->last_ms = mono_ms();
     if (!x->first_ms)
         x->first_ms = x->last_ms;
-    pin_dvrec_on_record(x->rec, stream, rtype, p, len);
+    marvin_dvrec_on_record(x->rec, stream, rtype, p, len);
 }
 
 static void dvc_print_opcr(const char *what, uint32_t v)
@@ -3887,31 +3887,31 @@ static void dvc_source(const opts_t *o, uint16_t *node, int *connected, uint32_t
     }
 }
 
-static void dvc_deck(uint16_t node, pin_deck_cmd_t cmd, const char *name)
+static void dvc_deck(uint16_t node, marvin_deck_cmd_t cmd, const char *name)
 {
     uint8_t resp[64];
     int rl = 0;
     uint64_t t0 = mono_ms();
-    pin_status_t st = pin_deck_cmd_sync(&F.l, node, cmd, resp, sizeof resp, &rl);
-    printf("fw-dv-capture: AV/C %s to %04x: %s after %llu ms (%s)", name, node, st == PIN_OK ? "accepted" : "FAILED",
-           (unsigned long long)(mono_ms() - t0), pin_deck_answer_name(resp, st == PIN_OK || rl > 0 ? rl : 0));
+    marvin_status_t st = marvin_deck_cmd_sync(&F.l, node, cmd, resp, sizeof resp, &rl);
+    printf("fw-dv-capture: AV/C %s to %04x: %s after %llu ms (%s)", name, node, st == MARVIN_OK ? "accepted" : "FAILED",
+           (unsigned long long)(mono_ms() - t0), marvin_deck_answer_name(resp, st == MARVIN_OK || rl > 0 ? rl : 0));
     for (int i = 0; i < rl && i < 8; i++)
         printf(" %02x", resp[i]);
     printf("\n");
 }
 
 /* a bus reset during the capture: the topology again, and our connection re-established on the
- * source found again by its GUID (p1394_restore_connection, as the app's pin_dvlink: IEC 61883-1,
+ * source found again by its GUID (p1394_restore_connection, as the app's marvin_dvlink: IEC 61883-1,
  * within 1 s). The source gone or the restore failed: *connected = 0, so the end never releases a
  * plug we no longer own. *node follows the source (deck commands go there). */
 static void dvc_bus_reset(uint16_t *node, int *connected)
 {
     F.resets_seen = F.l.bus_resets;
     /* the stream's gap that follows is the reset's (the talker stops until the connection is made
-     * again): pin_dvrec counts it apart from loss */
+     * again): marvin_dvrec counts it apart from loss */
     if (g_dvc) {
         pthread_mutex_lock(&F.sc.mu);
-        pin_dvrec_bus_reset(g_dvc->rec);
+        marvin_dvrec_bus_reset(g_dvc->rec);
         pthread_mutex_unlock(&F.sc.mu);
     }
     int tr = p1394_read_topology(&F.l);
@@ -3943,13 +3943,13 @@ static void dvc_bus_reset(uint16_t *node, int *connected)
 #define DVC_TRANSFERS     256u   /* x 512 bytes per endpoint */
 #define DVC_POLL_MS       100u   /* parser status (99 / 9a / 9b) */
 
-static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
+static int fw_dv_capture(devctx_t *d, marvin_hw_fx2fw_t *c, opts_t *o)
 {
     int code = EXIT_OK, started = 0, connected = 0, have_opcr = 0;
     double secs = o->have_secs ? o->secs : 10.0;
     uint16_t node = 0;
     uint32_t opcr = 0;
-    pin_dvcap_wd_t wd;
+    marvin_dvcap_wd_t wd;
     memset(&wd, 0, sizeof(wd));
     uint64_t t_start = 0, t_end = 0;
 
@@ -3959,8 +3959,8 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         return code;
     if (!o->image && !o->any_design) {
         char why[240];
-        int r = fw_running(c, PIN_FPKT_DESIGN_DV, NULL, why, sizeof(why));
-        if (r != PIN_RUNNING_OK && (code = fw_autoload(d, c, PIN_FPKT_DESIGN_DV, "fw-dv-capture", r, why)) != EXIT_OK)
+        int r = fw_running(c, MARVIN_FPKT_DESIGN_DV, NULL, why, sizeof(why));
+        if (r != MARVIN_RUNNING_OK && (code = fw_autoload(d, c, MARVIN_FPKT_DESIGN_DV, "fw-dv-capture", r, why)) != EXIT_OK)
             return code;
     }
     dvcap_t *x = calloc(1, sizeof(*x));
@@ -3977,13 +3977,13 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                 x->base[bl - el] = 0;
         }
     }
-    pin_dvrec_config_t rc;
+    marvin_dvrec_config_t rc;
     memset(&rc, 0, sizeof(rc));
     rc.on_frame = dvc_on_frame;
     rc.on_ts = dvc_on_ts;
     rc.on_event = dvc_on_event;
     rc.user = x;
-    if (!(x->rec = pin_dvrec_new(&rc))) {
+    if (!(x->rec = marvin_dvrec_new(&rc))) {
         free(x);
         return EXIT_DEVICE;
     }
@@ -4022,10 +4022,10 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     /* 3. the source and the channel */
     dvc_source(o, &node, &connected, &opcr, &have_opcr);
     int why = 0;
-    unsigned ch = pin_dvcap_channel(o->channel, have_opcr, opcr, &why);
-    printf("fw-dv-capture: channel %u (%s)\n", ch, why == PIN_DVCAP_CH_OVERRIDE ? "--channel"
-           : why == PIN_DVCAP_CH_OPCR ? "the source's oPCR[0]" : "broadcast: no on-line oPCR");
-    if (why == PIN_DVCAP_CH_OVERRIDE && have_opcr && (opcr >> 31) && ((opcr >> 16) & 0x3f) != ch)
+    unsigned ch = marvin_dvcap_channel(o->channel, have_opcr, opcr, &why);
+    printf("fw-dv-capture: channel %u (%s)\n", ch, why == MARVIN_DVCAP_CH_OVERRIDE ? "--channel"
+           : why == MARVIN_DVCAP_CH_OPCR ? "the source's oPCR[0]" : "broadcast: no on-line oPCR");
+    if (why == MARVIN_DVCAP_CH_OVERRIDE && have_opcr && (opcr >> 31) && ((opcr >> 16) & 0x3f) != ch)
         printf("fw-dv-capture: note: the source's oPCR[0] names channel %u\n", (opcr >> 16) & 0x3f);
     if (o->play && !node)
         printf("fw-dv-capture: --play: no source node: no AV/C\n");
@@ -4049,20 +4049,20 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                F.t.cfg.ir_context, ch, F.t.ir_ctl_read, s99, p9a);
     }
     if (o->play && node)
-        dvc_deck(node, PIN_DECK_CMD_PLAY, "PLAY");
+        dvc_deck(node, MARVIN_DECK_CMD_PLAY, "PLAY");
 
     /* 6. receive: serve the bus; the parser's status every DVC_POLL_MS, a status line a second.
      * Revision 4 resyncs by itself after a FW3226 IR FIFO overflow (9b counts it); the restart
-     * decision (a lasting desync, a dead or a silent context; bounded) is pin_dvcap_wd's. */
+     * decision (a lasting desync, a dead or a silent context; bounded) is marvin_dvcap_wd's. */
     uint64_t tl = mono_ms(), tp = tl, rec_l = 0, data_l = 0, fq_l[4] = { 0, 0, 0, 0 };
     unsigned bp_max = 0;
-    pin_dvcap_wd_init(&wd, d->f.revision >= 4, tl);
+    marvin_dvcap_wd_init(&wd, d->f.revision >= 4, tl);
     {
-        pin_dvcap_wd_in_t w0;
+        marvin_dvcap_wd_in_t w0;
         memset(&w0, 0, sizeof(w0));
         w0.now_ms = tl;
         w0.regs_ok = p1394_tunnel_ir_status3(&F.l, &w0.s99, &w0.p9a, &w0.r9b) == 0;
-        pin_dvcap_wd_poll(&wd, &w0, NULL);
+        marvin_dvcap_wd_poll(&wd, &w0, NULL);
     }
     int bus_reset_sent = 0;
     while (!g_dvc_stop && !g_stop && mono_ms() - t_start < (uint64_t)(secs * 1000)) {
@@ -4089,21 +4089,21 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
             continue;
         tp = now;
         pthread_mutex_lock(&F.sc.mu);
-        pin_dvrec_stats_t rs = *pin_dvrec_stats(x->rec);
-        pin_fpkt_stream_stats_t s1 = pin_fpkt_stats(F.sc.p)->stream[PIN_FPKT_ST_ISO];
+        marvin_dvrec_stats_t rs = *marvin_dvrec_stats(x->rec);
+        marvin_fpkt_stream_stats_t s1 = marvin_fpkt_stats(F.sc.p)->stream[MARVIN_FPKT_ST_ISO];
         int had = x->last_ms != 0;
         pthread_mutex_unlock(&F.sc.mu);
-        pin_dvcap_wd_in_t wi;
+        marvin_dvcap_wd_in_t wi;
         memset(&wi, 0, sizeof(wi));
         wi.now_ms = now;
         wi.regs_ok = p1394_tunnel_ir_status3(&F.l, &wi.s99, &wi.p9a, &wi.r9b) == 0;
         wi.records = rs.records;
         wi.had_data = had;
         int second = now - tl >= 1000;
-        if (second || pin_dvcap_wd_wants_ctl(&wd, &wi))
+        if (second || marvin_dvcap_wd_wants_ctl(&wd, &wi))
             wi.ctl_ok = p1394_reg_read(&F.l, P1394_OHCI_IR_CTX(F.t.cfg.ir_context) + P1394_OHCI_CTX_SET, &wi.ctl) == 0;
         int refused = 0;
-        int why = pin_dvcap_wd_poll(&wd, &wi, &refused);
+        int why = marvin_dvcap_wd_poll(&wd, &wi, &refused);
         if (wd.last_resyncs)
             printf("%6.2f s  the image resynced %u time(s) (9b = %02x: a cut packet, FW3226 IR FIFO overflow; the damaged "
                    "packet is flagged, the loss shows as a DBC break)\n", dvc_t(x), wd.last_resyncs, wi.r9b);
@@ -4136,17 +4136,17 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         if (refused && (wd.refused == 1 || wd.restarts >= wd.max_restarts) && wd.refused <= 3)
             printf("%6.2f s  IR restart due but not done (%s)\n", dvc_t(x), wd.restarts >= wd.max_restarts ?
                    "the automatic restarts are used up" : "the last one was less than 2 s ago");
-        if (why == PIN_DVCAP_WD_NONE)
+        if (why == MARVIN_DVCAP_WD_NONE)
             continue;
-        printf("%6.2f s  %s: IR restarted (stop the context, 98 = 0, 1, start)\n", dvc_t(x), pin_dvcap_wd_reason(why));
+        printf("%6.2f s  %s: IR restarted (stop the context, 98 = 0, 1, start)\n", dvc_t(x), marvin_dvcap_wd_reason(why));
         p1394_ir_stop(&F.l);
         int rr = p1394_ir_start(&F.l, ch);
         pthread_mutex_lock(&F.sc.mu);
-        pin_dvrec_reset(x->rec);   /* the open frame goes out (partial): never merged across the gap */
+        marvin_dvrec_reset(x->rec);  /* the open frame goes out (partial): never merged across the gap */
         pthread_mutex_unlock(&F.sc.mu);
         uint8_t p9a = 0, r9b = 0;
         int ok = p1394_tunnel_ir_status3(&F.l, NULL, &p9a, &r9b) == 0;
-        pin_dvcap_wd_restarted(&wd, why, mono_ms(), ok, p9a, r9b);
+        marvin_dvcap_wd_restarted(&wd, why, mono_ms(), ok, p9a, r9b);
         if (rr != 0) {
             printf("fw-dv-capture: IR restart FAILED: ContextControl %08x\n", F.t.ir_ctl_read);
             code = EXIT_DEVICE;
@@ -4167,7 +4167,7 @@ stop:
         printf("fw-dv-capture: IR stop %s; 99 = %02x, 9a = %02x\n", sr ? "FAILED" : "ok", s99, p9a);
     }
     if (o->play && node)
-        dvc_deck(node, PIN_DECK_CMD_STOP, "STOP (WIND stop)");
+        dvc_deck(node, MARVIN_DECK_CMD_STOP, "STOP (WIND stop)");
     if (connected) {
         uint32_t v = 0;
         if (p1394_disconnect(&F.l, node, &v) == 0)
@@ -4180,23 +4180,23 @@ done:
     F.iso_fn = NULL;
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
-    pin_dvrec_flush(x->rec);
+    marvin_dvrec_flush(x->rec);
     if (x->fdv && fclose(x->fdv) != 0)
         x->write_error = 1;
     if (x->fts && fclose(x->fts) != 0)
         x->write_error = 1;
 
     if (started || t_end) {
-        pin_dvcap_sum_in_t in;
+        marvin_dvcap_sum_in_t in;
         memset(&in, 0, sizeof(in));
         in.ir_resyncs = wd.resyncs;
         in.ir_restarts = wd.restarts;
         in.secs = t_end > t_start ? (double)(t_end - t_start) / 1000.0 : 0;
         in.data_secs = x->last_ms > x->first_ms ? (double)(x->last_ms - x->first_ms) / 1000.0 : 0;
-        in.rec = pin_dvrec_stats(x->rec);
-        in.ir_restarts_end = pin_dvcap_wd_end_restarts(&wd, in.rec->records);
+        in.rec = marvin_dvrec_stats(x->rec);
+        in.ir_restarts_end = marvin_dvcap_wd_end_restarts(&wd, in.rec->records);
         if (F.have_last_stats) {
-            const pin_fpkt_stream_stats_t *s1 = &F.last_stats.stream[PIN_FPKT_ST_ISO];
+            const marvin_fpkt_stream_stats_t *s1 = &F.last_stats.stream[MARVIN_FPKT_ST_ISO];
             in.s1_packets = s1->packets;
             in.s1_lost = s1->lost;
             in.s1_dropped = s1->dropped;
@@ -4206,9 +4206,9 @@ done:
             in.s1_pad_bytes = s1->pad_bytes;
             in.usb_bytes = F.last_stats.bytes[0] + F.last_stats.bytes[1];
         }
-        pin_dvcap_sum_t s;
-        pin_dvcap_summary(&in, x->fmt, &s);
-        pin_dvcap_summary_print(stdout, &in, &s);
+        marvin_dvcap_sum_t s;
+        marvin_dvcap_summary(&in, x->fmt, &s);
+        marvin_dvcap_summary_print(stdout, &in, &s);
         if (o->pause_ms)
             printf("fw-dv-capture: forced read pauses: %llu x %u ms (%u x 512-byte reads stay queued: ~%.1f ms of "
                    "DV absorbed by them)\n", (unsigned long long)F.u.stats.stalls, o->pause_ms, F.u.cfg.transfers,
@@ -4239,7 +4239,7 @@ done:
             code = EXIT_CHECK;
     }
     g_dvc = NULL;
-    pin_dvrec_free(x->rec);
+    marvin_dvrec_free(x->rec);
     free(x);
     F.transfers = F.stall_ms = F.stall_every_ms = 0;
     return code;
@@ -4320,7 +4320,7 @@ static int fw_args(const char *cmd, opts_t *o, const char **pos, int npos, fw_ar
                 o->design = fw_design_by_name(o->image);
             if (image_identity(o) != 0 || lint_report(o) != 0)
                 return EXIT_USAGE;
-            if (o->design != PIN_FPKT_DESIGN_ACAP && o->design != PIN_FPKT_DESIGN_ARAW) {
+            if (o->design != MARVIN_FPKT_DESIGN_ACAP && o->design != MARVIN_FPKT_DESIGN_ARAW) {
                 fprintf(stderr, "error: %s is not an acap or araw image (design %x)\n", o->image, o->design);
                 return EXIT_USAGE;
             }
@@ -4336,7 +4336,7 @@ static int fw_args(const char *cmd, opts_t *o, const char **pos, int npos, fw_ar
             fprintf(stderr, "Design unknown (no --design, no known file name): IFCLK 30 MHz, PRST# held\n");
         if (lint_report(o) != 0)
             return EXIT_USAGE;
-        if ((o->design == PIN_FPKT_DESIGN_DV || o->design == FW_DV_OUT_DESIGN) && dv_lint_ok(o->image) != 0)
+        if ((o->design == MARVIN_FPKT_DESIGN_DV || o->design == FW_DV_OUT_DESIGN) && dv_lint_ok(o->image) != 0)
             return EXIT_USAGE;
     } else if (!strcmp(cmd, "fw-1394")) {
         if (f1394_args(pos, npos) != 0) {
@@ -4363,11 +4363,11 @@ static int fw_args(const char *cmd, opts_t *o, const char **pos, int npos, fw_ar
         if (npos == 1) {
             /* the gates of fw-fpga-load, for the dv design only */
             o->image = pos[0];
-            if (o->design && o->design != PIN_FPKT_DESIGN_DV) {
+            if (o->design && o->design != MARVIN_FPKT_DESIGN_DV) {
                 fprintf(stderr, "error: fw-dv-capture needs the dv image (design 1)\n");
                 return EXIT_USAGE;
             }
-            o->design = PIN_FPKT_DESIGN_DV;
+            o->design = MARVIN_FPKT_DESIGN_DV;
             if (image_identity(o) != 0 || lint_report(o) != 0 || dv_lint_ok(o->image) != 0)
                 return EXIT_USAGE;
         }
@@ -4399,18 +4399,18 @@ static int fw_args(const char *cmd, opts_t *o, const char **pos, int npos, fw_ar
 }
 
 /* --alt N, then --pa3-low (after the open, before the command) */
-static int fw_pre(devctx_t *d, pinnacle_fx2fw_t *c, const opts_t *o)
+static int fw_pre(devctx_t *d, marvin_hw_fx2fw_t *c, const opts_t *o)
 {
     if (o->alt_given) {
-        int rc = libusb_set_interface_alt_setting(d->dev.handle, PINNACLE_INTERFACE_NUM, o->alt);
+        int rc = libusb_set_interface_alt_setting(d->dev.handle, MARVIN_HW_INTERFACE_NUM, o->alt);
         printf("--alt %d: SET_INTERFACE %s\n", o->alt, rc ? libusb_error_name(rc) : "OK");
         if (rc)
             return EXIT_DEVICE;
     }
     uint8_t ports[7];
-    pinnacle_fx2fw_err_t e;
+    marvin_hw_fx2fw_err_t e;
     if (o->pa3_low) {
-        if ((e = pinnacle_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, ports)) != PINNACLE_FX2FW_OK) {
+        if ((e = marvin_hw_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, ports)) != MARVIN_HW_FX2FW_OK) {
             printf("--pa3-low: ");
             return fw_result(c, e);
         }
@@ -4420,31 +4420,31 @@ static int fw_pre(devctx_t *d, pinnacle_fx2fw_t *c, const opts_t *o)
 }
 
 /* Runs one fw-* command on the open unit (our firmware answering); the exit code. */
-static int fw_exec(devctx_t *d, pinnacle_fx2fw_t *c, const char *cmd, opts_t *o, const char **pos, int npos,
+static int fw_exec(devctx_t *d, marvin_hw_fx2fw_t *c, const char *cmd, opts_t *o, const char **pos, int npos,
                    const fw_args_t *x)
 {
     uint8_t bytes[64], buf[64];
     memcpy(bytes, x->bytes, sizeof(bytes));
     int nb = x->nb, code = EXIT_OK;
     unsigned a = x->a, b = x->b;
-    pinnacle_fx2fw_err_t e = PINNACLE_FX2FW_OK;
+    marvin_hw_fx2fw_err_t e = MARVIN_HW_FX2FW_OK;
     aplay_ctx_t ap = { d, c, 0, NULL };
     /* image registers: the running image first (fw_f0_gate) */
-    if ((!strcmp(cmd, "fw-i2c-wr") || !strcmp(cmd, "fw-i2c-rd")) && a == PINNACLE_FPKT_I2C &&
+    if ((!strcmp(cmd, "fw-i2c-wr") || !strcmp(cmd, "fw-i2c-rd")) && a == MARVIN_HW_FPKT_I2C &&
         (code = fw_f0_gate(c, o, cmd)) != 0)
         return code;
     /* lines that can change the image: the next f0 access checks again */
     if (!strcmp(cmd, "fw-fpga-load") || !strcmp(cmd, "fw-power") || !strcmp(cmd, "fw-fpga-abort") ||
         !strcmp(cmd, "fw-acap-capture") || !strcmp(cmd, "fw-dv-capture"))
         G_img.checked = 0;
-    if ((!strcmp(cmd, "fw-i2c-wr") && nb >= 1 && a == PINNACLE_FPKT_I2C &&
+    if ((!strcmp(cmd, "fw-i2c-wr") && nb >= 1 && a == MARVIN_HW_FPKT_I2C &&
          aplay_guard(&ap, 0, bytes[0], bytes + 1, (unsigned)nb - 1) != 0) ||
         (!strcmp(cmd, "fw-i2c-wr") && nb >= 1 && a == 0x4a &&
          aplay_guard(&ap, 1, bytes[0], bytes + 1, (unsigned)nb - 1) != 0)) {
         return EXIT_CHECK;
     }
     if (!strcmp(cmd, "fw-info")) {
-        e = pinnacle_fx2fw_info(c, buf);
+        e = marvin_hw_fx2fw_info(c, buf);
         if (!e) {
             int ok = !memcmp(buf, FX2FW_INFO_MAGIC, 4);
             printf("Info block: %s, version %u, flags %02x, configuration %u, alt %u at load time\n",
@@ -4457,10 +4457,10 @@ static int fw_exec(devctx_t *d, pinnacle_fx2fw_t *c, const char *cmd, opts_t *o,
         }
     } else if (!strcmp(cmd, "fw-i2c-wr")) {
         int acked = 0;
-        e = pinnacle_fx2fw_i2c_write(c, (uint8_t)a, bytes, nb, &acked);
+        e = marvin_hw_fx2fw_i2c_write(c, (uint8_t)a, bytes, nb, &acked);
         printf("I2C %02x: %d of %d bytes acknowledged\n", a, acked, nb);
     } else if (!strcmp(cmd, "fw-i2c-rd")) {
-        if (!(e = pinnacle_fx2fw_i2c_read(c, (uint8_t)a, bytes, nb, buf, (int)b))) {
+        if (!(e = marvin_hw_fx2fw_i2c_read(c, (uint8_t)a, bytes, nb, buf, (int)b))) {
             printf("I2C %02x:", a);
             for (unsigned k = 0; k < b; k++)
                 printf(" %02x", buf[k]);
@@ -4468,34 +4468,34 @@ static int fw_exec(devctx_t *d, pinnacle_fx2fw_t *c, const char *cmd, opts_t *o,
         }
     } else if (!strcmp(cmd, "fw-i2c-speed")) {
         uint8_t i2ctl;
-        if (!(e = pinnacle_fx2fw_i2c_speed(c, (int)a, &i2ctl)))
+        if (!(e = marvin_hw_fx2fw_i2c_speed(c, (int)a, &i2ctl)))
             printf("I2CTL %02x\n", i2ctl);
     } else if (!strcmp(cmd, "fw-fpga-status")) {
-        pinnacle_fx2fw_fpga_t st;
-        if (!(e = pinnacle_fx2fw_fpga_status(c, &st)))
+        marvin_hw_fx2fw_fpga_t st;
+        if (!(e = marvin_hw_fx2fw_fpga_status(c, &st)))
             printf("FPGA: state %u, nSTATUS %u, CONF_DONE %u, overrun %u, remaining %u, shifted %u\n", st.state,
                    st.nstatus, st.conf_done, st.overrun, (unsigned)st.remaining, (unsigned)st.shifted);
     } else if (!strcmp(cmd, "fw-fpga-abort")) {
-        e = pinnacle_fx2fw_fpga_abort(c);
+        e = marvin_hw_fx2fw_fpga_abort(c);
     } else if (!strcmp(cmd, "fw-power")) {
-        pinnacle_fx2fw_power_t ps;
+        marvin_hw_fx2fw_power_t ps;
         int act = fw_power_arg(pos[0]);
-        if (!pinnacle_fx2fw_has_power(c)) {
+        if (!marvin_hw_fx2fw_has_power(c)) {
             printf("Power: no power enable op on this unit (Deluxe or the minimal image)\n");
         } else if (act == 3) {
-            printf("Power cycle: down, %u ms off, up\n", o->off_ms ? o->off_ms : PINNACLE_FX2FW_POWER_OFF_MS);
-            if (!(e = pinnacle_fx2fw_power_cycle(c, o->off_ms, &ps)))
+            printf("Power cycle: down, %u ms off, up\n", o->off_ms ? o->off_ms : MARVIN_HW_FX2FW_POWER_OFF_MS);
+            if (!(e = marvin_hw_fx2fw_power_cycle(c, o->off_ms, &ps)))
                 fw_print_power(&ps);
-        } else if (!(e = act == 1 ? pinnacle_fx2fw_power_up(c, &ps) : act == 0 ? pinnacle_fx2fw_power_down(c, &ps)
-                                  : pinnacle_fx2fw_power(c, FX2FW_PWR_STATUS, &ps))) {
+        } else if (!(e = act == 1 ? marvin_hw_fx2fw_power_up(c, &ps) : act == 0 ? marvin_hw_fx2fw_power_down(c, &ps)
+                                  : marvin_hw_fx2fw_power(c, FX2FW_PWR_STATUS, &ps))) {
             fw_print_power(&ps);
         }
     } else if (!strcmp(cmd, "fw-stream")) {
         uint8_t id[4] = { 0 };
-        int rd = pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) == PINNACLE_FX2FW_OK;
+        int rd = marvin_hw_fx2fw_i2c_read(c, MARVIN_HW_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) == MARVIN_HW_FX2FW_OK;
         char why[240];
-        int r = pin_image_running_check(-1, rd, id, o->expect_design, why, sizeof(why));
-        if (r != PIN_RUNNING_OK && !(o->any_design && rd)) {
+        int r = marvin_image_running_check(-1, rd, id, o->expect_design, why, sizeof(why));
+        if (r != MARVIN_RUNNING_OK && !(o->any_design && rd)) {
             code = fw_refuse("fw-stream", r, why, o->expect_design, " (PA3 low? --pa3-low; alt 3? --alt 3)");
         } else {
             d->f.dev = &d->dev;
@@ -4533,7 +4533,7 @@ static void opts_default(opts_t *o);
  * fw-dv-capture, fw-script.
  * fw-1394 lines share one link (brought up by the first); any other line except fw-i2c-rd / -wr,
  * fw-info / -fpga-status takes the link and the streams down first. */
-static int fw_script(devctx_t *d, pinnacle_fx2fw_t *c, const char *file)
+static int fw_script(devctx_t *d, marvin_hw_fx2fw_t *c, const char *file)
 {
     FILE *fp = fopen(file, "r");
     if (!fp) {
@@ -4570,7 +4570,7 @@ static int fw_script(devctx_t *d, pinnacle_fx2fw_t *c, const char *file)
         if (!strcmp(tok[0], "expect-design")) {
             /* the image the script's f0 lines are written for: checked now, and again before the next f0
              * line after anything that can change the image (fw-fpga-load, fw-power, fw-fpga-abort) */
-            unsigned want = n == 2 ? pin_image_design_by_name(tok[1]) : 0;
+            unsigned want = n == 2 ? marvin_image_design_by_name(tok[1]) : 0;
             if (!want) {
                 printf("error: expect-design NAME (dv, acap, aplay, araw, dvout, an image name or "
                        "a hex id)\n");
@@ -4580,10 +4580,10 @@ static int fw_script(devctx_t *d, pinnacle_fx2fw_t *c, const char *file)
                 G_img.expect = want;
                 G_img.checked = 0;
                 int r = fw_running(c, want, NULL, why, sizeof(why));
-                if (r != PIN_RUNNING_OK) {
+                if (r != MARVIN_RUNNING_OK) {
                     rc = fw_refuse("the script", r, why, want, NULL);
                 } else {
-                    pin_image_design_text(want, t, sizeof(t));
+                    marvin_image_design_text(want, t, sizeof(t));
                     printf("expect-design: %s runs\n", t);
                     G_img.checked = 1;
                     G_img.checked_want = want;
@@ -4655,35 +4655,35 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
     devctx_t d;
     if (fw_dev_open(&d, device) != 0)
         return EXIT_DEVICE;
-    pinnacle_fx2fw_t c;
-    pinnacle_fx2fw_attach(&c, &d.dev);
-    pinnacle_fx2fw_probe_t p;
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fx2fw_attach(&c, &d.dev);
+    marvin_hw_fx2fw_probe_t p;
     if (!strcmp(cmd, "fw-load")) {
         code = fw_takeover(&d, o);
         dev_close(&d);
         return code;
     }
-    /* fw-probe only looks; everything else opens our firmware (PA3 raised first: pinnacle_fx2fw_open) */
-    pinnacle_fx2fw_err_t e;
+    /* fw-probe only looks; everything else opens our firmware (PA3 raised first: marvin_hw_fx2fw_open) */
+    marvin_hw_fx2fw_err_t e;
     if (!strcmp(cmd, "fw-probe")) {
-        pinnacle_fx2fw_drain(&c, 20, 8);
-        e = pinnacle_fx2fw_probe(&c, 150, &p);
+        marvin_hw_fx2fw_drain(&c, 20, 8);
+        e = marvin_hw_fx2fw_probe(&c, 150, &p);
     } else {
-        e = pinnacle_fx2fw_open(&c, 150, &p);
+        e = marvin_hw_fx2fw_open(&c, 150, &p);
     }
     if (!strcmp(cmd, "fw-probe")) {
-        if (e == PINNACLE_FX2FW_OK)
+        if (e == MARVIN_HW_FX2FW_OK)
             fw_print_probe(&p);
-        else if (e == PINNACLE_FX2FW_ERR_VENDOR)
+        else if (e == MARVIN_HW_FX2FW_ERR_VENDOR)
             printf("Firmware: vendor (f8 answers %02x)\n", p.vendor_version);
         else
-            printf("Firmware: no answer to f8 (%s)\n", pinnacle_fx2fw_strerror(e));
+            printf("Firmware: no answer to f8 (%s)\n", marvin_hw_fx2fw_strerror(e));
         dev_close(&d);
-        return e == PINNACLE_FX2FW_OK || e == PINNACLE_FX2FW_ERR_VENDOR ? EXIT_OK : EXIT_DEVICE;
+        return e == MARVIN_HW_FX2FW_OK || e == MARVIN_HW_FX2FW_ERR_VENDOR ? EXIT_OK : EXIT_DEVICE;
     }
-    if (x.need_ours && e != PINNACLE_FX2FW_OK) {
+    if (x.need_ours && e != MARVIN_HW_FX2FW_OK) {
         fprintf(stderr, "error: our firmware does not run on this unit (%s): MarvinFpgaTool fw-load --yes first\n",
-                pinnacle_fx2fw_strerror(e));
+                marvin_hw_fx2fw_strerror(e));
         dev_close(&d);
         return EXIT_DEVICE;
     }
@@ -4704,11 +4704,11 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
 
 /* ------------------------------------------------------------------ fw-dv-out (marvin_fpga_dvout.c) */
 
-/* The command is pin_dvout_run (src/engine/pin_dvout.c), its options in marvin_fpga_dvout.c; here only what needs this file's static helpers: the
+/* The command is marvin_dvout_run (src/engine/marvin_dvout.c), its options in marvin_fpga_dvout.c; here only what needs this file's static helpers: the
  * manifest identity gate, the open of the unit with our firmware, and the image load (fw_fpga_load). */
 #include "marvin_fpga_dvout.h"
 
-typedef struct { devctx_t *d; pinnacle_fx2fw_t *c; const fw_dv_out_opts_t *fo; } fw_dv_out_ctx_t;
+typedef struct { devctx_t *d; marvin_hw_fx2fw_t *c; const fw_dv_out_opts_t *fo; } fw_dv_out_ctx_t;
 
 static int fw_dv_out_load(void *user)
 {
@@ -4751,24 +4751,24 @@ static int fw_dv_out_main(const char *device, int argc, char **argv)
     if (image_identity(&o) != 0 || lint_report(&o) != 0)
         return EXIT_USAGE;
     g_ring_mb = o.ring_mb;
-    pin_log_set_sink(log_sink, NULL);
+    marvin_log_set_sink(log_sink, NULL);
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     devctx_t d;
     if (fw_dev_open(&d, device) != 0)
         return EXIT_DEVICE;
-    pinnacle_fx2fw_t c;
-    pinnacle_fx2fw_attach(&c, &d.dev);
-    pinnacle_fx2fw_probe_t p;
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_open(&c, 150, &p);
-    if (e != PINNACLE_FX2FW_OK) {
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fx2fw_attach(&c, &d.dev);
+    marvin_hw_fx2fw_probe_t p;
+    marvin_hw_fx2fw_err_t e = marvin_hw_fx2fw_open(&c, 150, &p);
+    if (e != MARVIN_HW_FX2FW_OK) {
         fprintf(stderr, "error: our firmware does not run on this unit (%s): MarvinFpgaTool fw-load --full --yes "
-                "first\n", pinnacle_fx2fw_strerror(e));
+                "first\n", marvin_hw_fx2fw_strerror(e));
         dev_close(&d);
         return EXIT_DEVICE;
     }
     fw_dv_out_ctx_t lx = { &d, &c, &fo };
-    pin_dvout_host_t h = { &d.dev, &c, fw_dv_out_load, &lx, &g_stop, NULL, NULL, NULL };
+    marvin_dvout_host_t h = { &d.dev, &c, fw_dv_out_load, &lx, &g_stop, NULL, NULL, NULL };
     int code = cmd_fw_dv_out(&h, &fo);
     dev_close(&d);
     return code;
@@ -4835,7 +4835,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "error: --transfers 1..8192, --transfer-kb 1..4096, --ring-mb 0..4096\n");
         return EXIT_USAGE;
     }
-    pin_log_set_sink(log_sink, NULL);
+    marvin_log_set_sink(log_sink, NULL);
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 

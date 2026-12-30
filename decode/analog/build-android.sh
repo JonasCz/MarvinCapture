@@ -40,25 +40,25 @@ done
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=../../scripts/android-ndk.sh
 source "${ROOT}/scripts/android-ndk.sh"
-pin_android_abi "${ABI}"
-if ! pin_find_ndk; then
+marvin_android_abi "${ABI}"
+if ! marvin_find_ndk; then
     # not the pinned NDK: the newest one under the SDK, if any (a benchmark does not need the pin)
     cand="$(ls -d "${ANDROID_HOME:-${HOME}/Library/Android/sdk}"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
     [[ -n "${cand}" && -f "${cand}/source.properties" ]] || exit 1
-    echo "warning: using ${cand} (not the pinned ${PIN_NDK_VERSION})" >&2
-    PIN_NDK="${cand}"
+    echo "warning: using ${cand} (not the pinned ${MARVIN_NDK_VERSION})" >&2
+    MARVIN_NDK="${cand}"
 fi
-CC="$(pin_ndk_tool "${PIN_ABI_TRIPLE}${PIN_ANDROID_API}-clang")"
+CC="$(marvin_ndk_tool "${MARVIN_ABI_TRIPLE}${MARVIN_ANDROID_API}-clang")"
 [[ -x "${CC}" ]] || { echo "${CC} not found" >&2; exit 1; }
 OUT="${ROOT}/build/android-${ABI}/analog"
 mkdir -p "${OUT}"
 ENG="${ROOT}/src/engine"
-SRCS=("${ENG}/pin_anacap.c" "${ENG}/pin_afit.c" "${ENG}/pin_rawdec.c" "${ENG}/pin_anaplay.c" "${ENG}/pin_acap.c" "${ENG}/pin_acapline.c" "${ENG}/pin_ajoin.c" "${ENG}/pin_acapout.c" "${ENG}/pin_aplay.c" "${ENG}/pin_aplay_vcode.c"
-      "${ENG}/pin_codec.c" "${ENG}/pin_fpkt.c" "${ROOT}/src/core/pin_fs.c")
+SRCS=("${ENG}/marvin_anacap.c" "${ENG}/marvin_afit.c" "${ENG}/marvin_rawdec.c" "${ENG}/marvin_anaplay.c" "${ENG}/marvin_acap.c" "${ENG}/marvin_acapline.c" "${ENG}/marvin_ajoin.c" "${ENG}/marvin_acapout.c" "${ENG}/marvin_aplay.c" "${ENG}/marvin_aplay_vcode.c"
+      "${ENG}/marvin_codec.c" "${ENG}/marvin_fpkt.c" "${ROOT}/src/core/marvin_fs.c")
 CFLAGS=(-std=c11 -O2 -fPIE -I"${ENG}" -I"${ROOT}/src/core" -I"${ROOT}/tests/engine")
 "${CC}" "${CFLAGS[@]}" -pie -o "${OUT}/anabench" "${ROOT}/decode/analog/anabench.c" "${SRCS[@]}" -lm
 "${CC}" "${CFLAGS[@]}" -pie -o "${OUT}/anacheck" "${ROOT}/decode/analog/anacheck.c" "${ROOT}/src/core/avi_writer.c" \
     "${SRCS[@]}" -lm
-"$(pin_ndk_tool llvm-strip)" "${OUT}/anabench" "${OUT}/anacheck"
-echo "built ${OUT}/anabench, ${OUT}/anacheck (NDK ${PIN_NDK##*/}, API ${PIN_ANDROID_API}, ${ABI})"
+"$(marvin_ndk_tool llvm-strip)" "${OUT}/anabench" "${OUT}/anacheck"
+echo "built ${OUT}/anabench, ${OUT}/anacheck (NDK ${MARVIN_NDK##*/}, API ${MARVIN_ANDROID_API}, ${ABI})"
 file "${OUT}/anabench" 2>/dev/null || true

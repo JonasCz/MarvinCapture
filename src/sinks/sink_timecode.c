@@ -27,7 +27,7 @@
 #include <libavformat/avformat.h>
 #include <libavutil/timecode.h>
 
-int pin_sink_set_timecode(struct AVStream *v, int hh, int mm, int ss, int ff, int drop, int64_t back)
+int marvin_sink_set_timecode(struct AVStream *v, int hh, int mm, int ss, int ff, int drop, int64_t back)
 {
     AVRational r = v->avg_frame_rate;
     if (r.num <= 0 || r.den <= 0)

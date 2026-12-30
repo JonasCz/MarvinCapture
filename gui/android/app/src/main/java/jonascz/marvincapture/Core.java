@@ -21,45 +21,45 @@ package jonascz.marvincapture;
 import android.view.Surface;
 
 /**
- * The native layer (libmarvin-jni.so, src/main/cpp): thin wrappers over src/api/pin_api.h, plus
+ * The native layer (libmarvin-jni.so, src/main/cpp): thin wrappers over src/api/marvin_api.h, plus
  * the preview renderer and the audio monitor. Every text and enable rule the app shows comes from
  * here. Sessions are opaque {@code long} handles (0 = none). The constants mirror the enums of
- * pin_api.h that the app needs (keep them in step); the ST_ / SL_ / SD_ / SS_ / OPT_ indices
+ * marvin_api.h that the app needs (keep them in step); the ST_ / SL_ / SD_ / SS_ / OPT_ indices
  * mirror marvin_jni.c.
  */
 final class Core {
     private Core() {}
 
-    static final int API_VERSION = 3;
+    static final int API_VERSION = 4;
 
-    // pin_status_t
+    // marvin_status_t
     static final int OK = 0, ERR_ARG = 2, ERR_STATE = 3;
 
-    // pin_state_t
+    // marvin_state_t
     static final int STATE_CLOSED = 0, STATE_PREPARING = 1, STATE_READY = 2, STATE_CAPTURING = 3,
             STATE_STOPPING = 4, STATE_REWINDING = 5, STATE_ERROR = 6;
 
-    // pin_input_t
+    // marvin_input_t
     static final int INPUT_DV = 0, INPUT_SVIDEO = 1, INPUT_COMPOSITE = 2;
 
-    // pin_kind_t
+    // marvin_kind_t
     static final int KIND_ANALOG = 0, KIND_DV = 1, KIND_HDV = 2;
 
-    // pin_std_t: AUTO = 0; the ones offered: stdList()
+    // marvin_std_t: AUTO = 0; the ones offered: stdList()
     static final int STD_AUTO = 0;
 
-    // pin_control_t
+    // marvin_control_t
     static final int CTL_BRIGHTNESS = 0, CTL_CONTRAST = 1, CTL_SATURATION = 2, CTL_HUE = 3,
             CTL_SHARPNESS = 4, CTL_AUDIO_GAIN = 5, CTL_COUNT = 6;
 
-    // pin_keep_busy_t
+    // marvin_keep_busy_t
     static final int KEEP_BUSY_AUTO = 0, KEEP_BUSY_OFF = 2;
 
-    // pin_event_kind_t
+    // marvin_event_kind_t
     static final int EVT_STATE = 0, EVT_FILE_OPENED = 1, EVT_FILE_CLOSED = 2, EVT_LOG = 7,
             EVT_ERROR = 8, EVT_INPUT_FORMAT = 6, EVT_CAPTURE_ENDED = 11, EVT_NO_VIDEO = 13;
 
-    // pin_format_t: the one whose PCM setting is kept apart (Settings.pcmAudioKey)
+    // marvin_format_t: the one whose PCM setting is kept apart (Settings.pcmAudioKey)
     static final int FORMAT_HDV_MKV = 7;
 
     // formatFlags()
@@ -87,7 +87,7 @@ final class Core {
             OPT_REWIND_FIRST = 12, OPT_ASPECT_HDV = 13, OPT_PCM_AUDIO = 14, OPT_TIMECODE = 15,
             OPT_COUNT = 16;
 
-    // pin_deck_cmd_t, pin_deck_state_t
+    // marvin_deck_cmd_t, marvin_deck_state_t
     static final int DECK_PLAY = 0, DECK_PAUSE = 1, DECK_STOP = 2, DECK_FF = 3, DECK_REW = 4, DECK_EJECT = 5;
     static final int DECK_STATE_STOPPED = 1, DECK_STATE_PLAYING = 2, DECK_STATE_FF = 4, DECK_STATE_REWINDING = 5,
             DECK_STATE_RECORDING = 6;
@@ -131,9 +131,9 @@ final class Core {
     static native int setFirmwareDir(String dir);
     static native int encodersProbe();
     static native void setCpuKeepBusy(int mode);
-    /** The core's log file in dir (pin_log_file_start): its path, or null. */
+    /** The core's log file in dir (marvin_log_file_start): its path, or null. */
     static native String logFileStart(String dir);
-    /** From the main thread's tick: the core logs when the main thread stops coming back (pin_ui_heartbeat). */
+    /** From the main thread's tick: the core logs when the main thread stops coming back (marvin_ui_heartbeat). */
     static native void uiHeartbeat(boolean alive);
     static native void setReplayFile(String path);
     /** {display name, fd problem, unsupported problem, no-permission problem}, or null. */
@@ -177,8 +177,8 @@ final class Core {
     static native long open(String deviceId, int[] status);
     static native void close(long s);
     static native int setInput(long s, int input);
-    /** null when this build can bring up the input (pin_input_available), else the reason for the user
-     *  (the analog inputs need the core's analog source; without it pin_set_input says ERR_UNSUPPORTED).
+    /** null when this build can bring up the input (marvin_input_available), else the reason for the user
+     *  (the analog inputs need the core's analog source; without it marvin_set_input says ERR_UNSUPPORTED).
      *  Analog capture on phones is acap only: the core never brings araw up there (no decoder choice). */
     static native String inputUnavailable(int input);
     static native int setStandard(long s, int std);
@@ -192,7 +192,7 @@ final class Core {
     static native int captureStart(long s, String path, String title, int[] opts, boolean overwrite);
     static native int captureStop(long s);
     static native int deck(long s, int cmd);
-    // the playback speed menu: items, separators and rules are the core's (pin_deck_speed_*)
+    // the playback speed menu: items, separators and rules are the core's (marvin_deck_speed_*)
     static native int deckSpeedCount();
     static native String deckSpeedLabel(int i);
     static native boolean deckSpeedStartsGroup(int i);
@@ -211,7 +211,7 @@ final class Core {
     static native void previewDetach(long renderer);
     static native void previewSetVisible(long renderer, boolean visible);
     static native int previewInfo(long renderer, int[] dar);
-    /** pin_preview_message: the text of the box over the preview, or null to hide it. */
+    /** marvin_preview_message: the text of the box over the preview, or null to hide it. */
     static native String previewMessage(int state, int input, int signal, double idleS, String detail,
                                         String error, boolean hasPicture, boolean shown);
 
@@ -224,15 +224,15 @@ final class Core {
     static native void audioSetRunning(long monitor, boolean on);
     static native void audioSetKeepAlive(long monitor, boolean on);
 
-    // ---- playback of captured files (pin_media_*, pin_player_*) ------------------------------
+    // ---- playback of captured files (marvin_media_*, marvin_player_*) ------------------------------
 
-    /** mediaProbe's values: pin_media_info_t. */
+    /** mediaProbe's values: marvin_media_info_t. */
     static final int MI_DURATION = 0, MI_PLAYABLE = 1, MI_HAS_VIDEO = 2, MI_HAS_AUDIO = 3, MI_WIDTH = 4,
             MI_HEIGHT = 5, MI_DAR_NUM = 6, MI_DAR_DEN = 7, MI_FRAME_RATE = 8, MI_COUNT = 9;
-    /** playerStatus's values: pin_player_status_t. */
+    /** playerStatus's values: marvin_player_status_t. */
     static final int PS_POSITION = 0, PS_DURATION = 1, PS_PLAYING = 2, PS_ENDED = 3, PS_SEEKING = 4,
             PS_ERROR = 5, PS_COUNT = 6;
-    static final int ERR_IO = 12, ERR_CODEC = 15;   // pin_status_t, as OK etc. above
+    static final int ERR_IO = 12, ERR_CODEC = 15;   // marvin_status_t, as OK etc. above
 
     static native int mediaProbe(String path, double[] out);
     static native int mediaThumbnail(String path, int maxW, int maxH, int[] argb, int[] wh);

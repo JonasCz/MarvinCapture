@@ -18,7 +18,7 @@
 
 /*
  * ctest: a tape played at half speed (every DV frame twice, dv_slow.h) captured with
- * pin_capture_opts_t.slow_play: the file has every frame once with its video unchanged, with and without
+ * marvin_capture_opts_t.slow_play: the file has every frame once with its video unchanged, with and without
  * the retry engine; without the option it has them all twice; and a tape played at normal speed is
  * captured as without the option.
  *
@@ -54,35 +54,35 @@ static int same_video(const uint8_t *a, const uint8_t *b)
     return 1;
 }
 
-static void capture(const char *src, int dbl, int retry, const char *base, pin_status_snapshot_t *end)
+static void capture(const char *src, int dbl, int retry, const char *base, marvin_status_snapshot_t *end)
 {
-    pin_test_setenv("PIN_TEST_RETRY_REPLAY", retry ? "1" : "");
-    pin_test_setenv("PIN_REPLAY_FAST", "1");
-    pin_test_setenv("PIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
-    pin_session_t *s = pin_test_open_replay(src);
-    pin_test_prepare_dv(s);
-    pin_capture_opts_t o;
-    pin_capture_opts_defaults(&o);
+    marvin_test_setenv("MARVIN_TEST_RETRY_REPLAY", retry ? "1" : "");
+    marvin_test_setenv("MARVIN_REPLAY_FAST", "1");
+    marvin_test_setenv("MARVIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
+    marvin_session_t *s = marvin_test_open_replay(src);
+    marvin_test_prepare_dv(s);
+    marvin_capture_opts_t o;
+    marvin_capture_opts_defaults(&o);
     snprintf(o.path, sizeof(o.path), "%s", base);
-    o.format_dv = PIN_FMT_DV_RAW;
+    o.format_dv = MARVIN_FMT_DV_RAW;
     o.slow_play = dbl;
     o.retry = retry;
-    pin_status_snapshot_t st = { .size = sizeof(st) };
-    pin_status_t rc = PIN_ERR_STATE;
-    for (int i = 0; i < 200 && (rc = pin_capture_start(s, &o, 1)) != PIN_OK; i++)
-        pin_test_sleep_ms(20);
-    CHECK_EQ_I(rc, PIN_OK);
+    marvin_status_snapshot_t st = { .size = sizeof(st) };
+    marvin_status_t rc = MARVIN_ERR_STATE;
+    for (int i = 0; i < 200 && (rc = marvin_capture_start(s, &o, 1)) != MARVIN_OK; i++)
+        marvin_test_sleep_ms(20);
+    CHECK_EQ_I(rc, MARVIN_OK);
     for (int i = 0; i < 3000; i++) {
-        pin_test_sleep_ms(10);
-        pin_get_status(s, &st);
-        if (st.stop_reason != PIN_STOP_NONE && st.state == PIN_STATE_READY)
+        marvin_test_sleep_ms(10);
+        marvin_get_status(s, &st);
+        if (st.stop_reason != MARVIN_STOP_NONE && st.state == MARVIN_STATE_READY)
             break;
     }
-    CHECK_EQ_I(st.stop_reason, PIN_STOP_END_OF_TAPE);
+    CHECK_EQ_I(st.stop_reason, MARVIN_STOP_END_OF_TAPE);
     memset(end, 0, sizeof(*end));
     end->size = sizeof(*end);
-    CHECK_EQ_I(pin_get_capture_end_status(s, end), PIN_OK);
-    pin_close(s);
+    CHECK_EQ_I(marvin_get_capture_end_status(s, end), MARVIN_OK);
+    marvin_close(s);
 }
 
 /* The file has the tape's n frames, each `times` times. */
@@ -119,7 +119,7 @@ int main(int argc, char **argv)
     }
     fclose(f);
 
-    pin_status_snapshot_t e;
+    marvin_status_snapshot_t e;
     capture("half_in.dv", 1, 0, "half_a", &e);
     CHECK_EQ_I(e.frames, n);
     CHECK_EQ_I(e.frames_error, 0);

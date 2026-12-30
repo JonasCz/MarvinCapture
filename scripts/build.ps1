@@ -37,7 +37,7 @@
 .PARAMETER SkipGui    Build the native core and CLI only.
 .PARAMETER Clean      Delete build\windows-<arch>\ first (other platforms' output is kept).
 .PARAMETER NoSourceImages  The core does not look for FPGA images in the source tree
-                      (PIN_IMAGES_FROM_SOURCE=OFF; package-windows.ps1 passes it).
+                      (MARVIN_IMAGES_FROM_SOURCE=OFF; package-windows.ps1 passes it).
 .PARAMETER Arch       x64 or arm64 (default: this machine's).
 .PARAMETER Msys2      MSYS2 root (default C:\msys64).
 #>
@@ -78,7 +78,7 @@ function Run {
 # from the manifest). The shipped .rbf files are tracked in git; a missing or changed one is a warning
 # here, package-windows.ps1 refuses it.
 function Copy-AppImages([string]$Root, [string]$Dest) {
-    Run cmake @("-DPIN_SOURCE_DIR=$($Root -replace '\\', '/')", "-DPIN_IMAGES_DEST=$($Dest -replace '\\', '/')",
+    Run cmake @("-DMARVIN_SOURCE_DIR=$($Root -replace '\\', '/')", "-DMARVIN_IMAGES_DEST=$($Dest -replace '\\', '/')",
                 '-P', (Join-Path $Root 'cmake\app_images.cmake'))
 }
 
@@ -111,12 +111,12 @@ if ($ffStale -or -not (Test-Path $ffmpeg)) {
 
 # --- 2. Native core, CLIs, tests -----------------------------------------------
 Step "Configuring the native core ($Config)"
-# PIN_FFMPEG_PREFIX: CMake's processor detection is unreliable under MSYS2 (see src\sinks\CMakeLists.txt)
+# MARVIN_FFMPEG_PREFIX: CMake's processor detection is unreliable under MSYS2 (see src\sinks\CMakeLists.txt)
 # (the compiler comes from $env:CC, set above)
-# PIN_IMAGES_FROM_SOURCE always explicit: a package build (OFF) must not stick to the next dev build
+# MARVIN_IMAGES_FROM_SOURCE always explicit: a package build (OFF) must not stick to the next dev build
 $sourceImages = if ($NoSourceImages) { 'OFF' } else { 'ON' }
 Run cmake @('-G', 'Ninja', '-S', $root, '-B', $core, "-DCMAKE_BUILD_TYPE=$Config",
-            "-DPIN_FFMPEG_PREFIX=$($ffPrefix -replace '\\', '/')", "-DPIN_IMAGES_FROM_SOURCE=$sourceImages")
+            "-DMARVIN_FFMPEG_PREFIX=$($ffPrefix -replace '\\', '/')", "-DMARVIN_IMAGES_FROM_SOURCE=$sourceImages")
 Step 'Building the native core'
 Run cmake @('--build', $core)
 
@@ -138,7 +138,7 @@ Copy-Item (Join-Path $core 'MarvinPlayoutDV.exe') $dist -Force
 Copy-Item (Join-Path $core 'MarvinPlayoutAnalog.exe') $dist -Force
 Copy-Item (Join-Path $core 'marvin-core.dll') $dist -Force
 # The software video decoder, one DLL per CPU level (x86-64-v3 / v2); only built when rustup with a
-# nightly toolchain and the x86_64-pc-windows-gnu target is there (CMake option PIN_BUILD_DECODER).
+# nightly toolchain and the x86_64-pc-windows-gnu target is there (CMake option MARVIN_BUILD_DECODER).
 $decoderDlls = Get-ChildItem -Path $core -Filter 'marvindecode-*.dll' -ErrorAction SilentlyContinue
 if ($decoderDlls) {
     $decoderDlls | ForEach-Object { Copy-Item $_.FullName $dist -Force }
@@ -148,7 +148,7 @@ if ($decoderDlls) {
 Copy-Item (Join-Path $core 'libusb-1.0.dll') $dist -Force
 Copy-Item (Join-Path $ucrt 'libwinpthread-1.dll') $dist -Force
 # The CLI needs the DLLs copied above to start, so its help text is read only now.
-# The help text lives in src\engine\pin_script.c; docs\cli.md is generated from docs\cli.md.template.
+# The help text lives in src\engine\marvin_script.c; docs\cli.md is generated from docs\cli.md.template.
 $helpLines = & (Join-Path $dist 'MarvinCaptureCLI.exe') --help-text
 if ($LASTEXITCODE -ne 0 -or -not $helpLines) { throw "MarvinCaptureCLI.exe --help-text failed (exit code $LASTEXITCODE); docs\cli.md left as it was" }
 $helpText = $helpLines -join "`n"
@@ -162,7 +162,7 @@ Copy-AppImages $root (Join-Path $dist 'firmware')
 if (-not $SkipGui) {
     $proj = Join-Path $root 'gui\windows\MarvinCaptureGUI\MarvinCaptureGUI.csproj'
     # the exe's file / product version (Explorer, the installer's uninstall entry) from VERSION, as the
-    # About box (pin_app_version) and the macOS / Android builds take it
+    # About box (marvin_app_version) and the macOS / Android builds take it
     $appVersion = [string](Get-Content (Join-Path $root 'VERSION') -Raw | ConvertFrom-Json).version
     if ($Config -eq 'Release') {
         # publish, not build: trimming, ReadyToRun and the pruning of debug DLLs and WinUI

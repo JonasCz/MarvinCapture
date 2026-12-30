@@ -1,7 +1,7 @@
 # Retry of bad sections
 
 A DV or HDV capture with **Retry errors** on (GUI: "DV error repair" / "HDV error repair" in the DV / HDV tab,
-the mode behind its gear; `MarvinCaptureCLI --retry` (2 re-reads) or `--retry-attempts N`; `pin_capture_opts_t.retry`) reads a
+the mode behind its gear; `MarvinCaptureCLI --retry` (2 re-reads) or `--retry-attempts N`; `marvin_capture_opts_t.retry`) reads a
 damaged stretch of tape again, and keeps the best of every read in the file: DV block by block,
 HDV GOP by GOP. It replaces the old "capture passes" (capture the whole tape N times, merge
 afterwards with dvrescue): only the damaged spots are read again, the merge happens during the
@@ -19,23 +19,23 @@ have no retry.
 ## How it works
 
 The engine is hardware-free and unit-tested against a simulated tape and deck. The session feeds it the units and
-drives the deck for it (`retry_tick()` in `src/engine/pin_session.c`).
+drives the deck for it (`retry_tick()` in `src/engine/marvin_session.c`).
 
 | File in `src/engine` | What is in it |
 |---|---|
-| `pin_retry.[ch]` | API, settings, what comes in (push, tick), flush, HDV continuity counters |
-| `pin_retry_fifo.c` | the held frames: slots, the temporary file, letting them go; keys |
-| `pin_retry_section.c` | sections and attempts, when to go back, edges of recordings, scene changes |
-| `pin_retry_merge.c` | grading what arrives, merging a re-read into what is held |
-| `pin_retry_sound.c` | the late sound of a slow re-read |
-| `pin_retry_slow.c` | the slow modes |
-| `pin_retry_travel.c` | winding and finding the place; units kept aside; fallbacks; giving up |
-| `pin_retry_log.c` | the debug log and its totals |
-| `pin_retry_priv.h` | what these files share, and the fixed limits |
-| `pin_deckmodel.[ch]` | what is known about the deck, per way of winding |
-| `pin_tapemap.[ch]` | what was read of the tape: places, recording runs, picture fingerprints |
-| `pin_retryplan.[ch]` | what a plan costs in time and wear |
-| `pin_flightrec.[ch]` | the flight recorder |
+| `marvin_retry.[ch]` | API, settings, what comes in (push, tick), flush, HDV continuity counters |
+| `marvin_retry_fifo.c` | the held frames: slots, the temporary file, letting them go; keys |
+| `marvin_retry_section.c` | sections and attempts, when to go back, edges of recordings, scene changes |
+| `marvin_retry_merge.c` | grading what arrives, merging a re-read into what is held |
+| `marvin_retry_sound.c` | the late sound of a slow re-read |
+| `marvin_retry_slow.c` | the slow modes |
+| `marvin_retry_travel.c` | winding and finding the place; units kept aside; fallbacks; giving up |
+| `marvin_retry_log.c` | the debug log and its totals |
+| `marvin_retry_priv.h` | what these files share, and the fixed limits |
+| `marvin_deckmodel.[ch]` | what is known about the deck, per way of winding |
+| `marvin_tapemap.[ch]` | what was read of the tape: places, recording runs, picture fingerprints |
+| `marvin_retryplan.[ch]` | what a plan costs in time and wear |
+| `marvin_flightrec.[ch]` | the flight recorder |
 
 The measurements behind the deck model are in [reference/retry-deck-model.md](reference/retry-deck-model.md).
 
@@ -75,7 +75,7 @@ The measurements behind the deck model are in [reference/retry-deck-model.md](re
 
    **The end of the tape.** Many camcorders rewind by themselves when the tape runs out, sending
    reverse search pictures (timecode going back) and then, stopped, one still frame again and
-   again. The session keeps those out of the capture (`pin_playdir.h`, for any capture, with retry
+   again. The session keeps those out of the capture (`marvin_playdir.h`, for any capture, with retry
    or without): a unit whose timecode (HDV: GOP DTS) goes back (by more than two frames) a second
    time in a row within 10 s of the last frame played forward, or the same timecode ten times in a
    row, is not tape, nor are the keyless units after it, until frames follow each other forward
@@ -100,7 +100,7 @@ The measurements behind the deck model are in [reference/retry-deck-model.md](re
    held slots is a frame or GOP the first read lost in transit, and is put in. DV is merged block by
    block (`dv_error_block_map()`: the better grade wins), an HDV GOP is replaced whole when the
    re-read has fewer damaged pictures (or as many, and more of them). HDV continuity counters are
-   re-phased where reads join (`pin_retry_cc_fix_t`), so the raw `.m2t` and the MOV / MKV repair
+   re-phased where reads join (`marvin_retry_cc_fix_t`), so the raw `.m2t` and the MOV / MKV repair
    (`sink_hdvmux.c`) see one continuous stream; the PAT / PMT at the start of a file follow the
    file's own order (`hdv_psi_out`).
    **Timecodes in a dropout** (DV, `rt_keys_repair()`). In a dropout the deck loses its hold of the tape. The Panasonic NV-GS17
@@ -132,7 +132,7 @@ The measurements behind the deck model are in [reference/retry-deck-model.md](re
 "Retry errors, with slow play" (`--retry-slow`, `retry_slow`): the tape plays at normal speed, every re-read in slow
 play ([slow-play.md](slow-play.md)). Used on two whole tapes (Canon MV890, Panasonic NV-GS17, 2026-12-25). What those logs
 led to (the lead-in at normal speed, each speed once, the deck's own concealed frames) is tested in the simulation
-(`test_pin_retry`), **not on a deck yet**.
+(`test_marvin_retry`), **not on a deck yet**.
 
 - **The lead-in is played at normal speed**: PLAY goes out first, slow play about 2 s of tape before the section
   (learned, see "How far the tape moves with a command"; a second before the first bad frame is part of it), going by the timecode of what arrives.
@@ -159,7 +159,7 @@ led to (the lead-in at normal speed, each speed once, the deck's own concealed f
   section.
 - **A deck that slows the sound down** (Sony, 700-USB) sends it late, each channel by its own time
   ([slow-play.md](slow-play.md#what-decks-send)). The picture is mended at once, the sound at the end of the re-read (or
-  every 30 s of it) with the delay taken out (`src/engine/pin_sndalign.[ch]`, `sound_mend()` in `pin_retry_sound.c`):
+  every 30 s of it) with the delay taken out (`src/engine/marvin_sndalign.[ch]`, `sound_mend()` in `marvin_retry_sound.c`):
   - The delay is measured in every re-read, per channel, on up to 12 undamaged frames before and after the damage. Their
     samples are looked for in the slow read from 20 ms before to 187 ms after. At most 5 % may differ, and
     no second place may have even half of them right: silence and tones that repeat are no match.
@@ -175,7 +175,7 @@ led to (the lead-in at normal speed, each speed once, the deck's own concealed f
 ### When it goes back
 
 Tape that plays while a section is held costs nothing. A wind costs time and wear. So the engine works out both from
-what it knows of the deck (`pin_retryplan.h`), all in seconds:
+what it knows of the deck (`marvin_retryplan.h`), all in seconds:
 
     cost = time + wear
     wear = 0.2 x seconds the heads touch tape in retries + 10 x changes of direction + 2 x other changes
@@ -185,7 +185,7 @@ what it knows of the deck (`pin_retryplan.h`), all in seconds:
 that take about the same time. A change of direction counts high on purpose: slightly more time for fewer of them.
 
 - **Waiting for the next bad place.** At each new bad place the wait with the least expected cost is chosen
-  (`pin_plan_hold()`). A place that comes while it waits is read in the same sweep. If none comes, the tape waited for
+  (`marvin_plan_hold()`). A place that comes while it waits is read in the same sweep. If none comes, the tape waited for
   is passed twice more, and the next place gets a wind back of its own. How far off the next one is, is taken to be like
   the last 16 distances, each blurred (about times or divided by 2.2), newer ones weighing more, plus the weight of one
   distance spread over everything from 0.5 s to an hour: what is not known of the tape. So with nothing known the wait is
@@ -217,7 +217,7 @@ further back, so the same plan is never tried twice.
 ### The deck model
 
 Nothing about a camera is built in. Every command is a prediction (when the tape moves, how fast, how far it runs on,
-when pictures come), and what comes is compared with it (`pin_deckmodel.h`). Learned per way of winding: each of the
+when pictures come), and what comes is compared with it (`marvin_deckmodel.h`). Learned per way of winding: each of the
 7 reverse and 7 forward search operands, REW and FF.
 
 | Value | What it is |
@@ -250,7 +250,7 @@ earlier.
 
 ### Winding back
 
-Automatic (`--retry-wind auto|search|rew`, `retry_wind`, `pin_retry_back_t`; the GUIs always use
+Automatic (`--retry-wind auto|search|rew`, `retry_wind`, `marvin_retry_back_t`; the GUIs always use
 automatic):
 
 - **Reverse search** (AV/C PLAY with a FAST REVERSE operand, `00 20 c3 4f` .. `c3 49`): the deck
@@ -274,7 +274,7 @@ a preroll before the section: by the positions seen (search pictures, TIME CODE)
 time at the speed learned so far. Not before the deck can be moving: a deck plays on for a moment
 after the command, and a PLAY then leaves the tape where it is.
 
-A reverse search shows in TRANSPORT STATE as `c3 49` .. `c3 4f`; `pin_deck_state_from_avc()`
+A reverse search shows in TRANSPORT STATE as `c3 49` .. `c3 4f`; `marvin_deck_state_from_avc()`
 maps it to REWINDING (forward search `c3 39` .. `3f` to FAST_FORWARD). The retry tooltip says
 which search the camera takes and its speed ("Reverse search: PLAY 4D, 9x real time"), and how
 many winds were by search and by REW (`retry_searches`, `retry_search_op`, `retry_search_speed`).
@@ -299,7 +299,7 @@ This also covers a deck that keeps playing for a moment, a stale frame after PLA
 whose clock runs on as if the tape went on (Sony HDR-HC1E).
 
 A place is tape seconds since the capture's start. A timecode alone is never a place: home tapes start at
-00:00:00:00 again after the camera was off. The tape map (`pin_tapemap.h`) keeps, for everything read:
+00:00:00:00 again after the camera was off. The tape map (`marvin_tapemap.h`) keeps, for everything read:
 
 - **Timecode** (DV subcode, HDV DTS) in **recording runs**, stretches where it goes on as the tape does. A timecode
   gives one candidate per run; the one nearest to where the deck can be is taken.
@@ -452,16 +452,16 @@ If the temporary file cannot be written (drive full, no permission), the engine 
 with sections only (`retry_stats.spool_failed`).
 
 While it winds back and re-reads, the no-signal timeout and the time limit stand still, the status
-says what it does (`retry_phase`, `pin_format_retry_status()`: "Retry 2/3: rewinding 14s, 5 bad frames", "winding forward",
-"re-reading 14s at slow 2 (0.33x), 5 bad frames left", or "trying slow 2" while that speed is being measured), and a `PIN_EVT_RETRY` reports each change. The status keeps the counts (`retry_sections`,
+says what it does (`retry_phase`, `marvin_format_retry_status()`: "Retry 2/3: rewinding 14s, 5 bad frames", "winding forward",
+"re-reading 14s at slow 2 (0.33x), 5 bad frames left", or "trying slow 2" while that speed is being measured), and a `MARVIN_EVT_RETRY` reports each change. The status keeps the counts (`retry_sections`,
 `retry_fixed`, `retry_partly`, `retry_failed`, `retry_mended`, `retry_rewinds`, `retry_missing`, `retry_paused`, the learned
-`retry_wind_speed`, `retry_whole_tape`, `retry_spool_bytes`) after the capture, and `pin_format_retry_tooltip()` has them as text. Frame
+`retry_wind_speed`, `retry_whole_tape`, `retry_spool_bytes`) after the capture, and `marvin_format_retry_tooltip()` has them as text. Frame
 counts are those of what reached the file: a mended frame is counted once, as it is now; a frame a
 re-read found after it was lost in transit is taken off `frames_dropped`.
 
 The writer queue is never flooded (a full queue would end the capture): what leaves the FIFO is
 held to a quarter of the queue's capacity in backlog (`retry_budget()`), while new frames queue
-behind it; at the end of a capture the FIFO drains the same way (`pin_retry_flush_some()`), however
+behind it; at the end of a capture the FIFO drains the same way (`marvin_retry_flush_some()`), however
 much a whole-tape retry holds. The backlog includes what the MOV / MKV writer has taken and not checked yet (16 MB at most),
 and the session's lock is released in between, so the GUI goes on. If the output file fails meanwhile, what is still held goes
 raw into a file beside it, `NAME-rest.m2t` / `.dv`, and the message at the end names it.
@@ -473,7 +473,7 @@ tune the automatic choices:
 
 - **Start and end:** the settings, and what is known of the deck's winding.
 - **Per bad place** (`retry: bad place at`): how long it waits for the next one, the expected cost of that and of going back
-  at once (with wear), and the distances known. Not with a wait that was set (`pin_retry_cfg_t.join_s`), nor in the mode `whole`.
+  at once (with wear), and the distances known. Not with a wait that was set (`marvin_retry_cfg_t.join_s`), nor in the mode `whole`.
 - **Per command:** why. A wind back has its estimated cost and that of the other way (search or REW) and, at a section's
   first, one sweep against a visit for each place; a wind forward what playing, search and FF would cost.
 - **Per section:** where it is (tape seconds, timecodes), why it is re-read now, bad frames, damaged video and sound
@@ -502,16 +502,16 @@ No line is longer than 400 characters.
 
 ### The flight recorder
 
-The last 2 minutes of commands, answers, polls and units are kept in memory (`pin_flightrec.h`) and written to the log
+The last 2 minutes of commands, answers, polls and units are kept in memory (`marvin_flightrec.h`) and written to the log
 as `retry: fr ...` lines at a surprise (the first 10 of a capture). Such a log can be played back into the engine:
-`test_pin_retry play FILE` (`tests/engine/retry_play.h`) makes units up from the entries and checks that the engine
+`test_marvin_retry play FILE` (`tests/engine/retry_play.h`) makes units up from the entries and checks that the engine
 sends the same commands in the same order. A record that begins in mid-capture is compared from the first section that
 begins in it, with the settings and the deck model recorded then. Not in the record, so a playback can differ: the
 sound of slow re-reads, the distances between earlier bad places, the held tape from before the record, and the blind
 winds the model's speed was worked out from (only the speed). Pictures are made up: only whether a unit showed the
 tape's own picture at its timecode is kept for runs of units.
 
-Each line starts with `session: `. From the simulated deck (`PIN_TEST_LOG=1`); the lines of one section and the end:
+Each line starts with `session: `. From the simulated deck (`MARVIN_TEST_LOG=1`); the lines of one section and the end:
 
 ```
 retry: section 3: 43.0-45.2 s of tape (2.2 s), 4 bad frame(s), join gap 1.0 s, re-read because clean tape followed; damaged blocks: video 720 (even/odd tracks 360/360), sound 0; at 01:00:44:00-01:00:44:03 (4)
@@ -539,7 +539,7 @@ retry: the deck does not come back to the end of what was read (no picture after
 
 The engine keeps the last 2 minutes of commands, answers, TRANSPORT STATE, TIME CODE and one entry per unit (time,
 key, recording time, size, HDV damage, what was done with it; no picture data). A surprise writes them to the log, at
-most 10 times in a capture, as lines that begin with `fr` (format: `pin_flightrec.h`). Each entry is written once.
+most 10 times in a capture, as lines that begin with `fr` (format: `marvin_flightrec.h`). Each entry is written once.
 
 ```
 retry: fr 13.499999999999757 C search 4f
@@ -547,10 +547,10 @@ retry: fr 13.54~20.49 U 175 a dv k=90331+1 c=1000013@19,25*6 l=144000
 retry: fr 14.509999999999735 S playing
 ```
 
-From a dump to a test: `pin_flightrec_parse()` reads the lines back (the log's prefix and other lines are skipped).
+From a dump to a test: `marvin_flightrec_parse()` reads the lines back (the log's prefix and other lines are skipped).
 There is no tool yet that plays them into the engine. Read what the deck did from the entries, give the simulated deck
-(`tests/engine/retry_sim.h`) that behaviour, and add the test to `test_pin_retry.c` or a quirk to
-`test_pin_retry_decks.c`.
+(`tests/engine/retry_sim.h`) that behaviour, and add the test to `test_marvin_retry.c` or a quirk to
+`test_marvin_retry_decks.c`.
 
 ## Camera quirks
 
@@ -591,11 +591,11 @@ is the same; it is not stored per model.
 
 | Test | What it does |
 |---|---|
-| `test_pin_retry` | cases of its own on the simulated tape and deck. ctest: 9 shards (`shard I 9`); `decks N [FIRST [WAIT [1]]]`: N random HDV decks, with a set wait in s, 1: none sends the same data twice |
-| `test_pin_retry_decks` | random decks, DV, DV slow and HDV. ctest: 16 shards of 4 decks (seeds 0-63), and between them the seeds in `AGAIN` (in the test): decks that once lost tape, at least one for each cause |
-| `test_pin_deckmodel`, `test_pin_tapemap`, `test_pin_retryplan`, `test_pin_flightrec` | the parts on their own |
+| `test_marvin_retry` | cases of its own on the simulated tape and deck. ctest: 9 shards (`shard I 9`); `decks N [FIRST [WAIT [1]]]`: N random HDV decks, with a set wait in s, 1: none sends the same data twice |
+| `test_marvin_retry_decks` | random decks, DV, DV slow and HDV. ctest: 16 shards of 4 decks (seeds 0-63), and between them the seeds in `AGAIN` (in the test): decks that once lost tape, at least one for each cause |
+| `test_marvin_deckmodel`, `test_marvin_tapemap`, `test_marvin_retryplan`, `test_marvin_flightrec` | the parts on their own |
 
-`test_pin_retry_decks N [FIRST]` runs N decks from seed FIRST; `PIN_TEST_LOG=1` with N = 1 shows one deck. Classes:
+`test_marvin_retry_decks N [FIRST]` runs N decks from seed FIRST; `MARVIN_TEST_LOG=1` with N = 1 shows one deck. Classes:
 
 | Class | Which seeds | What must hold |
 |---|---|---|
@@ -609,7 +609,7 @@ so. Seeds that still fail:
 
 ### Without a dirty tape
 
-`PIN_TEST_RETRY_DAMAGE=12-12.2,30-30.3` (seconds of the capture, HDV) makes the pictures there count as damaged by a loss in
+`MARVIN_TEST_RETRY_DAMAGE=12-12.2,30-30.3` (seconds of the capture, HDV) makes the pictures there count as damaged by a loss in
 transit when they are first read: with a camera and a clean HDV tape, `MarvinCaptureCLI --retry --play --capture x.m2t` then
 winds back and re-reads them. Run with the engine of before the deck model: Sony HDR-HC1E, 2026-12-28: both places mended with one wind each (search 4F, about 5.7x, runs on
 6.7 s of tape after PLAY), 1530 pictures, the DTS without a jump. Canon HV10, the same day: both mended, the second with
@@ -645,7 +645,7 @@ end and re-reads from 1:00 (two rewinds in all).
 
 `tests/engine_replay/test_replay_retry.c` checks that a capture through the retry engine writes the
 same file and counts as one without it (DV and HDV, the replay device has no deck: seam
-`PIN_TEST_RETRY_REPLAY`).
+`MARVIN_TEST_RETRY_REPLAY`).
 
 ## Bench results (2026-11-20, 510-USB as virtual deck, 500-USB capturing)
 

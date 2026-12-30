@@ -1,5 +1,5 @@
 /* marvindecode: the software video decoder for raw analog capture (decode/ycdecode, Rust).
- * MarvinCapture loads it at run time (src/engine/pin_swdec.c); this header is the C ABI.
+ * MarvinCapture loads it at run time (src/engine/marvin_swdec.c); this header is the C ABI.
  * Keep in step with src/lib.rs; MCD_ABI_VERSION changes with any struct or function. */
 
 #ifndef MARVINDECODE_H

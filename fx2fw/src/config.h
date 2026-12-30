@@ -46,7 +46,7 @@
  * (400 kHz at VCC 2.5-5.5 V); the owner measured VCC 3.3 V and 2.7 kOhm pull-ups on the board
  * (2026-12-19), so a high is 3.3 V >= VIH 2.31 V and tR = 0.8473 * 2.7 kOhm * C stays under
  * 300 ns up to ~130 pF (docs/reference/fx2-firmware.md#i2c-speed). The host sets each model's speed with
- * I2C_SPEED right after the takeover anyway (pinnacle_bringup_i2c_khz, settings override
+ * I2C_SPEED right after the takeover anyway (marvin_hw_bringup_i2c_khz, settings override
  * [USB] deluxe_i2c_khz=100). Build with -DI2C_START_400K=0 for the inherited rate. */
 #ifndef I2C_START_400K
 #define I2C_START_400K 1

@@ -105,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func scheduleMenuDump(waited: Double = 0) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, let menus = menuController else { return }
-            let ready = appModel?.window.sessionState == PIN_STATE_READY
+            let ready = appModel?.window.sessionState == MARVIN_STATE_READY
             if !ready && waited < 8 && appModel != nil { scheduleMenuDump(waited: waited + 0.25); return }
             print(menus.dump(), terminator: "")
             print("== First responder: \(String(describing: windowController?.window?.firstResponder.map { type(of: $0) }))")
@@ -115,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         dockTile?.clear()
-        appModel?.shutdown()   // closes and waits (pin_close_wait); the close flow has stopped any capture before this
+        appModel?.shutdown()   // closes and waits (marvin_close_wait); the close flow has stopped any capture before this
         if let code = exitCode { exit(code) }
     }
 

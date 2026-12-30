@@ -27,15 +27,15 @@ enum Startup {
     }
 
     static func run() -> Result {
-        guard Pin.apiVersionMatches else {
+        guard Marvin.apiVersionMatches else {
             return .failed("""
-                The core library (libmarvin-core.dylib) has API version \(Pin.apiVersion), \
-                but this app was built for version \(Pin.expectedApiVersion).
+                The core library (libmarvin-core.dylib) has API version \(Marvin.apiVersion), \
+                but this app was built for version \(Marvin.expectedApiVersion).
 
                 The app and the core library do not belong together. Rebuild with \
                 scripts/build.sh, or reinstall the app.
 
-                Core: \(Pin.versionString)
+                Core: \(Marvin.versionString)
                 """)
         }
         // Firmware lives in Contents/Resources/firmware (non-code files in
@@ -44,7 +44,7 @@ enum Startup {
             let fw = res.appendingPathComponent("firmware", isDirectory: true)
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: fw.path, isDirectory: &isDir), isDir.boolValue {
-                Pin.setFirmwareDir(fw.path)
+                Marvin.setFirmwareDir(fw.path)
             }
         }
         return .ok

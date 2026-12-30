@@ -18,25 +18,25 @@ Each platform gets its own GUI codebase (`gui/windows/`, a C# WinUI 3 app;
 every piece of logic that isn't UI in the core** (`src/engine`, `src/api`) and keep
 the per-platform code to widgets, dialogs, bindings and the native call layer.
 Before writing C# or Swift logic, ask "would the other GUI need this too?". If yes,
-it goes in the core and the GUI calls it through `pin_api.h`. Examples already done that way: output naming
-and collision/free-space checks (`pin_check_output`), file name validation
-(`pin_naming_validate`, `pin_validate_output_name` for the typed name, `pin_check_text_lengths` for the 1023-byte path / 255-byte title limit of the fixed option fields), settings, command-line parsing, scene splitting, the next
-file number (`pin_next_file_number`), every status-bar / device-list text
-(`pin_format_status_short`, `pin_format_signal`, `pin_format_frames`,
-`pin_format_sizes`, `pin_format_storage_*`, `pin_format_bytes`,
-`pin_device_status_text`, `pin_device_unavailable_reason`, `pin_no_devices_hint`,
-... in `pin_api.h`, "ready-made texts") and the button enable rules
-(`pin_deck_cmd_allowed`, `pin_capture_action_allowed`). The text helpers are in
-`src/engine/pin_ui_text.c` (pure) and `src/api/pin_api.c` (snapshot / device based;
-tested by `tests/engine/test_pin_ui_api.c`). A new status
+it goes in the core and the GUI calls it through `marvin_api.h`. Examples already done that way: output naming
+and collision/free-space checks (`marvin_check_output`), file name validation
+(`marvin_naming_validate`, `marvin_validate_output_name` for the typed name, `marvin_check_text_lengths` for the 1023-byte path / 255-byte title limit of the fixed option fields), settings, command-line parsing, scene splitting, the next
+file number (`marvin_next_file_number`), every status-bar / device-list text
+(`marvin_format_status_short`, `marvin_format_signal`, `marvin_format_frames`,
+`marvin_format_sizes`, `marvin_format_storage_*`, `marvin_format_bytes`,
+`marvin_device_status_text`, `marvin_device_unavailable_reason`, `marvin_no_devices_hint`,
+... in `marvin_api.h`, "ready-made texts") and the button enable rules
+(`marvin_deck_cmd_allowed`, `marvin_capture_action_allowed`). The text helpers are in
+`src/engine/marvin_ui_text.c` (pure) and `src/api/marvin_api.c` (snapshot / device based;
+tested by `tests/engine/test_marvin_ui_api.c`). A new status
 text or enable rule goes there, not into C#.
 
 Core change checklist: function in `src/engine/*.c` + declaration in its
-header, expose through `src/api/pin_api.[ch]` if the GUI needs it, add a test in
+header, expose through `src/api/marvin_api.[ch]` if the GUI needs it, add a test in
 `tests/engine/` (registered in `src/engine/CMakeLists.txt`), and mirror any new
 API/struct/enum in `Interop/Native*.cs` (Windows; macOS imports the header, so
-only a thin wrapper in `Core/Pin.swift`, if any). Prefer reusing an existing call (e.g.
-`pin_check_output` already returns a message the GUI shows) over a new export.
+only a thin wrapper in `Core/Marvin.swift`, if any). Prefer reusing an existing call (e.g.
+`marvin_check_output` already returns a message the GUI shows) over a new export.
 
 ## Where things are (gui/windows/MarvinCaptureGUI)
 
@@ -48,13 +48,13 @@ only a thin wrapper in `Core/Pin.swift`, if any). Prefer reusing an existing cal
   shows dialogs, then `VM.StartCapture`.
 - `ViewModels/MainViewModel.cs`: all state (CommunityToolkit.Mvvm
   `[ObservableProperty]`; `partial void OnXChanged` hooks). `BuildCaptureOpts`
-  turns UI state into `PinCaptureOpts`; `LoadSettings` / `SaveSetting` persist
+  turns UI state into `MarvinCaptureOpts`; `LoadSettings` / `SaveSetting` persist
   (keys `gui.*`, stored via the core settings); `ApplyLaunch` applies command
   line presets.
 - `ViewModels/KindSettingsViewModel.cs` + `Views/KindSettingsView.xaml`: the
   per-kind (DV, HDV) format / aspect / split / idle / retry options ("<Kind> error repair": check box
   `gui.retry_<kind>`; behind the gear, each kind its own, the mode `gui.repair_mode_<kind>`, `gui.retry_attempts_<kind>`,
-  `gui.retry_ignore_<kind>`, `gui.slow_speed_<kind>`; modes and rules `pin_repair_*` / `pin_slow_speed_*`; window, preroll,
+  `gui.retry_ignore_<kind>`, `gui.slow_speed_<kind>`; modes and rules `marvin_repair_*` / `marvin_slow_speed_*`; window, preroll,
   storage, trigger and wind are automatic, CLI only; docs/retry.md, docs/slow-play.md). Aspect and title are
   per kind in the capture options too (`Aspect` = analog / DV files, `AspectHdv` = HDV
   files; the name always goes into `Title`, the core drops it where the format has none);
@@ -62,37 +62,37 @@ only a thin wrapper in `Core/Pin.swift`, if any). Prefer reusing an existing cal
   shown; the tab follows the stream). The
   aspect drop-down ("Display aspect ratio") is in the format's settings flyout (the gear), hidden while its format has no `SupportsAspect` (raw `.dv` /
   `.m2t`), and `EffectiveAspect` (Auto then) is what the capture and the preview get. The
-  name and aspect tooltips are the core's (`pin_format_title_help`, `pin_format_aspect_help`).
+  name and aspect tooltips are the core's (`marvin_format_title_help`, `marvin_format_aspect_help`).
   macOS and Android do the same (`effectiveAspectIndex`, `Settings.effectiveAspect`).
   "Split into scenes" binds `SplitChecked` (on while the format's `SceneSplitForced`: HDV MOV /
   MKV always split; `SplitIntoScenes` keeps the user's choice), tooltip `SplitHelp`
-  (`pin_format_scene_split_help`); macOS `splitChecked` / `splitHelp`, Android
+  (`marvin_format_scene_split_help`); macOS `splitChecked` / `splitHelp`, Android
   `Core.FMT_SPLIT_FORCED`.
 - Format settings (display aspect ratio, deinterlace, quality; FFV1 compression is gone, always "smallest"): `ViewModels/FormatOptionsViewModel.cs`
   holds `FormatChoices` (the stored values, -1 = the format's default; keys
   `gui.deinterlace_analog` / `_dv`, `gui.quality_analog` / `_dv`, `gui.pcm_audio` (HDV MOV), `gui.pcm_audio_mkv`, `gui.timecode_track`, the
   Android app's; DV and HDV share the DV ones; saved in `MainViewModel.OnFormatChoiceChanged`)
   and `FormatOptionsViewModel` (one per format drop-down: `MainViewModel.AnalogFormatOptions`,
-  `KindSettingsViewModel.FormatOptions`; everything from `pin_format_options()`,
-  `pin_format_warning()`, `pin_format_quality_hint()`). `Views/FormatOptionsView.xaml` is the
+  `KindSettingsViewModel.FormatOptions`; everything from `marvin_format_options()`,
+  `marvin_format_warning()`, `marvin_format_quality_hint()`). `Views/FormatOptionsView.xaml` is the
   Flyout of the gear right of each format drop-down, set as `Flyout.Content` in code
   (constructor injection, like `KindSettingsView`). The warning is an InfoBar under the drop-down.
-- Analog controls: `ControlSliderViewModel` (macOS `ControlSliderModel`) is one `pin_control_t`; the
-  proc-amp sliders, the audio gain and the decoder options (`PIN_CTL_VIDEO_AGC` on: `MainViewModel.DecoderOptions`,
-  shown as slider / toggle / choice by `pin_control_kind`, texts from `pin_format_control_value` and
-  `pin_control_help`) all save as `gui.control_<id>`. The decoder options and the video standard are in
+- Analog controls: `ControlSliderViewModel` (macOS `ControlSliderModel`) is one `marvin_control_t`; the
+  proc-amp sliders, the audio gain and the decoder options (`MARVIN_CTL_VIDEO_AGC` on: `MainViewModel.DecoderOptions`,
+  shown as slider / toggle / choice by `marvin_control_kind`, texts from `marvin_format_control_value` and
+  `marvin_control_help`) all save as `gui.control_<id>`. The decoder options and the video standard are in
   `Views/DecoderOptionsView.xaml`, the flyout of the "Additional options" gear (macOS
   `Sidebar/DecoderOptionsView.swift`, a grouped Form in a popover); a change re-reads every control
   (`RefreshControls`), because the core decides which are enabled (a fixed gain only without its AGC, ...).
   Android has none of the decoder options.
 - Format lists: **empty until the encoder probe is done.** `MainViewModel.ProbeEncoders`
-  (called first thing in the `MainWindow` constructor) runs `pin_encoders_probe()` on a worker
+  (called first thing in the `MainWindow` constructor) runs `marvin_encoders_probe()` on a worker
   thread, then `RefreshFormats` fills the analog, DV and HDV lists. Never call `Native.Formats`
   on the UI thread before that: listing the analog or DV formats runs the probe (50-300 ms per
   encoder). Saved / command-line formats go through `SelectAnalogFormat` /
   `KindSettingsViewModel.ApplyFormat`, which remember the wanted one for the refresh.
 - `Interop/`: `Native.cs` (P/Invoke), `NativeStructs.cs`, `NativeEnums.cs`. Enum
-  members are prefixed like `PinStatus.ErrArg` (not `Arg`).
+  members are prefixed like `MarvinStatus.ErrArg` (not `Arg`).
 - Output path = `OutputDir` + `Name` (analog: `AnalogOutputDir`/`AnalogName`,
   DV/HDV shared: `DvOutputDir`/`DvName`); `AnalogOutputPath` / `DvOutputPath` are
   computed. The name box is also the embedded title (no separate Title field), always passed.
@@ -102,33 +102,33 @@ only a thin wrapper in `Core/Pin.swift`, if any). Prefer reusing an existing cal
 
 - `Interop/Native.cs` uses source-generated `[LibraryImport]` (private) with a
   friendly public wrapper. Size-versioned structs the core fills are passed by
-  `ref`, never `out` (`out` zero-inits and wipes `size`, giving `PIN_ERR_ABI`).
+  `ref`, never `out` (`out` zero-inits and wipes `size`, giving `MARVIN_ERR_ABI`).
 - Fixed-size embedded UTF-8 strings in structs (`Path`, `Title`, ...) go through
   `Utf8Fixed` property wrappers in `NativeStructs.cs`. A new field in
-  `pin_capture_opts_t` must be added in the same order/size in C and C#. Structs whose size
-  the core checks exactly (`pin_format_options_t`: `size != sizeof` is `PIN_ERR_ABI`) must match
-  byte for byte; appended fields of `pin_capture_opts_t` / `pin_script_settings_t` are fine
+  `marvin_capture_opts_t` must be added in the same order/size in C and C#. Structs whose size
+  the core checks exactly (`marvin_format_options_t`: `size != sizeof` is `MARVIN_ERR_ABI`) must match
+  byte for byte; appended fields of `marvin_capture_opts_t` / `marvin_script_settings_t` are fine
   because the core also takes the older sizes.
-- Settings: `Native.SettingsGet/Set` -> core `pin_settings_get/set`. Keys are
+- Settings: `Native.SettingsGet/Set` -> core `marvin_settings_get/set`. Keys are
   `gui.*`, all best-effort (try/catch). Writes are suppressed while `_loading`.
   Add the save in the `OnXChanged` hook and the load in `LoadSettings`. Options
   are **per device**: `SaveSetting`/`LoadSetting` prefix the key with
-  `dev_<GUID>.` (core `pin_device_settings_key`, scope `_settingsScope`), and
+  `dev_<GUID>.` (core `marvin_device_settings_key`, scope `_settingsScope`), and
   `OnSelectedDeviceChanged` reloads them when another device is selected (no
   device = defaults, nothing saved). Only window geometry, `gui.last_device`
   and `gui.muted` are global: use `SaveGlobalSetting`/`LoadGlobalSetting`.
   Startup order matters: select the device (loads its settings), then
   `ApplyLaunch`, then open. No migration of old flat keys. Which device is selected
-  while none is open is the core's `pin_device_pick_initial` (with its note for the
-  InfoBar); what is stored as `gui.last_device` is `pin_device_remember_value`.
+  while none is open is the core's `marvin_device_pick_initial` (with its note for the
+  InfoBar); what is stored as `gui.last_device` is `marvin_device_remember_value`.
   Agents: the Bash tool's sandbox has its own copy of `%APPDATA%` files: read or
   edit the GUI's `settings.ini` with PowerShell.
-- Command line: the core parses it (`pin_script_parse`, language in
+- Command line: the core parses it (`marvin_script_parse`, language in
   `docs/cli.md`); the GUI applies the settings it has fields for
-  (`pin_script_settings`) in `ApplyScriptSettings`, and runs the steps with
-  `pin_script_run` once READY (`MainWindow.RunPendingScriptIfReady`; `PIN_EVT_STEP`
-  / `PIN_EVT_DONE` in `HandleEvent`). Docs: `gui/windows/README.md`.
-  `--debug` (the shared parser's `pin_script_debug`) sets `pin_set_log_level(0)`
+  (`marvin_script_settings`) in `ApplyScriptSettings`, and runs the steps with
+  `marvin_script_run` once READY (`MainWindow.RunPendingScriptIfReady`; `MARVIN_EVT_STEP`
+  / `MARVIN_EVT_DONE` in `HandleEvent`). Docs: `gui/windows/README.md`.
+  `--debug` (the shared parser's `marvin_script_debug`) sets `marvin_set_log_level(0)`
   in `ParseCommandLine` so `ConsoleOutput` mirrors the core's debug log; there
   is no environment variable for it any more.
 - Tab order / accessibility: give controls `AutomationProperties.Name` (and
@@ -145,7 +145,7 @@ that carries its 24 DIP left margin (a collapsed host leaves no gap).
 fit next to the file text's 80 DIP, collapses free-space, recording date, frames, storage, time, deck
 in that order (the file text is the first item, deck the second) (re-run on size and on the text properties changing).
 Properties are set in `MainViewModel.ApplyStatus` straight from the core
-snapshot (the strings come from the `pin_format_*` calls via `Native.Format*`); counters (`frames_error`, `clip_*`, `total_bytes_written`,
+snapshot (the strings come from the `marvin_format_*` calls via `Native.Format*`); counters (`frames_error`, `clip_*`, `total_bytes_written`,
 `est_seconds_left`) and the format label (`video_label`) are the core's, never
 computed in C#. Low-disk uses two copies of the storage elements toggled by
 `DiskLow`. Minimum window width is 1000 DIP.
@@ -155,7 +155,7 @@ computed in C#. Low-disk uses two copies of the storage elements toggled by
 - Core debug log: start `build\windows-x86_64\dist\MarvinCaptureGUI.exe --debug` from a console or
   with stdout redirected to a file (AV/C traffic, bring-up steps; `docs/cli.md`).
 - Every GUI also writes the log to `MarvinCapture-<date>-<time>-<pid>.log` in the temp dir
-  (`pin_log_file_start`, written by the core from the logging thread). A window that stops
+  (`marvin_log_file_start`, written by the core from the logging thread). A window that stops
   responding shows up there as `diag:` lines: UI heartbeat silence with the call the UI
   thread is in, slow / stuck API calls, long waits for and holds of the session lock
   (docs/usage.md, "The GUI's log file").
@@ -180,15 +180,15 @@ computed in C#. Low-disk uses two copies of the storage elements toggled by
 A GUI's UI thread never waits for USB, a lock held by the session's worker for USB, or a
 close. The rules that keep it so:
 
-- Device list: `pin_devices_list` (the device watcher's last list; -1 until the first one is
-  made: show `pin_devices_list_text(-1)` and pick the device when `pin_devices_wait` reports
-  it). Never `pin_enumerate` (it opens devices for their GUID) on the UI thread.
-- Close: `pin_close_async` (Windows: the `PinSessionHandle` release; macOS: `Pin.close`). A
+- Device list: `marvin_devices_list` (the device watcher's last list; -1 until the first one is
+  made: show `marvin_devices_list_text(-1)` and pick the device when `marvin_devices_wait` reports
+  it). Never `marvin_enumerate` (it opens devices for their GUID) on the UI thread.
+- Close: `marvin_close_async` (Windows: the `MarvinSessionHandle` release; macOS: `Marvin.close`). A
   reopen of the same device right after succeeds; its worker waits for the close
-  ("Waiting for the device to be released"). At the end of the program `pin_close_wait`.
-  Android closes on its own "Core open/close" thread and keeps `pin_close` there.
-- `pin_open` by id does not enumerate; only an open by serial does.
-- The status tick calls `pin_ui_heartbeat(1)`; `0` when the window goes (macOS also while
+  ("Waiting for the device to be released"). At the end of the program `marvin_close_wait`.
+  Android closes on its own "Core open/close" thread and keeps `marvin_close` there.
+- `marvin_open` by id does not enumerate; only an open by serial does.
+- The status tick calls `marvin_ui_heartbeat(1)`; `0` when the window goes (macOS also while
   hidden and idle, Android while the activity is not visible).
 
 ## Gotchas
@@ -251,7 +251,7 @@ close. The rules that keep it so:
   bitmap stretched to it), so while `IconicThumbnail.IsActive` the clip is the bitmap's own rectangle.
   Both kinds of thumbnail are always 4:3, a 16:9 picture cropped at the sides.
 - Thumbnail-button clicks go through the same view-model enable rules and
-  `StartCaptureAsync` as the window buttons; Stop uses `PIN_STOP_DECK_AS_STARTED`.
+  `StartCaptureAsync` as the window buttons; Stop uses `MARVIN_STOP_DECK_AS_STARTED`.
 
 ## Build / verify
 
@@ -280,23 +280,23 @@ AppKit owns the app, the window and the menus; SwiftUI is hosted inside the wind
   (close / quit while capturing), `CaptureFlow` (start: plan, confirmation sheets,
   start), `Alerts` (one NSAlert sheet at a time), `NewWindow` (+ `Instance`),
   `Startup` (API version probe, firmware dir), `SnapshotHook`.
-- `Core/Pin.swift`: stateless wrappers over `pin_api.h` (formatting, settings,
+- `Core/Marvin.swift`: stateless wrappers over `marvin_api.h` (formatting, settings,
   script, devices). `CoreString.swift`: `cString` / `setCString` for the `char[N]`
   tuple fields. The C API comes in as module `CMarvinCore`
   (`Sources/CMarvinCore/module.modulemap`, no copy of the header): **no hand
   mirroring of structs / enums**; a new C function is usable in Swift as soon as
-  it is in `pin_api.h`. Size-versioned structs: set `size` yourself (see the
+  it is in `marvin_api.h`. Size-versioned structs: set `size` yourself (see the
   `make*` helpers), pass by `&`.
 - `Models/WindowModel.swift`: all window state and logic (the macOS
   MainViewModel + the non-view part of MainWindow.xaml.cs): settings load / save,
   device watch, open / close session, `buildCaptureOpts`, `planCapture` /
   `startCapture`, the 100 ms `tick()` (status + events) and the 30 Hz meter timer,
-  `applyStatus`, `handleEvent`. `AppModel`: command line (`pin_script_parse`).
+  `applyStatus`, `handleEvent`. `AppModel`: command line (`marvin_script_parse`).
   `KindSettingsModel` (DV / HDV tab), `ControlSliderModel`, `DeviceItem`,
   `FormatItem`. All `@MainActor @Observable`; non-observed state is
   `@ObservationIgnored`. `FormatOptionsModel.swift`: `FormatChoices` (stored deinterlace /
   quality / FFV1 values, same keys as Windows and Android), `FormatOptions`
-  (`pin_format_options_t` as Swift strings) and `FormatOptionsModel` (one per format picker:
+  (`marvin_format_options_t` as Swift strings) and `FormatOptionsModel` (one per format picker:
   `analogFormatOptions`, `KindSettingsModel.formatOptions`). The format lists are empty until
   `probeEncoders()` (a detached task started in `WindowModel.init`) returns and
   `refreshFormats()` fills them; never list formats on the main thread before that.
@@ -311,7 +311,7 @@ AppKit owns the app, the window and the menus; SwiftUI is hosted inside the wind
   recording date, frames, storage, time, deck: same as `FitStatusBar` on Windows).
 
 Rules like on Windows: every text and enable rule comes from the core
-(`pin_format_*`, `pin_deck_cmd_allowed`, `pin_capture_action_allowed`); settings
+(`marvin_format_*`, `marvin_deck_cmd_allowed`, `marvin_capture_action_allowed`); settings
 are per device (`saveSetting` / `loadSetting` add the `dev_<GUID>.` scope) with
 writes suppressed while `loading`; the window frame is AppKit's autosave, not a
 setting. A model property a view reads is plain (observed); wiring (callbacks, timers,
@@ -319,8 +319,8 @@ the preview / audio seams) is `@ObservationIgnored`.
 
 ### Threading contracts (do not break)
 
-- **Preview render thread.** `PreviewRenderer` blocks in `pin_preview_wait`, takes
-  frames with `pin_preview_lock_due`, and only enters the core through `enterCore()`,
+- **Preview render thread.** `PreviewRenderer` blocks in `marvin_preview_wait`, takes
+  frames with `marvin_preview_lock_due`, and only enters the core through `enterCore()`,
   which hands out the session while it is attached and marks `inCore`.
   `PreviewSink.detach()` is synchronous: when it returns the thread is out of the
   core. Locks: `state` (handshake, flags) and `gate` (all Metal / layer use), never
@@ -331,13 +331,13 @@ the preview / audio seams) is `@ObservationIgnored`.
   try-locks (silence for that buffer if the main thread holds it), `detach()` takes
   the lock and clears the session.
 - **Close order** (`WindowModel.closeSession`): `audio.stop()`, `audio.detach()`,
-  `preview.detach()`, then `pin_close_async` (the core closes on its own thread; quitting
-  waits with `pin_close_wait`).
+  `preview.detach()`, then `marvin_close_async` (the core closes on its own thread; quitting
+  waits with `marvin_close_wait`).
   Never call into a session after detach. Callers stop a running capture and wait
   for READY first (`CloseFlow`).
-- **Device watch thread**: blocked in `pin_devices_wait`; hands changes to the main
+- **Device watch thread**: blocked in `marvin_devices_wait`; hands changes to the main
   actor with `DispatchQueue.main.async { MainActor.assumeIsolated { ... } }`;
-  `shutdown()` sets its stop flag and calls `pin_devices_wake`.
+  `shutdown()` sets its stop flag and calls `marvin_devices_wake`.
 - Everything else (timers, views, models) runs on the main thread; timers are
   added in `.common` modes so they keep running while menus are open and while
   AppKit waits for a `terminateLater` reply. The close flow always answers a
@@ -403,11 +403,11 @@ multi-pass, no command line. Docs: `gui/android/README.md`.
 ### Where things are
 
 - `app/src/main/cpp/` (C, built by `scripts/build-android-native.sh`, not by Gradle):
-  `marvin_jni.c` (the `pin_api.h` wrappers as static natives of `Core`), `preview.c`
+  `marvin_jni.c` (the `marvin_api.h` wrappers as static natives of `Core`), `preview.c`
   (EGL + GLES 3 renderer), `audio.c` (AAudio monitor + low-latency keep-alive).
 - `app/src/main/java/jonascz/marvincapture/`: `Core` (natives, mirrored enum values and
   the array indices of `getStatus` / capture options: **keep them in step with
-  `pin_api.h` and `marvin_jni.c`**), `CaptureService` (session, USB connection, capture,
+  `marvin_api.h` and `marvin_jni.c`**), `CaptureService` (session, USB connection, capture,
   notification, wake lock, keep-alive, event queue, `buildPlan` = buildCaptureOpts),
   `MainActivity` (screen, USB discovery / permission, capture flow = planCapture),
   `OptionsPanel`, `Settings` (cached `gui.*` keys, global: no `dev_<GUID>.` scope),
@@ -415,8 +415,8 @@ multi-pass, no command line. Docs: `gui/android/README.md`.
   `docs/logo.html`; the launcher icon in `res/drawable/ic_launcher_foreground.xml` is
   the still pose: keep both in step with the logo).
 - `LibraryView` (grid, thumbnails) and `PlayerView` (one player UI over two engines: the
-  core's `pin_player_*` for what the core decodes, `VideoView` when `pin_player_open` says
-  `PIN_ERR_CODEC`; the core engine uses `MarvinApp.playerRenderer()` / `playerMonitor()`,
+  core's `marvin_player_*` for what the core decodes, `VideoView` when `marvin_player_open` says
+  `MARVIN_ERR_CODEC`; the core engine uses `MarvinApp.playerRenderer()` / `playerMonitor()`,
   their own renderer and AAudio monitor, attached with `previewAttachPlayer` /
   `audioAttachPlayer`).
 - Views are built in code (`Ui` helpers), there is no layout XML.
@@ -433,9 +433,9 @@ Then `scripts/build-android-native.sh --abi x86_64` and the Gradle build.
 ### Threading contracts (do not break)
 
 - Main thread: everything Java. The service's tick (5 Hz visible, 1 Hz otherwise) is
-  the **only** caller of `pin_get_status` / `pin_poll_event` for the session (audio peaks
+  the **only** caller of `marvin_get_status` / `marvin_poll_event` for the session (audio peaks
   are "since the previous read"); the activity gets the snapshot from it.
-- `pin_close` blocks while files are finalised: it runs on the service's single
+- `marvin_close` blocks while files are finalised: it runs on the service's single
   "Core open/close" thread, after `audioDetach` and `previewDetach` (both synchronous),
   and the `UsbDeviceConnection` is closed only after it returned. Opens queue on the
   same thread.
@@ -443,11 +443,11 @@ Then `scripts/build-android-native.sh --abi x86_64` and the Gradle build.
   `previewDetach` and `previewSetSurface` wait for it (the latter until the old EGL
   surface is gone, so `surfaceDestroyed` may return).
 - AAudio callback: only try-locks the monitor's lock; `audioDetach` takes it.
-- Player: `pin_player_open` / `pin_player_close` run on `PlayerView`'s worker thread,
-  `pin_player_close` only after `previewDetach` and `audioDetach`. Nothing else
+- Player: `marvin_player_open` / `marvin_player_close` run on `PlayerView`'s worker thread,
+  `marvin_player_close` only after `previewDetach` and `audioDetach`. Nothing else
   of the player is called while it closes.
 - No blocking work on the main thread: the encoder probe runs on a worker thread at
-  start-up (`Formats.probe`); `pin_formats()` is only called after it.
+  start-up (`Formats.probe`); `marvin_formats()` is only called after it.
 
 ### Gotchas
 
@@ -457,9 +457,9 @@ Then `scripts/build-android-native.sh --abi x86_64` and the Gradle build.
 - The foreground service type is `connectedDevice` for USB and `mediaPlayback` for the
   replay device (no USB permission, so `connectedDevice` would throw on API 34+).
 - `ACTION_USB_DEVICE_DETACHED` during a capture: the service waits for the core to end
-  the capture (it finalises and reports `PIN_STOP_DEVICE_LOST`) before closing, else the
+  the capture (it finalises and reports `MARVIN_STOP_DEVICE_LOST`) before closing, else the
   capture-ended event is lost with the session.
-- The output folder must exist before `pin_set_output_hint`, or the core cannot measure
+- The output folder must exist before `marvin_set_output_hint`, or the core cannot measure
   free space (the service creates it).
 - Back: `OnBackInvokedCallback` from API 33 (`enableOnBackInvokedCallback="true"`),
   `onBackPressed` for API 30-32.
@@ -480,5 +480,5 @@ emulator renders slowly: `adb exec-out screencap` may return black frames, use
 
 ## Trying the Windows GUI without touching a device
 
-`PIN_REPLAY` alone is not enough: the GUI opens the unit it remembers, a real one. Name the replay too:
-`$env:PIN_REPLAY="C:\...\dv-pal.dv"; MarvinCaptureGUI.exe --device replay:dv-pal.dv` (the title then says "Replay").
+`MARVIN_REPLAY` alone is not enough: the GUI opens the unit it remembers, a real one. Name the replay too:
+`$env:MARVIN_REPLAY="C:\...\dv-pal.dv"; MarvinCaptureGUI.exe --device replay:dv-pal.dv` (the title then says "Replay").

@@ -14,12 +14,12 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-/* MarvinFpgaTool fw-dv-out: options and checks; the run is pin_dvout_run (src/engine/pin_dvout.c). */
+/* MarvinFpgaTool fw-dv-out: options and checks; the run is marvin_dvout_run (src/engine/marvin_dvout.c). */
 
 #include "marvin_fpga_dvout.h"
 
-#include "pin_fpkt.h"
-#include "pin_pci.h"
+#include "marvin_fpkt.h"
+#include "marvin_pci.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +30,7 @@
 int fw_dv_out_parse(int argc, char **argv, fw_dv_out_opts_t *o)
 {
     memset(o, 0, sizeof(*o));
-    pin_dvout_opts_default(&o->run);
+    marvin_dvout_opts_default(&o->run);
     o->image = FW_DV_OUT_DEF_IMAGE;
     for (int i = 0; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -131,15 +131,15 @@ int fw_dv_out_check(const fw_dv_out_opts_t *o)
         return 1;
     }
     /* dvout drives the dv image's PCI pads and never FD (FD is an input): its pad lists must be within
-     * the dv image's own (pin_pci_lint_dv_ok); --force does not apply to PCI images */
-    pin_fpkt_lint_t lt;
+     * the dv image's own (marvin_pci_lint_dv_ok); --force does not apply to PCI images */
+    marvin_fpkt_lint_t lt;
     char why[200];
-    int lr = pin_fpkt_lint_read(o->image, &lt);
-    if (lr != PIN_FPKT_LINT_OK) {
-        fprintf(stderr, "error: fw-dv-out: not loaded: %s (%s)\n", pin_fpkt_lint_text(lr), o->image);
+    int lr = marvin_fpkt_lint_read(o->image, &lt);
+    if (lr != MARVIN_FPKT_LINT_OK) {
+        fprintf(stderr, "error: fw-dv-out: not loaded: %s (%s)\n", marvin_fpkt_lint_text(lr), o->image);
         return 1;
     }
-    if (!pin_pci_lint_dv_ok(&lt, why, sizeof(why))) {
+    if (!marvin_pci_lint_dv_ok(&lt, why, sizeof(why))) {
         fprintf(stderr, "error: fw-dv-out: not loaded: the pad lists are not within the dv image's: %s\n", why);
         return 1;
     }
@@ -154,12 +154,12 @@ static void fdo_print_stdout(void *user, int status, const char *line)
     fputs(line, stdout);
 }
 
-int cmd_fw_dv_out(const pin_dvout_host_t *h, const fw_dv_out_opts_t *o)
+int cmd_fw_dv_out(const marvin_dvout_host_t *h, const fw_dv_out_opts_t *o)
 {
-    pin_dvout_host_t hh = *h;
+    marvin_dvout_host_t hh = *h;
     if (!hh.print)
         hh.print = fdo_print_stdout;
-    int code = pin_dvout_run(&hh, &o->run, NULL, 0);
+    int code = marvin_dvout_run(&hh, &o->run, NULL, 0);
     fflush(stdout);
     return code;
 }

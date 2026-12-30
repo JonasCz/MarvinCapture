@@ -107,7 +107,7 @@ final class CloseFlow {
         // A start the core has accepted but not yet reported as capturing shows READY for a moment.
         if model.captureStartPending { return }
         switch model.sessionState {
-        case PIN_STATE_READY, PIN_STATE_ERROR, PIN_STATE_CLOSED:
+        case MARVIN_STATE_READY, MARVIN_STATE_ERROR, MARVIN_STATE_CLOSED:
             if quitWithoutAsking {
                 if let text = model.quitEndError { ConsoleOutput.write("Capture stopped: \(text)") }
                 finish()

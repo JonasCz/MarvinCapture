@@ -17,7 +17,7 @@
  */
 
 /*
- * The transport under the host 1394 stack (pinnacle_1394.c): how OHCI register cycles, PHY access,
+ * The transport under the host 1394 stack (marvin_hw_1394.c): how OHCI register cycles, PHY access,
  * AT packets and the link bring-up reach the FW3226, and how what it writes into "host memory"
  * (AR packets, AT xferStatus, self-IDs) comes back. docs/reference/host-1394.md.
  *
@@ -32,7 +32,7 @@
 #ifndef P1394_TRANSPORT_H
 #define P1394_TRANSPORT_H
 
-#include "pinnacle_1394.h"
+#include "marvin_hw_1394.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -56,7 +56,7 @@ extern "C" {
 #define P1394_OHCI_HC_CONTROL_SET   0x050
 #define P1394_OHCI_HC_CONTROL_CLEAR 0x054
 #define P1394_OHCI_SELF_ID_BUFFER   0x064
-/* P1394_OHCI_SELF_ID_COUNT 0x068 is in pinnacle_1394.h */
+/* P1394_OHCI_SELF_ID_COUNT 0x068 is in marvin_hw_1394.h */
 #define P1394_OHCI_INT_EVENT_SET    0x080   /* reads IntEvent */
 #define P1394_OHCI_INT_EVENT_CLEAR  0x084
 #define P1394_OHCI_INT_MASK_SET     0x088
@@ -113,7 +113,7 @@ extern "C" {
 #define P1394_PHY_RD_REG  0x00008000u
 #define P1394_PHY_WR_REG  0x00004000u
 
-/* OHCI event codes beyond pinnacle_1394.h's (xferStatus / AR trailer bits 4:0) */
+/* OHCI event codes beyond marvin_hw_1394.h's (xferStatus / AR trailer bits 4:0) */
 #define P1394_EVT_BUS_RESET 0x09
 #define P1394_EVT_FLUSHED   0x0f
 
@@ -141,51 +141,51 @@ typedef struct p1394_transport_ops {
     const char *name;
 
     /* OHCI register write (offset in BAR0); 0 or -1. */
-    int (*reg_write)(pinnacle_1394_t *l, uint16_t off, uint32_t val);
+    int (*reg_write)(marvin_hw_1394_t *l, uint16_t off, uint32_t val);
     /* Starts an OHCI register read. The value comes back through p1394_rx_reg_reply(): from a
      * later pump (vendor) or before this returns (tunnel). 0 or -1. */
-    int (*reg_read_send)(pinnacle_1394_t *l, uint16_t off);
+    int (*reg_read_send)(marvin_hw_1394_t *l, uint16_t off);
     /* Waits up to timeout_ms for incoming traffic and processes it (p1394_rx_*). Returns the
      * amount processed (> 0), 0 on timeout, < 0 on an error. */
-    int (*pump)(pinnacle_1394_t *l, unsigned timeout_ms);
+    int (*pump)(marvin_hw_1394_t *l, unsigned timeout_ms);
     /* Hands one AT packet (OHCI AT format: header quadlets host order, 12 bytes for quadlet reads
      * and write responses, 16 otherwise; payload in wire order, at most 128 bytes) to the link.
      * Sets l->at_status_addr non-zero (vendor: the RAM address of the xferStatus writeback); its
      * event code comes back through p1394_rx_at_status(). 0 or -1. */
-    int (*at_send)(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_len, const uint8_t *payload,
+    int (*at_send)(marvin_hw_1394_t *l, const uint32_t hdr[4], unsigned hdr_len, const uint8_t *payload,
                    unsigned plen);
     /* Link bring-up through to a valid node ID (p1394_link_init()). */
-    int (*link_init)(pinnacle_1394_t *l);
-    /* PHY register access. NULL = the generic PhyControl access in pinnacle_1394.c (the vendor's). */
-    int (*phy_read)(pinnacle_1394_t *l, unsigned reg, uint8_t *val);
-    int (*phy_write)(pinnacle_1394_t *l, unsigned reg, uint8_t val, unsigned delay_ms);
+    int (*link_init)(marvin_hw_1394_t *l);
+    /* PHY register access. NULL = the generic PhyControl access in marvin_hw_1394.c (the vendor's). */
+    int (*phy_read)(marvin_hw_1394_t *l, unsigned reg, uint8_t *val);
+    int (*phy_write)(marvin_hw_1394_t *l, unsigned reg, uint8_t val, unsigned delay_ms);
     /* Isochronous receive (NULL: not supported by this transport, the call fails). */
-    int (*ir_start)(pinnacle_1394_t *l, unsigned channel);
-    int (*ir_stop)(pinnacle_1394_t *l);
+    int (*ir_start)(marvin_hw_1394_t *l, unsigned channel);
+    int (*ir_stop)(marvin_hw_1394_t *l);
     /* The self-ID quadlets of the last bus reset (header quadlet first, then each packet and its
      * inverse, as in the OHCI self-ID buffer), *n in quadlets; NULL = not available (vendor). */
-    int (*self_ids)(pinnacle_1394_t *l, const uint32_t **q, unsigned *n);
+    int (*self_ids)(marvin_hw_1394_t *l, const uint32_t **q, unsigned *n);
 } p1394_transport_ops_t;
 
 /* No transport: every operation fails (p1394_init() selects it until p1394_set_transport()). */
 extern const p1394_transport_ops_t p1394_none_ops;
 
 /* Selects a transport; ctx is the transport's own state (l->tp_ctx). Call after p1394_init(). */
-void p1394_set_transport(pinnacle_1394_t *l, const p1394_transport_ops_t *ops, void *ctx);
+void p1394_set_transport(marvin_hw_1394_t *l, const p1394_transport_ops_t *ops, void *ctx);
 
 /* --- called by transports for what arrived -------------------------------------------------- */
 
 /* One AR record: header quadlets (host order), payload (wire order), trailer quadlet (ack in
  * 20:16). response: it came through the AR response context. */
-void p1394_rx_ar_packet(pinnacle_1394_t *l, int response, const uint8_t *rec, unsigned len);
+void p1394_rx_ar_packet(marvin_hw_1394_t *l, int response, const uint8_t *rec, unsigned len);
 /* The value of an OHCI register read. */
-void p1394_rx_reg_reply(pinnacle_1394_t *l, uint16_t off, uint32_t val);
+void p1394_rx_reg_reply(marvin_hw_1394_t *l, uint16_t off, uint32_t val);
 /* The xferStatus event code of the AT packet in flight. */
-void p1394_rx_at_status(pinnacle_1394_t *l, int evt);
+void p1394_rx_at_status(marvin_hw_1394_t *l, int evt);
 /* A bus reset happened (self-ID generation gen, or -1 unknown): requests waiting for a response
  * give up at once (no response comes after a reset), l->bus_resets counts it. Repeated reports
  * of the same generation are counted once. */
-void p1394_rx_bus_reset(pinnacle_1394_t *l, int gen);
+void p1394_rx_bus_reset(marvin_hw_1394_t *l, int gen);
 
 /* --- helpers shared by the stack and the transports ------------------------------------------ */
 
@@ -193,8 +193,8 @@ unsigned long long p1394_now_ms(void);
 void p1394_sleep_ms(unsigned ms);
 
 /* PHY register access through PhyControl (or the transport's own, if it has one). */
-int p1394_phy_read(pinnacle_1394_t *l, unsigned reg, uint8_t *val);
-int p1394_phy_write(pinnacle_1394_t *l, unsigned reg, uint8_t val, unsigned delay_ms);
+int p1394_phy_read(marvin_hw_1394_t *l, unsigned reg, uint8_t *val);
+int p1394_phy_write(marvin_hw_1394_t *l, unsigned reg, uint8_t val, unsigned delay_ms);
 
 /* --- self-IDs (IEEE 1394-2008 16.3.2.1 / 1394a 4.3.4.1) ----------------------------------- */
 

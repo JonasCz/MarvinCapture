@@ -17,7 +17,7 @@
  */
 
 /*
- * ctest: an HDV capture from a dv image USB dump (built here from hdv.ts with pin_dvsynth, one TS
+ * ctest: an HDV capture from a dv image USB dump (built here from hdv.ts with marvin_dvsynth, one TS
  * packet per isochronous packet) that loses 16 video packets in transit from the middle of a B picture.
  * The continuity counters cannot see that (they count modulo 16); the 1394 block count (DBC)
  * can. The status must show exactly that one picture as a frame with error (a B picture is no
@@ -61,7 +61,7 @@ static int picture_start(const unsigned char *p)
  * written, the DBC goes on: 8 blocks per source packet). */
 static void write_dump(const char *path, const unsigned char *src, long n, long drop_from, long drop_n)
 {
-    pin_dvsynth_config_t cfg;
+    marvin_dvsynth_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.xfer_packets = 8;
     if (drop_n > 0) {
@@ -69,48 +69,48 @@ static void write_dump(const char *path, const unsigned char *src, long n, long 
         cfg.drop_iso_n = (unsigned)drop_n;
     }
     FILE *f = NULL;
-    pin_dvsynth_t *w = dvusb_open(path, &cfg, &f);
+    marvin_dvsynth_t *w = dvusb_open(path, &cfg, &f);
     CHECK(w);
     for (long i = 0; i < n; i++)
-        CHECK(pin_dvsynth_hdv_packet(w, src + i * TS, 1, NULL) == 0);
+        CHECK(marvin_dvsynth_hdv_packet(w, src + i * TS, 1, NULL) == 0);
     CHECK(dvusb_close(w, f) == 0);
 }
 
 /* Captures the whole dump as raw HDV; returns the ended capture's status. */
-static pin_status_snapshot_t capture(const char *dump, const char *base)
+static marvin_status_snapshot_t capture(const char *dump, const char *base)
 {
     /* the capture is asked for before the first picture arrives, so it starts at the first GOP */
-    pin_test_setenv("PIN_REPLAY_HOLD_MS", "400");
-    pin_session_t *s = pin_test_open_replay(dump);
-    pin_test_prepare_dv(s);
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_test_setenv("MARVIN_REPLAY_HOLD_MS", "400");
+    marvin_session_t *s = marvin_test_open_replay(dump);
+    marvin_test_prepare_dv(s);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, base, sizeof(opts.path) - 1);
-    opts.format_hdv = PIN_FMT_HDV_TS;
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
-    pin_status_snapshot_t snap;
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 3000, &snap);
-    CHECK(snap.state == PIN_STATE_CAPTURING);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 20000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
-    pin_status_snapshot_t end;
+    opts.format_hdv = MARVIN_FMT_HDV_TS;
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
+    marvin_status_snapshot_t snap;
+    marvin_test_wait_state(s, MARVIN_STATE_CAPTURING, MARVIN_STATE_ERROR, 3000, &snap);
+    CHECK(snap.state == MARVIN_STATE_CAPTURING);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 20000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    marvin_status_snapshot_t end;
     memset(&end, 0, sizeof(end));
     end.size = sizeof(end);
-    CHECK(pin_get_capture_end_status(s, &end) == PIN_OK);
-    pin_close(s);
-    pin_test_setenv("PIN_REPLAY_HOLD_MS", "");
+    CHECK(marvin_get_capture_end_status(s, &end) == MARVIN_OK);
+    marvin_close(s);
+    marvin_test_setenv("MARVIN_REPLAY_HOLD_MS", "");
     printf("%s: stop %d, frames=%llu error=%llu dropped=%llu lost_blocks=%llu\n", base,
            (int)end.stop_reason, (unsigned long long)end.frames, (unsigned long long)end.frames_error,
            (unsigned long long)(end.frames_dropped + end.write_dropped),
            (unsigned long long)end.lost_blocks);
-    CHECK_EQ_I(end.stop_reason, PIN_STOP_END_OF_TAPE);
+    CHECK_EQ_I(end.stop_reason, MARVIN_STOP_END_OF_TAPE);
     return end;
 }
 
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
-    pin_test_require_fixture(argv[1]);
+    marvin_test_require_fixture(argv[1]);
     long len = 0;
     unsigned char *src = read_whole_file(argv[1], &len);
     CHECK(len % TS == 0 && src[0] == 0x47);
@@ -143,12 +143,12 @@ int main(int argc, char **argv)
     write_dump("hdv_loss_clean.bin", src, n, 0, 0);
     write_dump("hdv_loss_hole.bin", src, n, drop, 16);
 
-    pin_status_snapshot_t clean = capture("hdv_loss_clean.bin", "hdv_loss_clean");
+    marvin_status_snapshot_t clean = capture("hdv_loss_clean.bin", "hdv_loss_clean");
     CHECK(clean.frames > 20);
     CHECK_EQ_I(clean.frames_error, 0);
     CHECK_EQ_I(clean.frames_dropped + clean.write_dropped, 0);
 
-    pin_status_snapshot_t hole = capture("hdv_loss_hole.bin", "hdv_loss_hole");
+    marvin_status_snapshot_t hole = capture("hdv_loss_hole.bin", "hdv_loss_hole");
     CHECK_EQ_I(hole.frames, clean.frames);
     CHECK_EQ_I(hole.frames_error, 1);
     CHECK_EQ_I(hole.frames_error_video, 1);

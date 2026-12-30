@@ -24,8 +24,8 @@ import android.os.Looper;
 import java.util.ArrayList;
 
 /**
- * The output formats the core offers per kind (pin_formats). Which H.264 / HEVC formats exist
- * depends on pin_encoders_probe(), which opens the phone's encoders and can take a second: it runs
+ * The output formats the core offers per kind (marvin_formats). Which H.264 / HEVC formats exist
+ * depends on marvin_encoders_probe(), which opens the phone's encoders and can take a second: it runs
  * once on a worker thread at start-up ({@link #probe}), and the lists are read only after it
  * finished ({@link #whenReady}), so the main thread never waits for it.
  */

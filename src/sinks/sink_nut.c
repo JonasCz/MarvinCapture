@@ -23,15 +23,15 @@
  * counted from the frame and sample numbers (frame rate 25/1 or 30000/1001,
  * 1/48000 for audio); the sample aspect ratio follows the capture's aspect.
  *
- * Both write_video() and write_audio() run on the one pin_writer thread, so no
+ * Both write_video() and write_audio() run on the one marvin_writer thread, so no
  * lock is needed. Every packet is flushed at once (AVFMT_FLAG_FLUSH_PACKETS):
  * a live pipe wants its data now, not when the muxer's buffer fills.
  */
 
-#include "pin_sink.h"
+#include "marvin_sink.h"
 #include "sinks_internal.h"
-#include "pin_stdout.h"
-#include "../core/pin_log.h"
+#include "marvin_stdout.h"
+#include "../core/marvin_log.h"
 
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
@@ -51,44 +51,44 @@ typedef struct {
     int width, height, audio_channels;
     int64_t vpts, apts;
     int header_written;
-    pin_sink_status_t st;
-    pin_sink_status_pub_t pub;   /* st as of the last call, for other threads */
+    marvin_sink_status_t st;
+    marvin_sink_status_pub_t pub;  /* st as of the last call, for other threads */
 } nut_priv_t;
 
 static int nut_io_write(void *opaque, const uint8_t *buf, int size)
 {
     nut_priv_t *p = opaque;
-    int rc = pin_stdout_write(buf, (size_t)size);
-    if (rc == PIN_STDOUT_OK)
+    int rc = marvin_stdout_write(buf, (size_t)size);
+    if (rc == MARVIN_STDOUT_OK)
         return size;
-    p->st.pipe_closed = rc == PIN_STDOUT_CLOSED;
+    p->st.pipe_closed = rc == MARVIN_STDOUT_CLOSED;
     return AVERROR(EIO);
 }
 
-static pin_status_t nut_open_call(pin_sink_t *s, const char *path, const pin_sink_params_t *params)
+static marvin_status_t nut_open_call(marvin_sink_t *s, const char *path, const marvin_sink_params_t *params)
 {
     nut_priv_t *p = s->priv;
-    if (params->kind != PIN_KIND_ANALOG || !pin_path_is_stdout(path))
-        return PIN_ERR_ARG;
-    pin_stdout_prepare();
+    if (params->kind != MARVIN_KIND_ANALOG || !marvin_path_is_stdout(path))
+        return MARVIN_ERR_ARG;
+    marvin_stdout_prepare();
     p->width = params->width;
     p->height = params->height;
     p->audio_channels = params->audio_channels;
 
     int rc = avformat_alloc_output_context2(&p->fmt, NULL, "nut", NULL);
     if (rc < 0 || !p->fmt) {
-        pin_logf(PIN_LOG_ERROR, "sink_nut: no NUT muxer (%d)\n", rc);
-        return PIN_ERR_CODEC;
+        marvin_logf(MARVIN_LOG_ERROR, "sink_nut: no NUT muxer (%d)\n", rc);
+        return MARVIN_ERR_CODEC;
     }
 
     int is_pal = params->fps_num * 1 == params->fps_den * 25;
     int sn, sd;
-    pin_sink_sar_for(PIN_KIND_ANALOG, is_pal, params->aspect, params->width, params->height, &sn, &sd);
+    marvin_sink_sar_for(MARVIN_KIND_ANALOG, is_pal, params->aspect, params->width, params->height, &sn, &sd);
 
     p->vst = avformat_new_stream(p->fmt, NULL);
     p->ast = avformat_new_stream(p->fmt, NULL);
     if (!p->vst || !p->ast)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
 
     AVCodecParameters *vp = p->vst->codecpar;
     vp->codec_type = AVMEDIA_TYPE_VIDEO;
@@ -100,9 +100,9 @@ static pin_status_t nut_open_call(pin_sink_t *s, const char *path, const pin_sin
     vp->sample_aspect_ratio = (AVRational){ sn, sd };
     vp->field_order = params->top_field_first ? AV_FIELD_TT : AV_FIELD_BB;
     vp->color_range = AVCOL_RANGE_MPEG;
-    vp->color_primaries = params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_BT470BG;
-    vp->color_trc = params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_TRC_BT709 : AVCOL_TRC_SMPTE170M;   /* see sink_ffv1.c */
-    vp->color_space = params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_SPC_BT709 : AVCOL_SPC_BT470BG;
+    vp->color_primaries = params->colour_matrix == MARVIN_MATRIX_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_BT470BG;
+    vp->color_trc = params->colour_matrix == MARVIN_MATRIX_BT709 ? AVCOL_TRC_BT709 : AVCOL_TRC_SMPTE170M;  /* see sink_ffv1.c */
+    vp->color_space = params->colour_matrix == MARVIN_MATRIX_BT709 ? AVCOL_SPC_BT709 : AVCOL_SPC_BT470BG;
     p->vst->time_base = (AVRational){ params->fps_den, params->fps_num };
     p->vst->avg_frame_rate = (AVRational){ params->fps_num, params->fps_den };
     p->vst->r_frame_rate = p->vst->avg_frame_rate;
@@ -123,34 +123,34 @@ static pin_status_t nut_open_call(pin_sink_t *s, const char *path, const pin_sin
 
     uint8_t *buf = av_malloc(AVIO_BUF);
     if (!buf)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     p->io = avio_alloc_context(buf, AVIO_BUF, 1, p, NULL, nut_io_write, NULL);
     if (!p->io) {
         av_free(buf);
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     }
     p->fmt->pb = p->io;
     p->fmt->flags |= AVFMT_FLAG_CUSTOM_IO | AVFMT_FLAG_FLUSH_PACKETS;
 
     rc = avformat_write_header(p->fmt, NULL);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_nut: avformat_write_header failed (%d)\n", rc);
-        return p->st.pipe_closed ? PIN_ERR_IO : PIN_ERR_CODEC;
+        marvin_logf(MARVIN_LOG_ERROR, "sink_nut: avformat_write_header failed (%d)\n", rc);
+        return p->st.pipe_closed ? MARVIN_ERR_IO : MARVIN_ERR_CODEC;
     }
     avio_flush(p->io);
     p->header_written = 1;
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
-static pin_status_t nut_write_packet(nut_priv_t *p, AVStream *st, int64_t pts, int64_t dur,
-                                     AVRational nominal_tb, const void *data, size_t len)
+static marvin_status_t nut_write_packet(nut_priv_t *p, AVStream *st, int64_t pts, int64_t dur,
+                                        AVRational nominal_tb, const void *data, size_t len)
 {
     AVPacket *pkt = av_packet_alloc();
     if (!pkt)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     if (av_new_packet(pkt, (int)len) < 0) {
         av_packet_free(&pkt);
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     }
     memcpy(pkt->data, data, len);
     pkt->stream_index = st->index;
@@ -162,57 +162,57 @@ static pin_status_t nut_write_packet(nut_priv_t *p, AVStream *st, int64_t pts, i
     av_packet_free(&pkt);
     if (rc < 0) {
         if (!p->st.pipe_closed)
-            pin_logf(PIN_LOG_ERROR, "sink_nut: write failed (%d)\n", rc);
-        p->st.last_error = PIN_ERR_IO;
-        return PIN_ERR_IO;
+            marvin_logf(MARVIN_LOG_ERROR, "sink_nut: write failed (%d)\n", rc);
+        p->st.last_error = MARVIN_ERR_IO;
+        return MARVIN_ERR_IO;
     }
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
-static pin_status_t nut_write_video_call(pin_sink_t *s, const uint8_t *yuyv, size_t len)
+static marvin_status_t nut_write_video_call(marvin_sink_t *s, const uint8_t *yuyv, size_t len)
 {
     nut_priv_t *p = s->priv;
     if (!p->header_written)
-        return PIN_ERR_STATE;
+        return MARVIN_ERR_STATE;
     size_t expect = (size_t)p->width * p->height * 2;
     if (len < expect) {
-        pin_logf(PIN_LOG_WARN, "sink_nut: short video frame (%zu of %zu bytes), skipping\n", len, expect);
+        marvin_logf(MARVIN_LOG_WARN, "sink_nut: short video frame (%zu of %zu bytes), skipping\n", len, expect);
         p->st.units_damaged++;
         p->vpts++;      /* the slot stays empty so later video keeps its place against the audio */
-        return PIN_OK;
+        return MARVIN_OK;
     }
-    pin_status_t rc = nut_write_packet(p, p->vst, p->vpts++, 1,
-                                       (AVRational){ p->vst->avg_frame_rate.den, p->vst->avg_frame_rate.num },
-                                       yuyv, expect);
-    if (rc == PIN_OK) {
+    marvin_status_t rc = nut_write_packet(p, p->vst, p->vpts++, 1,
+                                          (AVRational){ p->vst->avg_frame_rate.den, p->vst->avg_frame_rate.num },
+                                          yuyv, expect);
+    if (rc == MARVIN_OK) {
         p->st.units_written++;
         p->st.bytes_written += expect;
     }
     return rc;
 }
 
-static pin_status_t nut_write_audio_call(pin_sink_t *s, const int16_t *pcm, size_t frames)
+static marvin_status_t nut_write_audio_call(marvin_sink_t *s, const int16_t *pcm, size_t frames)
 {
     nut_priv_t *p = s->priv;
     if (!p->header_written)
-        return PIN_ERR_STATE;
+        return MARVIN_ERR_STATE;
     size_t len = frames * (size_t)p->audio_channels * sizeof(int16_t);
     int64_t start = p->apts;
     p->apts += (int64_t)frames;
-    pin_status_t rc = nut_write_packet(p, p->ast, start, (int64_t)frames,
-                                       (AVRational){ 1, p->ast->codecpar->sample_rate }, pcm, len);
-    if (rc == PIN_OK)
+    marvin_status_t rc = nut_write_packet(p, p->ast, start, (int64_t)frames,
+                                          (AVRational){ 1, p->ast->codecpar->sample_rate }, pcm, len);
+    if (rc == MARVIN_OK)
         p->st.bytes_written += len;
     return rc;
 }
 
-static pin_status_t nut_close(pin_sink_t *s)
+static marvin_status_t nut_close(marvin_sink_t *s)
 {
     nut_priv_t *p = s->priv;
-    pin_status_t rc = PIN_OK;
+    marvin_status_t rc = MARVIN_OK;
     if (p->fmt) {
-        if (p->header_written && av_write_trailer(p->fmt) < 0 && p->st.last_error == PIN_OK)
-            p->st.last_error = PIN_ERR_IO;
+        if (p->header_written && av_write_trailer(p->fmt) < 0 && p->st.last_error == MARVIN_OK)
+            p->st.last_error = MARVIN_ERR_IO;
         if (p->io) {
             avio_flush(p->io);
             av_freep(&p->io->buffer);
@@ -221,54 +221,54 @@ static pin_status_t nut_close(pin_sink_t *s)
         }
         avformat_free_context(p->fmt);
     }
-    if (p->st.last_error != PIN_OK)
+    if (p->st.last_error != MARVIN_OK)
         rc = p->st.last_error;
-    pin_sink_status_pub_destroy(&p->pub);
+    marvin_sink_status_pub_destroy(&p->pub);
     free(p);
     free(s);
     return rc;
 }
 
-static pin_status_t nut_open(pin_sink_t *s, const char *path, const pin_sink_params_t *params)
+static marvin_status_t nut_open(marvin_sink_t *s, const char *path, const marvin_sink_params_t *params)
 {
-    pin_status_t r = nut_open_call(s, path, params);
+    marvin_status_t r = nut_open_call(s, path, params);
     nut_priv_t *p = s->priv;
-    pin_sink_status_publish(&p->pub, &p->st);
+    marvin_sink_status_publish(&p->pub, &p->st);
     return r;
 }
 
-static pin_status_t nut_write_video(pin_sink_t *s, const uint8_t *yuyv, size_t len)
+static marvin_status_t nut_write_video(marvin_sink_t *s, const uint8_t *yuyv, size_t len)
 {
-    pin_status_t r = nut_write_video_call(s, yuyv, len);
+    marvin_status_t r = nut_write_video_call(s, yuyv, len);
     nut_priv_t *p = s->priv;
-    pin_sink_status_publish(&p->pub, &p->st);
+    marvin_sink_status_publish(&p->pub, &p->st);
     return r;
 }
 
-static pin_status_t nut_write_audio(pin_sink_t *s, const int16_t *pcm, size_t frames)
+static marvin_status_t nut_write_audio(marvin_sink_t *s, const int16_t *pcm, size_t frames)
 {
-    pin_status_t r = nut_write_audio_call(s, pcm, frames);
+    marvin_status_t r = nut_write_audio_call(s, pcm, frames);
     nut_priv_t *p = s->priv;
-    pin_sink_status_publish(&p->pub, &p->st);
+    marvin_sink_status_publish(&p->pub, &p->st);
     return r;
 }
 
-static void nut_get_status(pin_sink_t *s, pin_sink_status_t *out)
+static void nut_get_status(marvin_sink_t *s, marvin_sink_status_t *out)
 {
     nut_priv_t *p = s->priv;
-    pin_sink_status_read(&p->pub, out);
+    marvin_sink_status_read(&p->pub, out);
 }
 
-pin_sink_t *sink_nut_create(void)
+marvin_sink_t *sink_nut_create(void)
 {
-    pin_sink_t *s = calloc(1, sizeof(*s));
+    marvin_sink_t *s = calloc(1, sizeof(*s));
     nut_priv_t *p = calloc(1, sizeof(*p));
     if (!s || !p) {
         free(s);
         free(p);
         return NULL;
     }
-    pin_sink_status_pub_init(&p->pub);
+    marvin_sink_status_pub_init(&p->pub);
     s->priv = p;
     s->open = nut_open;
     s->write_video = nut_write_video;

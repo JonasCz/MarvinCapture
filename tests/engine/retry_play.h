@@ -16,7 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Plays a flight recorder's dump (pin_flightrec.h; a log will do) back into a fresh engine, and compares the deck commands the engine
+/* Plays a flight recorder's dump (marvin_flightrec.h; a log will do) back into a fresh engine, and compares the deck commands the engine
  * sends with those recorded. The units are made up from the entries: their timecode, clock and damage, and a picture that is the same
  * wherever the recorder saw the tape's own picture at a timecode.
  *
@@ -26,7 +26,7 @@
 #ifndef RETRY_PLAY_H
 #define RETRY_PLAY_H
 
-#include "pin_retry_priv.h"
+#include "marvin_retry_priv.h"
 
 #define PLAY_MAX_ENTRIES 400000
 #define PLAY_MAX_CMDS 4096
@@ -64,9 +64,9 @@ typedef struct {
     int64_t dts;            /* HDV: of the last picture */
 } play_units_t;
 
-static void play_unit(pin_retry_t *r, const pin_fr_t *e, play_units_t *p, double fps, uint8_t *frame)
+static void play_unit(marvin_retry_t *r, const marvin_fr_t *e, play_units_t *p, double fps, uint8_t *frame)
 {
-    pin_retry_unit_t u;
+    marvin_retry_unit_t u;
     memset(&u, 0, sizeof(u));
     u.fps = fps;
     u.hdv = e->hdv;
@@ -77,10 +77,10 @@ static void play_unit(pin_retry_t *r, const pin_fr_t *e, play_units_t *p, double
     u.meta = &meta;
     u.meta_len = sizeof(meta);
     if (e->hdv) {
-        u.picture = !(e->a & PIN_FR_U_NOT_PICTURE);
+        u.picture = !(e->a & MARVIN_FR_U_NOT_PICTURE);
         u.opens_gop = e->opens_gop;
         u.damaged = e->damaged != 0;
-        u.dts_valid = !(e->a & PIN_FR_U_NO_DTS);
+        u.dts_valid = !(e->a & MARVIN_FR_U_NO_DTS);
         u.dts = e->key_valid ? e->key : p->dts + (int64_t)llround(90000 / fps);
         p->dts = u.dts;
     } else {
@@ -91,7 +91,7 @@ static void play_unit(pin_retry_t *r, const pin_fr_t *e, play_units_t *p, double
     const uint32_t tape = e->key_valid ? (uint32_t)(e->hdv ? u.dts / 3600 : e->key) ^ (uint32_t)(e->clock_valid ? e->clock / 86400 : 0) * 2654435761u
                           : e->hdv ? (uint32_t)(u.dts / 3600) : p->id + 1;
     uint32_t id = tape;
-    if (e->a & PIN_FR_U_OTHER)
+    if (e->a & MARVIN_FR_U_OTHER)
         id = e->print ? e->print | 0x80000000u : 0x40000000u + ++p->others;
     else
         p->id = tape;
@@ -113,50 +113,50 @@ static void play_unit(pin_retry_t *r, const pin_fr_t *e, play_units_t *p, double
         u.len = FRAME_LEN;
     }
     u.data = frame;
-    pin_retry_push(r, e->t, &u);
+    marvin_retry_push(r, e->t, &u);
 }
 
 /* The settings of the record, and (at time `at`) what was known then. */
-static void play_setup(const pin_fr_t *e, int n, pin_retry_cfg_t *c)
+static void play_setup(const marvin_fr_t *e, int n, marvin_retry_cfg_t *c)
 {
     for (int i = 0; i < n; i++) {
-        if (e[i].kind != PIN_FR_SETUP)
+        if (e[i].kind != MARVIN_FR_SETUP)
             continue;
         const double x = e[i].x;
         switch (e[i].a) {
-        case PIN_FR_G_ATTEMPTS: c->attempts = (int)x; break;
-        case PIN_FR_G_WINDOW: c->window_s = x; break;
-        case PIN_FR_G_JOIN_SET: c->join_s = x; break;
-        case PIN_FR_G_PREROLL: c->preroll_s = x; break;
-        case PIN_FR_G_IGNORE: c->ignore_s = x; break;
-        case PIN_FR_G_MODE: c->mode = (int)x; break;
-        case PIN_FR_G_WIND: c->wind = (int)x; break;
-        case PIN_FR_G_SLOW: c->slow = (int)x; break;
-        case PIN_FR_G_TRIGGER: c->trigger = (int)x; break;
-        case PIN_FR_G_GENTLE: c->gentle = (int)x; break;
+        case MARVIN_FR_G_ATTEMPTS: c->attempts = (int)x; break;
+        case MARVIN_FR_G_WINDOW: c->window_s = x; break;
+        case MARVIN_FR_G_JOIN_SET: c->join_s = x; break;
+        case MARVIN_FR_G_PREROLL: c->preroll_s = x; break;
+        case MARVIN_FR_G_IGNORE: c->ignore_s = x; break;
+        case MARVIN_FR_G_MODE: c->mode = (int)x; break;
+        case MARVIN_FR_G_WIND: c->wind = (int)x; break;
+        case MARVIN_FR_G_SLOW: c->slow = (int)x; break;
+        case MARVIN_FR_G_TRIGGER: c->trigger = (int)x; break;
+        case MARVIN_FR_G_GENTLE: c->gentle = (int)x; break;
         default: break;
         }
     }
 }
 
-static void play_known(const pin_fr_t *e, int n, double at, pin_retry_t *r)
+static void play_known(const marvin_fr_t *e, int n, double at, marvin_retry_t *r)
 {
     for (int i = 0; i < n; i++) {
-        if (e[i].kind != PIN_FR_SETUP || e[i].t != at)
+        if (e[i].kind != MARVIN_FR_SETUP || e[i].t != at)
             continue;
-        const int w = e[i].b >= 0 && e[i].b < PIN_DM_WAYS ? e[i].b : 0;
-        pin_dm_way_t *d = &r->dm.l.way[w];
-        pin_dm_est_t *const est[] = { &d->v, &d->start, &d->run_on, &d->play, &d->miss };
-        pin_dm_est_t *const rest[] = { &r->dm.l.tc_lag, &r->dm.l.slow_move, &r->dm.l.back_move };
-        pin_dm_est_t *m = e[i].a >= PIN_FR_G_V && e[i].a <= PIN_FR_G_MISS ? est[e[i].a - PIN_FR_G_V]
-                        : e[i].a >= PIN_FR_G_TC_LAG && e[i].a <= PIN_FR_G_BACK_MOVE ? rest[e[i].a - PIN_FR_G_TC_LAG] : NULL;
+        const int w = e[i].b >= 0 && e[i].b < MARVIN_DM_WAYS ? e[i].b : 0;
+        marvin_dm_way_t *d = &r->dm.l.way[w];
+        marvin_dm_est_t *const est[] = { &d->v, &d->start, &d->run_on, &d->play, &d->miss };
+        marvin_dm_est_t *const rest[] = { &r->dm.l.tc_lag, &r->dm.l.slow_move, &r->dm.l.back_move };
+        marvin_dm_est_t *m = e[i].a >= MARVIN_FR_G_V && e[i].a <= MARVIN_FR_G_MISS ? est[e[i].a - MARVIN_FR_G_V]
+                        : e[i].a >= MARVIN_FR_G_TC_LAG && e[i].a <= MARVIN_FR_G_BACK_MOVE ? rest[e[i].a - MARVIN_FR_G_TC_LAG] : NULL;
         if (m) {
             m->mean = e[i].x;
             m->spread = e[i].err;
             m->n = (int)e[i].key;
-        } else if (e[i].a == PIN_FR_G_OK) {
+        } else if (e[i].a == MARVIN_FR_G_OK) {
             d->ok = (int)e[i].x;
-        } else if (e[i].a == PIN_FR_G_JOIN) {
+        } else if (e[i].a == MARVIN_FR_G_JOIN) {
             r->join = e[i].x;
             r->given_up = e[i].b;
             r->st.paused = (int)e[i].key;
@@ -168,8 +168,8 @@ static void play_known(const pin_fr_t *e, int n, double at, pin_retry_t *r)
 static int retry_play(const char *text, play_result_t *res)
 {
     memset(res, 0, sizeof(*res));
-    pin_fr_t *e = malloc(PLAY_MAX_ENTRIES * sizeof(*e));
-    const int n = e ? pin_flightrec_parse(text, e, PLAY_MAX_ENTRIES) : -1;
+    marvin_fr_t *e = malloc(PLAY_MAX_ENTRIES * sizeof(*e));
+    const int n = e ? marvin_flightrec_parse(text, e, PLAY_MAX_ENTRIES) : -1;
     if (n <= 0) {
         snprintf(res->why, sizeof(res->why), n ? "the record cannot be read" : "no record in the text");
         free(e);
@@ -179,23 +179,23 @@ static int retry_play(const char *text, play_result_t *res)
     double t0 = e[0].t, fps = 25;
     int whole = 0, section = -1;
     for (int i = 0; i < n; i++) {
-        if (e[i].kind != PIN_FR_SETUP)
+        if (e[i].kind != MARVIN_FR_SETUP)
             continue;
-        whole |= e[i].a == PIN_FR_G_CAPTURE;
-        if (e[i].a == PIN_FR_G_JOIN && section < 0)
+        whole |= e[i].a == MARVIN_FR_G_CAPTURE;
+        if (e[i].a == MARVIN_FR_G_JOIN && section < 0)
             section = i;
-        if (e[i].a == PIN_FR_G_FPS && e[i].x > 1)
+        if (e[i].a == MARVIN_FR_G_FPS && e[i].x > 1)
             fps = e[i].x;
     }
     res->mid = !whole;
     if (!whole && section >= 0)
         t0 = e[section].t;
-    pin_retry_cfg_t c;
-    pin_retry_cfg_defaults(&c);
+    marvin_retry_cfg_t c;
+    marvin_retry_cfg_defaults(&c);
     play_setup(e, n, &c);
-    pin_retry_t *r = pin_retry_new(&c, play_release, NULL);
-    if (getenv("PIN_TEST_LOG"))
-        pin_retry_set_log(r, on_log, NULL);
+    marvin_retry_t *r = marvin_retry_new(&c, play_release, NULL);
+    if (getenv("MARVIN_TEST_LOG"))
+        marvin_retry_set_log(r, on_log, NULL);
     if (!whole) {
         r->fps = fps;
         r->edge_until = 0;      /* not the capture's start */
@@ -205,11 +205,11 @@ static int retry_play(const char *text, play_result_t *res)
     }
     static play_cmds_t was, now;
     was.n = now.n = 0;
-    pin_retry_deck_t d;
+    marvin_retry_deck_t d;
     memset(&d, 0, sizeof(d));
     d.signal = d.can_send = 1;
     int slow_set = -1, found = -1;
-    double slow_speed = 0, modes[PIN_RETRY_SLOW_MODES] = { 0 };
+    double slow_speed = 0, modes[MARVIN_RETRY_SLOW_MODES] = { 0 };
     play_units_t units = { 0 };
     uint8_t *frame = malloc(FRAME_LEN);
     const double dt = 0.01, end = e[n - 1].t;
@@ -217,53 +217,53 @@ static int retry_play(const char *text, play_result_t *res)
     for (double t = floor(e[0].t / dt) * dt; i < n || t <= end; t += dt) {
         int refused = 0;
         for (; i < n && e[i].t <= t + 1e-9; i++) {
-            const pin_fr_t *q = &e[i];
+            const marvin_fr_t *q = &e[i];
             switch (q->kind) {
-            case PIN_FR_COMMAND:
+            case MARVIN_FR_COMMAND:
                 if (q->t >= t0)
                     play_cmd(&was, q->t, q->a, q->b);
                 break;
-            case PIN_FR_UNIT:
+            case MARVIN_FR_UNIT:
                 play_unit(r, q, &units, fps, frame);
                 break;
-            case PIN_FR_ANSWER:
+            case MARVIN_FR_ANSWER:
                 d.cmd_failed = q->a;
                 break;
-            case PIN_FR_STATE:
+            case MARVIN_FR_STATE:
                 d.state = q->a;
                 d.state_t = t;
                 break;
-            case PIN_FR_TC:
+            case MARVIN_FR_TC:
                 d.tc_valid = 1;
                 d.tc_frames = q->key;
                 break;
-            case PIN_FR_RESET:
+            case MARVIN_FR_RESET:
                 d.bus_reset = 1;
                 break;
-            case PIN_FR_FLAGS:
-                d.can_send = !(q->a & PIN_FR_F_BUSY);
-                d.at_start = (q->a & PIN_FR_F_AT_START) != 0;
-                d.slow_now = (q->a & PIN_FR_F_SLOW_NOW) != 0;
-                d.slow = (q->a & PIN_FR_F_SLOW) != 0;
-                d.signal = !(q->a & PIN_FR_F_NO_SIGNAL);
-                if (q->a & PIN_FR_F_NO_TC)
+            case MARVIN_FR_FLAGS:
+                d.can_send = !(q->a & MARVIN_FR_F_BUSY);
+                d.at_start = (q->a & MARVIN_FR_F_AT_START) != 0;
+                d.slow_now = (q->a & MARVIN_FR_F_SLOW_NOW) != 0;
+                d.slow = (q->a & MARVIN_FR_F_SLOW) != 0;
+                d.signal = !(q->a & MARVIN_FR_F_NO_SIGNAL);
+                if (q->a & MARVIN_FR_F_NO_TC)
                     d.tc_valid = 0;
                 else if (units.id || d.tc_frames)
                     d.tc_valid = 1;
                 break;
-            case PIN_FR_LOST:
-                pin_retry_lost(r, (unsigned long)q->a);
+            case MARVIN_FR_LOST:
+                marvin_retry_lost(r, (unsigned long)q->a);
                 break;
-            case PIN_FR_SLOW:
-                if (q->a == PIN_FR_V_SET) {
+            case MARVIN_FR_SLOW:
+                if (q->a == MARVIN_FR_V_SET) {
                     slow_set = q->b;
                     slow_speed = q->x;
-                } else if (q->a == PIN_FR_V_FOUND) {
+                } else if (q->a == MARVIN_FR_V_FOUND) {
                     found = q->b;
-                } else if (q->a == PIN_FR_V_REFUSED) {
+                } else if (q->a == MARVIN_FR_V_REFUSED) {
                     refused = 1;
-                } else if (q->a >= PIN_FR_V_MODE && q->a < PIN_FR_V_MODE + PIN_RETRY_SLOW_MODES) {
-                    modes[q->a - PIN_FR_V_MODE] = q->x;
+                } else if (q->a >= MARVIN_FR_V_MODE && q->a < MARVIN_FR_V_MODE + MARVIN_RETRY_SLOW_MODES) {
+                    modes[q->a - MARVIN_FR_V_MODE] = q->x;
                 }
                 break;
             default:
@@ -271,16 +271,16 @@ static int retry_play(const char *text, play_result_t *res)
             }
         }
         if (slow_set >= 0) {
-            pin_retry_set_slow(r, slow_set & 1, slow_set >> 1 & 1, slow_speed);
-            pin_retry_set_slow_modes(r, found, modes);
+            marvin_retry_set_slow(r, slow_set & 1, slow_set >> 1 & 1, slow_speed);
+            marvin_retry_set_slow_modes(r, found, modes);
         }
-        const pin_retry_action_t a = pin_retry_tick(r, t, &d);
-        pin_retry_slow_best(r);
+        const marvin_retry_action_t a = marvin_retry_tick(r, t, &d);
+        marvin_retry_slow_best(r);
         if (refused)
-            pin_retry_slow_refused(r);
+            marvin_retry_slow_refused(r);
         d.cmd_failed = d.bus_reset = 0;
-        if (a != PIN_RETRY_ACT_NONE && t >= t0 - 0.5)       /* (the times in a run of units are within 0.25 s) */
-            play_cmd(&now, t, a, a == PIN_RETRY_ACT_SEARCH || a == PIN_RETRY_ACT_SEARCH_FWD ? (int)pin_retry_search_operand(r) : 0);
+        if (a != MARVIN_RETRY_ACT_NONE && t >= t0 - 0.5)    /* (the times in a run of units are within 0.25 s) */
+            play_cmd(&now, t, a, a == MARVIN_RETRY_ACT_SEARCH || a == MARVIN_RETRY_ACT_SEARCH_FWD ? (int)marvin_retry_search_operand(r) : 0);
     }
     res->recorded = was.n;
     res->sent = now.n;
@@ -296,13 +296,13 @@ static int retry_play(const char *text, play_result_t *res)
                  k < now.n ? name[now.a[k]] : "nothing", k < now.n ? now.b[k] : 0, k < now.n ? now.t[k] : 0.0);
         break;
     }
-    pin_retry_free(r);
+    marvin_retry_free(r);
     free(frame);
     free(e);
     return res->why[0] != 0;
 }
 
-/* A dump saved as a file (test_pin_retry play FILE). */
+/* A dump saved as a file (test_marvin_retry play FILE). */
 static int retry_play_file(const char *path)
 {
     FILE *f = fopen(path, "rb");

@@ -29,8 +29,8 @@ registers 00-1f are in [stream-format.md](stream-format.md); the board wiring in
 | `fpga/sim/tb_dv.v`, `tb_dv_ir.v`, `tb_dvout.v`, `tb_rec_fifo5k.v`, `tb_pci.v`, `ev_drain.vh`, `pci_model.v` | benches; `ev_drain.vh` is the host side of the event drain; `pci_model.v` holds the FW3226 model (`fw3226_model`: target, master, IR and IT DMA) and the contention checker `pci_check` |
 | `fpga/sim/run_dv.sh`, `run_dvout.sh`, `check_dv_ir.py`, `check_dvout.py`, `dvout_gen.c` | runners and checkers |
 
-Host side: `src/core/p1394_transport_tunnel.{c,h}`, `src/engine/pin_pci.h` (entry / reply codes),
-`pin_dvrec` (IR records), `pin_itrec` (IT records and a C model of the IT engine), `pin_dvlink`, `pin_dvout`.
+Host side: `src/core/p1394_transport_tunnel.{c,h}`, `src/engine/marvin_pci.h` (entry / reply codes),
+`marvin_dvrec` (IR records), `marvin_itrec` (IT records and a C model of the IT engine), `marvin_dvlink`, `marvin_dvout`.
 
 ## What the dv image does
 
@@ -434,7 +434,7 @@ was needed.
 
 ```
 host file -> pout_cip (DV 61883-2 / HDV 61883-4 packets: CIP, DBC, SYT/SPH, empty packets, one per cycle)
-          -> pin_itrec (OUT records, chunks alternating EP 0x02 / 0x06) -> USB bulk OUT -> FX2 (4 KB, AUTOOUT)
+          -> marvin_itrec (OUT records, chunks alternating EP 0x02 / 0x06) -> USB bulk OUT -> FX2 (4 KB, AUTOOUT)
           -> fx2_out_rd -> rec_out (magic / seq check) -> dvout_it writer -> packet ring (M4K, 5 KB)
 FW3226 IT DMA (one context, one packet per bus cycle):
           reads descriptor block k (region 0, synthesized from the ring's next packet)
@@ -546,7 +546,7 @@ not stop).
 | 80 | R | rec_out's expected seq8 |
 | 81 | R | blocks assigned and not yet freed, b4:0 (saturates at 31) |
 
-6a-6b, 6f, 72-75, 79, 7a-7d, 7f read 0 (dropped to fit; `pin_itrec_status_decode` reads them as 0).
+6a-6b, 6f, 72-75, 79, 7a-7d, 7f read 0 (dropped to fit; `marvin_itrec_status_decode` reads them as 0).
 
 ## Build and resources
 
@@ -594,7 +594,7 @@ EP1C3T144C8: 2,910 LEs, 13 M4K. Quartus 11.0 on the Linux host (`fpga/dv/build.s
 - `fpga/sim/run_dvout.sh` (8 runs): pal, pal_stall, pal_stall_zl, ntsc_reset (a 6-cycle bus reset), hdv,
   pal_blank (640 empties pre-filled), pal_badwb (bad writebacks counted, not freed), pal_evfull (the drain not read for 350
   cycles while events come: IT runs on, events dropped); the host stream is
-  `dvout_gen`'s (the real `pout_cip` + `pin_itrec`).
+  `dvout_gen`'s (the real `pout_cip` + `marvin_itrec`).
 - The FW3226 model's target RAM starts as X in iverilog (M4K starts 0), so the benches read only quadlets
   they wrote.
 

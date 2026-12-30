@@ -26,17 +26,17 @@
 #define P1394_TRANSPORT_I2C_FX2FW_H
 
 #include "p1394_transport_tunnel.h"
-#include "pinnacle_fx2fw.h"
+#include "marvin_hw_fx2fw.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define P1394_FX2FW_I2C_ADDR   0xf0  /* 8-bit write address of the image's register block */
-#define P1394_FX2FW_I2C_MAX_IO 60    /* bytes per register access (as PINNACLE_FPKT_MAX_IO) */
+#define P1394_FX2FW_I2C_MAX_IO 60    /* bytes per register access (as MARVIN_HW_FPKT_MAX_IO) */
 #define P1394_FX2FW_I2C_TRIES  3
 
-void p1394_tunnel_i2c_fx2fw(p1394_tunnel_i2c_t *bus, pinnacle_fx2fw_t *c);
+void p1394_tunnel_i2c_fx2fw(p1394_tunnel_i2c_t *bus, marvin_hw_fx2fw_t *c);
 
 #ifdef __cplusplus
 }

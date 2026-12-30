@@ -63,7 +63,7 @@ static double Rate(const Deck&d,bool ret){ // cost of one more second of tape he
  double f=h;if(ret){if(d.fwd.v>0)f=min(f,h/d.fwd.v);f=min(f,1/d.ff.v);}
  return r+f;}
 static double Visit(const Deck&d,double bad){Cost c=back(d,d.after+bad);c.add(rd(d,bad));c.add(mk(d.after,d.after,0,0,0));return c.tot(WW);}
-static double engineHold(const Deck&d,const vector<double>&g,bool playret,double hi){ // pin_plan_hold(); playret: the return counted as PLAY
+static double engineHold(const Deck&d,const vector<double>&g,bool playret,double hi){ // marvin_plan_hold(); playret: the return counted as PLAY
  int n=min<int>(16,g.size());double lo=d.after;if(n<3)return lo;
  double h=1+WW*.2,rate=d.back.v>0?h/d.back.v:1e9;rate=min(rate,1/d.rew.v);
  double V=Visit(d,.5),R=rd(d,.5).tot(WW),bw=lo,best=-1;

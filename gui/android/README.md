@@ -4,7 +4,7 @@ Phone front-end for the Pinnacle Studio 500-USB open driver, the Android
 counterpart of the [Windows](../windows/README.md) and [macOS](../macos/README.md)
 apps. Like them it is a thin shell over the `marvin-core` C library: every status
 text, enable rule, format list and option, file name and setting comes from the core
-through `src/api/pin_api.h`. The app holds the widgets, the preview renderer, the
+through `src/api/marvin_api.h`. The app holds the widgets, the preview renderer, the
 audio monitor, the USB plumbing, the capture service and its notification.
 
 - Android 11 (API 30) or later, target and compile SDK 36; arm64-v8a (phones), x86_64
@@ -12,7 +12,7 @@ audio monitor, the USB plumbing, the capture service and its notification.
 - Java, framework widgets only (`android.widget`, `Theme.DeviceDefault`): no AndroidX,
   no Material Components, no Kotlin, no dependencies at all
 - Native: the core (`libmarvin-core.so`, FFmpeg and libusb linked in) and a JNI layer
-  (`libmarvin-jni.so`: the `pin_api.h` wrappers, the OpenGL ES 3 preview, the AAudio
+  (`libmarvin-jni.so`: the `marvin_api.h` wrappers, the OpenGL ES 3 preview, the AAudio
   monitor), both prebuilt by `scripts/build-android-native.sh`; Gradle has no CMake or
   NDK step
 - Distributed as an APK on GitHub releases, our FPGA images bundled (no Google Play
@@ -99,7 +99,7 @@ The release APK for arm64-v8a is about 2.9 MB (5.9 MB with x86_64 as well):
 
 Plugging the box in (USB-C OTG adapter) offers to open the app; ticking "always" makes
 that the default and grants the USB permission. Started from the launcher, the app
-asks for the permission itself. Captures go to `Movies/MarvinCapture/` on the chosen storage (options: Save to) as `<name>-0001.<ext>`, `-0002`, ... (`pin_next_file_number`); the name is set
+asks for the permission itself. Captures go to `Movies/MarvinCapture/` on the chosen storage (options: Save to) as `<name>-0001.<ext>`, `-0002`, ... (`marvin_next_file_number`); the name is set
 in the options and is also written into each file as its title where the file's format
 has one (the core's help under the name says which of the selected formats do: not raw
 `.dv` or `.m2t`).
@@ -107,7 +107,7 @@ has one (the core's help under the name says which of the selected formats do: n
 ### Replay device (demo, emulator)
 
 The emulator has no USB, and the app can be shown without the hardware: the `replay`
-extra opens the core's replay device (`pin_set_replay_file`, a DV or HDV recording
+extra opens the core's replay device (`marvin_set_replay_file`, a DV or HDV recording
 played back in real time, looping while no capture runs; a capture ends at the end of
 the file) instead of USB:
 
@@ -127,7 +127,7 @@ analog input gives the core's error. Logs: `adb logcat -s MarvinCapture marvin-c
 
 One screen, camera-app style (`MainLayout`), adapting to the window's size and shape. The picture
 is always left aligned (landscape) or top aligned (portrait) at its own aspect, and letterboxes
-inside its box (`pin_fit_rect`). Rotation, folding and window resizes are handled in place
+inside its box (`marvin_fit_rect`). Rotation, folding and window resizes are handled in place
 (`configChanges`), so nothing is reopened. The window is edge to edge (enforced from API 35); the
 system bar and cutout insets are padding.
 
@@ -147,18 +147,18 @@ picture. On a tablet (a persistent taskbar) it stays between the bars.
 - **Preview**: the picture, or the card with the animated Marvin (a Canvas port of
   `docs/logo.html`; still when animations are off: "Remove animations" or an animator
   duration scale of 0) and the core's sentence why there is no picture (`detail`,
-  `error_text`, `pin_no_devices_hint`), the preparing progress and the no-signal
+  `error_text`, `marvin_no_devices_hint`), the preparing progress and the no-signal
   countdown. A tap on the card retries a session in the error state. A "REC" badge
   with the capture time while capturing.
-- **Status**: `pin_format_status_short` (file name while capturing, the stop sentence
-  afterwards), `pin_format_signal` with the timecode (DV / HDV) or capture time
-  (analog), `pin_format_frames` (tap: `pin_format_frames_detail`), `pin_format_sizes`
-  and `pin_format_storage_free` (tap: `pin_format_storage_detail`; amber when
+- **Status**: `marvin_format_status_short` (file name while capturing, the stop sentence
+  afterwards), `marvin_format_signal` with the timecode (DV / HDV) or capture time
+  (analog), `marvin_format_frames` (tap: `marvin_format_frames_detail`), `marvin_format_sizes`
+  and `marvin_format_storage_free` (tap: `marvin_format_storage_detail`; amber when
   `disk_low`), the L / R level meters (peak with decay, 10 s hold).
-- **Record button**: the manual capture, enabled by `pin_manual_capture_allowed`
-  (`pin_manual_capture_block_text` under it when not); while capturing the stop button
-  (`pin_capture_action_allowed(STOP)`), grey while the file is finalised. Before a
-  capture the core checks the output (`pin_check_output`) and the app asks what it
+- **Record button**: the manual capture, enabled by `marvin_manual_capture_allowed`
+  (`marvin_manual_capture_block_text` under it when not); while capturing the stop button
+  (`marvin_capture_action_allowed(STOP)`), grey while the file is finalised. Before a
+  capture the core checks the output (`marvin_check_output`) and the app asks what it
   reports (destination problem, low space, overwrite).
 - **Audio card**: the L / R level meters (the theme's blue, yellow and red only when hot) with the speaker at
   their right: the audio monitor, muted by default (`gui.muted`).
@@ -166,12 +166,12 @@ picture. On a tablet (a persistent taskbar) it stays between the bars.
   buttons (46 dp) line up: settings under the first, capture (the big one) between the middle two, library under
   the last. The library button (a stack of two videos) has a count badge (the captures in the chosen place); it is disabled while capturing.
 - **Deck controls** (option "Use deck controls", `gui.deck_controls`, off by default; DV input only): a row
-  above the buttons with rewind, play, stop and fast forward (`pin_deck`, enabled by `pin_deck_cmd_allowed`,
+  above the buttons with rewind, play, stop and fast forward (`marvin_deck`, enabled by `marvin_deck_cmd_allowed`,
   lit with the deck's state), Eject for a deck that ejects on command, and "...", the playback speeds
-  (a `PopupMenu` of `pin_deck_speed_*`; those the deck does not have are greyed out), and the capture button becomes "rewind and capture"
-  (`start_deck` + `rewind_first`, enabled by `pin_capture_action_allowed(START_AUTO)`); stopping it stops the
+  (a `PopupMenu` of `marvin_deck_speed_*`; those the deck does not have are greyed out), and the capture button becomes "rewind and capture"
+  (`start_deck` + `rewind_first`, enabled by `marvin_capture_action_allowed(START_AUTO)`); stopping it stops the
   tape too. Holding the capture button records what arrives without rewinding (a manual capture; it needs a
-  signal, `pin_manual_capture_allowed`). Without the option the button is always a manual capture.
+  signal, `marvin_manual_capture_allowed`). Without the option the button is always a manual capture.
 - **Gear**: the options, in place of the panel (the preview stays visible for the
   picture controls); Back closes them. On a tablet the options are always shown.
 
@@ -195,12 +195,12 @@ Only the app's own folder content is listed, because that is all it can see.
 stay up; otherwise (landscape) a tap on the picture hides or shows them, they hide by themselves after 3 s of playing
 and come back at the end. The controls drive one of two engines:
 
-- **The core's player** (`pin_player_*`, `src/engine/pin_playback.c`) for everything the core's FFmpeg decodes: DV,
+- **The core's player** (`marvin_player_*`, `src/engine/marvin_playback.c`) for everything the core's FFmpeg decodes: DV,
   HDV (MPEG-2), FFV1, uncompressed YUY2, with PCM, MP2 and FLAC audio, in DV, TS, AVI, MOV and MKV. Pictures go
   through the preview renderer (`previewAttachPlayer`, same GL path as the live picture) and sound through the
   monitor's AAudio stream (`audioAttachPlayer`, which passes the stream's latency for lip sync). The thumbnail and
-  length come from `pin_media_thumbnail` / `pin_media_probe`.
-- **Android's `VideoView`** when `pin_player_open` says `PIN_ERR_CODEC`: H.264 / HEVC (the phone encoder formats; the
+  length come from `marvin_media_thumbnail` / `marvin_media_probe`.
+- **Android's `VideoView`** when `marvin_player_open` says `MARVIN_ERR_CODEC`: H.264 / HEVC (the phone encoder formats; the
   core has no decoder for them). Thumbnails for those come from `MediaMetadataRetriever`.
 
 The player pauses when the app goes to the background. Opening and closing run on a worker thread.
@@ -210,43 +210,43 @@ The player pauses when the app goes to the background. Opening and closing run o
 `OptionsPanel`, built on first use. First entry: the input (a segmented control, locked while capturing); a
 launcher shortcut can set it too. All segmented controls and cards share one corner radius (10 dp). Analog: TV standard, file name, format,
 aspect, stop after no signal / total time, picture and audio-gain sliders
-(`pin_get_control` / `pin_set_control`, live during a capture, hue enabled by the
+(`marvin_get_control` / `marvin_set_control`, live during a capture, hue enabled by the
 core); DV and HDV (shown for the DV input, which detects which one arrives): the "Show settings for"
 DV / HDV tab (like the desktop apps) at the top of the section, then what both share (the deck controls
 option, the file name), then the selected kind's format, aspect, scene split (where the format supports it), the two
 stops. The aspect setting is disabled while its format stores no aspect (`Core.FMT_ASPECT`
-not set: raw `.dv`, HDV `.m2t`), with the core's reason under it (`pin_format_aspect_help`);
+not set: raw `.dv`, HDV `.m2t`), with the core's reason under it (`marvin_format_aspect_help`);
 the choice is kept, but Auto goes to the capture and the preview (`Settings.effectiveAspect`).
 Scene split is on and disabled for a format that always splits (`Core.FMT_SPLIT_FORCED`: HDV
 MOV / MKV, which decode every GOP during the capture; a phone that cannot keep up ends the
-capture with the core's error), with the core's text under it (`pin_format_scene_split_help`); the saved choice is
+capture with the core's error), with the core's text under it (`marvin_format_scene_split_help`); the saved choice is
 kept for the other formats.
 Each file of a capture gets its own kind's aspect: `OPT_ASPECT` from the analog or DV
 setting, `OPT_ASPECT_HDV` (`aspect_hdv`) from the HDV one. The help under the file name
-comes from the core too (`pin_format_title_help`) and follows the format choices. Each format shows the core's warning (`pin_format_warning`) and its own settings
-from `pin_format_options` (H.264 / HEVC: interlaced video as "Deinterlace" or "Encode as is" (the core's
+comes from the core too (`marvin_format_title_help`) and follows the format choices. Each format shows the core's warning (`marvin_format_warning`) and its own settings
+from `marvin_format_options` (H.264 / HEVC: interlaced video as "Deinterlace" or "Encode as is" (the core's
 keep-fields mode, with its help in amber and "OK to use if your camera is set to progressive");
 quality as a bare 0 to 35 slider (the core accepts 0 to 51; no estimate or scale text, CRF sizes depend on the content);
-FFV1: compression). H.264 / HEVC are listed only where `pin_encoders_probe` (run once
+FFV1: compression). H.264 / HEVC are listed only where `marvin_encoders_probe` (run once
 at start-up on a worker thread) found the encoder. Then "Screen" (keep the screen on during a
 capture, all inputs), "Performance (analog)" (analog input only, both off by default: keep a CPU core busy
-(`pin_set_cpu_keep_busy`: on = AUTO, which on Android means always; off = OFF); silent low-latency audio, below),
+(`marvin_set_cpu_keep_busy`: on = AUTO, which on Android means always; off = OFF); silent low-latency audio, below),
 about and licences. The options slide up over the controls (a quarter of a second, scaled by the system's
 animation setting) and stay open when a setting changes the picture's shape (the layout may then switch between docked and overlay). Everything but the picture controls is locked while
-`pin_state_is_capturing`.
+`marvin_state_is_capturing`.
 
 ### Update check
 
 The one thing the app uses the network for (the `INTERNET` permission). The core cannot download
 the published `VERSION` file on Android (it loads libcurl, which Android lacks), so
 `UpdateCheck.java` does only the HTTP request and the core decides everything else, the same code
-the desktop apps use: `pin_update_url()` (the address; `MARVIN_UPDATE_URL` has no effect here),
-`pin_update_due(now)` (at most one check a week), `pin_update_check_json()` (parse, compare with
-`pin_app_version()`, remember). It starts from `MainActivity.onCreate`, once per process, the
+the desktop apps use: `marvin_update_url()` (the address; `MARVIN_UPDATE_URL` has no effect here),
+`marvin_update_due(now)` (at most one check a week), `marvin_update_check_json()` (parse, compare with
+`marvin_app_version()`, remember). It starts from `MainActivity.onCreate`, once per process, the
 download runs on a worker thread and the result goes back to the main thread. A failed download
 shows nothing and is tried again at the next start (only a successful check counts as "checked").
 
-The options panel shows "Update available" with the core's notice (`pin_update_known()`, the same
+The options panel shows "Update available" with the core's notice (`marvin_update_known()`, the same
 text as the desktop banner), the release notes and a Download button (opens the release page) at the top for as long as
 the remembered version is newer than the running one. It is remembered in the core's settings:
 `update.last_check` (unix seconds), `update.latest`, `update.download_url`, `update.release_notes` (newlines
@@ -271,7 +271,7 @@ Linux. Two substitutes, both off by default (shown for the analog input only; tr
 
 ## Settings
 
-Stored by the core (`pin_settings_get/set`, `settings.ini` in the app's files
+Stored by the core (`marvin_settings_get/set`, `settings.ini` in the app's files
 directory), global (one device), cached in `Settings.java`: `gui.last_input`,
 `gui.std`, `gui.control_<n>`, `gui.format_<kind>`, `gui.aspect_<kind>`,
 `gui.split_dv|hdv`, `gui.idle_<kind>`, `gui.duration_<kind>` (kind = `analog`, `dv`,
@@ -286,11 +286,11 @@ that is no longer offered (no encoder) falls back to the kind's default.
 app/build.gradle               versions, ABIs (-PmarvinAbis), staging of .so + firmware, signing
 app/src/main/AndroidManifest.xml
 app/src/main/cpp/              the JNI layer (built by scripts/build-android-native.sh)
-    marvin_jni.c               pin_api.h wrappers; status as arrays + ready-made texts
+    marvin_jni.c               marvin_api.h wrappers; status as arrays + ready-made texts
     preview.c                  EGL + GLES 3 renderer, AChoreographer pacing
     audio.c                    AAudio monitor + low-latency keep-alive
 app/src/main/java/jonascz/marvincapture/
-    MarvinApp.java             start-up: libraries, pin_set_app_dirs, firmware copy, probe
+    MarvinApp.java             start-up: libraries, marvin_set_app_dirs, firmware copy, probe
     Core.java                  the natives and the mirrored enum values / array indices
     CaptureService.java        the session, USB connection, capture, notification, wake lock
     MainActivity.java          the screen, USB discovery and permission, capture flow
@@ -310,42 +310,42 @@ app/src/main/res/              theme, launcher icon (the logo as a vector), noti
 ### Startup
 
 `MarvinApp.onCreate`: load `libmarvin-core.so` and `libmarvin-jni.so`, check
-`pin_api_version()`, `pin_set_app_dirs(filesDir, cacheDir, cacheDir)` before any other
-core call (no runtime dir: `pin_open` fails), copy `assets/firmware` to
-`filesDir/firmware` once per installed APK, `pin_set_firmware_dir`, apply the keep-busy
+`marvin_api_version()`, `marvin_set_app_dirs(filesDir, cacheDir, cacheDir)` before any other
+core call (no runtime dir: `marvin_open` fails), copy `assets/firmware` to
+`filesDir/firmware` once per installed APK, `marvin_set_firmware_dir`, apply the keep-busy
 setting, create the renderer and the audio monitor (process-wide native objects), start
 the encoder probe thread.
 
 ### USB
 
 `device_filter.xml` matches Pinnacle's vendor id (8964 = 0x2304) only, so the core's
-model table stays the single source of truth: `pin_usb_model()` names the device and
-`pin_device_fd_problem()` refuses the models that cannot be opened from a descriptor
+model table stays the single source of truth: `marvin_usb_model()` names the device and
+`marvin_device_fd_problem()` refuses the models that cannot be opened from a descriptor
 yet (the MovieBox Deluxe; adding it later needs no app change). The activity takes the
 first Pinnacle device `UsbManager` lists, asks for the permission when it was not
 launched by the attach intent (`PendingIntent` with an explicit package, `FLAG_MUTABLE`)
 and hands it to the service: `UsbManager.openDevice()` →
-`pin_open("fd:" + connection.getFileDescriptor())`. The connection stays open until
-`pin_close` returned. On `USB_DEVICE_DETACHED` the service waits until the core has ended
-a running capture (it notices the loss itself and finalises, `PIN_STOP_DEVICE_LOST`),
+`marvin_open("fd:" + connection.getFileDescriptor())`. The connection stays open until
+`marvin_close` returned. On `USB_DEVICE_DETACHED` the service waits until the core has ended
+a running capture (it notices the loss itself and finalises, `MARVIN_STOP_DEVICE_LOST`),
 then closes the session.
 
 ### Service and threads
 
 - `CaptureService` owns the session. The activity binds to it from `onCreate` to
-  `onDestroy`; while it is visible the service ticks at 5 Hz (`pin_get_status`, then
-  `pin_poll_event` drained; both non-blocking), else at 1 Hz, and hands each snapshot to
+  `onDestroy`; while it is visible the service ticks at 5 Hz (`marvin_get_status`, then
+  `marvin_poll_event` drained; both non-blocking), else at 1 Hz, and hands each snapshot to
   the activity. The service is the only reader of the status and the event queue (the
   audio peaks are "since the previous read").
-- A capture: the activity checks and starts it (`pin_capture_start`), then
+- A capture: the activity checks and starts it (`marvin_capture_start`), then
   `startForegroundService(ACTION_FOREGROUND)`; the service goes foreground (type
   `connectedDevice`; `mediaPlayback` for the replay device, which has no USB permission
   to show for the first) with the ongoing notification (state, file, sizes, frames, a
   chronometer, the countdown, Stop), takes a partial wake lock and, for analog, the
   keep-alive. All three stay while the file is finalised (`STOPPING`, or a
-  `pin_close` that finalises) and end with it; then the service leaves the foreground
+  `marvin_close` that finalises) and end with it; then the service leaves the foreground
   and posts the result: a normal end as a notification, an abnormal one
-  (`pin_stop_reason_abnormal`) as a dialog when the activity is visible, else as a
+  (`marvin_stop_reason_abnormal`) as a dialog when the activity is visible, else as a
   high-priority notification. Options > Background > "Capture in background"
   (`gui.background_capture`; unset = on if notifications already work) needs notifications: turning it
   on asks for `POST_NOTIFICATIONS`, or opens the app's notification settings once the system no longer
@@ -355,18 +355,18 @@ then closes the session.
   files are finalised, and a dialog says why it stopped.
 - Close order (as on macOS): audio detach, preview detach (both synchronous: the
   real-time callback and the render thread are out of the core when they return),
-  then `pin_close` on the "Core open/close" thread (it blocks until files are
+  then `marvin_close` on the "Core open/close" thread (it blocks until files are
   finalised), then the USB connection. Opens run on the same thread, after any close.
 - Log file: every log line also goes to `MarvinCapture-<date>-<time>-<pid>.log` in the
-  app's cache directory (`pin_log_file_start`, docs/usage.md "The GUI's log file"); the
-  tick calls `pin_ui_heartbeat` while the activity is visible, so the core logs when the
+  app's cache directory (`marvin_log_file_start`, docs/usage.md "The GUI's log file"); the
+  tick calls `marvin_ui_heartbeat` while the activity is visible, so the core logs when the
   main thread stops coming back.
-- Preview render thread (`preview.c`): blocks in `pin_preview_wait` while nothing
+- Preview render thread (`preview.c`): blocks in `marvin_preview_wait` while nothing
   arrives; with frames queued, AChoreographer frame callbacks pace
-  `pin_preview_lock_due(frame time + one refresh)` (CLOCK_MONOTONIC = `pin_clock_now`).
+  `marvin_preview_lock_due(frame time + one refresh)` (CLOCK_MONOTONIC = `marvin_clock_now`).
   `previewSetSurface` (the SurfaceHolder callbacks) waits until the thread has dropped
   the old EGL surface. The activity turns the preview off while it is not visible
-  (`pin_preview_enable(0)`); the audio monitor runs only while visible and unmuted.
+  (`marvin_preview_enable(0)`); the audio monitor runs only while visible and unmuted.
 
 ## Tested, and what not
 

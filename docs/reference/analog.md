@@ -49,7 +49,7 @@ Options (settings, [cli.md](../cli.md)): `-i composite|svideo`,
 default, finds PAL, NTSC, NTSC 4.43 or PAL-60 from the signal, see "Auto standard" below), `--brightness`,
 `--contrast`, `--saturation`, `--hue`, `--sharpness`, `--audio-gain`,
 `--sync-mode vtr|tv` (the decoder's line-sync timing: `vtr`, the default, for tapes; `tv`,
-fast locking, for stable sources; script option in the engine (`pin_session_set_sync_mode()`), see "Worn tapes" below). The GUIs
+fast locking, for stable sources; script option in the engine (`marvin_session_set_sync_mode()`), see "Worn tapes" below). The GUIs
 have no control for the sync mode; one started with a command line that has steps applies it
 (the script runner sets it). `--debug` shows the bring-up steps and the detected standard.
 
@@ -76,8 +76,8 @@ Tested both ways: analog after DV, and DV after analog (the DV bring-up
 reloads OHCI and the 1394 link comes up); `MarvinCaptureCLI` does this when
 the input changes between invocations.
 The trace shows the vendor doing exactly this when VirtualDub opens the
-device, which had come up in OHCI (DV) mode at plug-in. `pinnacle_fpga_load()`
-implements it. `pinnacle_analog_open()` first asks "06 00" whether any
+device, which had come up in OHCI (DV) mode at plug-in. `marvin_hw_fpga_load()`
+implements it. `marvin_hw_analog_open()` first asks "06 00" whether any
 design is running. If none is (a cold device), it runs the power-up the
 vendor sends at plug-in before its first bitstream.
 
@@ -131,7 +131,7 @@ read-modify-write as `(shadow & ~mask) | value`.
 | 5 | AC'97 command: bit0 write, bit1 busy (poll until clear, at most 5 reads). bit7 turns the audio packets on and is set together with the format. | same, `FUN_0001aec4` |
 | 6, 7 | Audio packet length in bytes, 12-byte header included (u16 LE). PAL: `0x1e0c` = 7692 = 12 + 1920 x 4. | `FUN_0001aec4`, `FUN_000335c4` |
 
-Start order (vendor trace, `pinnacle_analog_start`): reset the block, `08`,
+Start order (vendor trace, `marvin_hw_analog_start`): reset the block, `08`,
 format, control 0, packet length, reg5 |= 0x80, then control |= audio,
 |= video, `08`, |= RUN. Stop: clear video and audio, clear RUN, then poll
 reg 1 until bit 7 clears.
@@ -141,7 +141,7 @@ reg 1 until bit 7 clears.
 The decoder object has vtable `0x431d0` (constructor `FUN_00039aac`).
 
 - **Init table** (`FUN_00025bc4`): byte-identical to the trace.
-  `pinnacle_analog.c` has it as `saa7113_init[]`.
+  `marvin_hw_analog.c` has it as `saa7113_init[]`.
 - **Input** (`FUN_00039fd0`), reg 0x02 with FUSE = 11:
 
   | vendor input id | reg 0x02 | reg 0x09 bit7 (BYPS) | on the 500-USB |
@@ -185,9 +185,9 @@ The decoder object has vtable `0x431d0` (constructor `FUN_00039aac`).
 ### Decoder options
 
 All live (written by the worker like the picture controls, also during a capture), as
-`pin_control_t` values from `PIN_CTL_VIDEO_AGC` on. The defaults are the vendor's writes, so
-nothing changes unless an option is set. `pinnacle_saa7113_reg()` composes the registers
-(tested by `tests/test_saa7113_regs.c`); `src/engine/pin_controls.c` has the labels, ranges,
+`marvin_control_t` values from `MARVIN_CTL_VIDEO_AGC` on. The defaults are the vendor's writes, so
+nothing changes unless an option is set. `marvin_hw_saa7113_reg()` composes the registers
+(tested by `tests/test_saa7113_regs.c`); `src/engine/marvin_controls.c` has the labels, ranges,
 help texts and command-line names.
 
 | option | register | notes |
@@ -210,7 +210,7 @@ the FPGA takes between SAV and EAV), the VBI slicer (0x40-0x5e).
   bit6 HLVLN = no horizontal lock, bit5 FIDT = 60 Hz, bit7 = interlaced.
   The vendor picks NTSC-M or PAL-B from FIDT; `--std auto` starts the same way.
   bit0 RDCAP = all internal loops hold, the chroma loop with the colour system set in 0x0e included.
-- **Auto standard** (`src/engine/pin_colstd.[ch]`, test `test_pin_colstd`): the chip does not find the
+- **Auto standard** (`src/engine/marvin_colstd.[ch]`, test `test_marvin_colstd`): the chip does not find the
   colour system of a 60 Hz source itself. With the line loop locked and RDCAP 0 for 0.7 s the next of
   NTSC, PAL-60, NTSC 4.43 is set live (0x0a, 0x0b, 0x0e, 0x0f; the stream goes on, also in a capture);
   one that had locked gets 1.5 s first. With none (black and white) it goes back to the last one that
@@ -225,7 +225,7 @@ the FPGA takes between SAV and EAV), the VBI slicer (0x40-0x5e).
 ## AC'97 codec (through the capture block)
 
 The capture block bridges an AC'97 codec. The vendor sets it up as
-follows (`pinnacle_analog.c`, `ac97_init`):
+follows (`marvin_hw_analog.c`, `ac97_init`):
 
 | reg | value | |
 |---|---|---|
@@ -262,7 +262,7 @@ never stops, and the headers just change from `... 00 00 00 00` to
   energy than the other way round, and the result looks right. The
   vendor's capture pin weaves too: it sets `fields = (height > 288) + 1`
   and a destination stride of two lines, and its render pin does the
-  reverse conversion. `pinnacle_analog.c` weaves as the bytes arrive. The
+  reverse conversion. `marvin_hw_analog.c` weaves as the bytes arrive. The
   frame ends with a short USB packet (829,452 is not a multiple of 512).
   A frame the device cuts short could end on a whole packet; the assembler
   then ends it at a transfer that comes back short (a zero-length packet)
@@ -310,7 +310,7 @@ What that means:
    into it; either way it is exact). Audio cannot drift against video, and
    no resampling is needed on our side.
 3. **The only way to lose sync is to lose packets**, and both counters
-   show it. `pinnacle_analog_capture_loop` keeps the output timeline whole:
+   show it. `marvin_hw_analog_capture_loop` keeps the output timeline whole:
    - A missing frame becomes a repeat of the previous one. A missing
      audio packet (a gap in the audio timestamps) becomes a packet of
      silence.
@@ -399,7 +399,7 @@ unfilled (`test_freewheel_then_loss`).
 a decoder with no signal free-runs at 50 Hz whatever the standard: an NTSC capture then got a fill
 every fifth frame, about 6 "drops" a second (measured 2026-12-12, also on a cold unit that never
 saw a signal). The vendor's NTSC setting only sets FSEL, which AUFD overrides. So the field rate is
-fixed (AUFD off, FSEL from the standard, `pinnacle_analog_set_fixed_field_rate()`) whenever a
+fixed (AUFD off, FSEL from the standard, `marvin_hw_analog_set_fixed_field_rate()`) whenever a
 standard was chosen, and in Auto while a capture runs (Auto finds the source's rate outside a
 capture, with AUFD on). Fixed, the free-run rate is exact: 59.94 Hz (333,693 ticks) and 25.00 Hz
 (400,031); the 1.4 % fast above was with AUFD on. At 60 Hz the decoder then sends flat black
@@ -434,7 +434,7 @@ N`). FOET does not help there: no field ends, so there is no field ID to toggle.
 repeats the frame before for each slot, so the file stays in step with the audio (which runs on:
 0 audio packets filled in the 2026-12-12 test captures). Each such repeat is a dropped frame like
 any other (in `frames_dropped`, the GUIs' count); only its cause in the log differs
-(`pin_signal_gap.h`): "repeated where the signal changed" when the decoder was unlocked or not
+(`marvin_signal_gap.h`): "repeated where the signal changed" when the decoder was unlocked or not
 interlaced at the last status poll, the lock / interlace bits changed up to 1 s before it, or they
 change up to 0.6 s after it (the poll runs every 250 ms and often sees the change after the gap).
 Elsewhere it is "repeated because the signal had no frame", with a hint at the source's sync.
@@ -495,11 +495,11 @@ The vendor capture block could scale lines to half width. Our images do not, and
 `--half-width` option and `pin_set_analog_half_width()` were removed (2026-12-19). As it was:
 A 720x576 frame at 25 fps is 20.7 MB/s on the USB, which is most of what a USB 2.0 host
 controller's shared high-speed bus carries: two devices on one controller lose data. With
-`--half-width` (CLI only; API `pin_set_analog_half_width()`) the capture block's register 0 gets
+`--half-width` (CLI only; API `marvin_set_analog_half_width()`) the capture block's register 0 gets
 the width bits `0x02` (360 wide) and the FPGA scales the picture horizontally, so the data rate
 halves (360x576 PAL / 360x480 NTSC, the same field-sequential frame layout, lines of 720
 bytes). The assembler widens each line back to 720 by doubling every pixel (Y0 U Y1 V becomes
-Y0 U Y0 V Y1 U Y1 V, `pinnacle_analog_expand_line()`), so frames, files and the status are
+Y0 U Y0 V Y1 U Y1 V, `marvin_hw_analog_expand_line()`), so frames, files and the status are
 720 wide as always and only the horizontal resolution is halved. A frame is complete at half
 the bytes; `frames_damaged` and the `received` count of a short frame are scaled to the
 720-wide size. Changing the mode restarts the video; it cannot change during a capture.
@@ -565,7 +565,7 @@ they have less margin. macOS therefore uses 96 x 64 KiB (6 MiB, ~300 ms),
 which keeps the 200 ms margin and more, for a fifth of the USB CPU. Windows
 stays at 8 KiB: the saving there is only ~4 points of one core. (The sizes were
 found with env overrides, since removed; they are the `VIDEO_XFER` / `VIDEO_QUEUE`
-defines in `pinnacle_analog.c`.) On macOS the read loop and
+defines in `marvin_hw_analog.c`.) On macOS the read loop and
 libusb's event thread run at the user-interactive QoS class (the MMCSS
 equivalent); under the hog it made no measurable difference.
 
@@ -597,7 +597,7 @@ somewhat: over four interleaved 90 s runs per size, drops summed to 47 (8 KiB), 
 or 2 KiB. So Linux uses 1024 x 4 KiB (still 200 ms queued).
 
 The core asks for the limit itself: while a capture runs, the USB read loop
-(`pin_thread_boost`, `pin_thread_boost.c`) opens `/dev/cpu_dma_latency` and writes 0 (the kernel
+(`marvin_thread_boost`, `marvin_thread_boost.c`) opens `/dev/cpu_dma_latency` and writes 0 (the kernel
 keeps the request while the descriptor is open). The node is `root:root 0600` by default, so
 for a normal user the request is refused. Then it starts a keep-busy thread instead: an
 idle-class (SCHED_IDLE) spin loop that holds one core out of the idle states and takes only
@@ -648,7 +648,7 @@ link) recommend the "High performance" plan when the active one is Power saver o
 ## Keeping the USB thread on time
 
 The transfer size fixes most of it on Linux. Windows needed three more
-things, all in `pinnacle_analog.c`:
+things, all in `marvin_hw_analog.c`:
 
 - **WinUSB RAW_IO.** By default WinUSB hands a pipe's reads to the host
   controller one at a time, however many are queued: each completion goes
@@ -661,7 +661,7 @@ things, all in `pinnacle_analog.c`:
   (`libusb_endpoint_set_raw_io`); it is always on, and the read loop logs
   `RAW_IO video on audio on` at start.
 - **A high-priority USB thread.** The thread running the libusb event loop
-  (analog and DV) is raised by `pin_thread_boost` in `pin_thread_boost.c`: on Windows it
+  (analog and DV) is raised by `marvin_thread_boost` in `marvin_thread_boost.c`: on Windows it
   joins MMCSS's "Capture" class (`AvSetMmThreadCharacteristicsW`; failing
   that, `THREAD_PRIORITY_HIGHEST`), on macOS it takes the user-interactive QoS class, on
   Linux SCHED_FIFO 10 (or nice -10, if the rlimits allow either; else nice -10 through
@@ -675,7 +675,7 @@ things, all in `pinnacle_analog.c`:
   close on stop all used to run on the USB thread. If the ring fills, the
   USB thread waits rather than dropping, so a sink that is slow for more
   than a second shows up as short frames, and is counted. The file itself
-  is written by yet another thread (`pin_writer`, 64 MB), and the FFV1
+  is written by yet another thread (`marvin_writer`, 64 MB), and the FFV1
   encoder applies backpressure instead of dropping.
 
 Result, 65 minutes of a QR-numbered PAL test disc over S-video (Windows 10,
@@ -710,14 +710,14 @@ Hooks used for the investigation and since removed, in case a problem
 comes back:
 
 - **Per-frame log** from the video callback (`analog_video_cb` in
-  `pin_session.c`): one CSV row per frame with `index, seq, device_time,
+  `marvin_session.c`): one CSV row per frame with `index, seq, device_time,
   repeated, received` and a 64-bit FNV-1a hash of the whole YUYV frame.
   Match rows to output frames by hash (preview frames before recording
   are logged too, so indices are offset), then a bad frame in the file
   can be traced to what the USB side saw: `seq` must step by 1,
   `device_time` by ~400,044 ticks (PAL) or ~333,667 (NTSC), and two
   consecutive equal hashes mean the source itself repeated a frame.
-- **USB loop health** in `pinnacle_analog_read_loop`: once a second, the
+- **USB loop health** in `marvin_hw_analog_read_loop`: once a second, the
   fewest video transfers still in flight and the longest gap between two
   passes of the loop. A queue that never drains while frames still arrive
   short means per-transfer cost, not depth.
@@ -741,7 +741,7 @@ the FLAC "subset" (levels above it use LPC orders up to 32, which some
 hardware players reject). The final STREAMINFO (total samples, MD5 of
 the audio) is written into the file when the capture ends.
 
-FFV1 compression: the core always writes **smallest** (`pin_capture_opts_t.ffv1_compression` is
+FFV1 compression: the core always writes **smallest** (`marvin_capture_opts_t.ffv1_compression` is
 ignored, and the GUIs' setting and `--ffv1-compression` are gone). The levels the sink still has:
 **fast** is FFmpeg's default, Golomb-Rice coding with the small context model, the least
 CPU; **smaller** is the range coder with a custom state table; **smallest** adds the large

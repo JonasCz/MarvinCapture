@@ -35,14 +35,14 @@ enum RecentDevices {
     static func open(_ value: String, model: WindowModel?, bringOwnForward: () -> Void) {
         // The device list's entry for the value: a serial, or a port id stored before it was known.
         let info = model?.deviceInfos.first {
-            $0.idString == value || Pin.deviceRememberValue($0).caseInsensitiveCompare(value) == .orderedSame
+            $0.idString == value || Marvin.deviceRememberValue($0).caseInsensitiveCompare(value) == .orderedSame
         }
         if let info {
             if info.idString == model?.openedDeviceID {
                 bringOwnForward()
                 return
             }
-            if info.state == PIN_DEV_IN_USE || info.state == PIN_DEV_PREPARING,
+            if info.state == MARVIN_DEV_IN_USE || info.state == MARVIN_DEV_PREPARING,
                info.owner_pid != 0,
                let other = NSRunningApplication(processIdentifier: pid_t(info.owner_pid)),
                other.bundleIdentifier != nil, other.bundleIdentifier == Bundle.main.bundleIdentifier {

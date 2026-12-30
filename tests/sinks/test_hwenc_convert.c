@@ -87,7 +87,7 @@ static void full_height(enum AVPixelFormat sf, int hshift, enum AVPixelFormat df
     AVFrame *s = frame(sf, W, H), *d = frame(df, W, H);
     int scw = W >> hshift;
     fill(s, scw, H);
-    CHECK(pin_hwenc_to_420(s, d, field_aware) == 0);
+    CHECK(marvin_hwenc_to_420(s, d, field_aware) == 0);
     check_luma(s, d);
     for (int c = 0; c < H / 2; c++) {
         int r0 = field_aware ? 4 * (c >> 1) + (c & 1) : 2 * c;
@@ -126,7 +126,7 @@ static void from_420(enum AVPixelFormat df)
     AVFrame *s = frame(AV_PIX_FMT_YUV420P, W, H), *d = frame(df, W, H);
     fill(s, W / 2, H / 2);
     for (int fa = 0; fa < 2; fa++) {
-        CHECK(pin_hwenc_to_420(s, d, fa) == 0);
+        CHECK(marvin_hwenc_to_420(s, d, fa) == 0);
         check_luma(s, d);
         for (int c = 0; c < H / 2; c++)
             for (int j = 0; j < W / 2; j++)
@@ -142,10 +142,10 @@ static void refuses(void)
     AVFrame *wrong = frame(AV_PIX_FMT_NV12, W, H + 4);
     AVFrame *odd = frame(AV_PIX_FMT_YUV422P, W, H + 2), *oddd = frame(AV_PIX_FMT_NV12, W, H + 2);
     AVFrame *rgb = frame(AV_PIX_FMT_RGB24, W, H);
-    CHECK(pin_hwenc_to_420(s, wrong, 1) == -1);   /* sizes differ */
-    CHECK(pin_hwenc_to_420(odd, oddd, 1) == -1);  /* height not a multiple of 4 */
-    CHECK(pin_hwenc_to_420(rgb, d, 1) == -1);     /* not a YUV source it knows */
-    CHECK(pin_hwenc_to_420(s, s, 1) == -1);       /* not a 4:2:0 target */
+    CHECK(marvin_hwenc_to_420(s, wrong, 1) == -1);  /* sizes differ */
+    CHECK(marvin_hwenc_to_420(odd, oddd, 1) == -1); /* height not a multiple of 4 */
+    CHECK(marvin_hwenc_to_420(rgb, d, 1) == -1);    /* not a YUV source it knows */
+    CHECK(marvin_hwenc_to_420(s, s, 1) == -1);      /* not a 4:2:0 target */
     av_frame_free(&s);
     av_frame_free(&d);
     av_frame_free(&wrong);

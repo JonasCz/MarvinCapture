@@ -18,7 +18,7 @@
 
 /*
  * An HDV transport stream with its damaged parts replaced, everything else as it came: the output
- * stage of the format "HDV transport stream, damaged frames re-encoded" (PIN_FMT_HDV_TS_REPAIR).
+ * stage of the format "HDV transport stream, damaged frames re-encoded" (MARVIN_FMT_HDV_TS_REPAIR).
  *
  * The raw packets go in as they arrive (hdv_tsfix_push()). sink_hdvmux.c, which checks every GOP by
  * decoding it, then says for each stretch of them, in order, whether its pictures stay

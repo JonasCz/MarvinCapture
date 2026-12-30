@@ -127,13 +127,13 @@ typedef struct {
 void p1394_ohci_model_init(p1394_ohci_model_t *m, const p1394_tunnel_config_t *map);
 
 /* p1394_tunnel_io_t callbacks: user = the model */
-int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r);
+int p1394_ohci_entry(void *user, marvin_pci_entry_t *e, marvin_pci_reply_t *r);
 /* the image registers (20-23, 41) */
 int p1394_ohci_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n);
 /* The FW3226's INTA# as the image sees it on pad 126 (register 41 b3): 1 = high (not asserted). */
 int p1394_ohci_inta_n(const p1394_ohci_model_t *m);
 int p1394_ohci_reg_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n);
-int p1394_ohci_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
+int p1394_ohci_poll(void *user, marvin_hw_1394_t *l, unsigned timeout_ms);
 
 /* The camera reads quadlet off of our config ROM (0xf0000400 + 4 i) the way the HC answers it:
  * the bus info block from registers, the rest from host memory at ConfigROMmap. -1 when the HC

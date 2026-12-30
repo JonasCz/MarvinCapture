@@ -80,7 +80,7 @@ descriptor cannot bind WinUSB automatically.
 - `LIBUSB_ERROR_NOT_SUPPORTED` / access denied at open = the box is not on WinUSB (the vendor driver is
   still bound); `driver-status.ps1` shows which.
 - The core sets WinUSB pipe policies itself: RAW_IO on the IN pipes while idle before the first read, off
-  at the end (`pinnacle_fpkt.c`, libusb's raw-I/O calls; the read size must fit the pipe's maximum raw
+  at the end (`marvin_hw_fpkt.c`, libusb's raw-I/O calls; the read size must fit the pipe's maximum raw
   I/O size); PIPE_TRANSFER_TIMEOUT 3000 ms on the OUT pipes after the last alt change, so a killed process
-  does not leave the box "in use" (`pinnacle_winusb.c`). Both seen working on a 510.
+  does not leave the box "in use" (`marvin_hw_winusb.c`). Both seen working on a 510.
 - Read sizes, threads and the Windows timer trap: [reference/core-runtime.md](reference/core-runtime.md#windows-specifics).

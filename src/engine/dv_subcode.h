@@ -17,7 +17,7 @@
  */
 
 /*
- * Parses one complete, already-reassembled DV frame (as pin_dvunits
+ * Parses one complete, already-reassembled DV frame (as marvin_dvunits
  * produces: DIF sequences of 150 * 80 bytes, 10 sequences for NTSC / 12 for
  * PAL) into timecode, recording date/time, aspect and audio-format metadata.
  *
@@ -147,7 +147,7 @@ typedef struct {
     int dsf_valid;
     int tape_is_pal;              /* 50/60 bit of VAUX pack 0x60 (and AAUX 0x50): the recording's
                                      own system. Not is_pal when a camera plays a tape of the
-                                     other system (pin_tapesys.h) */
+                                     other system (marvin_tapesys.h) */
     int tape_sys_valid;           /* the pack was found, and the AAUX one, if any, agrees */
     int sequence_count;           /* sequences actually present in the buffer fed in */
 } dv_frame_info_t;

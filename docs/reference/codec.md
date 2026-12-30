@@ -3,14 +3,14 @@
 Two lossless coders: the one for raw analog samples (the FPGA coder in the `araw` image,
 [fpga-acap.md](fpga-acap.md#the-line-coder-in-araw), and the decoder every host app uses; this page down to
 [Decoder speed](#decoder-speed) and its study) and [coder A](#coder-a-acap) for acap's BT.656 lines. Reference model
-and decoder: `src/engine/pin_codec.{c,h}` (in `pinnacle_engine_pure`; test `tests/engine/test_pin_codec.c`);
-record level: `pin_acap` (`pin_acap_code_raw`, the reference encoder for whole records) and `pin_rawdec`
+and decoder: `src/engine/marvin_codec.{c,h}` (in `marvin_engine_pure`; test `tests/engine/test_marvin_codec.c`);
+record level: `marvin_acap` (`marvin_acap_code_raw`, the reference encoder for whole records) and `marvin_rawdec`
 (multi-threaded decode). The benchmark tools (`codec_bench`, `acap_line_bench.py`) are in the git history under
 `decode/codec/`.
 
 **Normative:** the lane-line format, prediction, adaptive state and entropy coder, encoder rules and the
-interleaved lanes below. `pin_codec.c` and this page must agree; the golden-vector test in
-`test_pin_codec.c` fails when the bytes change. Changing weights or rules changes the format (a new
+interleaved lanes below. `marvin_codec.c` and this page must agree; the golden-vector test in
+`test_marvin_codec.c` fails when the bytes change. Changing weights or rules changes the format (a new
 predictor id or version, this page, the golden vector, the HDL test vectors).
 
 ## Summary
@@ -114,7 +114,7 @@ decoder inverts: `e` from z, `x = (p + e) mod 256`.
 | 11 | yuy2-c-1d | no | x1 | 3 | ACT1D | as 3 |
 | 12-15 | reserved | | | | | |
 
-Weights (class 0..3, one row per class; `g_sets` in `pin_codec.c`):
+Weights (class 0..3, one row per class; `g_sets` in `marvin_codec.c`):
 
 ```
 2  sv-y-2d   {-1,-1,1,-1,1,0} {-4,-1,1,-1,1,0} {-10,3,0,-1,0,1} {-2,0,0,-5,6,0}
@@ -188,16 +188,16 @@ them as **one bitstream with the lanes' blocks interleaved**: lane 0 block 0, la
 1, lane 1 block 1, ..., each block exactly as in that lane's own bitstream (flag bit, codes or raw bytes),
 zero-padded to a byte at the very end only. All lanes have the same n and block code; each has its own
 predictor and flags (RUN is not allowed: its groups would need the other lanes' state). Each lane's model
-state is its own: a lane decodes the same whether interleaved or not. `pin_codec_encode_ilv` /
-`pin_codec_decode_ilv`; worst case `pin_codec_ilv_bound` = ceil(lanes x (8n + blocks) / 8) bytes. A 2-D
+state is its own: a lane decodes the same whether interleaved or not. `marvin_codec_encode_ilv` /
+`marvin_codec_decode_ilv`; worst case `marvin_codec_ilv_bound` = ceil(lanes x (8n + blocks) / 8) bytes. A 2-D
 lane without its previous line gives ENOREF, but the other lanes still decode (bit lengths do not depend on
 predictions).
 
 The lane-line header is replaced by a shared **lane-set header** in the record (4 bytes: both predictors,
 block code, flags, n, which byte of the pair is lane 0, lane-set version 3; layout in
-[fpga-acap.md](fpga-acap.md#coded-record) and `pin_acap.h`): 0.037 b/sample at 432 pairs, against 2 x 4
-bytes for two lane-lines. Also in `pin_codec`: headerless bodies (`pin_codec_encode_body` /
-`pin_codec_decode_body`, `pin_codec_check_hdr`) and `PIN_CODEC_ENC_FORCE_RAW` (encoder only: every block
+[fpga-acap.md](fpga-acap.md#coded-record) and `marvin_acap.h`): 0.037 b/sample at 432 pairs, against 2 x 4
+bytes for two lane-lines. Also in `marvin_codec`: headerless bodies (`marvin_codec_encode_body` /
+`marvin_codec_decode_body`, `marvin_codec_check_hdr`) and `MARVIN_CODEC_ENC_FORCE_RAW` (encoder only: every block
 raw, the coder's escape-only level).
 
 Why not one bitstream per lane: the FPGA would have to stage one lane and copy it behind the other at the
@@ -295,13 +295,13 @@ Apple M1 Pro, one core, clang -O2, decode only, whole lines:
 Needed: S-Video Y and C at 13.5 MS/s each (74 ns per sample per lane). One M1 core does both at ~30 % load.
 Phone (**guess**, scaling only): a Cortex-A76/A78 big core is ~2-2.5x slower than an M1 P-core, a Cortex-A55
 little core ~5-6x: Y on a big core ~30 ns (2.4x headroom), on a little core ~70-80 ns (none). araw records
-decode in parallel across threads (`pin_rawdec`); not yet measured on a phone
+decode in parallel across threads (`marvin_rawdec`); not yet measured on a phone
 ([analog-engine.md](analog-engine.md)).
 
 ## Coder A (acap)
 
 The lossless coder of the `acap` image's video lines ([fpga-acap.md](fpga-acap.md#the-line-coder-in-acap),
-`fpga/acap/acap_rice.v`); reference encoder and decoder `src/engine/pin_acapline.{c,h}`. No header: the line
+`fpga/acap/acap_rice.v`); reference encoder and decoder `src/engine/marvin_acapline.{c,h}`. No header: the line
 length n is the image's register 21-22 (`line_len`), the coded length is the record's. Every line stands
 alone. **Normative:**
 

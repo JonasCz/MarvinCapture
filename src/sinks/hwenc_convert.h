@@ -44,7 +44,7 @@ extern "C" {
 
 /* YUYV (Y0 U0 Y1 V0) of width x height into dst, an allocated AV_PIX_FMT_YUV422P frame
  * of the same size: a deinterleave, no resampling (sink_ffv1 does the same). */
-void pin_hwenc_yuyv_to_422p(const uint8_t *yuyv, int width, int height, AVFrame *dst);
+void marvin_hwenc_yuyv_to_422p(const uint8_t *yuyv, int width, int height, AVFrame *dst);
 
 /* src (AV_PIX_FMT_YUV422P, YUV420P or YUV411P) into dst, an allocated AV_PIX_FMT_NV12 or
  * YUV420P frame of the same size. field_aware: src is an interlaced frame, so 4:2:2 and
@@ -52,7 +52,7 @@ void pin_hwenc_yuyv_to_422p(const uint8_t *yuyv, int width, int height, AVFrame 
  * is copied as it is either way (DV PAL's chroma is already per field). 4:1:1 chroma is
  * doubled horizontally (every other sample the mean of its neighbours). Width and height
  * must be multiples of 4. Returns 0, or -1 for formats or sizes it does not handle. */
-int pin_hwenc_to_420(const AVFrame *src, AVFrame *dst, int field_aware);
+int marvin_hwenc_to_420(const AVFrame *src, AVFrame *dst, int field_aware);
 
 #ifdef __cplusplus
 }

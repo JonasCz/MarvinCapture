@@ -67,7 +67,7 @@ expect 1 "not the acap bitstream" -- fw-fpga-load "$dir/mine.rbf" --design 2 $no
 # the design from the file name
 cp "$dir/mine.rbf" "$dir/aplay_try.rbf"
 expect 1 "not the aplay bitstream this build of MarvinCapture ships" -- fw-fpga-load "$dir/aplay_try.rbf" $nodev
-# design names in --design (pin_image_design_by_name); the running-image options are checked before any
+# design names in --design (marvin_image_design_by_name); the running-image options are checked before any
 # device is opened (--expect-design NAME must name a design)
 expect 1 "not the aplay bitstream" -- fw-fpga-load "$dir/mine.rbf" --design aplay $nodev
 expect 1 "not the dvout bitstream" -- fw-fpga-load "$dir/mine.rbf" --design dvout $nodev

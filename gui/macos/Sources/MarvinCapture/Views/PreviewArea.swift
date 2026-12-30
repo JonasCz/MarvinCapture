@@ -18,15 +18,15 @@ import SwiftUI
 
 /// The right-hand pane: a frame of the picture's aspect, as large as fits, centred; the window
 /// background around it is the letterbox. Port of UpdatePreviewFrame / TrackPreviewAspect (the model
-/// tracks the aspect, `Pin.fitRect` is the core's own fit rule).
+/// tracks the aspect, `Marvin.fitRect` is the core's own fit rule).
 struct PreviewArea: View {
     let model: WindowModel
 
     var body: some View {
         GeometryReader { geo in
             let dar = model.previewDar
-            let fit = Pin.fitRect(darNum: dar.num, darDen: dar.den,
-                                  width: Int(geo.size.width), height: Int(geo.size.height))
+            let fit = Marvin.fitRect(darNum: dar.num, darDen: dar.den,
+                                     width: Int(geo.size.width), height: Int(geo.size.height))
             ZStack {
                 ZStack {
                     PreviewView(model: model)
@@ -46,7 +46,7 @@ struct PreviewArea: View {
 /// The one message box, over the window background (no picture) or floating over a live picture (the
 /// analog decoder free-runs without a signal and sends dark frames): Marvin, why there is no picture, the
 /// preparing progress, the no-signal countdown. Whether it shows and its text are the core's
-/// (pin_preview_message: it stays up through a device or input switch, and over a picture comes only after
+/// (marvin_preview_message: it stays up through a device or input switch, and over a picture comes only after
 /// 1 s without a signal). Its background is the window's, so without a picture it blends in, borderless.
 struct PreviewMessageBox: View {
     let model: WindowModel
@@ -117,7 +117,7 @@ struct PreviewMessageBox: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)   // centred in the preview
     }
 
-    /// After a capture, until video comes in again: its counts (pin_preview_capture_info).
+    /// After a capture, until video comes in again: its counts (marvin_preview_capture_info).
     private var captureInfo: some View {
         Text(model.captureInfoText)
             .font(.caption)

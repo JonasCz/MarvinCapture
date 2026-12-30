@@ -19,7 +19,7 @@
 /* Test seam POUT_TEST_DIRT: see pout_dirt.h. */
 
 #include "pout_dirt.h"
-#include "pin_log.h"
+#include "marvin_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,9 +74,9 @@ static void parse(void)
             p++;
     }
     for (int i = 0; i < g_nspans; i++)
-        pin_logf(PIN_LOG_WARN, "playout: test seam POUT_TEST_DIRT: frames %lld-%lld damaged on %s\n",
-                 (long long)g_spans[i].from, (long long)g_spans[i].to,
-                 g_spans[i].reads ? "their first reads" : "every read");
+        marvin_logf(MARVIN_LOG_WARN, "playout: test seam POUT_TEST_DIRT: frames %lld-%lld damaged on %s\n",
+                    (long long)g_spans[i].from, (long long)g_spans[i].to,
+                    g_spans[i].reads ? "their first reads" : "every read");
 }
 
 /* DV: STA 7 (an error nobody concealed) in every fifth video block. */

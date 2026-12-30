@@ -16,7 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The AV/C target. See pout_avc.h; frame layouts follow src/engine/pin_deck.c. */
+/* The AV/C target. See pout_avc.h; frame layouts follow src/engine/marvin_deck.c. */
 
 #include "pout_avc.h"
 
@@ -44,7 +44,7 @@ enum { CT_CONTROL = 0, CT_STATUS = 1, CT_SPECIFIC_INQUIRY = 2, CT_NOTIFY = 3, CT
 #define OP_RTC            0x57
 #define OP_MEDIUM_INFO    0xda
 
-/* PLAY / WIND modes, the bytes pin_deck_build_cmd() sends */
+/* PLAY / WIND modes, the bytes marvin_deck_build_cmd() sends */
 #define PLAY_FORWARD        0x75
 #define PLAY_FORWARD_PAUSE  0x7d
 #define PLAY_REVERSE_PAUSE  0x6d
@@ -97,11 +97,11 @@ static int unbcd(uint8_t b, int max_tens, int *out)
     return 1;
 }
 
-/* TIME CODE status: 0c 20 51 71 FF SS MM HH, BCD, the layout pin_deck_parse_timecode() reads
+/* TIME CODE status: 0c 20 51 71 FF SS MM HH, BCD, the layout marvin_deck_parse_timecode() reads
  * (bit 7 of the frame byte = drop frame). */
 static unsigned timecode_answer(pout_deck_t *d, double now, uint8_t *resp, unsigned *rl, unsigned cap, int with_df)
 {
-    pin_tc_t tc;
+    marvin_tc_t tc;
     if (pout_deck_timecode(d, now, &tc) != 0)
         return POUT_AVC_REJECTED;   /* what the cameras say when they have no readable time code */
     if (!grow(resp, rl, 8, cap))
@@ -271,7 +271,7 @@ static unsigned vcr_cmd(pout_deck_t *d, double now, unsigned ctype, uint8_t op, 
         {
             /* search: 00 20 51 20 FF SS MM HH. ACCEPTED means received (as everywhere in AV/C);
              * TRANSPORT STATE then shows the search as FF or REW, IN_TRANSITION, and ends PAUSED. */
-            pin_tc_t tc;
+            marvin_tc_t tc;
             int f, s, m, h;
             if (*rl < 8 || !unbcd(resp[4] & 0x7f, 3, &f) || !unbcd(resp[5], 5, &s) || !unbcd(resp[6], 5, &m) ||
                 !unbcd(resp[7], 2, &h) || h > 23)

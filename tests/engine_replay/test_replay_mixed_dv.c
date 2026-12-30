@@ -17,7 +17,7 @@
  */
 
 /*
- * ctest: a DV tape whose format changes, captured end to end through pin_api.h on the
+ * ctest: a DV tape whose format changes, captured end to end through marvin_api.h on the
  * replay device (dv image USB dumps of fixtures back to back, tests/make_fixtures.cmake),
  * from the tape's start to its end, no scene split:
  *   - PAL then NTSC as raw .dv: two files, "name.dv" with every PAL frame and
@@ -58,32 +58,32 @@ static file_t read_file(const char *path)
 }
 
 /* Plays the tape from its start (the replay winds back in 2 s, then PLAY and the capture start;
- * PIN_REPLAY_PLAY_WAITS_CAPTURE holds the tape after PLAY until the capture is asked for, so it gets
+ * MARVIN_REPLAY_PLAY_WAITS_CAPTURE holds the tape after PLAY until the capture is asked for, so it gets
  * the first frame however late this thread posts the start) and captures it to its end; returns the
  * final status. */
-static pin_status_snapshot_t capture_tape(const char *dump, const pin_capture_opts_t *opts)
+static marvin_status_snapshot_t capture_tape(const char *dump, const marvin_capture_opts_t *opts)
 {
-    pin_session_t *s = pin_test_open_replay(dump);
-    pin_test_prepare_dv(s);
-    pin_status_snapshot_t snap;
+    marvin_session_t *s = marvin_test_open_replay(dump);
+    marvin_test_prepare_dv(s);
+    marvin_status_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     snap.size = sizeof(snap);
-    CHECK(pin_deck(s, PIN_DECK_CMD_REW) == PIN_OK);
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_REW) == MARVIN_OK);
     int stopped = 0;
     for (int i = 0; i < 300 && !stopped; i++) {
-        pin_test_sleep_ms(20);
-        pin_get_status(s, &snap);
-        stopped = snap.deck == PIN_DECK_STOPPED;
+        marvin_test_sleep_ms(20);
+        marvin_get_status(s, &snap);
+        stopped = snap.deck == MARVIN_DECK_STOPPED;
     }
     CHECK(stopped);
-    CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
-    CHECK(pin_capture_start(s, opts, 1) == PIN_OK);
-    pin_test_wait_capture_end(s, 20000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
-    CHECK_EQ_I(snap.stop_reason, PIN_STOP_END_OF_TAPE);
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_PLAY) == MARVIN_OK);
+    CHECK(marvin_capture_start(s, opts, 1) == MARVIN_OK);
+    marvin_test_wait_capture_end(s, 20000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    CHECK_EQ_I(snap.stop_reason, MARVIN_STOP_END_OF_TAPE);
     printf("captured %llu frame(s), %llu with errors; last file %s\n", (unsigned long long)snap.frames,
            (unsigned long long)snap.frames_error, snap.current_file);
-    pin_close(s);
+    marvin_close(s);
     return snap;
 }
 
@@ -109,27 +109,27 @@ static void probe(const char *path, int *frames, int *rate, int *height)
     avformat_close_input(&fc);
 }
 
-static void capture_container(const char *trace_path, pin_format_t fmt, const char *out_path,
+static void capture_container(const char *trace_path, marvin_format_t fmt, const char *out_path,
                          const char *title)
 {
-    pin_session_t *s = pin_test_open_replay(trace_path);
-    pin_test_prepare_dv(s);
+    marvin_session_t *s = marvin_test_open_replay(trace_path);
+    marvin_test_prepare_dv(s);
 
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, out_path, sizeof(opts.path) - 1);
     strncpy(opts.title, title, sizeof(opts.title) - 1);
     opts.format_dv = fmt;
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
 
-    pin_status_snapshot_t snap;
+    marvin_status_snapshot_t snap;
     /* the dump ends by itself within a second; stop it if it does not */
-    if (pin_test_wait_capture_end(s, 3000, &snap) != PIN_STATE_READY) {
-        CHECK(pin_capture_stop(s) == PIN_OK);
-        pin_test_wait_state(s, PIN_STATE_READY, -1, 3000, &snap);
+    if (marvin_test_wait_capture_end(s, 3000, &snap) != MARVIN_STATE_READY) {
+        CHECK(marvin_capture_stop(s) == MARVIN_OK);
+        marvin_test_wait_state(s, MARVIN_STATE_READY, -1, 3000, &snap);
     }
-    CHECK(snap.state == PIN_STATE_READY);
-    pin_close(s);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    marvin_close(s);
 }
 
 static void check_container(const char *path, const char *expect_title)
@@ -181,70 +181,70 @@ static void capture_without_audio(const char *dv_path)
     fclose(out);
 
     /* the audio check needs the tape to go on while the capture runs: real-time pacing here */
-    pin_test_setenv("PIN_REPLAY_FAST", "0");
-    pin_session_t *s = pin_test_open_replay("mixed_noaudio_src.dv");
-    pin_test_prepare_dv(s);
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_test_setenv("MARVIN_REPLAY_FAST", "0");
+    marvin_session_t *s = marvin_test_open_replay("mixed_noaudio_src.dv");
+    marvin_test_prepare_dv(s);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, "mixed_noaudio", sizeof(opts.path) - 1);
-    opts.format_dv = PIN_FMT_DV_AVI;
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
-    pin_status_snapshot_t snap;
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 3000, &snap);
-    pin_test_sleep_ms(300);
-    pin_test_wait_state(s, PIN_STATE_READY, -1, 5000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
+    opts.format_dv = MARVIN_FMT_DV_AVI;
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
+    marvin_status_snapshot_t snap;
+    marvin_test_wait_state(s, MARVIN_STATE_CAPTURING, MARVIN_STATE_ERROR, 3000, &snap);
+    marvin_test_sleep_ms(300);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, -1, 5000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
     memset(&snap, 0, sizeof(snap));
     snap.size = sizeof(snap);
-    CHECK(pin_get_capture_end_status(s, &snap) == PIN_OK);
+    CHECK(marvin_get_capture_end_status(s, &snap) == MARVIN_OK);
     printf("no audio: stop reason %d: %s\n", (int)snap.stop_reason, snap.stop_text);
-    CHECK_EQ_I(snap.stop_reason, PIN_STOP_ERROR);
-    CHECK(pin_stop_reason_abnormal(snap.stop_reason));
+    CHECK_EQ_I(snap.stop_reason, MARVIN_STOP_ERROR);
+    CHECK(marvin_stop_reason_abnormal(snap.stop_reason));
     CHECK(strstr(snap.stop_text, "carries no audio") != NULL);
     /* the kept frames are a finished file: no "written completely" sentence */
     CHECK(strstr(snap.stop_text, "could not be written") == NULL);
-    pin_close(s);
-    pin_test_setenv("PIN_REPLAY_FAST", "1");
+    marvin_close(s);
+    marvin_test_setenv("MARVIN_REPLAY_FAST", "1");
 }
 
 int main(int argc, char **argv)
 {
-    pin_test_setenv("PIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
+    marvin_test_setenv("MARVIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
     CHECK(argc == 2);
     char pal_ntsc[4096], audio[4096], pal_path[4096], ntsc_path[4096];
     snprintf(pal_ntsc, sizeof(pal_ntsc), "%s/dvusb-pal-ntsc.bin", argv[1]);
     snprintf(audio, sizeof(audio), "%s/dvusb-pal-48k-32k.bin", argv[1]);
     snprintf(pal_path, sizeof(pal_path), "%s/dv-pal.dv", argv[1]);
     snprintf(ntsc_path, sizeof(ntsc_path), "%s/dv-ntsc.dv", argv[1]);
-    pin_test_require_fixture(pal_ntsc);
-    pin_test_require_fixture(audio);
+    marvin_test_require_fixture(pal_ntsc);
+    marvin_test_require_fixture(audio);
 
     /* 0. a short PAL dump to DV AVI and DV MOV, and a DV stream without audio */
     char pal_dump[4096];
     snprintf(pal_dump, sizeof(pal_dump), "%s/dvusb-pal.bin", argv[1]);
-    pin_test_require_fixture(pal_dump);
-    pin_test_require_fixture(pal_path);
+    marvin_test_require_fixture(pal_dump);
+    marvin_test_require_fixture(pal_path);
     capture_without_audio(pal_path);
-    capture_container(pal_dump, PIN_FMT_DV_AVI, "dv_fmt_test_avi", "marvin-core replay AVI test");
+    capture_container(pal_dump, MARVIN_FMT_DV_AVI, "dv_fmt_test_avi", "marvin-core replay AVI test");
     check_container("dv_fmt_test_avi.avi", "marvin-core replay AVI test");
-    capture_container(pal_dump, PIN_FMT_DV_MOV, "dv_fmt_test_mov", "marvin-core replay MOV test");
+    capture_container(pal_dump, MARVIN_FMT_DV_MOV, "dv_fmt_test_mov", "marvin-core replay MOV test");
     check_container("dv_fmt_test_mov.mov", "marvin-core replay MOV test");
     printf("OK: DV AVI and DV MOV open with libavformat, title kept; no audio fails fast\n");
 
-    pin_test_setenv("PIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
+    marvin_test_setenv("MARVIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
 
     /* 1. PAL -> NTSC, raw DV: a new file at the first NTSC frame */
     remove("mixed_std.dv");
     remove("mixed_std-0002.dv");
     remove("mixed_std-0003.dv");
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, "mixed_std", sizeof(opts.path) - 1);
-    opts.format_dv = PIN_FMT_DV_RAW;
-    pin_status_snapshot_t snap = capture_tape(pal_ntsc, &opts);
+    opts.format_dv = MARVIN_FMT_DV_RAW;
+    marvin_status_snapshot_t snap = capture_tape(pal_ntsc, &opts);
     CHECK(snap.frames_error == 0);                       /* no frame padded to the wrong size */
     CHECK(strcmp(snap.current_file, "mixed_std-0002.dv") == 0);
-    CHECK(!pin_test_file_exists("mixed_std-0003.dv"));
+    CHECK(!marvin_test_file_exists("mixed_std-0003.dv"));
     file_t pal = read_file(pal_path), ntsc = read_file(ntsc_path);
     file_t f1 = read_file("mixed_std.dv"), f2 = read_file("mixed_std-0002.dv");
     printf("files: %ld PAL frame(s), %ld NTSC frame(s)\n", f1.len / 144000, f2.len / 120000);
@@ -257,13 +257,13 @@ int main(int argc, char **argv)
     remove("mixed_audio.avi");
     remove("mixed_audio-0002.avi");
     remove("mixed_audio-0003.avi");
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, "mixed_audio", sizeof(opts.path) - 1);
-    opts.format_dv = PIN_FMT_DV_AVI;
+    opts.format_dv = MARVIN_FMT_DV_AVI;
     snap = capture_tape(audio, &opts);
     CHECK(snap.frames_error == 0);
-    CHECK(pin_test_file_exists("mixed_audio.avi") && pin_test_file_exists("mixed_audio-0002.avi"));
-    CHECK(!pin_test_file_exists("mixed_audio-0003.avi"));
+    CHECK(marvin_test_file_exists("mixed_audio.avi") && marvin_test_file_exists("mixed_audio-0002.avi"));
+    CHECK(!marvin_test_file_exists("mixed_audio-0003.avi"));
     int n1, r1, h1, n2, r2, h2;
     probe("mixed_audio.avi", &n1, &r1, &h1);
     probe("mixed_audio-0002.avi", &n2, &r2, &h2);

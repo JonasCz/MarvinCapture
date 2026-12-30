@@ -47,20 +47,20 @@ static int gcd_i(int a, int b)
     return a < 0 ? -a : a;
 }
 
-void pin_sink_sar_for(pin_kind_t kind, int is_pal, pin_aspect_t aspect, int width, int height,
-                      int *sar_num, int *sar_den)
+void marvin_sink_sar_for(marvin_kind_t kind, int is_pal, marvin_aspect_t aspect, int width, int height,
+                         int *sar_num, int *sar_den)
 {
-    int dar_num = (aspect == PIN_ASPECT_16_9) ? 16 : 4;
-    int dar_den = (aspect == PIN_ASPECT_16_9) ? 9 : 3;
+    int dar_num = (aspect == MARVIN_ASPECT_16_9) ? 16 : 4;
+    int dar_den = (aspect == MARVIN_ASPECT_16_9) ? 9 : 3;
 
     /* (864: whole analog frames, the 720-pixel picture and its blanking: the same pixels) */
-    if (kind != PIN_KIND_HDV && (width == 720 || width == 864)) {
+    if (kind != MARVIN_KIND_HDV && (width == 720 || width == 864)) {
         if (is_pal) {
-            *sar_num = (aspect == PIN_ASPECT_16_9) ? 64 : 16;
-            *sar_den = (aspect == PIN_ASPECT_16_9) ? 45 : 15;
+            *sar_num = (aspect == MARVIN_ASPECT_16_9) ? 64 : 16;
+            *sar_den = (aspect == MARVIN_ASPECT_16_9) ? 45 : 15;
         } else {
-            *sar_num = (aspect == PIN_ASPECT_16_9) ? 32 : 8;
-            *sar_den = (aspect == PIN_ASPECT_16_9) ? 27 : 9;
+            *sar_num = (aspect == MARVIN_ASPECT_16_9) ? 32 : 8;
+            *sar_den = (aspect == MARVIN_ASPECT_16_9) ? 27 : 9;
         }
         return;
     }
@@ -68,7 +68,7 @@ void pin_sink_sar_for(pin_kind_t kind, int is_pal, pin_aspect_t aspect, int widt
     /* HDV: the frame's own raster. 1440x1080 16:9 (HDV 1080i/p) is the well-known
      * anamorphic 4:3 that makes 1440 samples display as 1920; 1280x720 16:9 (HDV
      * 720p) is square, 1:1. 1080 lines if the height is not known. */
-    if (kind != PIN_KIND_HDV)
+    if (kind != MARVIN_KIND_HDV)
         height = is_pal ? 576 : 480;
     else if (height <= 0)
         height = 1080;

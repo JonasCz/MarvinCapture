@@ -24,7 +24,7 @@ import android.content.Context;
 import java.util.HashMap;
 
 /**
- * The app's options, stored by the core (pin_settings_get / set: settings.ini in the app's files
+ * The app's options, stored by the core (marvin_settings_get / set: settings.ini in the app's files
  * directory) under the desktop GUIs' "gui.*" keys. Global, not per device: the app drives one
  * device. Reads are cached (this process is the only writer), writes go straight through.
  * Main thread only.
@@ -77,7 +77,7 @@ final class Settings {
 
     // ---- typed accessors -------------------------------------------------------------------
 
-    /** The saved input; DV when this build lacks it (pin_input_available: the analog inputs need
+    /** The saved input; DV when this build lacks it (marvin_input_available: the analog inputs need
      *  the core's analog source). */
     static int input() { return usableInput(clamp(getInt("gui.last_input", Core.INPUT_DV), 0, 2)); }
     /** i if the core can bring that input up, otherwise DV. */

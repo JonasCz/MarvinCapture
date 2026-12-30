@@ -80,7 +80,7 @@ No camera is attached, so only bring-up can be tested. Quick checks from `~/marv
 - Crash hunting: `gdb -batch -ex run -ex bt --args ./build/linux-x86_64/dist/MarvinCaptureCLI ...` (gdb is installed).
 
 The app and MarvinFpgaTool now load our own FX2 firmware into the FX2's RAM on
-every model (`pinnacle_bringup_open`; the boot EEPROM is never written), the
+every model (`marvin_hw_bringup_open`; the boot EEPROM is never written), the
 510-USB included (it works).
 
 ## Vendor driver decompilation on the host

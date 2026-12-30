@@ -18,7 +18,7 @@ import Foundation
 import Observation
 import CMarvinCore
 
-/// Process-level state: the command line (parsed by the core, pin_script_parse), the one window's
+/// Process-level state: the command line (parsed by the core, marvin_script_parse), the one window's
 /// model, and what the view layer shows because of the launch (help text, parse error, alerts).
 /// Port of App.xaml.cs plus MainWindow.ParseCommandLine.
 @MainActor @Observable
@@ -36,24 +36,24 @@ final class AppModel {
     /// An abnormal capture end the view shows as an alert (the view clears it).
     var alert: ModelAlert?
 
-    /// The full help text (pin_script_help), always in step with the core in use.
-    var helpText: String { Pin.scriptHelp() }
+    /// The full help text (marvin_script_help), always in step with the core in use.
+    var helpText: String { Marvin.scriptHelp() }
 
-    @ObservationIgnored private let script: Pin.Script?
+    @ObservationIgnored private let script: Marvin.Script?
 
     init(arguments: [String] = CommandLine.arguments) {
         _ = ConsoleOutput.enabled   // sets up line buffering and ignores SIGPIPE before the first write
         ConsoleOutput.startLogFile()
         let args = Self.userArguments(Array(arguments.dropFirst()))
 
-        var parsed: Pin.Script?
+        var parsed: Marvin.Script?
         if args.contains(where: { $0 == "/?" || $0 == "-?" }) {
             helpRequested = true
         } else if !args.isEmpty {
             // No arguments at all is a normal start (the core would answer that with its help text).
-            let r = Pin.parseScript(args)
-            if r.status != PIN_OK || r.script == nil {
-                launchError = r.error.isEmpty ? Pin.strerror(r.status) : r.error
+            let r = Marvin.parseScript(args)
+            if r.status != MARVIN_OK || r.script == nil {
+                launchError = r.error.isEmpty ? Marvin.strerror(r.status) : r.error
             } else if r.script!.helpRequested {
                 helpRequested = true
             } else {
@@ -62,7 +62,7 @@ final class AppModel {
         }
         script = parsed
         if let s = parsed, s.debug {
-            Pin.setLogLevel(0)   // ConsoleOutput mirrors the core's debug lines
+            Marvin.setLogLevel(0)  // ConsoleOutput mirrors the core's debug lines
             CoreAudioMonitor.debugStats = true
         }
         showHelp = helpRequested || launchError != nil

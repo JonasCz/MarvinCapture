@@ -18,8 +18,8 @@
 
 /*
  * ctest: a DV / HDV capture onto a FAT32 drive goes on in a new file before a file would pass
- * the drive's file size limit (4 GiB). The seam PIN_TEST_FAT32_LIMIT makes the session take the
- * output for FAT32 with a 2 MB limit, and PIN_TEST_WRITE_FAIL_AFTER makes every file refuse
+ * the drive's file size limit (4 GiB). The seam MARVIN_TEST_FAT32_LIMIT makes the session take the
+ * output for FAT32 with a 2 MB limit, and MARVIN_TEST_WRITE_FAIL_AFTER makes every file refuse
  * what goes beyond it, as FAT32 would. The capture (replay, 30 frames) must not fail: the
  * files are name, name-0002, name-0003, ... each under the limit and finished:
  *   - raw DV: whole frames that, file after file, are the source's frames in order: none lost
@@ -29,7 +29,7 @@
  *   - HDV (.m2t): each starting with the PAT and PMT, then a GOP, so it decodes from its start;
  *     every byte written is in a file;
  *   - HDV MKV: each under the limit with its cues, though the sink queues GOPs of its own.
- * And pin_check_output() says so before the capture.
+ * And marvin_check_output() says so before the capture.
  *
  * Usage: test_replay_fat32 <dv-pal.dv> <hdv.ts>
  */
@@ -69,45 +69,45 @@ static void nth_file(const char *base, const char *ext, int k, char *out, size_t
 
 /* Captures 30 frames of the replay file to base (stopped, or the file's end); returns the
  * snapshot. */
-static void capture(const char *trace, const char *base, pin_format_t dv_fmt,
-                    pin_format_t hdv_fmt, pin_status_snapshot_t *snap)
+static void capture(const char *trace, const char *base, marvin_format_t dv_fmt,
+                    marvin_format_t hdv_fmt, marvin_status_snapshot_t *snap)
 {
-    pin_test_setenv("PIN_TEST_FAT32_LIMIT", "2000000");
-    pin_test_setenv("PIN_TEST_WRITE_FAIL_AFTER", "2000000");
-    pin_session_t *s = pin_test_open_replay(trace);
-    pin_test_prepare_dv(s);
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_test_setenv("MARVIN_TEST_FAT32_LIMIT", "2000000");
+    marvin_test_setenv("MARVIN_TEST_WRITE_FAIL_AFTER", "2000000");
+    marvin_session_t *s = marvin_test_open_replay(trace);
+    marvin_test_prepare_dv(s);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, base, sizeof(opts.path) - 1);
     opts.format_dv = dv_fmt;
     opts.format_hdv = hdv_fmt;
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 3000, snap);
-    CHECK(snap->state == PIN_STATE_CAPTURING);
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_CAPTURING, MARVIN_STATE_ERROR, 3000, snap);
+    CHECK(snap->state == MARVIN_STATE_CAPTURING);
     int waited = 0;
     do {
-        pin_test_sleep_ms(20);
+        marvin_test_sleep_ms(20);
         waited += 20;
-        pin_get_status(s, snap);
-    } while (snap->stop_reason == PIN_STOP_NONE && snap->frames < 30 && waited < 10000);
-    if (snap->stop_reason == PIN_STOP_NONE)
-        CHECK(pin_capture_stop(s) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_READY, -1, 10000, snap);
-    CHECK(snap->state == PIN_STATE_READY);
-    pin_event_t ev;
+        marvin_get_status(s, snap);
+    } while (snap->stop_reason == MARVIN_STOP_NONE && snap->frames < 30 && waited < 10000);
+    if (snap->stop_reason == MARVIN_STOP_NONE)
+        CHECK(marvin_capture_stop(s) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, -1, 10000, snap);
+    CHECK(snap->state == MARVIN_STATE_READY);
+    marvin_event_t ev;
     memset(&ev, 0, sizeof(ev));
     ev.size = sizeof(ev);
-    while (pin_poll_event(s, &ev)) {
-        if (ev.kind == PIN_EVT_FILE_CLOSED)
-            CHECK(ev.a == PIN_OK);   /* no write failed */
+    while (marvin_poll_event(s, &ev)) {
+        if (ev.kind == MARVIN_EVT_FILE_CLOSED)
+            CHECK(ev.a == MARVIN_OK);  /* no write failed */
         ev.size = sizeof(ev);
     }
-    pin_close(s);
-    pin_test_setenv("PIN_TEST_FAT32_LIMIT", "");
-    pin_test_setenv("PIN_TEST_WRITE_FAIL_AFTER", "");
+    marvin_close(s);
+    marvin_test_setenv("MARVIN_TEST_FAT32_LIMIT", "");
+    marvin_test_setenv("MARVIN_TEST_WRITE_FAIL_AFTER", "");
     printf("%s: stop %d \"%s\", %llu byte(s) written\n", base, (int)snap->stop_reason,
            snap->stop_text, (unsigned long long)snap->total_bytes_written);
-    CHECK(snap->stop_reason == PIN_STOP_USER || snap->stop_reason == PIN_STOP_END_OF_TAPE);
+    CHECK(snap->stop_reason == MARVIN_STOP_USER || snap->stop_reason == MARVIN_STOP_END_OF_TAPE);
 }
 
 /* Video packets of one file as libavformat reads it, and its header's frame count. */
@@ -141,27 +141,27 @@ static long lavf_frames(const char *path, double *audio_s, long long *header_fra
 /* The output check says what will happen on FAT32 (the GUIs show it before the capture). */
 static void test_check_output(const char *trace)
 {
-    pin_test_setenv("PIN_TEST_FAT32_LIMIT", "2000000");
-    pin_session_t *s = pin_test_open_replay(trace);
-    pin_test_prepare_dv(s);
-    pin_test_sleep_ms(200);   /* a frame or two, so the stream is known to be DV */
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_test_setenv("MARVIN_TEST_FAT32_LIMIT", "2000000");
+    marvin_session_t *s = marvin_test_open_replay(trace);
+    marvin_test_prepare_dv(s);
+    marvin_test_sleep_ms(200);  /* a frame or two, so the stream is known to be DV */
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, "fat32_check", sizeof(opts.path) - 1);
-    pin_output_check_t chk;
+    marvin_output_check_t chk;
     memset(&chk, 0, sizeof(chk));
     chk.size = sizeof(chk);
-    CHECK(pin_check_output(s, &opts, &chk) == PIN_OK);
+    CHECK(marvin_check_output(s, &opts, &chk) == MARVIN_OK);
     printf("check: fat32 %d, \"%s\"\n", chk.fat32, chk.message);
     CHECK(chk.fat32 && strstr(chk.message, "FAT32") && strstr(chk.message, "new file"));
-    pin_close(s);
-    pin_test_setenv("PIN_TEST_FAT32_LIMIT", "");
+    marvin_close(s);
+    marvin_test_setenv("MARVIN_TEST_FAT32_LIMIT", "");
 }
 
 static void test_dv_raw(const char *trace)
 {
-    pin_status_snapshot_t snap;
-    capture(trace, "fat32_raw", PIN_FMT_DV_RAW, PIN_FMT_HDV_TS, &snap);
+    marvin_status_snapshot_t snap;
+    capture(trace, "fat32_raw", MARVIN_FMT_DV_RAW, MARVIN_FMT_HDV_TS, &snap);
     long src_n;
     unsigned char *src = read_file(trace, &src_n);
     CHECK(src && src_n % PAL_FRAME == 0);
@@ -197,8 +197,8 @@ static void test_dv_raw(const char *trace)
 
 static void test_dv_avi(const char *trace)
 {
-    pin_status_snapshot_t snap;
-    capture(trace, "fat32_avi", PIN_FMT_DV_AVI, PIN_FMT_HDV_TS, &snap);
+    marvin_status_snapshot_t snap;
+    capture(trace, "fat32_avi", MARVIN_FMT_DV_AVI, MARVIN_FMT_HDV_TS, &snap);
     long total = 0;
     int files = 0;
     for (int k = 1;; k++) {
@@ -225,8 +225,8 @@ static void test_dv_avi(const char *trace)
 
 static void test_hdv(const char *trace)
 {
-    pin_status_snapshot_t snap;
-    capture(trace, "fat32_hdv", PIN_FMT_DV_RAW, PIN_FMT_HDV_TS, &snap);
+    marvin_status_snapshot_t snap;
+    capture(trace, "fat32_hdv", MARVIN_FMT_DV_RAW, MARVIN_FMT_HDV_TS, &snap);
     long total = 0, pictures = 0;
     int files = 0;
     for (int k = 1;; k++) {
@@ -259,8 +259,8 @@ static void test_hdv(const char *trace)
  * the cut leaves room for both, so no file passes the limit (or fails to be written). */
 static void test_hdv_mkv(const char *trace)
 {
-    pin_status_snapshot_t snap;
-    capture(trace, "fat32_hdvmkv", PIN_FMT_DV_RAW, PIN_FMT_HDV_MKV, &snap);
+    marvin_status_snapshot_t snap;
+    capture(trace, "fat32_hdvmkv", MARVIN_FMT_DV_RAW, MARVIN_FMT_HDV_MKV, &snap);
     long pictures = 0;
     int files = 0;
     for (int k = 1;; k++) {
@@ -286,8 +286,8 @@ static void test_hdv_mkv(const char *trace)
 int main(int argc, char **argv)
 {
     CHECK(argc == 3);
-    pin_test_require_fixture(argv[1]);
-    pin_test_require_fixture(argv[2]);
+    marvin_test_require_fixture(argv[1]);
+    marvin_test_require_fixture(argv[2]);
     test_check_output(argv[1]);
     test_dv_raw(argv[1]);
     test_dv_avi(argv[1]);

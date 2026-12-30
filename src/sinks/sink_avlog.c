@@ -22,13 +22,13 @@
  * stderr, which clutters a command line and is invisible in a GUI. This
  * routes them into the core log instead: errors as warnings, everything else
  * at debug level (the log level decides what shows). Installed by the
- * preview (pin_preview.c) and by the encoder probe (pin_hwenc.c), whichever
+ * preview (marvin_preview.c) and by the encoder probe (marvin_hwenc.c), whichever
  * runs first.
  */
 
-#include "pin_sink.h"
-#include "../core/pin_foldlog.h"
-#include "../core/pin_log.h"
+#include "marvin_sink.h"
+#include "../core/marvin_foldlog.h"
+#include "../core/marvin_log.h"
 
 #include <libavutil/log.h>
 #include <libavutil/time.h>
@@ -37,7 +37,7 @@
 #include <stdarg.h>
 #include <string.h>
 
-/* pin_sink_av_log_quiet(): an encoder probe expects some attempts to fail */
+/* marvin_sink_av_log_quiet(): an encoder probe expects some attempts to fail */
 static __thread int t_quiet;
 
 static void sink_av_log(void *avcl, int level, const char *fmt, va_list vl)
@@ -65,9 +65,9 @@ static void sink_av_log(void *avcl, int level, const char *fmt, va_list vl)
     unsigned more = 0;
     if (level <= AV_LOG_ERROR) {
         static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
-        static pin_fold_msgs_t said;
+        static marvin_fold_msgs_t said;
         pthread_mutex_lock(&mtx);
-        int say = pin_fold_msg(&said, (unsigned long long)(av_gettime_relative() / 1000), fmt, &more);
+        int say = marvin_fold_msg(&said, (unsigned long long)(av_gettime_relative() / 1000), fmt, &more);
         pthread_mutex_unlock(&mtx);
         if (!say)
             return;
@@ -79,21 +79,21 @@ static void sink_av_log(void *avcl, int level, const char *fmt, va_list vl)
     in_line_prefix = prefix;
     if (more) {
         line[strcspn(line, "\r\n")] = 0;
-        pin_logf(PIN_LOG_WARN, "ffmpeg: %s (and %u more like it since the last such line)\n", line, more);
+        marvin_logf(MARVIN_LOG_WARN, "ffmpeg: %s (and %u more like it since the last such line)\n", line, more);
         return;
     }
-    pin_logf(level <= AV_LOG_ERROR ? PIN_LOG_WARN : PIN_LOG_DEBUG, "ffmpeg: %s", line);
+    marvin_logf(level <= AV_LOG_ERROR ? MARVIN_LOG_WARN : MARVIN_LOG_DEBUG, "ffmpeg: %s", line);
 }
 
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static void install(void) { av_log_set_callback(sink_av_log); }
 
-void pin_sink_av_log_install(void)
+void marvin_sink_av_log_install(void)
 {
     pthread_once(&g_once, install);
 }
 
-void pin_sink_av_log_quiet(int quiet)
+void marvin_sink_av_log_quiet(int quiet)
 {
     t_quiet = quiet != 0;
 }

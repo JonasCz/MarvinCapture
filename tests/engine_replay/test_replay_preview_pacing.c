@@ -20,7 +20,7 @@
  * ctest: the preview's jitter buffer end to end. The replay device delivers
  * DV in real time, with whatever jitter the OS's sleep has (~16 ms steps on
  * Windows); the frames must come with present_times on an even grid, and
- * pin_preview_lock_due() must not hand a frame out before its time. The frames
+ * marvin_preview_lock_due() must not hand a frame out before its time. The frames
  * handed out are the PAL DV picture: 720x576 4:2:0 with a (1,1) chroma shift and a
  * 4:3 DAR, planes set.
  *
@@ -47,10 +47,10 @@ int main(int argc, char **argv)
 {
     CHECK(argc == 2);
     const char *trace_path = argv[1];
-    pin_test_require_fixture(trace_path);
+    marvin_test_require_fixture(trace_path);
 
-    pin_session_t *s = pin_test_open_replay(trace_path);
-    pin_test_prepare_dv(s);
+    marvin_session_t *s = marvin_test_open_replay(trace_path);
+    marvin_test_prepare_dv(s);
 
     enum { N = 75, SETTLED = 25 };
     double t[N];
@@ -58,22 +58,22 @@ int main(int argc, char **argv)
     int got = 0, early_refused = 0;
     uint64_t seq = 0;
     while (got < N) {
-        CHECK(pin_preview_wait(s, seq, 2000) == 1);
+        CHECK(marvin_preview_wait(s, seq, 2000) == 1);
         double due;
-        if (!pin_preview_next_time(s, &due))
+        if (!marvin_preview_next_time(s, &due))
             continue;
-        pin_frame_t f;
+        marvin_frame_t f;
         memset(&f, 0, sizeof(f));
         f.size = sizeof(f);
-        double now = pin_clock_now();
+        double now = marvin_clock_now();
         if (due > now + 0.001) {
-            CHECK(pin_preview_lock_due(s, now, &f) == PIN_ERR_STATE);
+            CHECK(marvin_preview_lock_due(s, now, &f) == MARVIN_ERR_STATE);
             early_refused++;
             sleep_s(due - now);
         }
-        while (pin_preview_lock_due(s, pin_clock_now(), &f) != PIN_OK)
+        while (marvin_preview_lock_due(s, marvin_clock_now(), &f) != MARVIN_OK)
             sleep_s(0.001);
-        CHECK(f.present_time <= pin_clock_now());
+        CHECK(f.present_time <= marvin_clock_now());
         CHECK(f.seq > seq);
         CHECK_EQ_I(f.width, 720);
         CHECK_EQ_I(f.height, 576);
@@ -85,14 +85,14 @@ int main(int argc, char **argv)
         seq = f.seq;
         q[got] = f.seq;
         t[got++] = f.present_time;
-        pin_preview_unlock(s);
+        marvin_preview_unlock(s);
     }
-    pin_close(s);
+    marvin_close(s);
 
     /* once the rate is learnt every step is the frame period, to well under a
      * display refresh (a frame this loop was too slow for, and lock_due()
      * dropped, makes a step of two periods). Loose, because the replay's own
-     * rate wanders with the OS's sleep; test_pin_pace checks the smoothing
+     * rate wanders with the OS's sleep; test_marvin_pace checks the smoothing
      * itself against exact synthetic arrivals. */
     double mean = (t[N - 1] - t[SETTLED - 1]) / (double)(q[N - 1] - q[SETTLED - 1]);
     double worst = 0;

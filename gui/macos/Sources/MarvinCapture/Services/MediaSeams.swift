@@ -24,7 +24,7 @@ import CMarvinCore
 /// the session after detach).
 @MainActor
 protocol PreviewSink: AnyObject {
-    func attach(session: Pin.Session)
+    func attach(session: Marvin.Session)
     func detach()
     /// Display aspect of the frames being shown (the core's value with the aspect override applied),
     /// nil until a frame arrived. The window sizes the preview frame from it.
@@ -33,13 +33,13 @@ protocol PreviewSink: AnyObject {
     var hasRecentFrame: Bool { get }
 }
 
-/// The audio monitor (pin_monitor_read pump into the system output). The model owns the mute state
-/// and pin_monitor_enable; this only plays what the core's ring holds.
+/// The audio monitor (marvin_monitor_read pump into the system output). The model owns the mute state
+/// and marvin_monitor_enable; this only plays what the core's ring holds.
 @MainActor
 protocol AudioMonitor: AnyObject {
     var isMuted: Bool { get set }
     /// A session opened; `start()` follows when not muted.
-    func attach(session: Pin.Session)
+    func attach(session: Marvin.Session)
     func start()
     func stop()
     /// The session is about to close.
@@ -50,14 +50,14 @@ protocol AudioMonitor: AnyObject {
 final class NullPreviewSink: PreviewSink {
     var frameDar: (num: Int, den: Int)? { nil }
     var hasRecentFrame: Bool { false }
-    func attach(session: Pin.Session) {}
+    func attach(session: Marvin.Session) {}
     func detach() {}
 }
 
 @MainActor
 final class NullAudioMonitor: AudioMonitor {
     var isMuted = true
-    func attach(session: Pin.Session) {}
+    func attach(session: Marvin.Session) {}
     func start() {}
     func stop() {}
     func detach() {}

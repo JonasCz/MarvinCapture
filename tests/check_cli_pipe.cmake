@@ -22,8 +22,8 @@
 #   - HDV: the same for the MPEG-TS (1440x1080 pictures, from a GOP on);
 #   - a reader that exits early (ffmpeg -frames:v 5): the capture stops, "the program reading
 #     the output exited", exit 4;
-#   - a reader that cannot keep up (the test seams PIN_TEST_SINK_DELAY_MS and
-#     PIN_TEST_WRITER_QUEUE make the queue in front of the pipe small and slow): "can't keep up",
+#   - a reader that cannot keep up (the test seams MARVIN_TEST_SINK_DELAY_MS and
+#     MARVIN_TEST_WRITER_QUEUE make the queue in front of the pipe small and slow): "can't keep up",
 #     exit 4, and ffmpeg still reads a clean stream.
 # Invoked by ctest (tests/engine_replay/CMakeLists.txt) as:
 #   cmake -DCLI=<MarvinCaptureCLI> -DFFMPEG=<ffmpeg, empty if none> -DDATA=<fixture dir>
@@ -103,7 +103,7 @@ message(STATUS "OK: a reader that exits ends the capture, exit 4")
 
 # The reader cannot keep up: a 1 MB queue drained at 5 frames a second fills at once.
 execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E env PIN_TEST_SINK_DELAY_MS=200 PIN_TEST_WRITER_QUEUE=1000000
+    COMMAND "${CMAKE_COMMAND}" -E env MARVIN_TEST_SINK_DELAY_MS=200 MARVIN_TEST_WRITER_QUEUE=1000000
             "${CLI}" -d "${DATA}/dv-pal.dv" --capture - --wait captured=00:00:01
     COMMAND ${ff} -f dv -i - -map 0:v -f framecrc -
     RESULTS_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 60)

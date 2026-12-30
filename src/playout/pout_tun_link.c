@@ -19,7 +19,7 @@
 #include "pout_tun_link.h"
 
 #include "p1394_transport.h"
-#include "pin_log.h"
+#include "marvin_log.h"
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -52,7 +52,7 @@ struct item {
 };
 
 struct pout_tun_link {
-    pinnacle_1394_t *l;
+    marvin_hw_1394_t *l;
     pout_tun_link_cfg_t cfg;
     pout_csr_t csr;
     unsigned gen;                 /* l->bus_resets the plug state belongs to */
@@ -73,7 +73,7 @@ static struct item *q_push(pout_tun_link_t *k, int kind)
 {
     if (k->q_tail - k->q_head >= QUEUE_LEN) {
         k->st.queue_dropped++;
-        pin_logf(PIN_LOG_WARN, "playout: target queue full, request dropped\n");
+        marvin_logf(MARVIN_LOG_WARN, "playout: target queue full, request dropped\n");
         return NULL;
     }
     struct item *it = &k->q[k->q_tail % QUEUE_LEN];
@@ -113,7 +113,7 @@ static void check_reset(pout_tun_link_t *k)
     /* GUESS: the IRM frees what is not reallocated within a second of the reset; we do not
      * reallocate (the session makes the local connection again) */
     k->have_res = 0;
-    pin_logf(PIN_LOG_DEBUG, "playout: bus reset (%u seen): plugs cleared\n", k->gen);
+    marvin_logf(MARVIN_LOG_DEBUG, "playout: bus reset (%u seen): plugs cleared\n", k->gen);
     if (was_on) {
         unsigned sp;
         pout_csr_tx(&k->csr, NULL, &sp);
@@ -175,9 +175,9 @@ static int on_request(void *user, const uint8_t *rec, unsigned len, unsigned ack
 
 /* --- sending -------------------------------------------------------------------------------- */
 
-static unsigned next_tl(pinnacle_1394_t *l)
+static unsigned next_tl(marvin_hw_1394_t *l)
 {
-    unsigned tl = l->next_tl;               /* the rotation req_q0() in pinnacle_1394.c uses */
+    unsigned tl = l->next_tl;               /* the rotation req_q0() in marvin_hw_1394.c uses */
     l->next_tl = l->next_tl >= 63 ? 2 : l->next_tl + 1;
     return tl;
 }
@@ -203,7 +203,7 @@ static int fcp_send_now(pout_tun_link_t *k, uint16_t dest, const uint8_t *frame,
     int evt = submit(k, &r);
     if (!acked(evt)) {
         k->st.submit_failures++;
-        pin_logf(PIN_LOG_DEBUG, "playout: AV/C response to %04x not acked (event 0x%02x)\n", dest, evt);
+        marvin_logf(MARVIN_LOG_DEBUG, "playout: AV/C response to %04x not acked (event 0x%02x)\n", dest, evt);
         return -1;
     }
     k->st.fcp_responses++;
@@ -240,11 +240,11 @@ static void note_latency(pout_tun_link_t *k, const struct item *it, uint8_t ctyp
     /* per command (cfg.log_each: the hardware A/B of the tunnel batching, review S2): arrival in the
      * handler -> its write response acked (the RESP item queued just before this FCP_IN) -> the FCP
      * response acked */
-    pin_logf(ms > budget ? PIN_LOG_WARN : k->cfg.log_each ? PIN_LOG_INFO : PIN_LOG_DEBUG,
-             "playout: FCP #%lu AV/C %02x %02x %02x from %04x: write response %u ms, FCP response 0x%02x %u ms "
-             "(max %u ms)%s\n",
-             k->st.lat_count, it->frame[0], it->len > 1 ? it->frame[1] : 0, it->len > 2 ? it->frame[2] : 0, it->src,
-             k->st.wr_last_ms, ctype, ms, k->st.lat_max_ms, ms > budget ? ", over the AV/C budget" : "");
+    marvin_logf(ms > budget ? MARVIN_LOG_WARN : k->cfg.log_each ? MARVIN_LOG_INFO : MARVIN_LOG_DEBUG,
+                "playout: FCP #%lu AV/C %02x %02x %02x from %04x: write response %u ms, FCP response 0x%02x %u ms "
+                "(max %u ms)%s\n",
+                k->st.lat_count, it->frame[0], it->len > 1 ? it->frame[1] : 0, it->len > 2 ? it->frame[2] : 0, it->src,
+                k->st.wr_last_ms, ctype, ms, k->st.lat_max_ms, ms > budget ? ", over the AV/C budget" : "");
 }
 
 static void dispatch(pout_tun_link_t *k, const struct item *it)
@@ -267,8 +267,8 @@ static void dispatch(pout_tun_link_t *k, const struct item *it)
             if (ms > k->st.wr_max_ms)
                 k->st.wr_max_ms = ms;
         }
-        pin_logf(PIN_LOG_DEBUG, "playout: response tcode %u rcode %u to %04x -> event 0x%02x\n",
-                 (it->resp.hdr[0] >> 4) & 0xf, (it->resp.hdr[1] >> 12) & 0xf, it->src, evt);
+        marvin_logf(MARVIN_LOG_DEBUG, "playout: response tcode %u rcode %u to %04x -> event 0x%02x\n",
+                    (it->resp.hdr[0] >> 4) & 0xf, (it->resp.hdr[1] >> 12) & 0xf, it->src, evt);
         break;
     }
     case ITEM_FCP_IN: {
@@ -330,7 +330,7 @@ int pout_tun_link_pump(pout_tun_link_t *k, unsigned timeout_ms)
 
 /* --- create / state ------------------------------------------------------------------------- */
 
-int pout_tun_link_create(pout_tun_link_t **out, pinnacle_1394_t *l, const pout_tun_link_cfg_t *cfg)
+int pout_tun_link_create(pout_tun_link_t **out, marvin_hw_1394_t *l, const pout_tun_link_cfg_t *cfg)
 {
     if (!out || !l || !cfg)
         return -1;
@@ -401,7 +401,7 @@ void pout_tun_link_stats(const pout_tun_link_t *k, pout_tun_link_stats_t *out)
  * (selector 1 BANDWIDTH_AVAILABLE, 2 CHANNELS_AVAILABLE_HI, 3 _LO), else a lock transaction. */
 static int irm_cas(pout_tun_link_t *k, uint16_t irm, uint32_t off, uint32_t arg, uint32_t data, uint32_t *old)
 {
-    pinnacle_1394_t *l = k->l;
+    marvin_hw_1394_t *l = k->l;
     if (irm != l->local_node)
         return p1394_compare_swap(l, irm, off, arg, data, old);
     unsigned sel = off == IRM_BANDWIDTH_AVAILABLE ? 1 : off == IRM_CHANNELS_HI ? 2 : 3;
@@ -432,7 +432,7 @@ static int find_irm(pout_tun_link_t *k)
 {
     if (k->irm)
         return 0;
-    pinnacle_1394_t *l = k->l;
+    marvin_hw_1394_t *l = k->l;
     const uint32_t *sq;
     unsigned sn;
     p1394_selfids_t sid;
@@ -510,7 +510,7 @@ static int irm_alloc(pout_tun_link_t *k, unsigned ch, unsigned bw)
         irm_release(k, ch, 0);
         return -1;
     }
-    pin_logf(PIN_LOG_DEBUG, "playout: IRM %04x: channel %u, %u bandwidth units\n", k->irm, ch, bw);
+    marvin_logf(MARVIN_LOG_DEBUG, "playout: IRM %04x: channel %u, %u bandwidth units\n", k->irm, ch, bw);
     return 0;
 }
 

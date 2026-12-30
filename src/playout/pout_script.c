@@ -94,7 +94,7 @@ typedef struct {
     int started;        /* an action has been seen */
 } parser_t;
 
-static pin_status_t fail(parser_t *p, const char *fmt, ...)
+static marvin_status_t fail(parser_t *p, const char *fmt, ...)
 {
     if (p->err && p->err_cap) {
         va_list ap;
@@ -102,7 +102,7 @@ static pin_status_t fail(parser_t *p, const char *fmt, ...)
         vsnprintf(p->err, p->err_cap, fmt, ap);
         va_end(ap);
     }
-    return PIN_ERR_ARG;
+    return MARVIN_ERR_ARG;
 }
 
 static int parse_int(const char *s, long *out)
@@ -178,14 +178,14 @@ void pout_script_destroy(pout_script_t *sc)
     free(sc);
 }
 
-pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t **out, char *err, size_t err_cap)
+marvin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t **out, char *err, size_t err_cap)
 {
     *out = NULL;
     if (err && err_cap)
         err[0] = 0;
     pout_script_t *sc = (pout_script_t *)calloc(1, sizeof(*sc));
     if (!sc)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     parser_t p = { sc, err, err_cap, 0 };
     sc->channel = 63;
     sc->speed = 100;
@@ -195,24 +195,24 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
     if (argc <= 0) {
         sc->help = 1;
         *out = sc;
-        return PIN_OK;
+        return MARVIN_OK;
     }
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             sc->help = 1;
             *out = sc;
-            return PIN_OK;
+            return MARVIN_OK;
         }
         if (strcmp(argv[i], "--list-devices") == 0) {
             sc->list_devices = 1;
             *out = sc;
-            return PIN_OK;
+            return MARVIN_OK;
         }
     }
 
     static const char *const value_opts[] = { "--device", "--file", "--channel", "--speed", "--wind-speed", "--reverse-search",
         "--start-delay", "--search-settle", "--dry-run", "--switch" };
-    pin_status_t rc = PIN_OK;
+    marvin_status_t rc = MARVIN_OK;
     int acap = 0;
     for (int i = 0; i < argc; i++) {
         const char *arg = argv[i];
@@ -223,9 +223,9 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
         if (arg[0] != '-') {
             if (p.started)
                 FAIL("\"%s\": tape files must come before the first action", arg);
-            if (!*arg || strlen(arg) >= PIN_PATH_MAX)
+            if (!*arg || strlen(arg) >= MARVIN_PATH_MAX)
                 FAIL("bad file name \"%s\"", arg);
-            if (!file_add(sc, arg)) { rc = PIN_ERR_NOMEM; goto parse_end; }
+            if (!file_add(sc, arg)) { rc = MARVIN_ERR_NOMEM; goto parse_end; }
             continue;
         }
         if (arg[1] == '-') {
@@ -267,9 +267,9 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
         long iv;
         double dv;
         if (strcmp(name, "--file") == 0) {
-            if (!*val || strlen(val) >= PIN_PATH_MAX)
+            if (!*val || strlen(val) >= MARVIN_PATH_MAX)
                 FAIL("--file needs a file name");
-            if (!file_add(sc, val)) { rc = PIN_ERR_NOMEM; goto parse_end; }
+            if (!file_add(sc, val)) { rc = MARVIN_ERR_NOMEM; goto parse_end; }
         } else if (strcmp(name, "--device") == 0) {
             if (!*val || strlen(val) >= sizeof(sc->device))
                 FAIL("--device needs a device id");
@@ -308,7 +308,7 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
             char why[160];
             if (pout_switch_parse(val, NULL, NULL, why, sizeof why) != 0)
                 FAIL("%s", why);
-            if (!str_add(&sc->switches, &sc->nswitches, val)) { rc = PIN_ERR_NOMEM; goto parse_end; }
+            if (!str_add(&sc->switches, &sc->nswitches, val)) { rc = MARVIN_ERR_NOMEM; goto parse_end; }
         } else if (strcmp(name, "--dry-run") == 0) {
             if (!*val || strlen(val) >= sizeof(sc->dry_run))
                 FAIL("--dry-run needs an output file name");
@@ -326,7 +326,7 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
             if (inl)
                 FAIL("%s takes no value (got \"%s\")", name, inl);
             pout_action_t *a = action_add(sc, &acap);
-            if (!a) { rc = PIN_ERR_NOMEM; goto parse_end; }
+            if (!a) { rc = MARVIN_ERR_NOMEM; goto parse_end; }
             a->kind = strcmp(name, "--play") == 0 ? POUT_ACT_PLAY : strcmp(name, "--pause") == 0 ? POUT_ACT_PAUSE
                       : strcmp(name, "--stop") == 0 ? POUT_ACT_STOP : strcmp(name, "--ff") == 0 ? POUT_ACT_FF
                       : POUT_ACT_REW;
@@ -336,12 +336,12 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
                 inl = argv[++i];
             if (!inl)
                 FAIL("--goto needs a timecode (HH:MM:SS:FF)");
-            pin_tc_t tc;
+            marvin_tc_t tc;
             char why[96];
-            if (!pin_tc_parse(inl, &tc, why, sizeof(why)))
+            if (!marvin_tc_parse(inl, &tc, why, sizeof(why)))
                 FAIL("--goto %s: %s", inl, why);
             pout_action_t *a = action_add(sc, &acap);
-            if (!a) { rc = PIN_ERR_NOMEM; goto parse_end; }
+            if (!a) { rc = MARVIN_ERR_NOMEM; goto parse_end; }
             a->kind = POUT_ACT_GOTO;
             a->tc = tc;
             p.started = 1;
@@ -352,13 +352,13 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
             if (!inl && !bare_ok)
                 FAIL("%s needs a condition list", name);
             pout_action_t *a = action_add(sc, &acap);
-            if (!a) { rc = PIN_ERR_NOMEM; goto parse_end; }
+            if (!a) { rc = MARVIN_ERR_NOMEM; goto parse_end; }
             a->kind = POUT_ACT_WAIT;
             a->wait_all = strcmp(name, "--wait-all") == 0;
             if (!inl) {
                 a->nconds = 1;
-                a->conds[0].kind = PIN_COND_IDLE;
-                pin_dur_parse("00:00:05", &a->conds[0].tc, NULL, 0);
+                a->conds[0].kind = MARVIN_COND_IDLE;
+                marvin_dur_parse("00:00:05", &a->conds[0].tc, NULL, 0);
             } else {
                 char buf[256];
                 if (strlen(inl) >= sizeof(buf))
@@ -370,15 +370,15 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
                     if (comma)
                         *comma = 0;
                     char why[160];
-                    if (a->nconds >= PIN_SCRIPT_MAX_CONDS)
-                        FAIL("%s: too many conditions (max %d)", name, PIN_SCRIPT_MAX_CONDS);
-                    if (!pin_script_cond_parse(save, &a->conds[a->nconds], why, sizeof(why)))
+                    if (a->nconds >= MARVIN_SCRIPT_MAX_CONDS)
+                        FAIL("%s: too many conditions (max %d)", name, MARVIN_SCRIPT_MAX_CONDS);
+                    if (!marvin_script_cond_parse(save, &a->conds[a->nconds], why, sizeof(why)))
                         FAIL("%s %s: %s", name, inl, why);
-                    pin_script_cond_t *cd = &a->conds[a->nconds++];
-                    if (cd->kind == PIN_COND_SIGNAL || cd->kind == PIN_COND_NOSIGNAL || cd->kind == PIN_COND_CAPTURED)
+                    marvin_script_cond_t *cd = &a->conds[a->nconds++];
+                    if (cd->kind == MARVIN_COND_SIGNAL || cd->kind == MARVIN_COND_NOSIGNAL || cd->kind == MARVIN_COND_CAPTURED)
                         FAIL("%s %s: %s does not apply to the playout (there is no capture; use idle, "
                              "timecode=HH:MM:SS:FF or wallclock=DUR)", name, inl,
-                             cd->kind == PIN_COND_SIGNAL ? "signal" : cd->kind == PIN_COND_NOSIGNAL ? "nosignal"
+                             cd->kind == MARVIN_COND_SIGNAL ? "signal" : cd->kind == MARVIN_COND_NOSIGNAL ? "nosignal"
                                                                                                   : "captured");
                     if (!comma)
                         break;
@@ -398,12 +398,12 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
         FAIL("--dry-run uses no device; leave out --device");
 #undef FAIL
 parse_end:
-    if (rc != PIN_OK) {
+    if (rc != MARVIN_OK) {
         pout_script_destroy(sc);
         return rc;
     }
     *out = sc;
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
 void pout_script_action_text(const pout_script_t *sc, int i, char *out, size_t cap)
@@ -421,7 +421,7 @@ void pout_script_action_text(const pout_script_t *sc, int i, char *out, size_t c
     case POUT_ACT_REW:   snprintf(out, cap, "rew"); break;
     case POUT_ACT_GOTO: {
         char t[16];
-        pin_tc_format(&a->tc, t, sizeof(t));
+        marvin_tc_format(&a->tc, t, sizeof(t));
         snprintf(out, cap, "goto %s", t);
         break;
     }
@@ -429,7 +429,7 @@ void pout_script_action_text(const pout_script_t *sc, int i, char *out, size_t c
         size_t n = (size_t)snprintf(out, cap, "%s ", a->wait_all ? "wait-all" : "wait-any");
         for (int k = 0; k < a->nconds && n < cap; k++) {
             char t[32];
-            pin_script_cond_text(&a->conds[k], t, sizeof(t));
+            marvin_script_cond_text(&a->conds[k], t, sizeof(t));
             n += (size_t)snprintf(out + n, cap - n, "%s%s", k ? "," : "", t);
         }
         break;
@@ -443,28 +443,28 @@ void pout_seq_init(pout_seq_t *q, const pout_script_t *sc)
 {
     memset(q, 0, sizeof(*q));
     q->sc = sc;
-    pin_script_track_init(&q->track);
+    marvin_script_track_init(&q->track);
 }
 
-static pin_deck_state_t evaluator_deck_state(pout_deck_mode_t s)
+static marvin_deck_state_t evaluator_deck_state(pout_deck_mode_t s)
 {
     switch (s) {
-    case POUT_DECK_PLAY:  return PIN_DECK_PLAYING;
-    case POUT_DECK_PAUSE: return PIN_DECK_PAUSED;
-    case POUT_DECK_FF:    return PIN_DECK_FAST_FORWARD;
-    case POUT_DECK_REW:   return PIN_DECK_REWINDING;
-    default:              return PIN_DECK_STOPPED;
+    case POUT_DECK_PLAY:  return MARVIN_DECK_PLAYING;
+    case POUT_DECK_PAUSE: return MARVIN_DECK_PAUSED;
+    case POUT_DECK_FF:    return MARVIN_DECK_FAST_FORWARD;
+    case POUT_DECK_REW:   return MARVIN_DECK_REWINDING;
+    default:              return MARVIN_DECK_STOPPED;
     }
 }
 
-static pin_deck_cmd_t evaluator_cmd(pout_act_kind_t k)
+static marvin_deck_cmd_t evaluator_cmd(pout_act_kind_t k)
 {
     switch (k) {
-    case POUT_ACT_PLAY:  return PIN_DECK_CMD_PLAY;
-    case POUT_ACT_PAUSE: return PIN_DECK_CMD_PAUSE;
-    case POUT_ACT_FF:    return PIN_DECK_CMD_FF;
-    case POUT_ACT_REW:   return PIN_DECK_CMD_REW;
-    default:             return PIN_DECK_CMD_STOP;
+    case POUT_ACT_PLAY:  return MARVIN_DECK_CMD_PLAY;
+    case POUT_ACT_PAUSE: return MARVIN_DECK_CMD_PAUSE;
+    case POUT_ACT_FF:    return MARVIN_DECK_CMD_FF;
+    case POUT_ACT_REW:   return MARVIN_DECK_CMD_REW;
+    default:             return MARVIN_DECK_CMD_STOP;
     }
 }
 
@@ -479,7 +479,7 @@ static pout_seq_status_t finish(pout_seq_t *q, pout_seq_out_t *out, pout_seq_sta
 pout_seq_status_t pout_seq_step(pout_seq_t *q, const pout_obs_t *obs, pout_seq_out_t *out)
 {
     const pout_script_t *sc = q->sc;
-    pin_script_obs_t o;
+    marvin_script_obs_t o;
     memset(&o, 0, sizeof(o));
     o.now = obs->now;
     o.deck = evaluator_deck_state(obs->state);
@@ -487,11 +487,11 @@ pout_seq_status_t pout_seq_step(pout_seq_t *q, const pout_obs_t *obs, pout_seq_o
     o.signal = obs->picture;
     o.fps = obs->fps;
     if (obs->tc_valid)
-        pin_tc_format(&obs->tc, o.timecode, sizeof(o.timecode));
+        marvin_tc_format(&obs->tc, o.timecode, sizeof(o.timecode));
 
     memset(out, 0, sizeof(*out));
     out->action = q->next;
-    pin_script_track_observe(&q->track, &o);    /* motion between actions must not be missed */
+    marvin_script_track_observe(&q->track, &o);  /* motion between actions must not be missed */
 
     for (;;) {
         out->action = q->next;
@@ -504,17 +504,17 @@ pout_seq_status_t pout_seq_step(pout_seq_t *q, const pout_obs_t *obs, pout_seq_o
         const pout_action_t *a = &sc->actions[q->next];
         if (a->kind == POUT_ACT_WAIT) {
             if (!q->in_wait) {
-                pin_script_track_wait_begin(&q->track, &o);
+                marvin_script_track_wait_begin(&q->track, &o);
                 q->in_wait = 1;
             }
             unsigned mask;
-            pin_eval_result_t r = pin_script_eval(a->conds, a->nconds, a->wait_all, &o, &q->track, &mask,
-                                                  out->why, sizeof(out->why));
-            if (r == PIN_EVAL_PENDING) {
+            marvin_eval_result_t r = marvin_script_eval(a->conds, a->nconds, a->wait_all, &o, &q->track, &mask,
+                                                        out->why, sizeof(out->why));
+            if (r == MARVIN_EVAL_PENDING) {
                 out->status = POUT_SEQ_WAITING;
                 return POUT_SEQ_WAITING;
             }
-            if (r == PIN_EVAL_ERROR) {
+            if (r == MARVIN_EVAL_ERROR) {
                 q->failed = 1;
                 return finish(q, out, POUT_SEQ_FAILED);
             }
@@ -524,15 +524,15 @@ pout_seq_status_t pout_seq_step(pout_seq_t *q, const pout_obs_t *obs, pout_seq_o
         }
         /* a transport action */
         pout_act_kind_t cmd = a->kind;
-        pin_deck_cmd_t tcmd;
+        marvin_deck_cmd_t tcmd;
         if (a->kind == POUT_ACT_GOTO) {
             /* the evaluator needs the direction for timecode waits that follow */
-            tcmd = obs->tc_valid && pin_tc_compare(&a->tc, &obs->tc) < 0 ? PIN_DECK_CMD_REW : PIN_DECK_CMD_FF;
+            tcmd = obs->tc_valid && marvin_tc_compare(&a->tc, &obs->tc) < 0 ? MARVIN_DECK_CMD_REW : MARVIN_DECK_CMD_FF;
             out->tc = a->tc;
         } else {
             tcmd = evaluator_cmd(a->kind);
         }
-        pin_script_track_transport(&q->track, tcmd, obs->now);
+        marvin_script_track_transport(&q->track, tcmd, obs->now);
         out->cmd = cmd;
         out->status = POUT_SEQ_COMMAND;
         q->next++;

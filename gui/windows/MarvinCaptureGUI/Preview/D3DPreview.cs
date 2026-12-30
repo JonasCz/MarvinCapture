@@ -13,12 +13,12 @@ namespace PinnacleCapture.Preview;
 
 /// <summary>
 /// Owns the Direct3D11 swap chain bound to the right-pane SwapChainPanel and
-/// a dedicated render thread that blocks in pin_preview_wait() and only
+/// a dedicated render thread that blocks in marvin_preview_wait() and only
 /// presents on a genuinely new frame -- there is no timer, no polling loop,
 /// so idle CPU stays near zero exactly as the spec asks for.
 ///
 /// Pacing: every frame carries the time the core's jitter buffer wants it
-/// shown at (PinFrame.PresentTime). The render thread sleeps until the first
+/// shown at (MarvinFrame.PresentTime). The render thread sleeps until the first
 /// compositor refresh at or after that time and presents then, so the hold
 /// time of each frame is decided by the refresh grid, not by when the frame
 /// happened to be decoded. The refresh grid comes from DWM's timing info,
@@ -42,7 +42,7 @@ public sealed class D3DPreview : IDisposable
     }
 
     private readonly SwapChainPanel _panel;
-    private readonly Func<PinSessionHandle?> _sessionProvider;
+    private readonly Func<MarvinSessionHandle?> _sessionProvider;
     private readonly object _gate = new();
 
     private ID3D11Device? _device;
@@ -57,7 +57,7 @@ public sealed class D3DPreview : IDisposable
     private ID3D11Texture2D? _texY, _texU, _texV;
     private ID3D11ShaderResourceView? _srvY, _srvU, _srvV;
     private int _planeWidth, _planeHeight, _chromaShiftX, _chromaShiftY;
-    private PinFrame _lastFrame; // geometry only; plane pointers are stale after unlock and never used by Draw
+    private MarvinFrame _lastFrame; // geometry only; plane pointers are stale after unlock and never used by Draw
     private bool _hasLastFrame;
 
     private int _pixelWidth = 1, _pixelHeight = 1;
@@ -94,7 +94,7 @@ public sealed class D3DPreview : IDisposable
         _hasLastFrame = false;
     }
 
-    public D3DPreview(SwapChainPanel panel, Func<PinSessionHandle?> sessionProvider)
+    public D3DPreview(SwapChainPanel panel, Func<MarvinSessionHandle?> sessionProvider)
     {
         _panel = panel;
         _sessionProvider = sessionProvider;
@@ -404,7 +404,7 @@ public sealed class D3DPreview : IDisposable
             }
 
             // Hold a reference on the session for the whole wait/lock/upload/unlock
-            // sequence: if the UI disposes the handle meanwhile, pin_close is deferred
+            // sequence: if the UI disposes the handle meanwhile, marvin_close is deferred
             // until we let go, so a locked frame is never outlived by its session.
             bool added = false;
             try
@@ -435,7 +435,7 @@ public sealed class D3DPreview : IDisposable
         }
     }
 
-    private void RenderOne(PinSessionHandle session)
+    private void RenderOne(MarvinSessionHandle session)
     {
         int waited = Native.PreviewWait(session, _lastSeq, 100);
         if (waited <= 0)
@@ -463,7 +463,7 @@ public sealed class D3DPreview : IDisposable
             return;
         }
         double refresh = WaitForRefresh(due);
-        if (_paused || Native.PreviewLockDue(session, refresh, out var frame) != PinStatus.Ok)
+        if (_paused || Native.PreviewLockDue(session, refresh, out var frame) != MarvinStatus.Ok)
         {
             return;
         }
@@ -498,9 +498,9 @@ public sealed class D3DPreview : IDisposable
     /// no pacing and no present. The shell asks about five times a second, so one upload per
     /// ~150 ms is plenty.
     /// </summary>
-    private void TakeThumbnailFrame(PinSessionHandle session)
+    private void TakeThumbnailFrame(MarvinSessionHandle session)
     {
-        if (Native.PreviewLock(session, out var frame) != PinStatus.Ok)
+        if (Native.PreviewLock(session, out var frame) != MarvinStatus.Ok)
         {
             return;
         }
@@ -535,7 +535,7 @@ public sealed class D3DPreview : IDisposable
 
     /// <summary>
     /// Sleeps until the first compositor refresh at or after <paramref name="due"/>
-    /// (pin_clock_now() seconds) and returns that refresh's time; presenting right
+    /// (marvin_clock_now() seconds) and returns that refresh's time; presenting right
     /// after it puts the frame on screen a fixed number of refreshes later, the same
     /// for every frame. Without DWM timing (no compositor), just waits for due.
     /// </summary>
@@ -567,7 +567,7 @@ public sealed class D3DPreview : IDisposable
         return Native.ClockNow();
     }
 
-    /// <summary>The latest compositor refresh at or before now, on the pin_clock_now() clock.</summary>
+    /// <summary>The latest compositor refresh at or before now, on the marvin_clock_now() clock.</summary>
     private static bool LastRefresh(double now, out double refresh, out double period)
     {
         refresh = period = 0;
@@ -609,7 +609,7 @@ public sealed class D3DPreview : IDisposable
         Thread.Sleep(Math.Max(1, (int)(seconds * 1000)));
     }
 
-    private unsafe void UploadFrame(in PinFrame frame)
+    private unsafe void UploadFrame(in MarvinFrame frame)
     {
         EnsureTextures(frame.Width, frame.Height, frame.ChromaShiftX, frame.ChromaShiftY);
 
@@ -621,7 +621,7 @@ public sealed class D3DPreview : IDisposable
 
         // Constant buffer: 3x4 row-major matrix from the core, packed as
         // three float4 rows (HLSL cbuffer packing already aligns float4 to
-        // 16 bytes, matching pin_yuv_to_rgb_matrix's 12-float layout).
+        // 16 bytes, matching marvin_yuv_to_rgb_matrix's 12-float layout).
         float[] m = Native.YuvToRgbMatrix(frame.Matrix, frame.FullRange != 0);
         var mapped = _context!.Map(_matrixBuffer!, 0, MapMode.WriteDiscard);
         new Span<float>(mapped.DataPointer.ToPointer(), 12).Clear();
@@ -683,7 +683,7 @@ public sealed class D3DPreview : IDisposable
         CPUAccessFlags = CpuAccessFlags.Write,
     });
 
-    private void Draw(in PinFrame frame)
+    private void Draw(in MarvinFrame frame)
     {
         if (_context is null || _rtv is null)
         {
@@ -720,7 +720,7 @@ public sealed class D3DPreview : IDisposable
         _wake.Set();
         // Every wait in the render loop is bounded and checks _running, so this returns within a
         // fraction of a second. It must not time out: the loop's reference on the session handle is
-        // what delays pin_close, and a late pin_close would keep the device locked after Dispose.
+        // what delays marvin_close, and a late marvin_close would keep the device locked after Dispose.
         _renderThread?.Join();
         if (_timer != 0)
         {

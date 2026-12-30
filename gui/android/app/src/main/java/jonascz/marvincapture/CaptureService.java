@@ -46,16 +46,16 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Owns the session (pin_session_t) and with it the device: the USB connection, the capture, the
+ * Owns the session (marvin_session_t) and with it the device: the USB connection, the capture, the
  * foreground notification while a capture runs or is being finalised, the partial wake lock for
  * the same time (a foreground service alone does not keep the CPU awake with the screen off), the
  * audio keep-alive during analog captures, and the event queue. Port of the session half of the
  * macOS WindowModel. The activity binds to it for as long as it exists and gets a status snapshot
  * per tick (5 Hz while it is visible, as on macOS; 1 Hz otherwise).
  *
- * Close order (as on macOS): audio detach, preview detach, then pin_close, which blocks until the
+ * Close order (as on macOS): audio detach, preview detach, then marvin_close, which blocks until the
  * files are finalised, so it runs on the core thread; the UsbDeviceConnection stays open until
- * pin_close returned. Opens run on the same thread, after any close.
+ * marvin_close returned. Opens run on the same thread, after any close.
  *
  * Foreground type: connectedDevice for the USB device. The replay device (a recording played back,
  * for demos and the emulator) has no USB permission to satisfy that type, so it runs as
@@ -102,7 +102,7 @@ public final class CaptureService extends Service {
     private long session;
     private int opening;           // opens queued on the core thread
     private int closing;           // closes queued on the core thread
-    private int finalizing;        // closes of a session that was capturing (pin_close finalises)
+    private int finalizing;        // closes of a session that was capturing (marvin_close finalises)
     private volatile boolean destroyed;   // onDestroy ran: a late open result must close what it opened
     // A close asked for while a capture runs: the capture is stopped first and the session stays open
     // (polled by the tick) until the core reported its end, so the end event and the alert are not lost
@@ -145,7 +145,7 @@ public final class CaptureService extends Service {
             UsbDevice d = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
             if (d != null && device != null && d.getDeviceName().equals(device.getDeviceName())) {
                 // The core notices the loss itself and ends a running capture (finalising the
-                // files, PIN_STOP_DEVICE_LOST): the tick closes the session once it has, so that
+                // files, MARVIN_STOP_DEVICE_LOST): the tick closes the session once it has, so that
                 // event is not lost with the session.
                 Log.i(TAG, "device detached");
                 detachedAt = SystemClock.uptimeMillis();
@@ -306,7 +306,7 @@ public final class CaptureService extends Service {
             int[] st = new int[1];
             long t0 = SystemClock.uptimeMillis();
             long s = Core.open(id, st);
-            Log.i(TAG, "pin_open: " + Core.strerror(st[0]) + " after " + (SystemClock.uptimeMillis() - t0) + " ms");
+            Log.i(TAG, "marvin_open: " + Core.strerror(st[0]) + " after " + (SystemClock.uptimeMillis() - t0) + " ms");
             if (destroyed) {   // the service went away while the device was opening: nobody will close it
                 if (s != 0) Core.close(s);
                 if (c != null) c.close();
@@ -397,7 +397,7 @@ public final class CaptureService extends Service {
         long s = session;
         UsbDeviceConnection c = connection;
         // A fresh read: the last tick's snapshot can be 1 s old, and a capture started since then
-        // must keep the foreground service and wake lock until pin_close has finalised it.
+        // must keep the foreground service and wake lock until marvin_close has finalised it.
         status.read(s);
         boolean wasCapturing = status.isCapturing() || status.state() == Core.STATE_STOPPING;
         session = 0;

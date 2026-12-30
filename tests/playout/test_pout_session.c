@@ -99,7 +99,7 @@ static int run(const char *const *argv, int argc, int serve, ctx_t *ctx, uint8_t
 {
     pout_script_t *sc = NULL;
     char perr[256] = "";
-    if (pout_script_parse(argc, argv, &sc, perr, sizeof perr) != PIN_OK) {
+    if (pout_script_parse(argc, argv, &sc, perr, sizeof perr) != MARVIN_OK) {
         fprintf(stderr, "parse: %s\n", perr);
         failures++;
         return -1;
@@ -227,7 +227,7 @@ static void mrun(const char *const *argv, int argc, const char *sw, int tx_off_f
     pout_script_t *sc = NULL;
     char perr[256] = "";
     pout_switch_reset();
-    if (pout_script_parse(argc, argv, &sc, perr, sizeof perr) != PIN_OK) {
+    if (pout_script_parse(argc, argv, &sc, perr, sizeof perr) != MARVIN_OK) {
         fprintf(stderr, "parse: %s\n", perr);
         failures++;
         return;
@@ -437,7 +437,7 @@ static void test_mixed(const char *pal, const char *hdv, const char *ntsc)
 
 int main(void)
 {
-    const char *dir = getenv("PIN_TEST_DATA");
+    const char *dir = getenv("MARVIN_TEST_DATA");
     char pal[1024], hdv[1024];
     if (!dir)
         return 77;

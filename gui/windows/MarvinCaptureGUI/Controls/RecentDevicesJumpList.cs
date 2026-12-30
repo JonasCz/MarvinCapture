@@ -7,7 +7,7 @@ namespace PinnacleCapture.Controls;
 /// <summary>
 /// The "Recent devices" section of the taskbar button's jump list. Each entry starts this program
 /// with --device; MainWindow brings the window that has the device forward instead when there is
-/// one. The entries and their texts are the core's (pin_device_recent). The app is unpackaged, so
+/// one. The entries and their texts are the core's (marvin_device_recent). The app is unpackaged, so
 /// this is the shell's ICustomDestinationList, not the WinRT JumpList. Strings and structs are
 /// passed as pointers (the project disables runtime marshalling).
 /// </summary>

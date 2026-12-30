@@ -1,5 +1,5 @@
 // tb_aplay: the whole aplay image (fpga/aplay) against aplay_fx2_model (OUT stream from aplay_gen,
-// built with the host writer src/engine/pin_aplay.c), an AC'97 codec model and a BT.656 checker.
+// built with the host writer src/engine/marvin_aplay.c), an AC'97 codec model and a BT.656 checker.
 // check_aplay.py checks the logs. Parameters:
 //   MODE 0: host playout scenario (aplay_gen.c), PAL, small content window, status IN on, forced
 //           underruns / early / late lines, late and missing audio, AC'97 command round trip,

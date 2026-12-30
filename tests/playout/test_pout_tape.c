@@ -65,7 +65,7 @@ static uint8_t *slurp(const char *path, size_t *n)
 
 static int tc_is(pout_tape_t *t, int64_t frame, int h, int m, int s, int f)
 {
-    pin_tc_t tc;
+    marvin_tc_t tc;
     if (pout_tape_tc_of_frame(t, frame, &tc) != 0)
         return 0;
     return tc.h == h && tc.m == m && tc.s == s && tc.f == f;
@@ -73,7 +73,7 @@ static int tc_is(pout_tape_t *t, int64_t frame, int h, int m, int s, int f)
 
 static int64_t frame_of(pout_tape_t *t, int h, int m, int s, int f)
 {
-    pin_tc_t tc = {h, m, s, f, ':'};
+    marvin_tc_t tc = {h, m, s, f, ':'};
     return pout_tape_frame_of_tc(t, &tc);
 }
 
@@ -130,7 +130,7 @@ static void test_dv(const char *name, int is625, int64_t nframes, int k)
     CHECK(tc_is(t, nframes - 1, 0, 10, (int)((nframes - 1) / nom), (int)((nframes - 1) % nom)), "last timecode");
     CHECK(k == 1 || tc_is(t, nframes, 0, 10, 0, 0), "second file restarts at 00:10:00:00");
     for (int64_t i = 0; i < nframes * k; i++) {
-        pin_tc_t tc;
+        marvin_tc_t tc;
         pout_tape_tc_of_frame(t, i, &tc);
         if (pout_tape_frame_of_tc(t, &tc) != i % nframes) {
             CHECK(0, "frame_of_tc(tc_of_frame(i)) is the first occurrence");
@@ -152,7 +152,7 @@ static void test_dv(const char *name, int is625, int64_t nframes, int k)
 
     pout_tape_ops_t ops;
     pout_tape_ops(t, &ops);
-    pin_tc_t tc;
+    marvin_tc_t tc;
     CHECK(ops.frames == nframes * k && ops.tc_of_frame(ops.ctx, 0, &tc) == 0 && tc.m == 10, "ops");
     CHECK(ops.frame_of_tc(ops.ctx, &tc) == 0, "ops frame_of_tc");
 
@@ -239,7 +239,7 @@ static void test_dv_synth(void)
     pout_tape_t *t = open_n(p, 2, err, sizeof(err));
     CHECK(t != NULL, err);
     if (t) {
-        pin_tc_t tc;
+        marvin_tc_t tc;
         CHECK(pout_tape_frames(t) == 30, "synthetic frames");
         CHECK(tc_is(t, 0, 0, 0, 0, 0), "synthesized timecode starts at zero");
         CHECK(tc_is(t, 9, 0, 0, 0, 9), "synthesized, first file end");
@@ -262,7 +262,7 @@ static void test_dv_synth(void)
             t = open_n(q, 1, err, sizeof(err));
             CHECK(t != NULL, err);
             if (t) {
-                pin_tc_t tc;
+                marvin_tc_t tc;
                 CHECK(pout_tape_frames(t) == 1900, "ntsc synthetic frames");
                 pout_tape_tc_of_frame(t, 1800, &tc);
                 CHECK(tc.h == 0 && tc.m == 1 && tc.s == 0 && tc.f == 2 && tc.sep == ';', "drop frame minute");
@@ -312,7 +312,7 @@ static void test_mixed(void)
         one = open_n(&pn[1], 1, err, sizeof(err));
         CHECK(one != NULL && !pout_tape_mixed(one), "single file is not mixed");
         if (one) {
-            pin_tc_t a, b;
+            marvin_tc_t a, b;
             CHECK(pout_tape_tc_of_frame(one, 0, &a) == 0 && pout_tape_tc_of_frame(t, 50, &b) == 0 &&
                       a.h == b.h && a.m == b.m && a.s == b.s && a.f == b.f && a.sep == b.sep,
                   "the NTSC file keeps its own timecode");
@@ -400,7 +400,7 @@ static void test_mixed(void)
         snprintf(s3, sizeof(s3), "%s/pout_tape_m3.dv", g_dir);
         if (write_dv(s1, 1, 13) == 0 && write_dv(s2, 0, 60) == 0 && write_dv(s3, 1, 5) == 0) {
             const char *p[3] = {s1, s2, s3};
-            pin_tc_t tc;
+            marvin_tc_t tc;
             t = open_n(p, 3, err, sizeof(err));
             CHECK(t != NULL, err);
             if (t) {
@@ -511,12 +511,12 @@ static void test_hdv(const char *name, int is625)
         /* timecode round trips: first occurrence in tape order */
         int bad = 0;
         for (int64_t i = 0; i < nf; i++) {
-            pin_tc_t tc;
+            marvin_tc_t tc;
             if (pout_tape_tc_of_frame(t, i, &tc) != 0 || pout_tape_frame_of_tc(t, &tc) != i % single)
                 bad++;
         }
         CHECK(bad == 0, "frame_of_tc(tc_of_frame(i)) round trip");
-        pin_tc_t t0, t1;
+        marvin_tc_t t0, t1;
         pout_tape_tc_of_frame(t, 0, &t0);
         pout_tape_tc_of_frame(t, 1, &t1);
         CHECK(t0.h == 0 && (t0.m == 10 || t0.m == 9), "GOP timecode near 00:10:00:00");
@@ -592,11 +592,11 @@ static void test_m2ts(void)
 
 int main(void)
 {
-    const char *d = getenv("PIN_TEST_DATA");
+    const char *d = getenv("MARVIN_TEST_DATA");
     char probe[600];
     FILE *f;
     if (!d || !*d) {
-        printf("SKIP: PIN_TEST_DATA not set\n");
+        printf("SKIP: MARVIN_TEST_DATA not set\n");
         return 77;
     }
     snprintf(g_dir, sizeof(g_dir), "%s", d);

@@ -103,7 +103,7 @@ int main(void)
     {
         pout_script_t *sc = NULL;
         const char *a[] = { "x.dv", "--switch", "kind=gap:0,blank:0", "--switch=std=blank:1.5", "--dry-run", "o.dv" };
-        CHECK(pout_script_parse(6, a, &sc, err, sizeof err) == PIN_OK);
+        CHECK(pout_script_parse(6, a, &sc, err, sizeof err) == MARVIN_OK);
         if (sc) {
             CHECK(sc->nswitches == 2 && strcmp(sc->switches[0], "kind=gap:0,blank:0") == 0 &&
                   strcmp(sc->switches[1], "std=blank:1.5") == 0);
@@ -112,11 +112,11 @@ int main(void)
         }
         const char *b[] = { "x.dv", "--switch", "kind=gap:abc" };
         err[0] = 0;
-        CHECK(pout_script_parse(3, b, &sc, err, sizeof err) == PIN_ERR_ARG && strstr(err, "abc") != NULL);
+        CHECK(pout_script_parse(3, b, &sc, err, sizeof err) == MARVIN_ERR_ARG && strstr(err, "abc") != NULL);
         const char *c[] = { "x.dv", "--switch" };
-        CHECK(pout_script_parse(2, c, &sc, err, sizeof err) == PIN_ERR_ARG);
+        CHECK(pout_script_parse(2, c, &sc, err, sizeof err) == MARVIN_ERR_ARG);
         const char *d[] = { "x.dv", "--play", "--switch", "kind=gap:1" };
-        CHECK(pout_script_parse(4, d, &sc, err, sizeof err) == PIN_ERR_ARG);
+        CHECK(pout_script_parse(4, d, &sc, err, sizeof err) == MARVIN_ERR_ARG);
         CHECK(strstr(pout_script_help_text(), "--switch") != NULL);
     }
 

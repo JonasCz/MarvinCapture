@@ -1,4 +1,4 @@
-# anacheck on synthetic fw-acap-capture --raw dumps with known faults (test_pin_anacap --write-dump):
+# anacheck on synthetic fw-acap-capture --raw dumps with known faults (test_marvin_anacap --write-dump):
 # acap PAL 2 s: 3 LONG lines, 1 CLK record, a one-frame sync loss, 1 lost packet; araw PAL 2 s
 # (coded, C first on VPO): 1 SLIP, 1 LONG, 1 CLK record, 1 lost packet. anacheck's --eq / --max
 # criteria must hold (exit 0).
@@ -10,7 +10,7 @@ foreach(spec "acap;pal;2" "araw;pal;2" "acap;ntsc;2")
     set(dump "${OUT}/${mode}-${std}.bin")
     execute_process(COMMAND "${GEN}" --write-dump "${dump}" ${mode} ${std} ${secs} RESULT_VARIABLE rc OUTPUT_VARIABLE o)
     if(NOT rc EQUAL 0)
-        message(FATAL_ERROR "test_pin_anacap --write-dump ${mode} ${std} failed: ${o}")
+        message(FATAL_ERROR "test_marvin_anacap --write-dump ${mode} ${std} failed: ${o}")
     endif()
     if(mode STREQUAL "acap")
         set(crit --eq long=3 --eq clk=1 --eq sync_losses=1 --eq packets_lost=1 --eq spf_bad=0 --eq spf5_bad=0

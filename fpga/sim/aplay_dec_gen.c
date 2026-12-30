@@ -1,5 +1,5 @@
 /* aplay_dec_gen: stimulus for tb_aplay_dec.v (the aplay line decoder alone) from the host encoder and
- * the C model of the decoder (src/engine/pin_aplay_vcode.c). Simulation tool, not part of the app.
+ * the C model of the decoder (src/engine/marvin_aplay_vcode.c). Simulation tool, not part of the app.
  *
  *   aplay_dec_gen OUTDIR NLINES SEED
  *
@@ -13,7 +13,7 @@
  * compared, then a full raw line resynchronises the reference).
  * Outputs: dec_rec.hex (record bytes, one per line), dec_desc.hex (3 words per record: coding (b8:
  * abort with clr after half the bytes), length, expected decoded count), dec_exp.hex (expected decoded bytes of the coded records). */
-#include "pin_aplay_vcode.h"
+#include "marvin_aplay_vcode.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,11 +51,11 @@ int main(int argc, char **argv)
     snprintf(p, sizeof p, "%s/dec_desc.hex", argv[1]); FILE *fd = fopen(p, "w");
     snprintf(p, sizeof p, "%s/dec_exp.hex", argv[1]); FILE *fe = fopen(p, "w");
     if (!fr || !fd || !fe) { perror("open"); return 2; }
-    pin_aplay_venc_t e;
-    pin_aplay_vdec_t d;
+    marvin_aplay_venc_t e;
+    marvin_aplay_vdec_t d;
     memset(&e, 0, sizeof e);
     e.allow_2d = 1;
-    pin_aplay_venc_reset(&e);
+    marvin_aplay_venc_reset(&e);
     memset(d.ref, 0x55, sizeof d.ref);    /* the bench clears the HDL's REF to 0x55 too */
     unsigned long nbytes = 0, nexp = 0, ncut = 0, nextra = 0, nrand = 0, nabort = 0, nc[3] = { 0, 0, 0 };
     for (unsigned r = 0; r < nl; r++) {
@@ -67,7 +67,7 @@ int main(int argc, char **argv)
             coding = 1 + (int)(rnd() % 2);
             len = 1 + rnd() % 1600;
             for (size_t i = 0; i < len; i++) c[i] = (uint8_t)rnd();
-            exp = pin_aplay_vdec_line(&d, coding, c, len, out);
+            exp = marvin_aplay_vdec_line(&d, coding, c, len, out);
             for (size_t i = 0; i < exp; i++) fprintf(fe, "%02x\n", out[i]);
             for (size_t i = 0; i < len; i++) fprintf(fr, "%02x\n", c[i]);
             nexp += exp; nbytes += len; nrand++;
@@ -76,15 +76,15 @@ int main(int argc, char **argv)
         }
         if (sp == 1) {                         /* aborted coded record, then a full raw line */
             gen(rnd() % 8, r, x);
-            len = pin_aplay_venc_code(x, d.ref, 1 + (int)(rnd() % 2), c, sizeof c);
+            len = marvin_aplay_venc_code(x, d.ref, 1 + (int)(rnd() % 2), c, sizeof c);
             coding = 1 + (int)(rnd() % 2);
             for (size_t i = 0; i < len; i++) fprintf(fr, "%02x\n", c[i]);
             nbytes += len; nabort++;
             fprintf(fd, "%08x\n%08x\n%08x\n", 0x100u | (unsigned)coding, (unsigned)len, 0u);
             gen(rnd() % 8, r, x);
             for (size_t i = 0; i < 1440; i++) x[i] = x[i] == 0 ? 1 : x[i] == 255 ? 254 : x[i];
-            pin_aplay_vdec_raw(&d, x, 1440);
-            pin_aplay_venc_reset(&e);          /* the writer resets with the stream */
+            marvin_aplay_vdec_raw(&d, x, 1440);
+            marvin_aplay_venc_reset(&e);       /* the writer resets with the stream */
             for (size_t i = 0; i < 1440; i++) fprintf(fr, "%02x\n", x[i]);
             nbytes += 1440;
             fprintf(fd, "%08x\n%08x\n%08x\n", 0u, 1440u, 0u);
@@ -92,15 +92,15 @@ int main(int argc, char **argv)
         }
         gen(rnd() % 8, r, x);
         if (rnd() % 17 == 0) n = 1 + rnd() % 1439;
-        len = pin_aplay_venc_line(&e, x, n, c, &coding);
+        len = marvin_aplay_venc_line(&e, x, n, c, &coding);
         nc[coding]++;
-        if (coding == PIN_APLAY_VC_RAW) {
-            pin_aplay_vdec_raw(&d, c, len);
+        if (coding == MARVIN_APLAY_VC_RAW) {
+            marvin_aplay_vdec_raw(&d, c, len);
         } else {
             unsigned t = rnd() % 13;
             if (t == 0 && len > 1) { len = 1 + rnd() % (len - 1); ncut++; }        /* cut short */
             else if (t == 1) { unsigned k = 1 + rnd() % 40; for (unsigned i = 0; i < k; i++) c[len + i] = (uint8_t)rnd(); len += k; nextra++; }
-            exp = pin_aplay_vdec_line(&d, coding, c, len, out);
+            exp = marvin_aplay_vdec_line(&d, coding, c, len, out);
             for (size_t i = 0; i < exp; i++) fprintf(fe, "%02x\n", out[i]);
             nexp += exp;
         }

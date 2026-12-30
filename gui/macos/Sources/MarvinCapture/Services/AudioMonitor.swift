@@ -19,7 +19,7 @@ import Foundation
 import os
 import CMarvinCore
 
-// Live audio monitor: pumps the core's PCM ring (pin_monitor_read, 48 kHz s16 interleaved stereo)
+// Live audio monitor: pumps the core's PCM ring (marvin_monitor_read, 48 kHz s16 interleaved stereo)
 // into the system output with AVAudioEngine. Port of WasapiAudioMonitorService.cs: all
 // buffering is the core's (reserve, clock drift, fades: a read gives a whole buffer or nothing), so
 // this is a dumb pump plus mute and device-change recovery.
@@ -33,10 +33,10 @@ import CMarvinCore
 // os_unfair_lock with this protocol:
 //   * the render thread only TRY-locks; if the main thread holds the lock it outputs silence for that
 //     one buffer (never blocks, never inverts priority);
-//   * it keeps the lock for the whole buffer, including the pin_monitor_read call;
+//   * it keeps the lock for the whole buffer, including the marvin_monitor_read call;
 //   * `detach()` takes the lock (blocking, at most one buffer's worth of work) and sets the session
 //     to nil. When it returns, the render thread is out of the core and will not enter it again with
-//     the old session, so the model may pin_close right after. (The model also stops the engine
+//     the old session, so the model may marvin_close right after. (The model also stops the engine
 //     first, which makes this a belt-and-braces handshake, like SetSource(null) on Windows.)
 
 /// Mutable state of the render callback. Only the render thread touches it while it holds `lock`;
@@ -46,7 +46,7 @@ private struct RenderCore {
     var session: OpaquePointer?
     /// The last read gave sound (for the statistics).
     var playing = false
-    /// pin_monitor_read target, `scratchFrames` stereo frames (preallocated).
+    /// marvin_monitor_read target, `scratchFrames` stereo frames (preallocated).
     var scratch: UnsafeMutablePointer<Int16>
     // Statistics for --debug (frames, counted over the whole life of the monitor).
     var callbacks = 0
@@ -72,7 +72,7 @@ private func makeRenderBlock(_ core: UnsafeMutablePointer<RenderCore>, scratchFr
         if os_unfair_lock_trylock(&core.pointee.lock) {
             if let s = core.pointee.session {
                 let want = Swift.min(n, scratchFrames)
-                let got = Swift.max(0, Swift.min(Int(pin_monitor_read(s, core.pointee.scratch, Int32(want))), want))
+                let got = Swift.max(0, Swift.min(Int(marvin_monitor_read(s, core.pointee.scratch, Int32(want))), want))
                 core.pointee.callbacks += 1
                 core.pointee.requested += want
                 core.pointee.fromCore += got
@@ -135,7 +135,7 @@ final class CoreAudioMonitor: AudioMonitor {
 
     // MARK: AudioMonitor
 
-    func attach(session: Pin.Session) {
+    func attach(session: Marvin.Session) {
         withCore { $0.session = session }
     }
 

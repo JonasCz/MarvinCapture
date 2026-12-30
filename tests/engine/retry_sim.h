@@ -16,15 +16,15 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The simulated tape and deck of the retry tests (test_pin_retry.c, test_pin_retry_decks.c): a tape of numbered DV frames /
+/* The simulated tape and deck of the retry tests (test_marvin_retry.c, test_marvin_retry_decks.c): a tape of numbered DV frames /
  * HDV pictures with damage that goes away on a re-read (dirt) or stays (a crease), frames lost in transit, and a deck that
  * is a state machine (stop, play, slow, reverse search, REW, forward search, FF, pause) with delays and quirks. */
 
 #ifndef RETRY_SIM_H
 #define RETRY_SIM_H
 
-#include "pin_playdir.h"
-#include "pin_retry.h"
+#include "marvin_playdir.h"
+#include "marvin_retry.h"
 #include "dv_error.h"
 #include "dv_audio.h"
 #include "dv_subcode.h"
@@ -77,7 +77,7 @@ typedef struct {
     int ignore_rew;         /* the deck refuses REW */
     int stale;              /* after PLAY the deck first sends the last frame it showed again */
     /* reverse search (PLAY with a FAST REVERSE operand): search_rate 0 = refused (NOT
-     * IMPLEMENTED); else the operands from pin_retry_search_op(search_from) on are taken */
+     * IMPLEMENTED); else the operands from marvin_retry_search_op(search_from) on are taken */
     double search_rate;
     int search_from;
     int search_pics;        /* sends pictures (with their timecode) while it searches */
@@ -97,7 +97,7 @@ typedef struct {
     int grow;                   /* the end of the recording: partial frames after the last one,
                                    damaged, grow more each time the end is read */
     int extra;
-    /* slow re-reads (pin_retry_cfg_t.slow) */
+    /* slow re-reads (marvin_retry_cfg_t.slow) */
     unsigned char *slow_only;   /* damaged on every read at normal speed, clean in slow play */
     double slow_rate;           /* the slow speed, x real time */
     int slow_skip;              /* frames the deck skips as it changes its speed, either way */
@@ -106,9 +106,9 @@ typedef struct {
     int sound;                  /* 48 kHz sound, each frame's own; 1 noise, 2 silence. In slow play it comes late
                                    (late[]), slow_only damages it too */
     int late[2];
-    /* the deck's slow modes (pin_retry_set_slow_modes()): 0 in modes: none told */
+    /* the deck's slow modes (marvin_retry_set_slow_modes()): 0 in modes: none told */
     int modes;
-    double mode_rate[PIN_RETRY_SLOW_MODES];     /* < 0: refused */
+    double mode_rate[MARVIN_RETRY_SLOW_MODES];  /* < 0: refused */
     int mode_known;             /* the speeds are known from the start, else once a mode played */
     int reenc;                  /* the camera re-encodes: every video block of every frame STA 14 */
     int conceal;                /* frames of STA 14 only the deck sends as it leaves PLAY for a wind, and as it changes speed */
@@ -142,7 +142,7 @@ typedef struct {
     int quit_at;                /* it stops by itself, once, as it reads this frame for the second time */
     double slow_pause_s;        /* it pauses by itself, once, after so long in slow play (0: never) */
 
-    /* ---- the knobs of the random decks (test_pin_retry_decks.c); all 0: off, and the deck behaves as above ---- */
+    /* ---- the knobs of the random decks (test_marvin_retry_decks.c); all 0: off, and the deck behaves as above ---- */
     int strict;                 /* stricter physics and checks: DV search pictures are put together from several frames, the
                                    capture ends when the deck stays silent, a stale frame comes only if the deck plays again */
     int start;                  /* the capture begins at this frame, not at the tape's start */
@@ -171,12 +171,12 @@ typedef struct {
     unsigned seed;              /* for the chances above */
     int64_t dts_add;            /* HDV: added to the tape's DTS (33 bits: it wraps somewhere in the tape) */
     double move_loss_p;         /* within a second or two of a command or a change of mode, this many of the units that came
-                                   before are lost in transit (pin_retry_lost()) */
+                                   before are lost in transit (marvin_retry_lost()) */
     int mess_at, mess_n;        /* DV: tape the deck cannot read (HDV on a DV deck): every frame damaged on every read, its timecode missing or one of a
                                    few frames ago, differently on every read */
     int freeze;                 /* where it has nothing to read (stopped, blank tape in PLAY, after the last recording) the deck goes on sending one
                                    picture with the timecode of the last frame read (Sony DSR deck: when stopped): 1 that frame, 2 colour bars, 3 colour
-                                   bars without a timecode. Taken from the engine as the session does it (pin_playdir) */
+                                   bars without a timecode. Taken from the engine as the session does it (marvin_playdir) */
     double end_rewind_s;        /* the camera rewinds by itself, this long after the tape's end, and stops at the start; the
                                    session keeps its pictures out, so nothing comes (0: it plays on) */
 } tape_t;
@@ -230,7 +230,7 @@ typedef struct {
     int cc_breaks;
     int brk[256][2];        /* the numbers before and after the first breaks */
     int last_k;
-    pin_retry_cc_fix_t cc;
+    marvin_retry_cc_fix_t cc;
     int last_cc;
 } out_t;
 
@@ -465,7 +465,7 @@ static void on_release(void *user, uint8_t *data, size_t len, const void *meta, 
         const int number = (data[5] << 24) | (data[6] << 16) | (data[7] << 8) | data[8];
         CHECK(number == k || number == STILL_NUMBER,
               "the released picture is the one its descriptor names");
-        pin_retry_cc_fix_apply(&o->cc, data, len / 188, read);
+        marvin_retry_cc_fix_apply(&o->cc, data, len / 188, read);
         int cc = data[3] & 15;
         if (o->last_cc >= 0 && cc != ((o->last_cc + 1) & 15)) {
             if (o->cc_breaks < 256) {
@@ -513,7 +513,7 @@ typedef struct {
     int at_start;
     int slow;           /* plays slowly */
     double slow_at;     /* slow play begins then, 0 not */
-    int slow_wait;      /* ... or once the engine wants it (pin_retry_lead_in()) */
+    int slow_wait;      /* ... or once the engine wants it (marvin_retry_lead_in()) */
     double moving_t;    /* it began to wind back then */
     double slow_t;      /* it plays slowly since then */
     double played_t;    /* since then it plays */
@@ -533,8 +533,8 @@ typedef struct {
     int hn;
     double trick_t;
     double poll_t, state_t;     /* TRANSPORT STATE: next asked, last answered */
-    int state_said;             /* a pin_retry_deck_state_t */
-    int failed;                 /* a pin_retry_cmd_result_t for the next tick */
+    int state_said;             /* a marvin_retry_deck_state_t */
+    int failed;                 /* a marvin_retry_cmd_result_t for the next tick */
     int winds;                  /* wind commands taken */
     int dead;
     int stale_due;
@@ -551,7 +551,7 @@ typedef struct {
 } deck_t;
 
 typedef struct {
-    pin_retry_action_t a;       /* PIN_RETRY_ACT_NONE: none */
+    marvin_retry_action_t a;    /* MARVIN_RETRY_ACT_NONE: none */
     unsigned op;
     int slow, mode, lead;       /* PLAY: in slow motion, in this mode, after a lead-in at normal speed */
     double at;
@@ -559,19 +559,19 @@ typedef struct {
 } cmd_t;
 
 /* What the engine learned (after run()), and what it starts with (NULL: nothing). */
-static pin_retry_learned_t g_learned;
+static marvin_retry_learned_t g_learned;
 static int g_stops;                 /* STOPs the engine sent in the last run() */
 static int g_found;                 /* the slow mode found, at the end of the last run() */
 static double g_total_s;            /* how long the last run() took, s */
-static unsigned g_phases;            /* the phases the last run() reported, 1 << pin_retry_phase_t */
+static unsigned g_phases;            /* the phases the last run() reported, 1 << marvin_retry_phase_t */
 static double g_idle_held;          /* the most tape held in the last run() with no section open */
 static double g_stop_play_gap;      /* the shortest time from such a STOP to the PLAY after it */
 static int g_unfinished;            /* the last run() did not come to an end (tape_t.max_s) */
 static int g_furthest;              /* the last frame of the tape the deck ever played, + 1 */
 static double g_end_s;              /* when it ended */
-static const pin_retry_learned_t *g_learned_in;
+static const marvin_retry_learned_t *g_learned_in;
 
-/* The log of the last run() (and all of it on stdout with PIN_TEST_LOG set). */
+/* The log of the last run() (and all of it on stdout with MARVIN_TEST_LOG set). */
 static char g_log[2000000];
 static size_t g_log_n;
 static void on_log(void *user, const char *line)
@@ -579,7 +579,7 @@ static void on_log(void *user, const char *line)
     (void)user;
     size_t n = strlen(line);
     CHECK(n && n <= 400 && line[n - 1] == '\n' && !strstr(line, "nan") && !strstr(line, "inf"), "log: a whole line");
-    if (getenv("PIN_TEST_LOG"))
+    if (getenv("MARVIN_TEST_LOG"))
         fputs(line, stdout);
     if (g_log_n + n < sizeof(g_log)) {
         memcpy(g_log + g_log_n, line, n + 1);
@@ -590,8 +590,8 @@ __attribute__((unused)) static int logged(const char *what) { return strstr(g_lo
 
 static int search_index(unsigned op)
 {
-    for (int i = 0; i < PIN_RETRY_SEARCH_OPS; i++)
-        if (pin_retry_search_op(i) == op)
+    for (int i = 0; i < MARVIN_RETRY_SEARCH_OPS; i++)
+        if (marvin_retry_search_op(i) == op)
             return i;
     return -1;
 }
@@ -608,8 +608,8 @@ static int is_wind(int state) { return is_back(state) || is_fwd(state); }
 
 static int search_fwd_index(unsigned op)
 {
-    for (int i = 0; i < PIN_RETRY_SEARCH_OPS; i++)
-        if (pin_retry_search_fwd_op(i) == op)
+    for (int i = 0; i < MARVIN_RETRY_SEARCH_OPS; i++)
+        if (marvin_retry_search_fwd_op(i) == op)
             return i;
     return -1;
 }
@@ -617,17 +617,17 @@ static int search_fwd_index(unsigned op)
 /* The deck takes a command. */
 static void deck_cmd(const tape_t *t, deck_t *d, const cmd_t *c, double now, inflight_t *q, int *qt)
 {
-    const pin_retry_action_t a = c->a;
+    const marvin_retry_action_t a = c->a;
     const int was = d->state;
     d->rewinding = 0;
-    d->engine_wind = a == PIN_RETRY_ACT_REW || a == PIN_RETRY_ACT_SEARCH;
+    d->engine_wind = a == MARVIN_RETRY_ACT_REW || a == MARVIN_RETRY_ACT_SEARCH;
     d->move_until = now + 1.0 + (t->move_loss_p > 0 ? chance(d) : 0);
-    if (a == PIN_RETRY_ACT_REW || a == PIN_RETRY_ACT_SEARCH || a == PIN_RETRY_ACT_SEARCH_FWD || a == PIN_RETRY_ACT_FF) {
+    if (a == MARVIN_RETRY_ACT_REW || a == MARVIN_RETRY_ACT_SEARCH || a == MARVIN_RETRY_ACT_SEARCH_FWD || a == MARVIN_RETRY_ACT_FF) {
         d->slow = d->slow_wait = 0;
         d->slow_at = d->normal_at = 0;
         d->conceal = t->conceal;
     }
-    if (a == PIN_RETRY_ACT_PLAY && c->slow) {
+    if (a == MARVIN_RETRY_ACT_PLAY && c->slow) {
         /* PLAY first, slow play once pictures come; from slow play another one at once */
         d->next_mode = c->mode;
         if (d->state == DECK_PLAY && !c->lead) {
@@ -639,7 +639,7 @@ static void deck_cmd(const tape_t *t, deck_t *d, const cmd_t *c, double now, inf
             d->played_t = now;
         }
     }
-    if (a == PIN_RETRY_ACT_PLAY_ON) {
+    if (a == MARVIN_RETRY_ACT_PLAY_ON) {
         if (!t->self_p && !t->ignore_p && !t->late_p && !t->reset_p && !(t->slow_pause_s < 0))
             CHECK(d->slow || d->slow_at > 0 || d->slow_wait, "back to normal speed only from slow play");
         if (t->slow_tape) {
@@ -651,22 +651,22 @@ static void deck_cmd(const tape_t *t, deck_t *d, const cmd_t *c, double now, inf
             d->slow_at = 0;
             d->normal_at = now + 0.3;
         }
-    } else if (a == PIN_RETRY_ACT_REW && t->ignore_rew) {
-        d->failed = PIN_RETRY_CMD_REFUSED;
-    } else if (a == PIN_RETRY_ACT_FF && t->no_ff) {
-        d->failed = PIN_RETRY_CMD_REFUSED;
-    } else if (a == PIN_RETRY_ACT_REW || a == PIN_RETRY_ACT_FF) {
+    } else if (a == MARVIN_RETRY_ACT_REW && t->ignore_rew) {
+        d->failed = MARVIN_RETRY_CMD_REFUSED;
+    } else if (a == MARVIN_RETRY_ACT_FF && t->no_ff) {
+        d->failed = MARVIN_RETRY_CMD_REFUSED;
+    } else if (a == MARVIN_RETRY_ACT_REW || a == MARVIN_RETRY_ACT_FF) {
         /* plays on for a moment, then winds */
-        d->want = a == PIN_RETRY_ACT_REW ? DECK_REW : DECK_FF;
+        d->want = a == MARVIN_RETRY_ACT_REW ? DECK_REW : DECK_FF;
         d->switch_at = now + WIND_DELAY_S + t->tdelay[was][d->want];
         d->rew_t = now;
         d->at_start = 0;
-    } else if (a == PIN_RETRY_ACT_SEARCH || a == PIN_RETRY_ACT_SEARCH_FWD) {
-        const int fwd = a == PIN_RETRY_ACT_SEARCH_FWD;
+    } else if (a == MARVIN_RETRY_ACT_SEARCH || a == MARVIN_RETRY_ACT_SEARCH_FWD) {
+        const int fwd = a == MARVIN_RETRY_ACT_SEARCH_FWD;
         const int i = fwd ? search_fwd_index(c->op) : search_index(c->op);
         CHECK(i >= 0, "a search operand of the table");
         if (t->search_rate <= 0 || i < t->search_from || (fwd && t->no_fwd)) {
-            d->failed = PIN_RETRY_CMD_REFUSED;     /* NOT IMPLEMENTED */
+            d->failed = MARVIN_RETRY_CMD_REFUSED;  /* NOT IMPLEMENTED */
         } else if (!t->search_ignored && !(t->search_plays >> i & 1)) {
             d->want = fwd ? DECK_FWD : DECK_SEARCH;
             d->switch_at = now + WIND_DELAY_S + t->search_delay_s + t->tdelay[was][d->want];
@@ -675,21 +675,21 @@ static void deck_cmd(const tape_t *t, deck_t *d, const cmd_t *c, double now, inf
             d->rew_t = now;
             d->at_start = 0;
         }
-    } else if (a == PIN_RETRY_ACT_PAUSE) {
+    } else if (a == MARVIN_RETRY_ACT_PAUSE) {
         if (t->no_pause) {
-            d->failed = PIN_RETRY_CMD_REFUSED;
+            d->failed = MARVIN_RETRY_CMD_REFUSED;
         } else {
             d->state = d->want = DECK_PAUSE;
             d->brake_at = 0;
         }
-    } else if (a == PIN_RETRY_ACT_PLAY && d->state == DECK_SEARCH && d->ignore_search_play > 0) {
+    } else if (a == MARVIN_RETRY_ACT_PLAY && d->state == DECK_SEARCH && d->ignore_search_play > 0) {
         d->ignore_search_play--;
-        d->failed = PIN_RETRY_CMD_NO_ANSWER;    /* searches on */
-    } else if (a == PIN_RETRY_ACT_PLAY && is_wind(d->state) && t->play_refused_wind) {
-        d->failed = PIN_RETRY_CMD_REFUSED;
-    } else if (a == PIN_RETRY_ACT_PLAY && is_wind(d->state) && t->sticky_wind) {
+        d->failed = MARVIN_RETRY_CMD_NO_ANSWER;  /* searches on */
+    } else if (a == MARVIN_RETRY_ACT_PLAY && is_wind(d->state) && t->play_refused_wind) {
+        d->failed = MARVIN_RETRY_CMD_REFUSED;
+    } else if (a == MARVIN_RETRY_ACT_PLAY && is_wind(d->state) && t->sticky_wind) {
         /* accepted: winds on */
-    } else if (a == PIN_RETRY_ACT_PLAY) {
+    } else if (a == MARVIN_RETRY_ACT_PLAY) {
         if (d->stop_t >= 0) {
             if (now - d->stop_t < g_stop_play_gap)
                 g_stop_play_gap = now - d->stop_t;
@@ -731,7 +731,7 @@ static void deck_cmd(const tape_t *t, deck_t *d, const cmd_t *c, double now, inf
         }
         if (!t->strict || was != DECK_PLAY)
             d->cc = (d->cc * 7 + 5) & 15;   /* a new run starts anywhere */
-    } else if (a == PIN_RETRY_ACT_STOP) {
+    } else if (a == MARVIN_RETRY_ACT_STOP) {
         if (is_wind(d->state) && t->sticky_wind == 2)
             return;
         d->state = d->want = DECK_STOP;
@@ -745,7 +745,7 @@ static void deck_take(const tape_t *t, deck_t *d, const cmd_t *c, double now, in
 {
     const int conceal = d->conceal, want = d->want;
     deck_cmd(t, d, c, now, q, qt);
-    if (t->strict && c->a != PIN_RETRY_ACT_PLAY && d->want == want && d->want == d->state)
+    if (t->strict && c->a != MARVIN_RETRY_ACT_PLAY && d->want == want && d->want == d->state)
         d->conceal = conceal;
 }
 
@@ -771,19 +771,19 @@ static void deck_self(deck_t *d, double now)
 }
 
 /* Runs the whole tape through the engine. Returns the engine's stats. */
-static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats_t *st)
+static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry_stats_t *st)
 {
     free(o->idx);
     free(o->bad);
     memset(o, 0, sizeof(*o));
     o->last_cc = -1;
-    pin_retry_cc_fix_init(&o->cc);
-    pin_retry_t *r = pin_retry_new(cfg, on_release, o);
+    marvin_retry_cc_fix_init(&o->cc);
+    marvin_retry_t *r = marvin_retry_new(cfg, on_release, o);
     g_log_n = 0;
     g_log[0] = 0;
-    pin_retry_set_log(r, on_log, NULL);
+    marvin_retry_set_log(r, on_log, NULL);
     if (g_learned_in)
-        pin_retry_put_learned(r, g_learned_in);
+        marvin_retry_put_learned(r, g_learned_in);
     deck_t d;
     memset(&d, 0, sizeof(d));
     d.state = 1;
@@ -799,8 +799,8 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     d.stuck = t->stuck_play;
     d.ignore_search_play = t->ignore_search_play;
     d.poll_t = 0.5;
-    pin_playdir_t playdir;
-    pin_playdir_reset(&playdir);
+    marvin_playdir_t playdir;
+    marvin_playdir_reset(&playdir);
     cmd_t pend;
     memset(&pend, 0, sizeof(pend));
     g_strict = t->strict;
@@ -809,7 +809,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     const double deliver = t->deliver_s > 0 ? t->deliver_s : DELIVERY_S;
     const double max_s = t->max_s > 0 ? t->max_s : 2000;
     g_found = t->modes ? 0 : -1;
-    double speeds[PIN_RETRY_SLOW_MODES] = { t->mode_rate[0] };
+    double speeds[MARVIN_RETRY_SLOW_MODES] = { t->mode_rate[0] };
     if (t->mode_known)
         memcpy(speeds, t->mode_rate, sizeof(speeds));
     g_sound = t->sound;
@@ -833,10 +833,10 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     d.want = 1;
     double now;
     for (now = 0; now < max_s; now += dt) {
-        if (pend.a != PIN_RETRY_ACT_NONE && now >= pend.at) {
+        if (pend.a != MARVIN_RETRY_ACT_NONE && now >= pend.at) {
             if (!d.dead)
                 deck_take(t, &d, &pend, now, q, &qt);
-            pend.a = PIN_RETRY_ACT_NONE;
+            pend.a = MARVIN_RETRY_ACT_NONE;
         }
         if (d.brake_at > 0 && now >= d.brake_at) {
             if (is_wind(d.state))
@@ -870,7 +870,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                 }
             }
         }
-        if (d.slow_wait && d.state == 1 && d.want == 1 && now - d.played_t >= 1.0 && (!pin_retry_lead_in(r) || (t->strict ? d.trial_left > 0 : t->trial_s > 0))) {
+        if (d.slow_wait && d.state == 1 && d.want == 1 && now - d.played_t >= 1.0 && (!marvin_retry_lead_in(r) || (t->strict ? d.trial_left > 0 : t->trial_s > 0))) {
             d.slow_wait = 0;
             d.slow_at = now + 0.1 + t->slow_delay_s;
         }
@@ -1037,18 +1037,18 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         while (qh < qt && q[qh % 4096].at <= now) {
             inflight_t *f = &q[qh++ % 4096];
             int k = f->k, dam = f->dam;
-            if (t->freeze && !t->hdv && !pin_retry_busy(r) &&
-                !pin_playdir_feed(&playdir, f->frozen < 3, tape_key(t, k), FPS, 2))
+            if (t->freeze && !t->hdv && !marvin_retry_busy(r) &&
+                !marvin_playdir_feed(&playdir, f->frozen < 3, tape_key(t, k), FPS, 2))
                 continue;
             if (f->lost) {
                 if (f->lost == 2 && t->hdv)
                     d.gap = 1;
-                pin_retry_lost(r, 1);
+                marvin_retry_lost(r, 1);
                 continue;
             }
             {
                 d.last_emit = now;
-                pin_retry_unit_t u;
+                marvin_retry_unit_t u;
                 memset(&u, 0, sizeof(u));
                 u.fps = FPS;
                 u.meta = &k;
@@ -1062,7 +1062,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                     if (t->sound) {
                         static const int none[2];
                         put_sound(frame, k, t->sound, f->slow ? t->late : none, dam);
-                        u.sound = f->slow ? PIN_RETRY_SOUND_LATE : PIN_RETRY_SOUND_TAPE;
+                        u.sound = f->slow ? MARVIN_RETRY_SOUND_LATE : MARVIN_RETRY_SOUND_TAPE;
                     }
                     if (f->frozen > 1)
                         make_still(frame);
@@ -1124,32 +1124,32 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                         u.key = u.dts = f->dts;
                     }
                 }
-                pin_retry_push(r, now, &u);
+                marvin_retry_push(r, now, &u);
                 if (k >= 0 && k < t->n + t->extra && !f->pic)
                     t->got[k] = 1;
             }
         }
         d.hist[d.hn++ & 1023] = d.p;
-        if (t->self_p > 0 && !d.dead && pin_retry_busy(r) && chance(&d) < t->self_p * dt)
+        if (t->self_p > 0 && !d.dead && marvin_retry_busy(r) && chance(&d) < t->self_p * dt)
             deck_self(&d, now);
-        pin_retry_deck_t dk;
+        marvin_retry_deck_t dk;
         memset(&dk, 0, sizeof(dk));
         if (d.reset_at > 0 && now >= d.reset_at) {
             d.reset_at = 0;
             dk.bus_reset = 1;
             if (chance(&d) < 0.5) {     /* the command is lost */
-                if (pend.a != PIN_RETRY_ACT_PLAY)
-                    pend.a = PIN_RETRY_ACT_NONE;
+                if (pend.a != MARVIN_RETRY_ACT_PLAY)
+                    pend.a = MARVIN_RETRY_ACT_NONE;
                 if (is_wind(d.want) && d.want != d.state)
                     d.want = d.state;       /* (a wind it had begun goes on) */
             }
         }
         dk.signal = now - d.last_emit < 1.0 && (d.state == DECK_PLAY || d.state == DECK_SEARCH || d.state == DECK_FWD);
-        dk.can_send = !(pend.a != PIN_RETRY_ACT_NONE && pend.interim);
+        dk.can_send = !(pend.a != MARVIN_RETRY_ACT_NONE && pend.interim);
         if (t->strict && d.state != DECK_STOP)
             d.at_start = 0;
         dk.at_start = d.at_start;
-        /* (strict: as the session tells it, pin_deck_rewind_finished(): stopped, and 3 s after the wind command) */
+        /* (strict: as the session tells it, marvin_deck_rewind_finished(): stopped, and 3 s after the wind command) */
         if (t->strict)
             dk.at_start = d.at_start && d.state == DECK_STOP && d.want == DECK_STOP && now - d.rew_t > 3.0 &&
                           (t->end_rewind_s <= 0 || d.engine_wind);  /* (the session looks only after a wind) */
@@ -1158,7 +1158,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         if (fail_t > 0) {
             dk.can_send = 0;
             if (now >= fail_t) {
-                dk.cmd_failed = PIN_RETRY_CMD_NO_ANSWER;
+                dk.cmd_failed = MARVIN_RETRY_CMD_NO_ANSWER;
                 dk.can_send = 1;
                 fail_t = 0;
             }
@@ -1184,7 +1184,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         if (t->no_tc)
             dk.tc_valid = 0;
         if (t->tc_session) {
-            if (dk.tc_valid && now >= tc_next && ((winds_now && pin_retry_busy(r)) || (t->hdv && !t->gop_tc))) {
+            if (dk.tc_valid && now >= tc_next && ((winds_now && marvin_retry_busy(r)) || (t->hdv && !t->gop_tc))) {
                 tc_said = dk.tc_frames;
                 tc_until = now + 1.5;
                 tc_next = now + 0.4;
@@ -1200,8 +1200,8 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         if (now >= d.poll_t) {      /* TRANSPORT STATE, once a second */
             d.poll_t += 1.0;
             const int m = t->early_state && is_wind(d.want) && now - d.rew_t > 0.5 ? d.want : d.state;
-            d.state_said = m == DECK_STOP ? PIN_RETRY_DECK_STOPPED : m == DECK_PLAY ? (t->says_stopped ? PIN_RETRY_DECK_STOPPED : PIN_RETRY_DECK_PLAYING)
-                         : is_back(m) ? PIN_RETRY_DECK_BACK : is_fwd(m) ? PIN_RETRY_DECK_FORWARD : PIN_RETRY_DECK_PAUSED;
+            d.state_said = m == DECK_STOP ? MARVIN_RETRY_DECK_STOPPED : m == DECK_PLAY ? (t->says_stopped ? MARVIN_RETRY_DECK_STOPPED : MARVIN_RETRY_DECK_PLAYING)
+                         : is_back(m) ? MARVIN_RETRY_DECK_BACK : is_fwd(m) ? MARVIN_RETRY_DECK_FORWARD : MARVIN_RETRY_DECK_PAUSED;
             d.state_t = now;
         }
         if (!t->no_state) {
@@ -1211,54 +1211,54 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         dk.slow = d.slow || now - d.fast_since < 1.5;
         dk.slow_now = d.slow && now - d.slow_t > deliver + 0.2;
         if (cfg->slow)
-            pin_retry_set_slow(r, 1, d.trial_left > 0 && (d.slow || d.slow_at > 0 || d.slow_wait), t->slow_rate);
+            marvin_retry_set_slow(r, 1, d.trial_left > 0 && (d.slow || d.slow_at > 0 || d.slow_wait), t->slow_rate);
         if (t->slow_tape)
             dk.slow = now - d.fast_since < 2.0;
         if (t->modes) {
             if (d.slow && speeds[d.mode] == 0 && d.mode_t > 3.0)
                 speeds[d.mode] = t->mode_rate[d.mode];
-            pin_retry_set_slow_modes(r, g_found, speeds);
+            marvin_retry_set_slow_modes(r, g_found, speeds);
         }
-        pin_retry_action_t a = pin_retry_tick(r, now, &dk);
+        marvin_retry_action_t a = marvin_retry_tick(r, now, &dk);
         {
-            int m = pin_retry_slow_best(r);
+            int m = marvin_retry_slow_best(r);
             CHECK(m < 0 || (t->modes && m != g_found), "another mode than the one found");
             if (m >= 0)
                 g_found = m;
         }
-        if (t->strict && getenv("PIN_TEST_LOG")) {
+        if (t->strict && getenv("MARVIN_TEST_LOG")) {
             static const char *const M[] = { "stop", "play", "rew", "search", "fwd", "ff", "pause" };
             static const char *const A[] = { "", "REW", "PLAY", "STOP", "SEARCH", "PLAY_ON", "SEARCH_FWD", "FF", "PAUSE" };
             static int was = -1;
-            if (d.state != was || a != PIN_RETRY_ACT_NONE)
+            if (d.state != was || a != MARVIN_RETRY_ACT_NONE)
                 printf("deck: %7.2f s at %7.2f s of tape: %s%s%s%s%s\n", now, (d.p - t->start) / FPS, M[d.state],
                        d.slow ? " slow" : "", a ? ", told " : "", A[a], d.dead ? " (dead)" : "");
             was = d.state;
         }
-        if (a != PIN_RETRY_ACT_NONE) {
+        if (a != MARVIN_RETRY_ACT_NONE) {
             cmd_t c;
             memset(&c, 0, sizeof(c));
             c.a = a;
-            if (a == PIN_RETRY_ACT_SEARCH || a == PIN_RETRY_ACT_SEARCH_FWD)
-                c.op = pin_retry_search_operand(r);
-            if (a == PIN_RETRY_ACT_PLAY && (pin_retry_plays_slow(r) || t->slow_tape)) {
-                int m = pin_retry_slow_mode(r);
+            if (a == MARVIN_RETRY_ACT_SEARCH || a == MARVIN_RETRY_ACT_SEARCH_FWD)
+                c.op = marvin_retry_search_operand(r);
+            if (a == MARVIN_RETRY_ACT_PLAY && (marvin_retry_plays_slow(r) || t->slow_tape)) {
+                int m = marvin_retry_slow_mode(r);
                 while (m >= 0 && t->mode_rate[m] < 0) {
                     speeds[m] = -1;
-                    m = pin_retry_slow_refused(r);
+                    m = marvin_retry_slow_refused(r);
                 }
                 c.slow = 1;
                 c.mode = m >= 0 ? m : g_found >= 0 ? g_found : 0;
-                c.lead = pin_retry_lead_in(r);
+                c.lead = marvin_retry_lead_in(r);
             }
-            const int wind = a == PIN_RETRY_ACT_REW || a == PIN_RETRY_ACT_SEARCH || a == PIN_RETRY_ACT_SEARCH_FWD ||
-                             a == PIN_RETRY_ACT_FF;
-            if (t->play_unanswered && a == PIN_RETRY_ACT_PLAY && winds_now)
+            const int wind = a == MARVIN_RETRY_ACT_REW || a == MARVIN_RETRY_ACT_SEARCH || a == MARVIN_RETRY_ACT_SEARCH_FWD ||
+                             a == MARVIN_RETRY_ACT_FF;
+            if (t->play_unanswered && a == MARVIN_RETRY_ACT_PLAY && winds_now)
                 fail_t = now + 3.0;
             winds_now = wind;
             if (d.dead) {
                 if (t->seed & 1)
-                    d.failed = PIN_RETRY_CMD_NO_ANSWER;
+                    d.failed = MARVIN_RETRY_CMD_NO_ANSWER;
             } else if (t->ignore_p > 0 && chance(&d) < t->ignore_p) {
                 /* accepted and ignored */
             } else if (t->late_p > 0 && chance(&d) < t->late_p) {
@@ -1267,7 +1267,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                 if (chance(&d) < 0.5)
                     pend.interim = 1;
             } else {
-                pend.a = PIN_RETRY_ACT_NONE;    /* (the newer command wins) */
+                pend.a = MARVIN_RETRY_ACT_NONE;  /* (the newer command wins) */
                 deck_take(t, &d, &c, now, q, &qt);
             }
             if (wind && !d.dead) {
@@ -1278,20 +1278,20 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
             }
         }
         {
-            pin_retry_stats_t hs;
-            pin_retry_get_stats(r, &hs);
+            marvin_retry_stats_t hs;
+            marvin_retry_get_stats(r, &hs);
             g_phases |= 1u << hs.phase;
-            if (hs.phase == PIN_RETRY_IDLE && !hs.waiting && hs.held_s > g_idle_held)
+            if (hs.phase == MARVIN_RETRY_IDLE && !hs.waiting && hs.held_s > g_idle_held)
                 g_idle_held = hs.held_s;
         }
         /* the session ends a capture whose deck stays silent */
-        if (t->strict && !pin_retry_busy(r) && qh == qt && now - d.last_emit > 60 && now > 120)
+        if (t->strict && !marvin_retry_busy(r) && qh == qt && now - d.last_emit > 60 && now > 120)
             break;
-        if (t_end && now - t_end > 10 && !pin_retry_busy(r) && (qh == qt || t->freeze) &&
+        if (t_end && now - t_end > 10 && !marvin_retry_busy(r) && (qh == qt || t->freeze) &&
             (!t->strict || (d.state == d.want && d.p > t->n + t->extra))) {
-            pin_retry_stats_t ps;
-            pin_retry_get_stats(r, &ps);
-            if ((ps.phase == PIN_RETRY_IDLE && !ps.waiting) || now - t_end > 40)
+            marvin_retry_stats_t ps;
+            marvin_retry_get_stats(r, &ps);
+            if ((ps.phase == MARVIN_RETRY_IDLE && !ps.waiting) || now - t_end > 40)
                 break;
         }
     }
@@ -1299,11 +1299,11 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     g_end_s = now;
     g_unfinished = now >= max_s;
     g_furthest = d.furthest < t->n ? d.furthest : t->n;
-    pin_retry_flush(r);
-    pin_retry_log_totals(r);
-    pin_retry_get_stats(r, st);
-    pin_retry_get_learned(r, &g_learned);
-    pin_retry_free(r);
+    marvin_retry_flush(r);
+    marvin_retry_log_totals(r);
+    marvin_retry_get_stats(r, st);
+    marvin_retry_get_learned(r, &g_learned);
+    marvin_retry_free(r);
     free(frame);
 }
 
@@ -1328,9 +1328,9 @@ __attribute__((unused)) static int check_complete(const tape_t *t, const out_t *
     return bad;
 }
 
-static void cfg_def(pin_retry_cfg_t *c)
+static void cfg_def(marvin_retry_cfg_t *c)
 {
-    pin_retry_cfg_defaults(c);
+    marvin_retry_cfg_defaults(c);
 }
 
 __attribute__((unused)) static out_t g_out;

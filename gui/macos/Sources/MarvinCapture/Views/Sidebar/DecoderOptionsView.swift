@@ -42,7 +42,7 @@ struct DecoderOptionsRow: View {
 
 /// The popover: the decoder choice (hardware / software) with its note, the video standard (locked while
 /// capturing), then the chosen decoder's options in groups (live, like the sliders; the core's list,
-/// pin_decoder_option_list), each shown as the core says (pin_control_kind) with the core's labels, value
+/// marvin_decoder_option_list), each shown as the core says (marvin_control_kind) with the core's labels, value
 /// texts, group headers and help.
 struct DecoderOptionsView: View {
     let model: WindowModel
@@ -64,24 +64,24 @@ struct DecoderOptionsView: View {
         Form {
             // hardware or software decoder (araw), where the core offers araw; the options below are
             // that decoder's
-            if Pin.captureImageAvailable(PIN_CAPTURE_IMAGE_ARAW) {
+            if Marvin.captureImageAvailable(MARVIN_CAPTURE_IMAGE_ARAW) {
             Section {
                 Picker(decoder.label, selection: $decoder.value) {
                     // the software decoder is greyed out while a standard it does not do is chosen
                     ForEach(decoder.choices.indices, id: \.self) { i in
-                        let item = Pin.decoderItem(decoder.min + i, std: model.selectedStandard?.std ?? PIN_STD_AUTO)
+                        let item = Marvin.decoderItem(decoder.min + i, std: model.selectedStandard?.std ?? MARVIN_STD_AUTO)
                         Text(item.text).tag(decoder.min + i).selectionDisabled(!item.ok)
                     }
                 }
                 .disabled(!decoder.isEnabled)
                 .help(decoder.help)
-                Text(LocalizedStringKey(String(cString: pin_control_note(PIN_CTL_DECODER))))   // _italic_
+                Text(LocalizedStringKey(String(cString: marvin_control_note(MARVIN_CTL_DECODER))))  // _italic_
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if !decoder.isEnabled {
                     // greyed out while a capture runs: say so
-                    Text(String(cString: pin_control_disabled_text(PIN_CTL_DECODER)))
+                    Text(String(cString: marvin_control_disabled_text(MARVIN_CTL_DECODER)))
                         .font(.caption)
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -91,7 +91,7 @@ struct DecoderOptionsView: View {
             Section {
                 Picker("Video standard", selection: $m.selectedStandard) {
                     ForEach(model.standards) { s in
-                        let item = Pin.stdItem(s.std, software: model.softwareDecoder)
+                        let item = Marvin.stdItem(s.std, software: model.softwareDecoder)
                         Text(item.text).tag(Optional(s)).selectionDisabled(!item.ok)
                     }
                 }
@@ -119,16 +119,16 @@ struct DecoderOptionsView: View {
 /// One decoder option: a switch, a pop-up menu or a slider row.
 private struct DecoderOptionRow: View {
     @Bindable var option: ControlSliderModel
-    /// The core's note under the option (pin_control_note), "" for most.
-    private var note: String { String(cString: pin_control_note(option.control)) }
+    /// The core's note under the option (marvin_control_note), "" for most.
+    private var note: String { String(cString: marvin_control_note(option.control)) }
 
     var body: some View {
         Group {
-            if option.kind == PIN_CTL_KIND_TOGGLE {
+            if option.kind == MARVIN_CTL_KIND_TOGGLE {
                 Toggle(option.label, isOn: $option.isOn)
                     .toggleStyle(.switch)
                     .disabled(!option.isEnabled)
-            } else if option.kind == PIN_CTL_KIND_CHOICE {
+            } else if option.kind == MARVIN_CTL_KIND_CHOICE {
                 Picker(option.label, selection: $option.value) {
                     ForEach(Array(option.choices.enumerated()), id: \.offset) { i, name in
                         Text(name).tag(option.min + i)

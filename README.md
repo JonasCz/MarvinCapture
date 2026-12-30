@@ -270,7 +270,7 @@ publish a release; see [docs/ci.md](docs/ci.md).
 ```
 MarvinCaptureGUI (WinUI 3)  ──┐
 MarvinCapture.app (macOS)   ──┼──▶  marvin-core  (marvin-core.dll / libmarvin-core.dylib / .so,
-MarvinCaptureCLI            ──┘                   src/api/pin_api.h)
+MarvinCaptureCLI            ──┘                   src/api/marvin_api.h)
                                        └─ session engine (src/engine), file writers (src/sinks)
                                        └─ hardware layer (src/core) ──▶ libusb ──▶ device
 ```

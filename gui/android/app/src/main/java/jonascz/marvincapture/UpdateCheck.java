@@ -34,7 +34,7 @@ import java.net.URL;
 
 /**
  * The update check. The core cannot download the published VERSION file on Android (no libcurl),
- * so this class only does the HTTP request; everything else is the core's (pin_update_*): the
+ * so this class only does the HTTP request; everything else is the core's (marvin_update_*): the
  * address, whether a check is due (at most one a week, "update.last_check" in the settings),
  * parsing and comparing the file, and what is remembered, so the "update available" notice in the
  * options panel stays up between checks. A failed download is silent and tried again at the next

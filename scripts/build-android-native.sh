@@ -25,8 +25,8 @@
 #   2. (first time) libusb 1.0.30 from its release tarball (sha256 pinned below),
 #      static, no udev -> third_party/libusb-android-<arch>
 #   3. marvin-core and MarvinCaptureCLI with CMake and the NDK's toolchain file,
-#      without the ctest suite (PIN_BUILD_TESTS=OFF) -> build/android-<abi>/core
-#   4. the app's JNI layer (gui/android/app/src/main/cpp: pin_api.h wrappers, preview
+#      without the ctest suite (MARVIN_BUILD_TESTS=OFF) -> build/android-<abi>/core
+#   4. the app's JNI layer (gui/android/app/src/main/cpp: marvin_api.h wrappers, preview
 #      renderer, audio monitor), linked against that core -> build/android-<abi>/jni
 #   5. build/android-<abi>/dist, stripped:
 #
@@ -81,10 +81,10 @@ step() { printf '\n\033[36m== %s\033[0m\n' "$*"; }
 die()  { echo "build-android-native.sh: $*" >&2; exit 1; }
 
 for abi in "${ABIS[@]}"; do
-    pin_android_abi "${abi}" || exit 2
+    marvin_android_abi "${abi}" || exit 2
 done
-pin_find_ndk || exit 1
-echo "NDK: ${PIN_NDK} ($(pin_ndk_version_of "${PIN_NDK}")), API ${PIN_ANDROID_API}"
+marvin_find_ndk || exit 1
+echo "NDK: ${MARVIN_NDK} ($(marvin_ndk_version_of "${MARVIN_NDK}")), API ${MARVIN_ANDROID_API}"
 for tool in cmake ninja make pkg-config curl tar; do
     command -v "${tool}" >/dev/null 2>&1 || die "'${tool}' not found"
 done
@@ -98,8 +98,8 @@ sha256_of() {
 }
 
 NPROC="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
-READELF="$(pin_ndk_tool llvm-readelf)"
-STRIP="$(pin_ndk_tool llvm-strip)"
+READELF="$(marvin_ndk_tool llvm-readelf)"
+STRIP="$(marvin_ndk_tool llvm-strip)"
 
 # --- libusb ------------------------------------------------------------------------
 # Built from the release tarball (not the git tag: that would need autoreconf). 1.0.30
@@ -158,7 +158,7 @@ build_libusb() {
     local abi="$1" prefix="$2"
     local stamp="${prefix}/build-stamp"
     # rebuilt when the version, the NDK or the API level changes
-    local want="libusb ${LIBUSB_VERSION} ndk ${PIN_NDK_VERSION} api ${PIN_ANDROID_API}"
+    local want="libusb ${LIBUSB_VERSION} ndk ${MARVIN_NDK_VERSION} api ${MARVIN_ANDROID_API}"
     if [[ -f "${prefix}/lib/libusb-1.0.a" && -f "${stamp}" && "$(cat "${stamp}")" == "${want}" ]]; then
         return 0
     fi
@@ -168,15 +168,15 @@ build_libusb() {
     rm -rf "${build}" "${prefix}"
     mkdir -p "${build}"
     local cc
-    cc="$(pin_ndk_tool "${PIN_ABI_TRIPLE}${PIN_ANDROID_API}-clang")"
+    cc="$(marvin_ndk_tool "${MARVIN_ABI_TRIPLE}${MARVIN_ANDROID_API}-clang")"
     [[ -x "${cc}" ]] || die "${cc} not found"
     # No udev on Android: devices come as file descriptors (libusb_wrap_sys_device).
     (cd "${build}" &&
         "${LIBUSB_SRC_DIR}/libusb-${LIBUSB_VERSION}/configure" \
-            --host="${PIN_ABI_TRIPLE}" --prefix="${prefix}" \
+            --host="${MARVIN_ABI_TRIPLE}" --prefix="${prefix}" \
             --disable-udev --enable-static --disable-shared --with-pic \
             --disable-examples-build --disable-tests-build \
-            CC="${cc}" AR="$(pin_ndk_tool llvm-ar)" RANLIB="$(pin_ndk_tool llvm-ranlib)" \
+            CC="${cc}" AR="$(marvin_ndk_tool llvm-ar)" RANLIB="$(marvin_ndk_tool llvm-ranlib)" \
             STRIP="${STRIP}" CFLAGS="-O2" > configure.log &&
         make -j"${NPROC}" > make.log &&
         make install > install.log) || die "libusb build failed (see ${build}/*.log)"
@@ -184,13 +184,13 @@ build_libusb() {
 }
 
 # --- per ABI -------------------------------------------------------------------------
-TOOLCHAIN_FILE="${PIN_NDK}/build/cmake/android.toolchain.cmake"
+TOOLCHAIN_FILE="${MARVIN_NDK}/build/cmake/android.toolchain.cmake"
 [[ -f "${TOOLCHAIN_FILE}" ]] || die "${TOOLCHAIN_FILE} not found"
 FF_HASH="$(cat "${ROOT}/scripts/build-ffmpeg.sh" "${ROOT}/scripts/android-ndk.sh" | sha256_of)"
 SUMMARY=()
 
 for abi in "${ABIS[@]}"; do
-    pin_android_abi "${abi}"
+    marvin_android_abi "${abi}"
     BUILD="${ROOT}/build/android-${abi}"
     CORE="${BUILD}/core"
     DIST="${BUILD}/dist"
@@ -200,7 +200,7 @@ for abi in "${ABIS[@]}"; do
     fi
 
     # 1. FFmpeg (the same stamp as scripts/build.sh's, plus android-ndk.sh)
-    FF_PREFIX="${ROOT}/third_party/ffmpeg-android-${PIN_ABI_DIR}"
+    FF_PREFIX="${ROOT}/third_party/ffmpeg-android-${MARVIN_ABI_DIR}"
     FF_STAMP="${FF_PREFIX}/build-script.sha256"
     if [[ ! -d "${FF_PREFIX}/lib/pkgconfig" || ! -f "${FF_STAMP}" ||
           "$(tr -d '[:space:]' < "${FF_STAMP}")" != "${FF_HASH}" ]]; then
@@ -209,7 +209,7 @@ for abi in "${ABIS[@]}"; do
     fi
 
     # 2. libusb
-    USB_PREFIX="${ROOT}/third_party/libusb-android-${PIN_ABI_DIR}"
+    USB_PREFIX="${ROOT}/third_party/libusb-android-${MARVIN_ABI_DIR}"
     build_libusb "${abi}" "${USB_PREFIX}"
 
     # 3. core + CLI. pkg-config sees only the Android libusb (PKG_CONFIG_LIBDIR) and,
@@ -221,12 +221,12 @@ for abi in "${ABIS[@]}"; do
     cmake -G Ninja -S "${ROOT}" -B "${CORE}" \
         -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN_FILE}" \
         -DANDROID_ABI="${abi}" \
-        -DANDROID_PLATFORM="android-${PIN_ANDROID_API}" \
+        -DANDROID_PLATFORM="android-${MARVIN_ANDROID_API}" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_FIND_ROOT_PATH="${USB_PREFIX};${FF_PREFIX}" \
-        -DPIN_BUILD_TESTS=OFF \
-        -DPIN_IMAGES_FROM_SOURCE=OFF \
-        -DPIN_FFMPEG_PREFIX="${FF_PREFIX}"
+        -DMARVIN_BUILD_TESTS=OFF \
+        -DMARVIN_IMAGES_FROM_SOURCE=OFF \
+        -DMARVIN_FFMPEG_PREFIX="${FF_PREFIX}"
     step "Building marvin-core for ${abi}"
     PKG_CONFIG_LIBDIR="${USB_PREFIX}/lib/pkgconfig" PKG_CONFIG_PATH="" cmake --build "${CORE}"
 
@@ -236,10 +236,10 @@ for abi in "${ABIS[@]}"; do
     cmake -G Ninja -S "${ROOT}/gui/android/app/src/main/cpp" -B "${JNI}" \
         -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN_FILE}" \
         -DANDROID_ABI="${abi}" \
-        -DANDROID_PLATFORM="android-${PIN_ANDROID_API}" \
+        -DANDROID_PLATFORM="android-${MARVIN_ANDROID_API}" \
         -DCMAKE_BUILD_TYPE=Release \
-        -DPIN_SOURCE_DIR="${ROOT}" \
-        -DPIN_CORE_LIBRARY="${CORE}/libmarvin-core.so"
+        -DMARVIN_SOURCE_DIR="${ROOT}" \
+        -DMARVIN_CORE_LIBRARY="${CORE}/libmarvin-core.so"
     cmake --build "${JNI}"
 
     # 5. dist

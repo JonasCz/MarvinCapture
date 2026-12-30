@@ -20,8 +20,8 @@ import AppKit
 @MainActor
 enum About {
     static func show() {
-        let text = "\(Pin.versionString) (API \(Pin.apiVersion))\n\n"
-            + Pin.appAbout + "\n"
+        let text = "\(Marvin.versionString) (API \(Marvin.apiVersion))\n\n"
+            + Marvin.appAbout + "\n"
             + "Licensed under the GNU Affero General Public License v3.0."
         let para = NSMutableParagraphStyle()
         para.alignment = .center
@@ -38,7 +38,7 @@ enum About {
             options[.applicationVersion] = "development"
         }
         // Shown in brackets after the version.
-        options[.version] = "built \(Pin.appBuildDate)"
+        options[.version] = "built \(Marvin.appBuildDate)"
         NSApp.activate()
         NSApp.orderFrontStandardAboutPanel(options: options)
     }

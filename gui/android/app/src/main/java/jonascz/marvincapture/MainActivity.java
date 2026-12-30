@@ -81,7 +81,7 @@ import java.util.Locale;
  */
 public final class MainActivity extends Activity implements CaptureService.Listener, OptionsPanel.Host {
     private static final String ACTION_USB_PERMISSION = "jonascz.marvincapture.USB_PERMISSION";
-    private static final int PINNACLE_VID = 0x2304;
+    private static final int MARVIN_HW_VID = 0x2304;
     private static final int REQ_NOTIFICATIONS = 1;
 
     private CaptureService svc;
@@ -336,7 +336,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     };
 
     /** The first Pinnacle device UsbManager lists (one device only); the core's model table decides
-     *  what it is and whether it can be used (pin_usb_model, pin_device_fd_problem). */
+     *  what it is and whether it can be used (marvin_usb_model, marvin_device_fd_problem). */
     private void findDevice() {
         if (svc == null || svc.hasSession() || svc.isOpening()) return;
         if (replayPath != null) {
@@ -345,7 +345,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         }
         UsbManager um = getSystemService(UsbManager.class);
         for (UsbDevice d : um.getDeviceList().values()) {
-            if (d.getVendorId() != PINNACLE_VID) continue;
+            if (d.getVendorId() != MARVIN_HW_VID) continue;
             String[] m = Core.usbModel(d.getVendorId(), d.getProductId());
             if (m == null) continue;
             if (um.hasPermission(d)) {
@@ -411,7 +411,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         // the message layer: the window background while there is no picture (never the last frame of
         // whatever showed before), with the one message box centred on it, or on a live picture without a
         // signal (the analog decoder free-runs and sends dark frames). Whether the box shows and its text
-        // are the core's (pin_preview_message: it stays up through a device or input switch, and over a
+        // are the core's (marvin_preview_message: it stays up through a device or input switch, and over a
         // picture comes only after 1 s without a signal). The box has the window background's colour too:
         // without a picture it blends in, borderless; over one it gets a border.
         card = Ui.column(this);
@@ -464,7 +464,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         savedRow.setOnClickListener(v -> openLibrary());
         savedRow.setVisibility(View.GONE);
         box.addView(savedRow, new LinearLayout.LayoutParams(-1, -2));
-        // after a capture, until video comes in again: its counts (pin_preview_capture_info); it gets the
+        // after a capture, until video comes in again: its counts (marvin_preview_capture_info); it gets the
         // height that is left and scrolls
         captureInfo = Ui.text(this, "", 12, Ui.TEXT2);
         captureInfoScroll = new ScrollView(this);
@@ -1054,7 +1054,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         }
         boolean auto = autoCapture && !forceManual;
         forceManual = false;
-        // pin_check_output sees only the combined path: a name with a folder or drive in it is caught here
+        // marvin_check_output sees only the combined path: a name with a folder or drive in it is caught here
         String nameError = Core.validateOutputName(Settings.name(Settings.input() != Core.INPUT_DV));
         if (nameError != null && !nameError.isEmpty()) {
             showInfo("Invalid file name", nameError, true);

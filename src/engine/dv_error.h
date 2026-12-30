@@ -83,7 +83,7 @@ typedef struct {
  * (out is zeroed). */
 int dv_error_analyze(const uint8_t *frame, size_t len, dv_frame_errors_t *out);
 
-/* Per-block grades for merging re-reads of the same frame (pin_retry.c): one byte per DIF block,
+/* Per-block grades for merging re-reads of the same frame (marvin_retry.c): one byte per DIF block,
  * in stream order (sequence * 150 + block). Lower is better; a block is replaced by the same
  * block of another read when that one grades lower.
  *   DV_BLOCK_GOOD      nothing wrong found

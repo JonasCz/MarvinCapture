@@ -477,7 +477,7 @@ int main(int argc, char **argv)
             optional = 1;
             continue;
         }
-        if (!optional && !pin_test_have_fixture(argv[i]))
+        if (!optional && !marvin_test_have_fixture(argv[i]))
             return g_failures ? 1 : 0;
     }
     for (int i = 1; i < argc; i++) {

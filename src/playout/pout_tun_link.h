@@ -19,7 +19,7 @@
 /*
  * The virtual deck's 1394 target side over any p1394 transport (our dvout image's PCI tunnel,
  * docs/reference/host-1394.md#isochronous-transmit-host-side). The counterpart of pout_hw_link's request
- * handling, without its device and transport code: the caller owns a pinnacle_1394_t that is
+ * handling, without its device and transport code: the caller owns a marvin_hw_1394_t that is
  * already set up (p1394_init, the tunnel transport attached, rom_avc_unit = 1 before
  * p1394_link_init) and hands it in. No libusb call is made from here.
  *
@@ -50,7 +50,7 @@
 #define POUT_TUN_LINK_H
 
 #include "pout_csr.h"
-#include "pinnacle_1394.h"
+#include "marvin_hw_1394.h"
 
 #include <stdint.h>
 
@@ -74,7 +74,7 @@ typedef struct {
     unsigned max_packet;      /* bytes per isochronous packet: 488 DV, 584 HDV (oPCR payload, bandwidth) */
     unsigned speed;           /* OHCI spd code 0 S100 .. 2 S400: oMPR capability, oPCR's initial rate */
     unsigned avc_budget_ms;   /* AV/C answers slower than this are logged as warnings; 0 = 100 */
-    int log_each;             /* nonzero: one PIN_LOG_INFO line per FCP command (arrival -> write response
+    int log_each;             /* nonzero: one MARVIN_LOG_INFO line per FCP command (arrival -> write response
                                * acked, -> FCP response acked); else DEBUG (over budget: WARN either way) */
     pout_tun_avc_fn avc;
     void *avc_user;
@@ -103,7 +103,7 @@ typedef struct {
 
 /* Creates the target side on link l and installs its request handler (replacing any other).
  * 0, or -1 (out of memory, bad arguments). */
-int pout_tun_link_create(pout_tun_link_t **out, pinnacle_1394_t *l, const pout_tun_link_cfg_t *cfg);
+int pout_tun_link_create(pout_tun_link_t **out, marvin_hw_1394_t *l, const pout_tun_link_cfg_t *cfg);
 /* Removes the request handler, releases a local connection's IRM resources, frees k. */
 void pout_tun_link_destroy(pout_tun_link_t *k);
 

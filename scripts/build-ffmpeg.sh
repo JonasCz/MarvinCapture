@@ -78,8 +78,8 @@ case "${UNAME_S}" in
         THREAD_FLAG="--enable-pthreads"
         # shellcheck source=android-ndk.sh
         source "${SCRIPT_DIR}/android-ndk.sh"
-        pin_android_abi "${ANDROID_ABI}" || exit 2
-        pin_find_ndk || exit 1
+        marvin_android_abi "${ANDROID_ABI}" || exit 2
+        marvin_find_ndk || exit 1
         ;;
     *)
         echo "build-ffmpeg.sh: unrecognized OS '${UNAME_S}'" >&2
@@ -98,7 +98,7 @@ case "${ARCH_NAME}" in
     x86_64|amd64) ARCH_NAME="x86_64" ;;
     aarch64|arm64) ARCH_NAME="arm64" ;;
 esac
-[[ "${OS_NAME}" == android ]] && ARCH_NAME="${PIN_ABI_DIR}"
+[[ "${OS_NAME}" == android ]] && ARCH_NAME="${MARVIN_ABI_DIR}"
 
 BUILD_DIR="${THIRD_PARTY}/ffmpeg-${OS_NAME}-${ARCH_NAME}-build"
 PREFIX_DIR="${THIRD_PARTY}/ffmpeg-${OS_NAME}-${ARCH_NAME}"
@@ -326,18 +326,18 @@ case "${OS_NAME}" in
     android)
         # NDK clang for the app's minimum API level; static libraries with PIC, linked
         # into libmarvin-core.so.
-        NDK_CC="$(pin_ndk_tool "${PIN_ABI_TRIPLE}${PIN_ANDROID_API}-clang")"
+        NDK_CC="$(marvin_ndk_tool "${MARVIN_ABI_TRIPLE}${MARVIN_ANDROID_API}-clang")"
         [[ -x "${NDK_CC}" ]] || { echo "build-ffmpeg.sh: ${NDK_CC} not found" >&2; exit 1; }
         CONFIGURE_ARGS+=(
             --target-os=android
             --enable-cross-compile
-            --arch="${PIN_ABI_FFARCH}"
+            --arch="${MARVIN_ABI_FFARCH}"
             --cc="${NDK_CC}"
             --cxx="${NDK_CC}++"
-            --ar="$(pin_ndk_tool llvm-ar)"
-            --nm="$(pin_ndk_tool llvm-nm)"
-            --ranlib="$(pin_ndk_tool llvm-ranlib)"
-            --strip="$(pin_ndk_tool llvm-strip)"
+            --ar="$(marvin_ndk_tool llvm-ar)"
+            --nm="$(marvin_ndk_tool llvm-nm)"
+            --ranlib="$(marvin_ndk_tool llvm-ranlib)"
+            --strip="$(marvin_ndk_tool llvm-strip)"
             --sysroot="$(dirname "$(dirname "${NDK_CC}")")/sysroot"
         )
         # MediaCodec through the NDK (AMediaCodec; FFmpeg dlopens libmediandk.so, so no

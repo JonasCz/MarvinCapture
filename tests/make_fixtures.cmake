@@ -16,7 +16,7 @@
 
 # Makes the synthetic test fixtures (tests/data/README.md) with the ffmpeg command-line
 # tool and make_dvusb (tests/make_dvusb.c) into the build tree. ctest runs it as the
-# fixture-setup test pin_test_data (tests/CMakeLists.txt) before any test that needs them:
+# fixture-setup test marvin_test_data (tests/CMakeLists.txt) before any test that needs them:
 #   cmake -DFFMPEG=<ffmpeg, empty if none> -DMAKE_DVUSB=<make_dvusb> -DOUT=<dir> -P make_fixtures.cmake
 #
 # Without ffmpeg it only says so and the tests that need the files skip themselves, unless
@@ -181,7 +181,7 @@ foreach(ts hdv.ts hdv-720p.ts hdv-split-a1.ts hdv-split-x.ts hdv-split-a2.ts hdv
     endif()
 endforeach()
 
-# The other containers a capture writes, for the player (test_pin_player): the DV and HDV
+# The other containers a capture writes, for the player (test_marvin_player): the DV and HDV
 # files rewrapped, an analog capture as FFV1 + FLAC in Matroska and as uncompressed YUY2 +
 # PCM in AVI (720x576, 25 fps, 2 s and 1 s), and a codec the core does not decode (MJPEG).
 ffmpeg(dv-pal.avi -i "${OUT}/dv-pal.dv" -c copy -f avi)
@@ -199,7 +199,7 @@ ffmpeg(analog-yuy2.avi -f lavfi -i testsrc2=size=720x576:rate=25:duration=1
        -c:v rawvideo -pix_fmt yuyv422 -aspect 4:3 -c:a pcm_s16le -ac 2 -f avi)
 ffmpeg(mjpeg.avi -f lavfi -i testsrc2=size=320x240:rate=25:duration=0.4 -c:v mjpeg -f avi)
 
-# dv image USB dumps (src/engine/pin_dvsynth.h) of two of the DV files, as the device would
+# dv image USB dumps (src/engine/marvin_dvsynth.h) of two of the DV files, as the device would
 # deliver them
 make_dvusb(dvusb-pal.bin dv-pal-32k.dv)
 make_dvusb(dvusb-ntsc.bin dv-ntsc.dv)

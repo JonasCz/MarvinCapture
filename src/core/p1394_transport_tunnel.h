@@ -39,8 +39,8 @@
 #define P1394_TRANSPORT_TUNNEL_H
 
 #include "p1394_transport.h"
-#include "pinnacle_fpkt.h"
-#include "../engine/pin_pci.h"   /* pin_pci_entry_t / pin_pci_reply_t and the op / command codes (types only) */
+#include "marvin_hw_fpkt.h"
+#include "../engine/marvin_pci.h"  /* marvin_pci_entry_t / marvin_pci_reply_t and the op / command codes (types only) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,10 +51,10 @@ extern "C" {
 typedef struct {
     /* Runs one tunnel entry (op, cmd, be, flags, addr, data; the callee sets the tag) and fills r.
      * 0 = a reply came (r->status says how the cycle went), -1 = no reply (transport failure). */
-    int (*entry)(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r);
+    int (*entry)(void *user, marvin_pci_entry_t *e, marvin_pci_reply_t *r);
     /* Waits up to timeout_ms for event records and hands each to p1394_tunnel_record(). Returns the number handled, 0 on timeout, < 0 on an
      * error. NULL = no event path (register access only: no self-IDs, AR or AT status). */
-    int (*poll)(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
+    int (*poll)(void *user, marvin_hw_1394_t *l, unsigned timeout_ms);
     /* Reads n image registers from reg on (dv: 20-23 identity, 41 status); 0 or -1. NULL = the
      * identity and BAR0 checks of the bring-up are skipped (tests). */
     int (*reg_read)(void *user, uint8_t reg, uint8_t *buf, unsigned n);
@@ -66,7 +66,7 @@ typedef struct {
      * order, several per transport write, and checks every reply.
      * Returns n, 0 when batching is off / unsupported (the caller then runs them one by one), -1 on a
      * failure. NULL = never batch. */
-    int (*entry_batch)(void *user, pin_pci_entry_t *e, unsigned n);
+    int (*entry_batch)(void *user, marvin_pci_entry_t *e, unsigned n);
 } p1394_tunnel_io_t;
 
 /* dv image registers the transport reads (docs/reference/fpga-dv.md#registers) */
@@ -96,7 +96,7 @@ typedef struct {
 #define P1394_DVOUT_R_IT_CHUNK  0x61   /* RW: OUT chunk length in 512-byte packets - 1 */
 #define P1394_DVOUT_R_IT_CHAN   0x62   /* RW: b5:0 channel, b7:6 tag */
 #define P1394_DVOUT_R_IT_SPEED  0x63   /* RW: b2:0 speed (0 S100, 1 S200, 2 S400), b7:4 sy */
-#define P1394_DVOUT_R_IT_STATUS 0x64   /* R: 64-81 status (decoded by src/engine/pin_itrec) */
+#define P1394_DVOUT_R_IT_STATUS 0x64   /* R: 64-81 status (decoded by src/engine/marvin_itrec) */
 #define P1394_DVOUT_ATREQ_PAY_MAX 56    /* the target RAM's 0x178-0x1bf belong to the IT engine: longer AV/C frames are not sent */
 #define P1394_DVOUT_IT_REGS     0x22   /* registers 60-81 as p1394_tunnel_it_status returns them */
 #define P1394_DVOUT_IT_ON       0x01   /* 60 b0: on (0 = IT reset) */
@@ -206,7 +206,7 @@ void p1394_tunnel_config_default(p1394_tunnel_config_t *c);
 typedef struct {
     p1394_tunnel_config_t cfg;
     p1394_tunnel_io_t io;
-    pinnacle_1394_t *l;
+    marvin_hw_1394_t *l;
 
     uint32_t at_status_pci;      /* PCI address of the xferStatus quadlet of the AT packet in flight, 0 none */
     int reset_pending;           /* a bus reset was seen; IntEvent busReset is cleared before the next AT packet */
@@ -250,7 +250,7 @@ typedef struct {
     /* statistics */
     unsigned long entries, entry_failures, cycle_errors, events, events_type3_dropped, unknown_writes;
     unsigned long batched;       /* RAM writes that went through io.entry_batch */
-    unsigned last_status;        /* status of the last failed cycle (pin_pci reply status) */
+    unsigned last_status;        /* status of the last failed cycle (marvin_pci reply status) */
     unsigned long gnt_timeouts;  /* replies with status 7 (retried; counted per reply) */
     unsigned bar0_relocations;   /* BAR0 moved because 41 b7 said it was inside the target window */
 
@@ -273,7 +273,7 @@ typedef struct {
     int layer_off;               /* 41 b5 (keep-alive expired) or b1 (fault) seen: link_init again */
 
     /* isochronous receive (ir_start / ir_stop): the records arrive on stream type 1, which is not the
-     * transport's business (src/engine/pin_dvrec.h rebuilds the DV / HDV stream from them) */
+     * transport's business (src/engine/marvin_dvrec.h rebuilds the DV / HDV stream from them) */
     int ir_running;
     unsigned ir_channel;
     unsigned long ir_starts;
@@ -295,7 +295,7 @@ typedef struct {
 extern const p1394_transport_ops_t p1394_tunnel_ops;
 
 /* Initialises t (config NULL = defaults) and makes it l's transport. Call after p1394_init(). */
-void p1394_tunnel_attach(pinnacle_1394_t *l, p1394_tunnel_t *t, const p1394_tunnel_io_t *io,
+void p1394_tunnel_attach(marvin_hw_1394_t *l, p1394_tunnel_t *t, const p1394_tunnel_io_t *io,
                          const p1394_tunnel_config_t *cfg);
 
 /* One record of the event FIFO (docs/reference/fpga-dv.md#tunnel-entries-and-replies): rtype 2 event (9 bytes:
@@ -303,11 +303,11 @@ void p1394_tunnel_attach(pinnacle_1394_t *l, p1394_tunnel_t *t, const p1394_tunn
  * Record type 1 (entry replies) is the io's business and ignored here; type 4 (notices) is counted
  * (notices, inta_level, last_fault); an INTA# notice with level 0 makes the next pump read IntEvent
  * (cfg.int_mask). */
-void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *payload, unsigned len);
+void p1394_tunnel_record(marvin_hw_1394_t *l, unsigned rtype, const uint8_t *payload, unsigned len);
 /* Event records were lost (or may have been
  * discarded before): type-3 records are dropped until the next type 2, and the
  * AR reassembly waits for the next packet boundary. */
-void p1394_tunnel_stream_loss(pinnacle_1394_t *l);
+void p1394_tunnel_stream_loss(marvin_hw_1394_t *l);
 /* One DMA write quadlet of the FW3226 (what an event record carries). */
 void p1394_tunnel_dma_write(p1394_tunnel_t *t, uint32_t addr, unsigned be, uint32_t data);
 
@@ -315,18 +315,18 @@ void p1394_tunnel_dma_write(p1394_tunnel_t *t, uint32_t addr, unsigned be, uint3
  * does this by itself, also while it waits). A caller that idles without pumping calls this at
  * least every ~1 s. 1 = a read was done, 0 = not needed, -1 = the read failed or the layer is off
  * (t->layer_off; 41 in t->status41). */
-int p1394_tunnel_keepalive(pinnacle_1394_t *l);
+int p1394_tunnel_keepalive(marvin_hw_1394_t *l);
 
-/* The GUID we publish (pinnacle_read_guid: the vendor config op 80 03, or our firmware's INFO), in the
+/* The GUID we publish (marvin_hw_read_guid: the vendor config op 80 03, or our firmware's INFO), in the
  * VENDOR DRIVER's order (owner 2026-12-19): the 8 stored bytes are the EUI-64 least significant byte
  * first (fb 82 ad 03 12 8d 30 00 on the 500); dev->guid_hi / _lo hold them as read (fb82ad03
  * 128d3000). PCI config 70 = bswap(guid_hi) = 03ad82fb, 74 = bswap(guid_lo) = 00308d12: the IEEE
  * halves swapped, exactly what the vendor driver writes, so a box that ran it already holds our
  * value. No GUID: the vendor transport's fallback. */
-void p1394_tunnel_guid(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo);
+void p1394_tunnel_guid(const marvin_hw_device_t *dev, uint32_t *hi, uint32_t *lo);
 
-/* The GUID check of the open (owner 2026-12-19; pinnacle_bringup_load after a FireWire image is loaded
- * and PRST# released, in the mode's streaming alt): without a link (no pinnacle_1394_t), the PCI layer
+/* The GUID check of the open (owner 2026-12-19; marvin_hw_bringup_load after a FireWire image is loaded
+ * and PRST# released, in the mode's streaming alt): without a link (no marvin_hw_1394_t), the PCI layer
  * switched on (control: clear fault, enable), then a bounded readiness wait: PCI config 00 is read
  * until it answers cfg.pci_id, for at most cfg.pci_ready_ms (a master abort, 0 or ffffffff mean the
  * chip is not out of reset yet: PCI 2.2 allows 2^25 clocks after RST#; any other value is the wrong
@@ -341,16 +341,16 @@ int p1394_tunnel_guid_check(const p1394_tunnel_io_t *io, const p1394_tunnel_conf
 /* The IR parser's status (dv registers 99, 9a; either pointer may be NULL). 0 or -1. Revision 3:
  * a desync (99 b0) needs p1394_ir_stop() + p1394_ir_start() again; revision 4 resyncs by itself
  * (99 b0 only while it hunts; a desync that lasts is the host's cue for a restart). */
-int p1394_tunnel_ir_status(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets);
+int p1394_tunnel_ir_status(marvin_hw_1394_t *l, uint8_t *status, uint8_t *packets);
 
 /* As p1394_tunnel_ir_status, plus register 9b (revision 4: desync / resync events, u8; reads 0 on
  * revision 3). Any pointer may be NULL. 0 or -1. */
-int p1394_tunnel_ir_status3(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets, uint8_t *resyncs);
+int p1394_tunnel_ir_status3(marvin_hw_1394_t *l, uint8_t *status, uint8_t *packets, uint8_t *resyncs);
 
 /* Register 9c (revision 8; docs/reference/device-buffers.md): the longest run of region-3 writes
  * answered Retry since the last read, in ticks of 1024 IFCLK (34 us), u8 saturating; the read clears
  * it. 0 or -1. */
-int p1394_tunnel_ir_backpressure(pinnacle_1394_t *l, uint8_t *ticks);
+int p1394_tunnel_ir_backpressure(marvin_hw_1394_t *l, uint8_t *ticks);
 
 /* --- isochronous transmit (dvout; docs/reference/fpga-dv.md#it-descriptors, #underruns-and-debt) ----------------------- */
 
@@ -367,12 +367,12 @@ typedef struct {
 void p1394_tunnel_dvout_it_cfg_default(p1394_tunnel_dvout_it_cfg_t *c);   /* ON | REPAY, 32, ch 63, tag 1, S100, sy 0 */
 
 /* The dvout IT reset in two halves (host-1394.md "Isochronous transmit host side" step 2), so the caller re-selects alt 2
- * (pinnacle_reselect_alt, FIFORESET: stale OUT packets gone) between them:
+ * (marvin_hw_reselect_alt, FIFORESET: stale OUT packets gone) between them:
  *   p1394_tunnel_dvout_it_off    60 = 00: IT reset (ring, record parser, block state, counters);
  *   p1394_tunnel_dvout_it_setup  61, 62, 63 in one write (auto-increment), then 60 = c->control.
  * 0 or -1 (no register write path, a bad field, an I2C failure). */
-int p1394_tunnel_dvout_it_off(pinnacle_1394_t *l);
-int p1394_tunnel_dvout_it_setup(pinnacle_1394_t *l, const p1394_tunnel_dvout_it_cfg_t *c);
+int p1394_tunnel_dvout_it_off(marvin_hw_1394_t *l);
+int p1394_tunnel_dvout_it_setup(marvin_hw_1394_t *l, const p1394_tunnel_dvout_it_cfg_t *c);
 
 /* Starts OHCI IT context ctx (0-7) on the dvout descriptor ring (host-1394.md "Isochronous transmit host side" step 4): ContextControlClear
  * all, CommandPtr = tgt_base + it_desc_off | 3, IsoXmitIntMaskClear and IsoXmitIntEventClear bit ctx,
@@ -382,19 +382,19 @@ int p1394_tunnel_dvout_it_setup(pinnacle_1394_t *l, const p1394_tunnel_dvout_it_
  * Returns 0 = running; 1 = running, but the cycle timer read after the start was already at or past S
  * (the context waits until the 2-bit seconds come round, up to 4 s: stop and start again with a later
  * S); -1 = failed (run not set or dead read back: the context is stopped again; or an I/O error). */
-int p1394_tunnel_it_start(pinnacle_1394_t *l, unsigned ctx, int32_t cycle_match);
+int p1394_tunnel_it_start(marvin_hw_1394_t *l, unsigned ctx, int32_t cycle_match);
 
 /* ContextControlClear run, waits (bounded, cfg.ir_stop_tries reads) for active to drop, then 60 = 00
  * (skipped without a register write path). 0 or -1. */
-int p1394_tunnel_it_stop(pinnacle_1394_t *l);
+int p1394_tunnel_it_stop(marvin_hw_1394_t *l);
 
 /* The IT context's ContextControl and dvout registers 60-81 (regs[i] = register 0x60 + i); either
  * pointer may be NULL. 0 or -1. */
-int p1394_tunnel_it_status(pinnacle_1394_t *l, uint32_t *ctx_control, uint8_t regs[P1394_DVOUT_IT_REGS]);
+int p1394_tunnel_it_status(marvin_hw_1394_t *l, uint32_t *ctx_control, uint8_t regs[P1394_DVOUT_IT_REGS]);
 
 /* The OHCI CycleTimer: raw register, and cycle = seconds (7 bits) * 8000 + cycle count (a count
  * >= 8000, never valid, reads as whole seconds). Either pointer may be NULL. 0 or -1. */
-int p1394_tunnel_cycle_timer(pinnacle_1394_t *l, uint32_t *raw, uint32_t *cycle);
+int p1394_tunnel_cycle_timer(marvin_hw_1394_t *l, uint32_t *raw, uint32_t *cycle);
 
 /* Raw access for tools and tests (0 or -1): one PCI configuration cycle, local RAM write, control. */
 int p1394_tunnel_cfg_write(p1394_tunnel_t *t, unsigned reg, uint32_t val);
@@ -434,7 +434,7 @@ typedef struct {
     uint8_t acc;
     uint8_t want_tag;        /* the tag the next reply must carry */
     unsigned want, got;      /* replies expected / in rep[] */
-    pin_pci_reply_t rep[P1394_I2C_BATCH_MAX];
+    marvin_pci_reply_t rep[P1394_I2C_BATCH_MAX];
     unsigned long stray_replies;   /* replies nobody waited for (an entry given up on, or run twice) */
 
     /* the event drain: every read is 3 + n bytes from 9d on */
@@ -471,15 +471,15 @@ void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const 
 /* k entries (1 .. P1394_I2C_BATCH_MAX; their tags are set here) in one queue-port write, their replies into r[0..k-1]
  * whatever their status. 0, or -1: a failed transfer, a reply missing, an entry run twice (tools; the transport uses
  * io->entry / entry_batch). */
-int p1394_tunnel_i2c_run(p1394_tunnel_i2c_io_t *s, pin_pci_entry_t *e, unsigned k, pin_pci_reply_t *r);
+int p1394_tunnel_i2c_run(p1394_tunnel_i2c_io_t *s, marvin_pci_entry_t *e, unsigned k, marvin_pci_reply_t *r);
 /* The drain's poll (user = the p1394_tunnel_i2c_io_t): reads while records are waiting, up to timeout_ms; the
  * number of records handled, 0 on timeout, -1 when an I2C read failed. An idle bus is read less often. */
-int p1394_tunnel_i2c_drain_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
+int p1394_tunnel_i2c_drain_poll(void *user, marvin_hw_1394_t *l, unsigned timeout_ms);
 
-/* The 12-byte entry and 8-byte reply encodings (docs/reference/fpga-dv.md#tunnel-entries-and-replies; the same as pin_pci.c's, here
+/* The 12-byte entry and 8-byte reply encodings (docs/reference/fpga-dv.md#tunnel-entries-and-replies; the same as marvin_pci.c's, here
  * so the core needs nothing from the engine library). */
-void p1394_tunnel_entry_encode(const pin_pci_entry_t *e, uint8_t out[12]);
-void p1394_tunnel_reply_decode(const uint8_t in[8], pin_pci_reply_t *r);
+void p1394_tunnel_entry_encode(const marvin_pci_entry_t *e, uint8_t out[12]);
+void p1394_tunnel_reply_decode(const uint8_t in[8], marvin_pci_reply_t *r);
 
 #ifdef __cplusplus
 }

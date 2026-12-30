@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/sync-cli-help.sh CLI
 #
-# The CLI's help text lives in one place, src/engine/pin_script.c. This writes
+# The CLI's help text lives in one place, src/engine/marvin_script.c. This writes
 # docs/cli.md from docs/cli.md.template, replacing the line "@CLI_HELP@" with
 # the help text (in a fenced block). Both files are tracked. Run by
 # scripts/build.sh after the build; safe to run by hand.

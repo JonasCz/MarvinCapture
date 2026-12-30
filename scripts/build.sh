@@ -66,7 +66,7 @@
 #   --clean                 delete build/<os>-<arch>/ first (other platforms'
 #                           output is kept)
 #   --no-source-images      the core does not look for FPGA images in the source
-#                           tree (PIN_IMAGES_FROM_SOURCE=OFF; the release packages
+#                           tree (MARVIN_IMAGES_FROM_SOURCE=OFF; the release packages
 #                           pass it: they carry the images in firmware/)
 
 set -euo pipefail
@@ -154,7 +154,7 @@ fi
 # --- 2. Native core, CLI, tests ----------------------------------------------------
 step "Configuring the native core (${CONFIG})"
 # always explicit: a package build (OFF) must not leave the next development build without it
-cmake -G Ninja -S "${ROOT}" -B "${CORE}" "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DPIN_IMAGES_FROM_SOURCE=${SOURCE_IMAGES}"
+cmake -G Ninja -S "${ROOT}" -B "${CORE}" "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DMARVIN_IMAGES_FROM_SOURCE=${SOURCE_IMAGES}"
 step "Building the native core"
 cmake --build "${CORE}"
 

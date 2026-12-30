@@ -86,7 +86,7 @@ Switching between DV and analog is just another invocation (the next run's
 bring-up reloads the other FPGA bitstream); no replug needed.
 
 Warm start: a run finds out which design the FPGA already holds
-(`pinnacle_probe_fpga`, docs/reference/startup.md "Warm start") and skips the upload when it
+(`marvin_hw_probe_fpga`, docs/reference/startup.md "Warm start") and skips the upload when it
 is the wanted one, so back-to-back runs of the same kind start in 0.2 s (analog) /
 ~1 s (DV). The debug log says `FPGA: capture design already loaded, skipping the
 upload` / `OHCI design already loaded ...`. There is no switch to force the cold path any
@@ -117,7 +117,7 @@ pinctl is in `3614da4~1`), details in docs/usage.md (Diagnostics); the log shows
 the traffic of the normal commands (the 1 Hz state/timecode poll appears as two
 lines per second). For the raw USB stream and the image's registers use the
 developer tool (docs/reference/fpga-tool.md: `fw-stream --raw`, `fw-1394 reg`,
-`fw-i2c-rd`). Test hooks that remain: `PIN_REPLAY=<file>` (virtual replay device, no
+`fw-i2c-rd`). Test hooks that remain: `MARVIN_REPLAY=<file>` (virtual replay device, no
 hardware).
 
 The GUI takes `--debug` too: start `build\windows-x86_64\dist\MarvinCaptureGUI.exe --debug`
@@ -134,8 +134,8 @@ from a console, or with stdout redirected to a file, to read its log.
 
 ## Diagnosing "USB error" / device not ready
 
-The engine error text names the failing step (the open path in `src/core/pinnacle_bringup.c`
-and `src/engine/pin_dvlink.c`, step markers in `src/core/pinnacle_1394.c`); with
+The engine error text names the failing step (the open path in `src/core/marvin_hw_bringup.c`
+and `src/engine/marvin_dvlink.c`, step markers in `src/core/marvin_hw_1394.c`); with
 `--debug` the steps before it are in the log.
 
 - `FireWire link init failed while waiting for the FireWire bus to come up (no

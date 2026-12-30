@@ -18,19 +18,19 @@
 /* anabench: the host's analog capture path at the real rate, for the phone-class decode benchmark
  * (docs/reference/analog-engine.md#anabench). Standalone (no USB, no device); builds for macOS / Linux /
  * Windows and, with decode/analog/build-android.sh, as an Android arm64 executable to run with
- * adb. The parse path runs on one thread; the araw decompressor (pin_rawdec) on --threads workers.
+ * adb. The parse path runs on one thread; the araw decompressor (marvin_rawdec) on --threads workers.
  *
  * Source: VHS-like synthetic S-Video pictures (codec_synth.h, PAL, sync, burst, tape
  * noise), or a rawcap capture (--u8 FILE). Coded as the araw image does (MED on Y where its
  * reference is there, 1-D restart every 64 records; LS4 PAL on C; 32-sample blocks; 432-pair
  * records; their audio samples in the 64-byte packets of EP 0x81), cut into the 512-byte packets of both endpoints. Then timed:
- *   araw-full   pin_fpkt + pin_rawdec (lane-set decode, workers) + pin_acap (Y / C phase) +
- *               pin_anacap (fill, hold, slots with their audio): what the app does per byte without
+ *   araw-full   marvin_fpkt + marvin_rawdec (lane-set decode, workers) + marvin_acap (Y / C phase) +
+ *               marvin_anacap (fill, hold, slots with their audio): what the app does per byte without
  *               the video decoder, per thread setting
- *   araw-dec    pin_rawdec alone on the records (the decompressor), per thread setting
- *   araw-acap   pin_acap alone on the records (the sequential decode, one thread)
- *   acap-full   the acap image's BT.656 records (synthetic) through pin_fpkt + pin_anacap
- *   acap-line   the line decoder alone (pin_acapline_decode) on those lines
+ *   araw-dec    marvin_rawdec alone on the records (the decompressor), per thread setting
+ *   araw-acap   marvin_acap alone on the records (the sequential decode, one thread)
+ *   acap-full   the acap image's BT.656 records (synthetic) through marvin_fpkt + marvin_anacap
+ *   acap-line   the line decoder alone (marvin_acapline_decode) on those lines
  * Each prints MB/s of raw (decoded) bytes and the multiple of real time (araw 27 MB/s, acap one
  * PAL frame per 40 ms). The software video decoder (marvindecode) is not in here: it has its
  * own benchmark (mcd_benchmark).
@@ -40,12 +40,12 @@
  * Usage: anabench [--frames N (25)] [--seconds S (3)] [--threads LIST (1,2,4,0; 1 = no worker
  *                 threads, 0 = auto)] [--batch N (1024)] [--u8 FILE [--skip BYTES] [--yodd]] [--quick] */
 
-#include "pin_acap.h"
-#include "pin_acapline.h"
-#include "pin_anacap.h"
-#include "pin_codec.h"
-#include "pin_fpkt.h"
-#include "pin_rawdec.h"
+#include "marvin_acap.h"
+#include "marvin_acapline.h"
+#include "marvin_anacap.h"
+#include "marvin_codec.h"
+#include "marvin_fpkt.h"
+#include "marvin_rawdec.h"
 
 #include "codec_synth.h"
 #include "anacap_synth.h"
@@ -63,11 +63,11 @@ static void print_load(const char *when)
 #if !defined(_WIN32) && !defined(__ANDROID__)
     double l[3];
     if (getloadavg(l, 3) == 3) {
-        printf("load average %s: %.2f %.2f %.2f (%u CPUs)\n", when, l[0], l[1], l[2], pin_rawdec_cpus());
+        printf("load average %s: %.2f %.2f %.2f (%u CPUs)\n", when, l[0], l[1], l[2], marvin_rawdec_cpus());
         return;
     }
 #endif
-    printf("load average %s: not known (%u CPUs)\n", when, pin_rawdec_cpus());
+    printf("load average %s: not known (%u CPUs)\n", when, marvin_rawdec_cpus());
 }
 
 static double now_s(void)
@@ -105,7 +105,7 @@ static void buf_add(buf_t *b, const uint8_t *d, size_t n)
 typedef struct {
     buf_t pk;                  /* USB packets: u8 endpoint number, u16 length, the data */
     buf_t recs;                /* records: u16 length, payload */
-    uint8_t pay[PIN_FPKT_PAYLOAD];
+    uint8_t pay[MARVIN_FPKT_PAYLOAD];
     unsigned pn;
     int boundary;
     uint32_t seq;
@@ -122,17 +122,17 @@ static void usb_add(buf_t *b, unsigned ep, const uint8_t *d, unsigned len)
 
 static void pkz_packet(pkz_t *z)
 {
-    pin_fpkt_header_t h;
+    marvin_fpkt_header_t h;
     memset(&h, 0, sizeof(h));
-    h.stream = PIN_FPKT_ST_VIDEO;
+    h.stream = MARVIN_FPKT_ST_VIDEO;
     h.design = z->design;
-    h.version = PIN_FPKT_VERSION_ANALOG;
+    h.version = MARVIN_FPKT_VERSION_ANALOG;
     h.seq = z->seq++;
-    h.offset = z->boundary < 0 ? PIN_FPKT_NO_BOUNDARY : (unsigned)z->boundary;
-    h.flags = z->npk == 0 ? PIN_FPKT_FLAG_START : 0;
-    uint8_t pkt[PIN_FPKT_SIZE];
-    pin_fpkt_build(pkt, &h, z->pay);
-    usb_add(&z->pk, (unsigned)(z->npk & 1), pkt, PIN_FPKT_SIZE);
+    h.offset = z->boundary < 0 ? MARVIN_FPKT_NO_BOUNDARY : (unsigned)z->boundary;
+    h.flags = z->npk == 0 ? MARVIN_FPKT_FLAG_START : 0;
+    uint8_t pkt[MARVIN_FPKT_SIZE];
+    marvin_fpkt_build(pkt, &h, z->pay);
+    usb_add(&z->pk, (unsigned)(z->npk & 1), pkt, MARVIN_FPKT_SIZE);
     z->npk++;
     z->pn = 0;
     z->boundary = -1;
@@ -143,7 +143,7 @@ static void pkz_byte(pkz_t *z, uint8_t b, int boundary)
     if (boundary && z->boundary < 0)
         z->boundary = (int)z->pn;
     z->pay[z->pn++] = b;
-    if (z->pn == PIN_FPKT_PAYLOAD)
+    if (z->pn == MARVIN_FPKT_PAYLOAD)
         pkz_packet(z);
 }
 
@@ -209,9 +209,9 @@ static void make_araw(pkz_t *z, src_t *src, unsigned frames, uint64_t *raw_bytes
 {
     uint64_t nrec = (uint64_t)frames * 625 * 864 / RP;
     uint8_t *yhist = calloc(LP + RP, 1);   /* lane 0 of the last 864 + 432 pairs */
-    static uint8_t raw[2 * RP], rec[PIN_ACAP_HEADER + 4096 + 64];
+    static uint8_t raw[2 * RP], rec[MARVIN_ACAP_HEADER + 4096 + 64];
     uint64_t k = 0, ak = 0;                /* next sample; next one to go into an audio packet */
-    pin_acap_code_cfg_t cc;
+    marvin_acap_code_cfg_t cc;
     memset(&cc, 0, sizeof(cc));
     cc.pred1 = 4;
     cc.block_code = 1;
@@ -226,7 +226,7 @@ static void make_araw(pkz_t *z, src_t *src, unsigned frames, uint64_t *raw_bytes
         int twod = (r % 64) >= 2;
         cc.pred0 = twod ? 1 : 0;
         size_t ol = 0;
-        if (pin_acap_code_raw(&cc, raw, 2 * RP, twod ? yhist : NULL, rec + PIN_ACAP_HEADER, 4096, &ol) != 0) {
+        if (marvin_acap_code_raw(&cc, raw, 2 * RP, twod ? yhist : NULL, rec + MARVIN_ACAP_HEADER, 4096, &ol) != 0) {
             fprintf(stderr, "anabench: encode failed\n");
             exit(2);
         }
@@ -240,22 +240,22 @@ static void make_araw(pkz_t *z, src_t *src, unsigned frames, uint64_t *raw_bytes
         uint64_t k0 = k;
         while ((uint64_t)(k * 1125 / 4) + 37 < p1)
             k++;
-        rec[0] = PIN_ACAP_H_RAW | PIN_ACAP_H_PAYLOAD | PIN_ACAP_H_CODED;
+        rec[0] = MARVIN_ACAP_H_RAW | MARVIN_ACAP_H_PAYLOAD | MARVIN_ACAP_H_CODED;
         rec[1] = (uint8_t)r;
         rec[2] = (uint8_t)(r >> 8);
         rec[3] = (uint8_t)k0;
         rec[4] = (uint8_t)(k0 >> 8);
         rec[5] = 0;
         rec[6] = 0;
-        pkz_record(z, rec, (unsigned)(PIN_ACAP_HEADER + ol));
+        pkz_record(z, rec, (unsigned)(MARVIN_ACAP_HEADER + ol));
         for (; ak + 15 <= k; ak += 15) {
-            uint8_t ap[PIN_AJOIN_PACKET] = { PIN_AJOIN_MARK, 0, (uint8_t)ak, (uint8_t)(ak >> 8) };
+            uint8_t ap[MARVIN_AJOIN_PACKET] = { MARVIN_AJOIN_MARK, 0, (uint8_t)ak, (uint8_t)(ak >> 8) };
             for (unsigned i = 0; i < 30; i++) {
                 uint16_t v = (uint16_t)((ak + i / 2) * 37);
                 ap[4 + 2 * i] = (uint8_t)v;
                 ap[5 + 2 * i] = (uint8_t)(v >> 8);
             }
-            usb_add(&z->pk, PIN_AJOIN_EP_AUDIO, ap, sizeof(ap));
+            usb_add(&z->pk, MARVIN_AJOIN_EP_AUDIO, ap, sizeof(ap));
         }
         *raw_bytes += 2 * RP;
         *coded_bytes += ol;
@@ -277,17 +277,17 @@ static void sink_raw(void *u, const uint8_t *d, size_t n)
     s->raw += n;
 }
 
-static void sink_slot(void *u, const pin_anacap_slot_t *sl)
+static void sink_slot(void *u, const marvin_anacap_slot_t *sl)
 {
     sink_t *s = u;
     s->slots++;
-    if (!(sl->flags & (PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_BLACK | PIN_ANACAP_V_DAMAGED)))
+    if (!(sl->flags & (MARVIN_ANACAP_V_REPEATED | MARVIN_ANACAP_V_BLACK | MARVIN_ANACAP_V_DAMAGED)))
         s->frames_good++;
 }
 
 static int g_batch = 1024;
 
-static double run_full(const buf_t *pk, pin_anacap_mode_t mode, int threads, double min_s, sink_t *out,
+static double run_full(const buf_t *pk, marvin_anacap_mode_t mode, int threads, double min_s, sink_t *out,
                        unsigned *reps)
 {
     double t0 = now_s(), t = 0;
@@ -295,28 +295,28 @@ static double run_full(const buf_t *pk, pin_anacap_mode_t mode, int threads, dou
     do {
         sink_t s;
         memset(&s, 0, sizeof(s));
-        pin_anacap_config_t cfg;
-        pin_anacap_config_default(&cfg, mode, 0);
+        marvin_anacap_config_t cfg;
+        marvin_anacap_config_default(&cfg, mode, 0);
         cfg.on_raw = sink_raw;
         cfg.on_slot = sink_slot;
         cfg.rawdec.threads = threads;
         cfg.rawdec.batch = (unsigned)g_batch;
         cfg.user = &s;
-        pin_anacap_t *c = pin_anacap_new(&cfg);
+        marvin_anacap_t *c = marvin_anacap_new(&cfg);
         if (!c)
             exit(2);
         for (size_t o = 0; o + 3 <= pk->n;) {
             unsigned len = pk->p[o + 1] | pk->p[o + 2] << 8;
-            pin_anacap_feed(c, pk->p[o], pk->p + o + 3, len, 0);
+            marvin_anacap_feed(c, pk->p[o], pk->p + o + 3, len, 0);
             o += 3 + len;
         }
-        pin_anacap_finish(c);
-        if (pin_anacap_stats(c)->raw_badcode || pin_anacap_acap_stats(c)->malformed ||
-            pin_anacap_stats(c)->lines_badcode || pin_anacap_stats(c)->audio_fill) {
+        marvin_anacap_finish(c);
+        if (marvin_anacap_stats(c)->raw_badcode || marvin_anacap_acap_stats(c)->malformed ||
+            marvin_anacap_stats(c)->lines_badcode || marvin_anacap_stats(c)->audio_fill) {
             fprintf(stderr, "anabench: decode errors\n");
             exit(1);
         }
-        pin_anacap_free(c);
+        marvin_anacap_free(c);
         *out = s;
         n++;
         t = now_s() - t0;
@@ -329,7 +329,7 @@ static void dec_count(void *user, const uint8_t *rec, unsigned len, unsigned fla
 {
     uint64_t *n = user;
     (void)rec;
-    if (flags & PIN_RAWDEC_BAD) {
+    if (flags & MARVIN_RAWDEC_BAD) {
         fprintf(stderr, "anabench: decode errors\n");
         exit(1);
     }
@@ -342,23 +342,23 @@ static double run_rawdec(const buf_t *recs, int threads, double min_s, unsigned 
     unsigned n = 0;
     do {
         uint64_t bytes = 0;
-        pin_rawdec_config_t rc;
-        pin_rawdec_config_default(&rc);
+        marvin_rawdec_config_t rc;
+        marvin_rawdec_config_default(&rc);
         rc.threads = threads;
         rc.batch = (unsigned)g_batch;
         rc.on_record = dec_count;
         rc.user = &bytes;
-        pin_rawdec_t *d = pin_rawdec_new(&rc);
+        marvin_rawdec_t *d = marvin_rawdec_new(&rc);
         if (!d)
             exit(2);
         for (size_t o = 0; o + 2 <= recs->n;) {
             unsigned len = recs->p[o] | recs->p[o + 1] << 8;
-            pin_rawdec_push(d, recs->p + o + 2, len);
+            marvin_rawdec_push(d, recs->p + o + 2, len);
             o += 2 + len;
         }
-        pin_rawdec_flush(d);
-        *workers = pin_rawdec_stats(d)->threads;
-        pin_rawdec_free(d);
+        marvin_rawdec_flush(d);
+        *workers = marvin_rawdec_stats(d)->threads;
+        marvin_rawdec_free(d);
         n++;
         t = now_s() - t0;
     } while (t < min_s);
@@ -371,22 +371,22 @@ static double run_acap_only(const buf_t *recs, double min_s, unsigned *reps)
     double t0 = now_s(), t = 0;
     unsigned n = 0;
     do {
-        pin_acap_config_t c;
-        pin_acap_config_pal(&c);
-        pin_acap_t *a = pin_acap_new(&c);
+        marvin_acap_config_t c;
+        marvin_acap_config_pal(&c);
+        marvin_acap_t *a = marvin_acap_new(&c);
         uint64_t idx = 0;   /* no audio here */
         for (size_t o = 0; o + 2 <= recs->n;) {
             unsigned len = recs->p[o] | recs->p[o + 1] << 8;
-            pin_acap_on_record(a, recs->p + o + 2, len, idx);
+            marvin_acap_on_record(a, recs->p + o + 2, len, idx);
             idx += 2;
             o += 2 + len;
         }
-        pin_acap_flush(a);
-        if (pin_acap_stats(a)->raw_badcode) {
+        marvin_acap_flush(a);
+        if (marvin_acap_stats(a)->raw_badcode) {
             fprintf(stderr, "anabench: decode errors\n");
             exit(1);
         }
-        pin_acap_free(a);
+        marvin_acap_free(a);
         n++;
         t = now_s() - t0;
     } while (t < min_s);
@@ -417,19 +417,19 @@ static void acap_row(void *user, int64_t f, unsigned r, uint8_t *d, unsigned n)
 static void bench_lines(double min_s)
 {
     enum { L = 576 };
-    static uint8_t line[1440], code[L][PIN_ACAPLINE_BOUND(1440)];
+    static uint8_t line[1440], code[L][MARVIN_ACAPLINE_BOUND(1440)];
     static size_t len[L];
     size_t tot = 0;
     for (unsigned i = 0; i < L; i++) {
         acap_row(NULL, 0, i, line, 1440);
-        pin_acapline_encode(line, 1440, code[i], sizeof(code[i]), &len[i]);
+        marvin_acapline_encode(line, 1440, code[i], sizeof(code[i]), &len[i]);
         tot += len[i];
     }
     double t0 = now_s(), t = 0;
     unsigned n = 0;
     do {
         for (unsigned i = 0; i < L; i++)
-            if (pin_acapline_decode(code[i], len[i], line, 1440) != 0)
+            if (marvin_acapline_decode(code[i], len[i], line, 1440) != 0)
                 exit(1);
         n++;
         t = now_s() - t0;
@@ -505,7 +505,7 @@ int main(int argc, char **argv)
     pkz_t z;
     memset(&z, 0, sizeof(z));
     z.boundary = -1;
-    z.design = PIN_FPKT_DESIGN_ARAW;
+    z.design = MARVIN_FPKT_DESIGN_ARAW;
     uint64_t raw_bytes = 0, coded = 0;
     double tg = now_s();
     make_araw(&z, &src, frames, &raw_bytes, &coded);
@@ -526,7 +526,7 @@ int main(int argc, char **argv)
         t = run_rawdec(&z.recs, threads[ti], secs, &reps, &workers);
         printf("araw-dec   threads %-4d (%u workers) %8.1f MB/s raw out  %6.2fx real time  [%u runs, batch %d]\n",
                threads[ti], workers, (double)raw_bytes / t / 1e6, content_s / t, reps, g_batch);
-        t = run_full(&z.pk, PIN_ANACAP_ARAW, threads[ti], secs, &s, &reps);
+        t = run_full(&z.pk, MARVIN_ANACAP_ARAW, threads[ti], secs, &s, &reps);
         if (s.raw != raw_bytes) {
             fprintf(stderr, "anabench: raw bytes out %llu != in %llu\n", (unsigned long long)s.raw,
                     (unsigned long long)raw_bytes);
@@ -551,7 +551,7 @@ int main(int argc, char **argv)
     asyn_start(&a);
     asyn_run(&a, (int64_t)(frames + 0.5) * 625 * 864);
     asyn_pad(&a);
-    t = run_full(&ap, PIN_ANACAP_ACAP, 1, secs, &s, &reps);
+    t = run_full(&ap, MARVIN_ANACAP_ACAP, 1, secs, &s, &reps);
     double bytes = (double)a.lines_video * 1440;
     printf("acap-full  %8.1f MB/s video    %6.2fx real time  %5.2f ns/byte            [%u runs, %llu slots, %llu good]\n",
            bytes / t / 1e6, (frames + 0.5) / 25.0 / t, t / bytes * 1e9, reps, (unsigned long long)s.slots,

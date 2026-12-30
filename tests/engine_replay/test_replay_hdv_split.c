@@ -17,7 +17,7 @@
  */
 
 /*
- * ctest: HDV scene split end to end through pin_api.h on the replay device.
+ * ctest: HDV scene split end to end through marvin_api.h on the replay device.
  *
  * The tape is four ffmpeg-made pieces back to back (tests/make_fixtures.cmake):
  * a1 (01:00:00:00), x (one GOP with a stray timecode), a2 (a1's timecode
@@ -274,20 +274,20 @@ static int decode_all(const char *path)
 
 /* Waits until the session reports the stream's format, then checks it against the
  * stream's sequence header and extensions (as the GUIs show it). */
-static void check_format(pin_session_t *s, int w, int h, int fps_num, int fps_den, int interlaced,
+static void check_format(marvin_session_t *s, int w, int h, int fps_num, int fps_den, int interlaced,
                          const char *label)
 {
-    pin_status_snapshot_t snap = { 0 };   /* size 0 = this header's sizeof */
+    marvin_status_snapshot_t snap = { 0 };  /* size 0 = this header's sizeof */
     for (int i = 0; i < 100; i++) {
-        pin_get_status(s, &snap);
-        if (snap.stream_kind == PIN_KIND_HDV && snap.video_label[0])
+        marvin_get_status(s, &snap);
+        if (snap.stream_kind == MARVIN_KIND_HDV && snap.video_label[0])
             break;
-        pin_test_sleep_ms(50);
+        marvin_test_sleep_ms(50);
     }
     printf("format: %dx%d, %d/%d fps, %s, DAR %d:%d, \"%s\"\n", snap.width, snap.height,
            snap.video_fps_num, snap.video_fps_den, snap.video_interlaced ? "interlaced" : "progressive",
            snap.dar_num, snap.dar_den, snap.video_label);
-    CHECK_EQ_I(snap.stream_kind, PIN_KIND_HDV);
+    CHECK_EQ_I(snap.stream_kind, MARVIN_KIND_HDV);
     CHECK_EQ_I(snap.width, w);
     CHECK_EQ_I(snap.height, h);
     CHECK_EQ_I(snap.video_fps_num, fps_num);
@@ -298,27 +298,27 @@ static void check_format(pin_session_t *s, int w, int h, int fps_num, int fps_de
 }
 
 /* Winds the replay tape back to its start (it winds in 2 s) and waits for the deck to stop. */
-static void rewind_tape(pin_session_t *s)
+static void rewind_tape(marvin_session_t *s)
 {
-    pin_status_snapshot_t snap;
+    marvin_status_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     snap.size = sizeof(snap);
-    CHECK(pin_deck(s, PIN_DECK_CMD_REW) == PIN_OK);
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_REW) == MARVIN_OK);
     int stopped = 0;
     for (int i = 0; i < 300 && !stopped; i++) {
-        pin_test_sleep_ms(20);
-        pin_get_status(s, &snap);
-        stopped = snap.deck == PIN_DECK_STOPPED;
+        marvin_test_sleep_ms(20);
+        marvin_get_status(s, &snap);
+        stopped = snap.deck == MARVIN_DECK_STOPPED;
     }
     CHECK(stopped);
 }
 
 int main(int argc, char **argv)
 {
-    pin_test_setenv("PIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
+    marvin_test_setenv("MARVIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
     CHECK(argc == 6);
     for (int i = 1; i < 6; i++)
-        pin_test_require_fixture(argv[i]);
+        marvin_test_require_fixture(argv[i]);
 
     size_t pieces[4];
     int vpid;
@@ -346,43 +346,43 @@ int main(int argc, char **argv)
 
     /* Play the tape from its start: wind back (the replay winds in 2 s), then PLAY and
      * capture at once (the replay sleeps while stopped, so it sees both before reading on). */
-    pin_session_t *s = pin_test_open_replay(src_path);
-    pin_test_prepare_dv(s);
-    pin_status_snapshot_t snap;
+    marvin_session_t *s = marvin_test_open_replay(src_path);
+    marvin_test_prepare_dv(s);
+    marvin_status_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     snap.size = sizeof(snap);
     int is_hdv = 0;
     for (int i = 0; i < 100 && !is_hdv; i++) {
-        pin_get_status(s, &snap);
-        is_hdv = snap.stream_kind == PIN_KIND_HDV;
+        marvin_get_status(s, &snap);
+        is_hdv = snap.stream_kind == MARVIN_KIND_HDV;
         if (!is_hdv)
-            pin_test_sleep_ms(50);
+            marvin_test_sleep_ms(50);
     }
     CHECK(is_hdv);
     check_format(s, 1440, 1080, 25, 1, 1, "1080i25");
     rewind_tape(s);
 
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, "hdv_split", sizeof(opts.path) - 1);
-    opts.format_hdv = PIN_FMT_HDV_TS;
+    opts.format_hdv = MARVIN_FMT_HDV_TS;
     opts.scene_split = 1;
-    CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_PLAY) == MARVIN_OK);
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
     /* the capture ends by itself at the end of the tape (one pass); a replay run unpaced may be over at once */
-    pin_test_wait_capture_end(s, 20000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
-    CHECK_EQ_I(snap.stop_reason, PIN_STOP_END_OF_TAPE);
+    marvin_test_wait_capture_end(s, 20000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    CHECK_EQ_I(snap.stop_reason, MARVIN_STOP_END_OF_TAPE);
     printf("captured: %llu picture(s), %llu with errors\n", (unsigned long long)snap.frames,
            (unsigned long long)snap.frames_error);
     CHECK(snap.frames_error == 0);
     CHECK(snap.clip_frames > 0 && snap.clip_frames <= snap.frames);   /* the current file's, not the total */
-    pin_close(s);
+    marvin_close(s);
 
     /* exactly two files */
-    CHECK(pin_test_file_exists("hdv_split-0001.m2t"));
-    CHECK(pin_test_file_exists("hdv_split-0002.m2t"));
-    CHECK(!pin_test_file_exists("hdv_split-0003.m2t"));
+    CHECK(marvin_test_file_exists("hdv_split-0001.m2t"));
+    CHECK(marvin_test_file_exists("hdv_split-0002.m2t"));
+    CHECK(!marvin_test_file_exists("hdv_split-0003.m2t"));
     ts_buf_t f1 = read_ts("hdv_split-0001.m2t"), f2 = read_ts("hdv_split-0002.m2t");
     size_t f1_pics = count_pictures(&f1, vpid), f2_pics = count_pictures(&f2, vpid);
     printf("files: %zu + %zu pictures\n", f1_pics, f2_pics);
@@ -430,21 +430,21 @@ int main(int argc, char **argv)
     /* 720p: the format it reports; a capture to .ts keeps that extension (not .m2t) */
     remove("hdv_720p_ts.ts");
     remove("hdv_720p_ts.m2t");
-    s = pin_test_open_replay(argv[5]);
-    pin_test_prepare_dv(s);
+    s = marvin_test_open_replay(argv[5]);
+    marvin_test_prepare_dv(s);
     check_format(s, 1280, 720, 60000, 1001, 0, "720p59.94");
     rewind_tape(s);
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, "hdv_720p_ts", sizeof(opts.path) - 1);
     strncpy(opts.ts_extension, "ts", sizeof(opts.ts_extension) - 1);
-    opts.format_hdv = PIN_FMT_HDV_TS;
-    CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
-    pin_test_wait_capture_end(s, 10000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
-    pin_close(s);
-    CHECK(pin_test_file_exists("hdv_720p_ts.ts"));
-    CHECK(!pin_test_file_exists("hdv_720p_ts.m2t"));
+    opts.format_hdv = MARVIN_FMT_HDV_TS;
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_PLAY) == MARVIN_OK);
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
+    marvin_test_wait_capture_end(s, 10000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    marvin_close(s);
+    CHECK(marvin_test_file_exists("hdv_720p_ts.ts"));
+    CHECK(!marvin_test_file_exists("hdv_720p_ts.m2t"));
     printf("OK: 720p59.94 detected, .ts extension kept\n");
 
     free(v1);

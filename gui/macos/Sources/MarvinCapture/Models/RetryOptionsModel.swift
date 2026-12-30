@@ -6,7 +6,7 @@ import CMarvinCore
 /// attempts per section and the seconds at the start of a capture whose damage is not re-read.
 /// Everything else (how far and how to wind back, the preroll, where held tape is kept, what damage counts)
 /// is automatic in the core; the CLI can still set it. Ranges, defaults and help texts come from the core
-/// (pin_retry_setting_range / _help); stored per device by WindowModel (gui.retry_attempts_dv,
+/// (marvin_retry_setting_range / _help); stored per device by WindowModel (gui.retry_attempts_dv,
 /// gui.retry_ignore_dv, the same with _hdv). Port of RetryOptionsViewModel (Windows).
 @MainActor @Observable
 final class RetryOptionsModel {
@@ -27,7 +27,7 @@ final class RetryOptionsModel {
     var isEditable = true
 
     init() {
-        let a = Pin.retrySettingRange(0), ig = Pin.retrySettingRange(8)
+        let a = Marvin.retrySettingRange(0), ig = Marvin.retrySettingRange(8)
         attemptsRange = a.min...a.max
         ignoreStartRange = ig.min...ig.max
         attemptsDefault = a.def
@@ -36,18 +36,18 @@ final class RetryOptionsModel {
         ignoreStartSeconds = ig.def
     }
 
-    var attemptsHelp: String { Pin.retrySettingHelp(0) }
-    var ignoreStartHelp: String { Pin.retrySettingHelp(8) }
+    var attemptsHelp: String { Marvin.retrySettingHelp(0) }
+    var ignoreStartHelp: String { Marvin.retrySettingHelp(8) }
 
     /// Into the capture options (the core clamps what is out of range; 0 = automatic).
-    func apply(to o: inout pin_capture_opts_t) {
+    func apply(to o: inout marvin_capture_opts_t) {
         o.retry_attempts = Int32(clamping: attempts)
         o.retry_ignore_s = Int32(clamping: ignoreStartSeconds)
         o.retry_window_s = 0
         o.retry_preroll_s = 0
-        o.retry_trigger = Int32(PIN_RETRY_ON_ANY_DAMAGE.rawValue)
-        o.retry_mode = Int32(PIN_RETRY_AUTO.rawValue)
-        o.retry_wind = Int32(PIN_RETRY_BACK_AUTO.rawValue)
-        o.retry_storage = Int32(PIN_RETRY_STORAGE_AUTO.rawValue)
+        o.retry_trigger = Int32(MARVIN_RETRY_ON_ANY_DAMAGE.rawValue)
+        o.retry_mode = Int32(MARVIN_RETRY_AUTO.rawValue)
+        o.retry_wind = Int32(MARVIN_RETRY_BACK_AUTO.rawValue)
+        o.retry_storage = Int32(MARVIN_RETRY_STORAGE_AUTO.rawValue)
     }
 }

@@ -1,19 +1,19 @@
 /* measures a deck: deckmeas SERIAL OUTBASE [prep-seconds of reverse search] */
-#include "pin_session_priv.h"
-#include "pin_session.h"
-#include "pin_api.h"
+#include "marvin_session_priv.h"
+#include "marvin_session.h"
+#include "marvin_api.h"
 #include "hdv_error.h"
 #include <stdio.h>
 #include <string.h>
 #include <signal.h>
-static FILE *g_ev, *g_ix, *g_raw; static double T0; static volatile int g_quit; static long long g_off; static pin_session_t *S;
-static double now(void) { return pin_session_now() - T0; }
+static FILE *g_ev, *g_ix, *g_raw; static double T0; static volatile int g_quit; static long long g_off; static marvin_session_t *S;
+static double now(void) { return marvin_session_now() - T0; }
 static unsigned long long fnv(const uint8_t *d, size_t n) { unsigned long long h = 1469598103934665603ull; for (size_t i = 0; i < n; i++) h = (h ^ d[i]) * 1099511628211ull; return h; }
-void __real_pin_previewer_push_dv(void *p, const uint8_t *d, size_t len, int pal);
-void __wrap_pin_previewer_push_dv(void *p, const uint8_t *d, size_t len, int pal)
+void __real_marvin_previewer_push_dv(void *p, const uint8_t *d, size_t len, int pal);
+void __wrap_marvin_previewer_push_dv(void *p, const uint8_t *d, size_t len, int pal)
 {
     if (g_ix) { fprintf(g_ix, "%.3f,dv,%s,%u,%lld\n", now(), S ? S->timecode : "", (unsigned)len, g_off); g_off += (long long)fwrite(d, 1, len, g_raw); }
-    __real_pin_previewer_push_dv(p, d, len, pal);
+    __real_marvin_previewer_push_dv(p, d, len, pal);
 }
 void __real_hdv_error_analyze(void *st, const uint8_t *d, size_t n, int v, int a, hdv_unit_errors_t *o);
 void __wrap_hdv_error_analyze(void *st, const uint8_t *d, size_t n, int v, int a, hdv_unit_errors_t *o)
@@ -26,11 +26,11 @@ static void sleep_until(double t)
 {
     static int st0 = -1; static double tc0; static char s0[16];
     while (now() < t && !g_quit) {
-        pin_session_lock(S);
+        marvin_session_lock(S);
         S->seek_active = 1;
         int st = S->deck; double ts = S->deck_tc_s; long long f = S->deck_tc_frames; char tc[16]; snprintf(tc, sizeof(tc), "%s", S->timecode); int sig = S->signal;
-        pin_session_unlock(S);
-        if (st != st0) { fprintf(g_ev, "%.3f,state,%s,%d\n", now(), pin_deck_state_name(st), sig); st0 = st; }
+        marvin_session_unlock(S);
+        if (st != st0) { fprintf(g_ev, "%.3f,state,%s,%d\n", now(), marvin_deck_state_name(st), sig); st0 = st; }
         if (ts != tc0) { fprintf(g_ev, "%.3f,tc,%lld,%d\n", ts - T0, f, sig); tc0 = ts; }
         if (strcmp(tc, s0)) { fprintf(g_ev, "%.3f,disp,%s,%d\n", now(), tc, sig); strcpy(s0, tc); }
         { struct timespec q = { 0, 8000000 }; nanosleep(&q, NULL); }
@@ -39,9 +39,9 @@ static void sleep_until(double t)
 static int cmd(const char *name, uint8_t a, uint8_t b)
 {
     uint8_t c[4] = { 0x00, 0x20, a, b }, resp[8] = { 0 }; int rl = 0; unsigned tk = 0; double t = now();
-    pin_status_t ps = pin_session_deck_bytes(S, c, 4, 1, &tk);
+    marvin_status_t ps = marvin_session_deck_bytes(S, c, 4, 1, &tk);
     int got = 0;
-    while (ps == PIN_OK && !(got = pin_session_deck_bytes_result(S, tk, resp, 8, &rl)) && now() - t < 6) sleep_until(now() + 0.01);
+    while (ps == MARVIN_OK && !(got = marvin_session_deck_bytes_result(S, tk, resp, 8, &rl)) && now() - t < 6) sleep_until(now() + 0.01);
     fprintf(g_ev, "%.3f,cmd,%s,%02x%02x,%.3f,%02x\n", t, name, a, b, now(), got == 1 && rl > 0 ? resp[0] : 0);
     fflush(g_ev);
     return got == 1 && rl > 0 && resp[0] == 0x09;
@@ -51,16 +51,16 @@ int main(int argc, char **argv)
 {
     char p[600]; signal(SIGINT, on_sig); signal(SIGTERM, on_sig);
     snprintf(p, sizeof(p), "%s.ev.csv", argv[2]); g_ev = fopen(p, "w");
-    T0 = pin_session_now();
-    if (!g_ev || pin_open(argv[1], &S) != PIN_OK) { printf("open failed\n"); return 2; }
-    pin_set_input(S, PIN_INPUT_DV);
-    double t = pin_session_now(); int ok = 0;
-    while (pin_session_now() - t < 30 && !ok) { pin_status_snapshot_t st = { .size = sizeof(st) }; pin_get_status(S, &st); ok = st.state == PIN_STATE_READY && st.camera_present > 0; struct timespec q = { 0, 50000000 }; nanosleep(&q, NULL); }
-    if (!ok) { printf("%s: no camera\n", argv[1]); pin_close(S); return 3; }
+    T0 = marvin_session_now();
+    if (!g_ev || marvin_open(argv[1], &S) != MARVIN_OK) { printf("open failed\n"); return 2; }
+    marvin_set_input(S, MARVIN_INPUT_DV);
+    double t = marvin_session_now(); int ok = 0;
+    while (marvin_session_now() - t < 30 && !ok) { marvin_status_snapshot_t st = { .size = sizeof(st) }; marvin_get_status(S, &st); ok = st.state == MARVIN_STATE_READY && st.camera_present > 0; struct timespec q = { 0, 50000000 }; nanosleep(&q, NULL); }
+    if (!ok) { printf("%s: no camera\n", argv[1]); marvin_close(S); return 3; }
     snprintf(p, sizeof(p), "%s.ix.csv", argv[2]); FILE *ix = fopen(p, "w");
     snprintf(p, sizeof(p), "%s.raw", argv[2]); g_raw = fopen(p, "wb"); setvbuf(g_raw, NULL, _IOFBF, 8 << 20);
     sleep_until(now() + 16);     /* the session's own questions to the deck first */
-    pin_session_lock(S); g_ix = ix; pin_session_unlock(S);
+    marvin_session_lock(S); g_ix = ix; marvin_session_unlock(S);
     if (argc > 3) { cmd("prep", 0xc4, 0x65); sleep_until(now() + atof(argv[3])); }
     if (argc > 4) {     /* the full speeds, a stretch searched both ways and then read */
         play(10);
@@ -85,8 +85,8 @@ int main(int argc, char **argv)
     }
 end:
     g_quit = 0; cmd("stop", 0xc4, 0x60); sleep_until(now() + 3);
-    pin_session_lock(S); g_ix = NULL; pin_session_unlock(S);
+    marvin_session_lock(S); g_ix = NULL; marvin_session_unlock(S);
     fclose(ix); fclose(g_raw); fclose(g_ev); printf("%s: done, %.0f s\n", argv[1], now());
-    pin_close(S);
+    marvin_close(S);
     return 0;
 }

@@ -17,17 +17,17 @@
  */
 
 /*
- * PIN_FMT_ANALOG_FFV1_MKV: analog capture losslessly to FFV1 level 3 (slice
+ * MARVIN_FMT_ANALOG_FFV1_MKV: analog capture losslessly to FFV1 level 3 (slice
  * threaded, slice CRC) + FLAC (compression level 8), muxed as Matroska, via
  * libavformat / libavcodec.
  *
- * The pin_writer consumer thread (see pin_writer.h) calls write_video()
+ * The marvin_writer consumer thread (see marvin_writer.h) calls write_video()
  * once per captured YUYV frame. write_video() only converts YUYV -> planar
  * YUV422P (a cheap deinterleave, no scaling maths) and hands the plane off
  * to a small bounded queue; a dedicated encoder thread does the actual
  * avcodec_send_frame/receive_packet + mux write. If that queue is full,
  * write_video() waits for room (and sets st.encoder_behind): the writer
- * thread may block, that is what pin_writer's much larger ring in front of
+ * thread may block, that is what marvin_writer's much larger ring in front of
  * it is for, and only if that fills too is anything dropped (and counted
  * there). Dropping here instead would lose a frame while that ring sat
  * nearly empty.
@@ -53,10 +53,10 @@
  * as new extradata, which matroskaenc writes back into CodecPrivate.
  */
 
-#include "pin_sink.h"
-#include "pin_thread_boost.h"
+#include "marvin_sink.h"
+#include "marvin_thread_boost.h"
 #include "sinks_internal.h"
-#include "../core/pin_log.h"
+#include "../core/marvin_log.h"
 
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
@@ -89,7 +89,7 @@ typedef struct {
     AVCodecContext *venc, *aenc;
     pthread_mutex_t mux_lock;
     int header_written;
-    int fault_io;   /* fmt->pb is pin_sink_fault_avio_open()'s (PIN_TEST_WRITE_FAIL_AFTER) */
+    int fault_io;   /* fmt->pb is marvin_sink_fault_avio_open()'s (MARVIN_TEST_WRITE_FAIL_AFTER) */
 
     int width, height;
     int tff;                       /* the fields' order, on every frame */
@@ -115,10 +115,10 @@ typedef struct {
     pthread_t aud_thread;
     int aud_started;
 
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
     pthread_mutex_t st_lock;
 
-    pin_sink_watch_t watch;    /* file writes in progress, threads ended (sinks_internal.h) */
+    marvin_sink_watch_t watch; /* file writes in progress, threads ended (sinks_internal.h) */
     long stall_ms;             /* STALL_TIMEOUT_S, or a test's */
     int warned_slow_drive;
 } ffv1_priv_t;
@@ -135,18 +135,18 @@ static int cpu_count(void)
 #endif
 }
 
-static void set_error(ffv1_priv_t *p, pin_status_t e)
+static void set_error(ffv1_priv_t *p, marvin_status_t e)
 {
     pthread_mutex_lock(&p->st_lock);
-    if (p->st.last_error == PIN_OK)
+    if (p->st.last_error == MARVIN_OK)
         p->st.last_error = e;
     pthread_mutex_unlock(&p->st_lock);
 }
 
-static pin_status_t get_error(ffv1_priv_t *p)
+static marvin_status_t get_error(ffv1_priv_t *p)
 {
     pthread_mutex_lock(&p->st_lock);
-    pin_status_t e = p->st.last_error;
+    marvin_status_t e = p->st.last_error;
     pthread_mutex_unlock(&p->st_lock);
     return e;
 }
@@ -157,8 +157,8 @@ static void encode_one(ffv1_priv_t *p, AVFrame *frame)
 {
     int rc = avcodec_send_frame(p->venc, frame);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_ffv1: avcodec_send_frame failed (%d)\n", rc);
-        set_error(p, PIN_ERR_CODEC);
+        marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: avcodec_send_frame failed (%d)\n", rc);
+        set_error(p, MARVIN_ERR_CODEC);
         return;
     }
     for (;;) {
@@ -170,22 +170,22 @@ static void encode_one(ffv1_priv_t *p, AVFrame *frame)
         }
         if (rc < 0) {
             av_packet_free(&pkt);
-            pin_logf(PIN_LOG_ERROR, "sink_ffv1: avcodec_receive_packet failed (%d)\n", rc);
-            set_error(p, PIN_ERR_CODEC);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: avcodec_receive_packet failed (%d)\n", rc);
+            set_error(p, MARVIN_ERR_CODEC);
             break;
         }
         av_packet_rescale_ts(pkt, p->venc->time_base, p->vst->time_base);
         pkt->stream_index = p->vst->index;
         size_t pkt_size = (size_t)pkt->size;
         pthread_mutex_lock(&p->mux_lock);
-        pin_sink_watch_write(&p->watch, 1);
+        marvin_sink_watch_write(&p->watch, 1);
         rc = av_interleaved_write_frame(p->fmt, pkt);
-        pin_sink_watch_write(&p->watch, 0);
+        marvin_sink_watch_write(&p->watch, 0);
         pthread_mutex_unlock(&p->mux_lock);
         av_packet_free(&pkt);
         if (rc < 0) {
-            pin_logf(PIN_LOG_ERROR, "sink_ffv1: mux write failed (%d)\n", rc);
-            set_error(p, PIN_ERR_IO);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: mux write failed (%d)\n", rc);
+            set_error(p, MARVIN_ERR_IO);
             break;
         }
         pthread_mutex_lock(&p->st_lock);
@@ -220,7 +220,7 @@ static void *encoder_thread_fn(void *arg)
      * buffered packets (FFV1 with g=1 has none, but this stays correct if
      * that ever changes). */
     encode_one(p, NULL);
-    pin_sink_watch_thread_done(&p->watch);
+    marvin_sink_watch_thread_done(&p->watch);
     return NULL;
 }
 
@@ -230,8 +230,8 @@ static void encode_audio(ffv1_priv_t *p, AVFrame *frame)
 {
     int rc = avcodec_send_frame(p->aenc, frame);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_ffv1: avcodec_send_frame(flac) failed (%d)\n", rc);
-        set_error(p, PIN_ERR_CODEC);
+        marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: avcodec_send_frame(flac) failed (%d)\n", rc);
+        set_error(p, MARVIN_ERR_CODEC);
         return;
     }
     for (;;) {
@@ -243,8 +243,8 @@ static void encode_audio(ffv1_priv_t *p, AVFrame *frame)
         }
         if (rc < 0) {
             av_packet_free(&pkt);
-            pin_logf(PIN_LOG_ERROR, "sink_ffv1: avcodec_receive_packet(flac) failed (%d)\n", rc);
-            set_error(p, PIN_ERR_CODEC);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: avcodec_receive_packet(flac) failed (%d)\n", rc);
+            set_error(p, MARVIN_ERR_CODEC);
             break;
         }
         /* p->ast->time_base as it stands after avformat_write_header()
@@ -253,14 +253,14 @@ static void encode_audio(ffv1_priv_t *p, AVFrame *frame)
         pkt->stream_index = p->ast->index;
         size_t pkt_size = (size_t)pkt->size;
         pthread_mutex_lock(&p->mux_lock);
-        pin_sink_watch_write(&p->watch, 1);
+        marvin_sink_watch_write(&p->watch, 1);
         rc = av_interleaved_write_frame(p->fmt, pkt);
-        pin_sink_watch_write(&p->watch, 0);
+        marvin_sink_watch_write(&p->watch, 0);
         pthread_mutex_unlock(&p->mux_lock);
         av_packet_free(&pkt);
         if (rc < 0) {
-            pin_logf(PIN_LOG_ERROR, "sink_ffv1: mux write (audio) failed (%d)\n", rc);
-            set_error(p, PIN_ERR_IO);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: mux write (audio) failed (%d)\n", rc);
+            set_error(p, MARVIN_ERR_IO);
             break;
         }
         pthread_mutex_lock(&p->st_lock);
@@ -308,8 +308,8 @@ static void *audio_thread_fn(void *arg)
                    (n - first) * ch * sizeof(int16_t));
             f->pts = p->apts;
         } else {
-            pin_logf(PIN_LOG_ERROR, "sink_ffv1: audio frame alloc failed, %zu samples lost\n", n);
-            set_error(p, PIN_ERR_NOMEM);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: audio frame alloc failed, %zu samples lost\n", n);
+            set_error(p, MARVIN_ERR_NOMEM);
         }
         p->apts += (int64_t)n;   /* keep the timeline even for a lost block */
 
@@ -327,7 +327,7 @@ static void *audio_thread_fn(void *arg)
     }
     pthread_mutex_unlock(&p->alock);
     encode_audio(p, NULL);   /* drain; the last packet carries the final STREAMINFO */
-    pin_sink_watch_thread_done(&p->watch);
+    marvin_sink_watch_thread_done(&p->watch);
     return NULL;
 }
 
@@ -338,43 +338,43 @@ static void *audio_thread_fn(void *arg)
  * written is taken as hung. Returns 1 to keep waiting. */
 static int stall_is_drive(ffv1_priv_t *p)
 {
-    if (!pin_sink_watch_writing(&p->watch))
+    if (!marvin_sink_watch_writing(&p->watch))
         return 0;
     if (!p->warned_slow_drive) {
-        pin_logf(PIN_LOG_WARN, "sink_ffv1: the output drive has not finished a write for %ld ms; "
+        marvin_logf(MARVIN_LOG_WARN, "sink_ffv1: the output drive has not finished a write for %ld ms; "
                                "waiting for it\n", p->stall_ms);
         p->warned_slow_drive = 1;
     }
     return 1;
 }
 
-static pin_status_t ffv1_open(pin_sink_t *s, const char *path, const pin_sink_params_t *params)
+static marvin_status_t ffv1_open(marvin_sink_t *s, const char *path, const marvin_sink_params_t *params)
 {
     ffv1_priv_t *p = s->priv;
-    p->stall_ms = pin_sink_fault_stall_timeout_ms(STALL_TIMEOUT_S * 1000L);
-    if (params->kind != PIN_KIND_ANALOG)
-        return PIN_ERR_ARG;
+    p->stall_ms = marvin_sink_fault_stall_timeout_ms(STALL_TIMEOUT_S * 1000L);
+    if (params->kind != MARVIN_KIND_ANALOG)
+        return MARVIN_ERR_ARG;
 
     p->width = params->width;
     p->height = params->height;
     p->audio_channels = params->audio_channels;
     p->audio_rate = params->audio_rate;
     if (p->audio_channels <= 0 || p->audio_rate <= 0)
-        return PIN_ERR_ARG;
+        return MARVIN_ERR_ARG;
 
     int rc = avformat_alloc_output_context2(&p->fmt, NULL, "matroska", path);
     if (rc < 0 || !p->fmt) {
-        pin_logf(PIN_LOG_ERROR, "sink_ffv1: avformat_alloc_output_context2 failed (%d)\n", rc);
-        return PIN_ERR_CODEC;
+        marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: avformat_alloc_output_context2 failed (%d)\n", rc);
+        return MARVIN_ERR_CODEC;
     }
 
     const AVCodec *venc_codec = avcodec_find_encoder(AV_CODEC_ID_FFV1);
     if (!venc_codec)
-        return PIN_ERR_CODEC;
+        return MARVIN_ERR_CODEC;
     p->vst = avformat_new_stream(p->fmt, NULL);
     p->venc = avcodec_alloc_context3(venc_codec);
     if (!p->vst || !p->venc)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
 
     p->venc->width = params->width;
     p->venc->height = params->height;
@@ -384,34 +384,34 @@ static pin_status_t ffv1_open(pin_sink_t *s, const char *path, const pin_sink_pa
     p->venc->gop_size = 1;                          /* every frame a keyframe */
     /* Derived from params->aspect + geometry here, rather than trusting
      * params->sample_aspect_num/den as pre-computed by the caller: a
-     * non-AUTO aspect (4:3 or 16:9 override, e.g. from pin_set_aspect())
+     * non-AUTO aspect (4:3 or 16:9 override, e.g. from marvin_set_aspect())
      * must reach the file's SAR/DAR regardless of whether every caller
-     * remembered to call pin_sink_sar_for() itself first. is_pal comes
+     * remembered to call marvin_sink_sar_for() itself first. is_pal comes
      * from the frame rate, matching how every other analog geometry
      * decision in this codebase (avi_writer.c's own PAL/NTSC branch, for
      * one) already infers it. */
     {
         int is_pal = params->fps_num * 1 == params->fps_den * 25; /* 25/1 vs 30000/1001 */
         int sn, sd;
-        pin_sink_sar_for(PIN_KIND_ANALOG, is_pal, params->aspect, params->width, params->height, &sn, &sd);
+        marvin_sink_sar_for(MARVIN_KIND_ANALOG, is_pal, params->aspect, params->width, params->height, &sn, &sd);
         p->venc->sample_aspect_ratio = (AVRational){ sn, sd };
     }
     p->venc->color_range = AVCOL_RANGE_MPEG;
     p->venc->color_primaries =
-        params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_BT470BG;
+        params->colour_matrix == MARVIN_MATRIX_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_BT470BG;
     /* Not "gamma 2.8", BT.470BG's nominal display gamma: converters that take it literally make
      * the picture darker. SMPTE 170M is the camera curve (BT.601), for 625 lines too. */
     p->venc->color_trc =
-        params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_TRC_BT709 : AVCOL_TRC_SMPTE170M;
+        params->colour_matrix == MARVIN_MATRIX_BT709 ? AVCOL_TRC_BT709 : AVCOL_TRC_SMPTE170M;
     p->venc->colorspace =
-        params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_SPC_BT709 : AVCOL_SPC_BT470BG;
+        params->colour_matrix == MARVIN_MATRIX_BT709 ? AVCOL_SPC_BT709 : AVCOL_SPC_BT470BG;
     p->venc->field_order = params->top_field_first ? AV_FIELD_TT : AV_FIELD_BB;
     p->tff = params->top_field_first != 0;
 
     av_opt_set_int(p->venc->priv_data, "level", 3, 0);
     av_opt_set_int(p->venc->priv_data, "slices", FFV1_SLICES, 0);
     av_opt_set_int(p->venc->priv_data, "slicecrc", 1, 0);
-    /* Compression (pin_capture_opts_t.ffv1_compression). FFmpeg's defaults, Golomb-Rice
+    /* Compression (marvin_capture_opts_t.ffv1_compression). FFmpeg's defaults, Golomb-Rice
      * coding with the small context model, are the fastest mode: that is "fast", what this
      * sink always wrote before the setting existed. "smaller" is the range coder with a
      * custom state table (written into the header; it beat the default table in every test);
@@ -420,9 +420,9 @@ static pin_status_t ffv1_open(pin_sink_t *s, const char *path, const pin_sink_pa
      * SD test pictures the range coder saved 2-11 %, but the large context model, whose many
      * contexts restart in each of the 16 slices of every frame, came out 2-8 % larger than the
      * range coder alone (it only helped with 4 slices). */
-    if (params->ffv1_compression == PIN_FFV1_SMALLER || params->ffv1_compression == PIN_FFV1_SMALLEST)
+    if (params->ffv1_compression == MARVIN_FFV1_SMALLER || params->ffv1_compression == MARVIN_FFV1_SMALLEST)
         av_opt_set(p->venc->priv_data, "coder", "range_tab", 0);
-    if (params->ffv1_compression == PIN_FFV1_SMALLEST)
+    if (params->ffv1_compression == MARVIN_FFV1_SMALLEST)
         av_opt_set_int(p->venc->priv_data, "context", 1, 0);
     /* Slice threading runs one slice per thread, so more threads than
      * slices would only sit idle. */
@@ -438,8 +438,8 @@ static pin_status_t ffv1_open(pin_sink_t *s, const char *path, const pin_sink_pa
 
     rc = avcodec_open2(p->venc, venc_codec, NULL);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_ffv1: avcodec_open2(ffv1) failed (%d)\n", rc);
-        return PIN_ERR_CODEC;
+        marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: avcodec_open2(ffv1) failed (%d)\n", rc);
+        return MARVIN_ERR_CODEC;
     }
     avcodec_parameters_from_context(p->vst->codecpar, p->venc);
     p->vst->time_base = p->venc->time_base;
@@ -448,11 +448,11 @@ static pin_status_t ffv1_open(pin_sink_t *s, const char *path, const pin_sink_pa
 
     const AVCodec *aenc_codec = avcodec_find_encoder(AV_CODEC_ID_FLAC);
     if (!aenc_codec)
-        return PIN_ERR_CODEC;
+        return MARVIN_ERR_CODEC;
     p->ast = avformat_new_stream(p->fmt, NULL);
     p->aenc = avcodec_alloc_context3(aenc_codec);
     if (!p->ast || !p->aenc)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     p->aenc->sample_fmt = AV_SAMPLE_FMT_S16;   /* interleaved, as captured */
     p->aenc->sample_rate = params->audio_rate;
     av_channel_layout_default(&p->aenc->ch_layout, params->audio_channels);
@@ -462,8 +462,8 @@ static pin_status_t ffv1_open(pin_sink_t *s, const char *path, const pin_sink_pa
         p->aenc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     rc = avcodec_open2(p->aenc, aenc_codec, NULL);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_ffv1: avcodec_open2(flac) failed (%d)\n", rc);
-        return PIN_ERR_CODEC;
+        marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: avcodec_open2(flac) failed (%d)\n", rc);
+        return MARVIN_ERR_CODEC;
     }
     avcodec_parameters_from_context(p->ast->codecpar, p->aenc);
     p->ast->time_base = p->aenc->time_base;
@@ -473,67 +473,67 @@ static pin_status_t ffv1_open(pin_sink_t *s, const char *path, const pin_sink_pa
         p->aring_frames = (size_t)p->aenc->frame_size;
     p->aring = malloc(p->aring_frames * (size_t)p->audio_channels * sizeof(int16_t));
     if (!p->aring)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
 
     if (params->title[0])
         av_dict_set(&p->fmt->metadata, "title", params->title, 0);
 
-    uint64_t budget = pin_sink_fault_budget();
+    uint64_t budget = marvin_sink_fault_budget();
     if (budget != UINT64_MAX) {
-        rc = pin_sink_fault_avio_open(&p->fmt->pb, path, budget);
+        rc = marvin_sink_fault_avio_open(&p->fmt->pb, path, budget);
         p->fault_io = rc >= 0;
     } else {
         rc = avio_open(&p->fmt->pb, path, AVIO_FLAG_WRITE);
     }
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_ffv1: avio_open(%s) failed (%d)\n", path, rc);
-        return PIN_ERR_IO;
+        marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: avio_open(%s) failed (%d)\n", path, rc);
+        return MARVIN_ERR_IO;
     }
     rc = avformat_write_header(p->fmt, NULL);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_ffv1: avformat_write_header failed (%d)\n", rc);
-        return PIN_ERR_CODEC;
+        marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: avformat_write_header failed (%d)\n", rc);
+        return MARVIN_ERR_CODEC;
     }
     p->header_written = 1;
 
-    if (pin_thread_create_normal(&p->enc_thread, encoder_thread_fn, p) != 0)
-        return PIN_ERR_INTERNAL;
+    if (marvin_thread_create_normal(&p->enc_thread, encoder_thread_fn, p) != 0)
+        return MARVIN_ERR_INTERNAL;
     p->enc_started = 1;
-    if (pin_thread_create_normal(&p->aud_thread, audio_thread_fn, p) != 0)
-        return PIN_ERR_INTERNAL;
+    if (marvin_thread_create_normal(&p->aud_thread, audio_thread_fn, p) != 0)
+        return MARVIN_ERR_INTERNAL;
     p->aud_started = 1;
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
-static pin_status_t ffv1_write_video(pin_sink_t *s, const uint8_t *yuyv, size_t len)
+static marvin_status_t ffv1_write_video(marvin_sink_t *s, const uint8_t *yuyv, size_t len)
 {
     ffv1_priv_t *p = s->priv;
     if (!p->enc_started)
-        return PIN_ERR_STATE;
-    pin_status_t err = get_error(p);
-    if (err != PIN_OK)
+        return MARVIN_ERR_STATE;
+    marvin_status_t err = get_error(p);
+    if (err != MARVIN_OK)
         return err;
     size_t expect = (size_t)p->width * p->height * 2;
     if (len < expect) {
-        pin_logf(PIN_LOG_WARN, "sink_ffv1: short video frame (%zu of %zu bytes), skipping\n",
+        marvin_logf(MARVIN_LOG_WARN, "sink_ffv1: short video frame (%zu of %zu bytes), skipping\n",
                 len, expect);
         pthread_mutex_lock(&p->st_lock);
         p->st.units_damaged++;
         pthread_mutex_unlock(&p->st_lock);
         p->vpts++;      /* the slot stays empty so later video keeps its place against the audio */
-        return PIN_OK;
+        return MARVIN_OK;
     }
 
     AVFrame *f = av_frame_alloc();
     if (!f)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     f->format = AV_PIX_FMT_YUV422P;
     f->flags |= AV_FRAME_FLAG_INTERLACED | (p->tff ? AV_FRAME_FLAG_TOP_FIELD_FIRST : 0);
     f->width = p->width;
     f->height = p->height;
     if (av_frame_get_buffer(f, 0) < 0) {
         av_frame_free(&f);
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     }
 
     /* YUYV (Y0 U0 Y1 V0 per 2 luma samples) -> planar YUV422P. A cheap
@@ -552,7 +552,7 @@ static pin_status_t ffv1_write_video(pin_sink_t *s, const uint8_t *yuyv, size_t 
     }
 
     /* p->vpts (not a function-local static): write_video is only called
-     * from the single pin_writer consumer thread, but a `static` counter
+     * from the single marvin_writer consumer thread, but a `static` counter
      * here would persist for the process's whole life and leak into the
      * next capture's sink instance, offsetting its timestamps by whatever
      * the previous capture (in this same running GUI process) left behind. */
@@ -564,14 +564,14 @@ static pin_status_t ffv1_write_video(pin_sink_t *s, const uint8_t *yuyv, size_t 
         p->st.encoder_behind = 1;
         pthread_mutex_unlock(&p->st_lock);
         while (p->qcount == QUEUE_DEPTH) {
-            if (pin_cond_timedwait_ms(&p->qspace, &p->qlock, p->stall_ms) == ETIMEDOUT &&
+            if (marvin_cond_timedwait_ms(&p->qspace, &p->qlock, p->stall_ms) == ETIMEDOUT &&
                 p->qcount == QUEUE_DEPTH && !stall_is_drive(p)) {
                 pthread_mutex_unlock(&p->qlock);
-                pin_logf(PIN_LOG_ERROR, "sink_ffv1: the encoder took no picture for %ld ms\n",
-                         p->stall_ms);
-                set_error(p, PIN_ERR_CODEC);
+                marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: the encoder took no picture for %ld ms\n",
+                            p->stall_ms);
+                set_error(p, MARVIN_ERR_CODEC);
                 av_frame_free(&f);
-                return PIN_ERR_CODEC;
+                return MARVIN_ERR_CODEC;
             }
         }
     }
@@ -580,16 +580,16 @@ static pin_status_t ffv1_write_video(pin_sink_t *s, const uint8_t *yuyv, size_t 
     p->qcount++;
     pthread_cond_signal(&p->qwake);
     pthread_mutex_unlock(&p->qlock);
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
-static pin_status_t ffv1_write_audio(pin_sink_t *s, const int16_t *pcm, size_t frames)
+static marvin_status_t ffv1_write_audio(marvin_sink_t *s, const int16_t *pcm, size_t frames)
 {
     ffv1_priv_t *p = s->priv;
     if (!p->aud_started)
-        return PIN_ERR_STATE;
-    pin_status_t err = get_error(p);
-    if (err != PIN_OK)
+        return MARVIN_ERR_STATE;
+    marvin_status_t err = get_error(p);
+    if (err != MARVIN_OK)
         return err;
     const size_t ch = (size_t)p->audio_channels;
 
@@ -602,13 +602,13 @@ static pin_status_t ffv1_write_audio(pin_sink_t *s, const int16_t *pcm, size_t f
             p->st.encoder_behind = 1;
             pthread_mutex_unlock(&p->st_lock);
             while (p->acount == p->aring_frames) {
-                if (pin_cond_timedwait_ms(&p->aspace, &p->alock, p->stall_ms) == ETIMEDOUT &&
+                if (marvin_cond_timedwait_ms(&p->aspace, &p->alock, p->stall_ms) == ETIMEDOUT &&
                     p->acount == p->aring_frames && !stall_is_drive(p)) {
                     pthread_mutex_unlock(&p->alock);
-                    pin_logf(PIN_LOG_ERROR, "sink_ffv1: the audio encoder took no samples for %ld ms\n",
-                             p->stall_ms);
-                    set_error(p, PIN_ERR_CODEC);
-                    return PIN_ERR_CODEC;
+                    marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: the audio encoder took no samples for %ld ms\n",
+                                p->stall_ms);
+                    set_error(p, MARVIN_ERR_CODEC);
+                    return MARVIN_ERR_CODEC;
                 }
             }
         }
@@ -625,13 +625,13 @@ static pin_status_t ffv1_write_audio(pin_sink_t *s, const int16_t *pcm, size_t f
         pthread_cond_signal(&p->awake);
     }
     pthread_mutex_unlock(&p->alock);
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
-static pin_status_t ffv1_close(pin_sink_t *s)
+static marvin_status_t ffv1_close(marvin_sink_t *s)
 {
     ffv1_priv_t *p = s->priv;
-    pin_status_t rc = PIN_OK;
+    marvin_status_t rc = MARVIN_OK;
 
     if (p->enc_started) {
         pthread_mutex_lock(&p->qlock);
@@ -646,26 +646,26 @@ static pin_status_t ffv1_close(pin_sink_t *s)
         pthread_mutex_unlock(&p->alock);
     }
     /* Threads stuck in a write that does not come back (a share that is gone, a pulled drive)
-     * would hold the session in STOPPING until the OS gives up: after PIN_SINK_CLOSE_STALL_S
+     * would hold the session in STOPPING until the OS gives up: after MARVIN_SINK_CLOSE_STALL_S
      * without any progress the file is given up as failed. The threads keep this sink's state,
      * so it is left allocated for them. */
-    long close_ms = pin_sink_fault_stall_timeout_ms(PIN_SINK_CLOSE_STALL_S * 1000L);
-    if (pin_sink_watch_wait_done(&p->watch, p->enc_started + p->aud_started,
-                                 close_ms) != 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_ffv1: writing the file has not moved for %ld ms; giving it up\n",
-                 close_ms);
+    long close_ms = marvin_sink_fault_stall_timeout_ms(MARVIN_SINK_CLOSE_STALL_S * 1000L);
+    if (marvin_sink_watch_wait_done(&p->watch, p->enc_started + p->aud_started,
+                                    close_ms) != 0) {
+        marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: writing the file has not moved for %ld ms; giving it up\n",
+                    close_ms);
         if (p->enc_started)
             pthread_detach(p->enc_thread);
         if (p->aud_started)
             pthread_detach(p->aud_thread);
         pthread_mutex_lock(&p->st_lock);
-        if (p->st.last_error == PIN_OK)
-            p->st.last_error = PIN_ERR_IO;
+        if (p->st.last_error == MARVIN_OK)
+            p->st.last_error = MARVIN_ERR_IO;
         if (s->final_status)
             *s->final_status = p->st;
         pthread_mutex_unlock(&p->st_lock);
         free(s);
-        return PIN_ERR_IO;
+        return MARVIN_ERR_IO;
     }
     if (p->enc_started)
         pthread_join(p->enc_thread, NULL);
@@ -673,12 +673,12 @@ static pin_status_t ffv1_close(pin_sink_t *s)
         pthread_join(p->aud_thread, NULL);
     if (p->fmt) {
         if (p->header_written && av_write_trailer(p->fmt) < 0)
-            rc = PIN_ERR_IO;
+            rc = MARVIN_ERR_IO;
         if (p->fault_io) {
-            if (pin_sink_fault_avio_close(&p->fmt->pb) < 0)
-                rc = PIN_ERR_IO;
+            if (marvin_sink_fault_avio_close(&p->fmt->pb) < 0)
+                rc = MARVIN_ERR_IO;
         } else if (p->fmt->pb && avio_closep(&p->fmt->pb) < 0) {
-            rc = PIN_ERR_IO;
+            rc = MARVIN_ERR_IO;
         }
         avformat_free_context(p->fmt);
     }
@@ -688,7 +688,7 @@ static pin_status_t ffv1_close(pin_sink_t *s)
     /* the queue, the encoder's lookahead and the trailer reached the file only in this close */
     if (s->final_status)
         *s->final_status = p->st;
-    if (p->st.last_error != PIN_OK)
+    if (p->st.last_error != MARVIN_OK)
         rc = p->st.last_error;
 
     pthread_mutex_destroy(&p->mux_lock);
@@ -699,13 +699,13 @@ static pin_status_t ffv1_close(pin_sink_t *s)
     pthread_mutex_destroy(&p->alock);
     pthread_cond_destroy(&p->awake);
     pthread_cond_destroy(&p->aspace);
-    pin_sink_watch_destroy(&p->watch);
+    marvin_sink_watch_destroy(&p->watch);
     free(p);
     free(s);
     return rc;
 }
 
-static void ffv1_get_status(pin_sink_t *s, pin_sink_status_t *out)
+static void ffv1_get_status(marvin_sink_t *s, marvin_sink_status_t *out)
 {
     ffv1_priv_t *p = s->priv;
     pthread_mutex_lock(&p->st_lock);
@@ -713,16 +713,16 @@ static void ffv1_get_status(pin_sink_t *s, pin_sink_status_t *out)
     pthread_mutex_unlock(&p->st_lock);
 }
 
-void sink_ffv1_test_set_start(pin_sink_t *s, int64_t video_frame, int64_t audio_sample)
+void sink_ffv1_test_set_start(marvin_sink_t *s, int64_t video_frame, int64_t audio_sample)
 {
     ffv1_priv_t *p = s->priv;
     p->vpts = video_frame;
     p->apts = audio_sample;
 }
 
-pin_sink_t *sink_ffv1_create(void)
+marvin_sink_t *sink_ffv1_create(void)
 {
-    pin_sink_t *s = calloc(1, sizeof(*s));
+    marvin_sink_t *s = calloc(1, sizeof(*s));
     ffv1_priv_t *p = calloc(1, sizeof(*p));
     if (!s || !p) {
         free(s);
@@ -735,11 +735,11 @@ pin_sink_t *sink_ffv1_create(void)
     pthread_mutex_init(&p->qlock, NULL);
     pthread_mutex_init(&p->st_lock, NULL);
     pthread_cond_init(&p->qwake, NULL);
-    pin_cond_init_timed(&p->qspace);
+    marvin_cond_init_timed(&p->qspace);
     pthread_mutex_init(&p->alock, NULL);
     pthread_cond_init(&p->awake, NULL);
-    pin_cond_init_timed(&p->aspace);
-    pin_sink_watch_init(&p->watch);
+    marvin_cond_init_timed(&p->aspace);
+    marvin_sink_watch_init(&p->watch);
     p->stall_ms = STALL_TIMEOUT_S * 1000L;
     s->priv = p;
     s->open = ffv1_open;

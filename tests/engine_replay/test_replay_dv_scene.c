@@ -17,7 +17,7 @@
  */
 
 /*
- * ctest: DV scene split end to end through pin_api.h on the replay device (a dv image USB dump
+ * ctest: DV scene split end to end through marvin_api.h on the replay device (a dv image USB dump
  * built here from the frames of dv-pal.dv / dv-ntsc.dv, with their timecode and recording
  * date/time packs rewritten and a counter in each header block: dvusb_write.h), captured raw from
  * the start of the tape to its end with scene_split on.
@@ -157,43 +157,43 @@ static void set_time(meta_t *m, int base_h, int frame, int fps)
 static void write_tape(const char *dump, const unsigned char *src, long src_frames, size_t len, int n,
                        const meta_t *meta, unsigned char *tape)
 {
-    pin_dvsynth_config_t cfg;
+    marvin_dvsynth_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.xfer_packets = 8;
     FILE *tf = NULL;
-    pin_dvsynth_t *w = dvusb_open(dump, &cfg, &tf);
+    marvin_dvsynth_t *w = dvusb_open(dump, &cfg, &tf);
     CHECK(w);
     for (int i = 0; i < n; i++) {
         unsigned char *fr = tape + (size_t)i * len;
         memcpy(fr, src + (size_t)(i % src_frames) * len, len);
         patch_frame(fr, len, &meta[i], i);
-        CHECK(pin_dvsynth_dv_frame(w, fr, len) == 0);
+        CHECK(marvin_dvsynth_dv_frame(w, fr, len) == 0);
     }
     CHECK(dvusb_close(w, tf) == 0);
 }
 
 /* Captures the tape from its start to its end with the scene split on. */
-static pin_status_snapshot_t capture_tape(const char *dump, const char *name)
+static marvin_status_snapshot_t capture_tape(const char *dump, const char *name)
 {
-    pin_session_t *s = pin_test_open_replay(dump);
-    pin_test_prepare_dv(s);
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_session_t *s = marvin_test_open_replay(dump);
+    marvin_test_prepare_dv(s);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, name, sizeof(opts.path) - 1);
-    opts.format_dv = PIN_FMT_DV_RAW;
+    opts.format_dv = MARVIN_FMT_DV_RAW;
     opts.scene_split = 1;
-    pin_status_snapshot_t snap;
+    marvin_status_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     snap.size = sizeof(snap);
-    CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 3000, &snap);
-    CHECK(snap.state == PIN_STATE_CAPTURING);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 20000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
-    CHECK_EQ_I(snap.stop_reason, PIN_STOP_END_OF_TAPE);
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_PLAY) == MARVIN_OK);
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_CAPTURING, MARVIN_STATE_ERROR, 3000, &snap);
+    CHECK(snap.state == MARVIN_STATE_CAPTURING);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 20000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    CHECK_EQ_I(snap.stop_reason, MARVIN_STOP_END_OF_TAPE);
     CHECK(snap.frames_error == 0);
-    pin_close(s);
+    marvin_close(s);
     return snap;
 }
 
@@ -244,11 +244,11 @@ static void test_pal(const unsigned char *src, long src_frames)
     remove("dv_scene_pal-0002.dv");
     remove("dv_scene_pal-0003.dv");
     remove("dv_scene_pal-0004.dv");
-    pin_status_snapshot_t snap = capture_tape("dv_scene_pal.bin", "dv_scene_pal");
+    marvin_status_snapshot_t snap = capture_tape("dv_scene_pal.bin", "dv_scene_pal");
     printf("PAL: captured %llu frame(s)\n", (unsigned long long)snap.frames);
-    CHECK(pin_test_file_exists("dv_scene_pal-0001.dv") && pin_test_file_exists("dv_scene_pal-0002.dv") &&
-          pin_test_file_exists("dv_scene_pal-0003.dv"));
-    CHECK(!pin_test_file_exists("dv_scene_pal-0004.dv"));
+    CHECK(marvin_test_file_exists("dv_scene_pal-0001.dv") && marvin_test_file_exists("dv_scene_pal-0002.dv") &&
+          marvin_test_file_exists("dv_scene_pal-0003.dv"));
+    CHECK(!marvin_test_file_exists("dv_scene_pal-0004.dv"));
     long a = check_file("dv_scene_pal-0001.dv", tape, len, 0);
     long b = check_file("dv_scene_pal-0002.dv", tape, len, B);
     long c = check_file("dv_scene_pal-0003.dv", tape, len, C);
@@ -275,10 +275,10 @@ static void test_ntsc_drop_frame(const unsigned char *src, long src_frames)
 
     remove("dv_scene_ntsc-0001.dv");
     remove("dv_scene_ntsc-0002.dv");
-    pin_status_snapshot_t snap = capture_tape("dv_scene_ntsc.bin", "dv_scene_ntsc");
+    marvin_status_snapshot_t snap = capture_tape("dv_scene_ntsc.bin", "dv_scene_ntsc");
     printf("NTSC: captured %llu frame(s)\n", (unsigned long long)snap.frames);
-    CHECK(pin_test_file_exists("dv_scene_ntsc-0001.dv"));
-    CHECK(!pin_test_file_exists("dv_scene_ntsc-0002.dv"));
+    CHECK(marvin_test_file_exists("dv_scene_ntsc-0001.dv"));
+    CHECK(!marvin_test_file_exists("dv_scene_ntsc-0002.dv"));
     long n = check_file("dv_scene_ntsc-0001.dv", tape, len, 0);
     CHECK(n == N || n == N - 1);
     printf("OK: NTSC drop-frame timecode through a minute boundary is one file of %ld frames\n", n);
@@ -287,9 +287,9 @@ static void test_ntsc_drop_frame(const unsigned char *src, long src_frames)
 int main(int argc, char **argv)
 {
     CHECK(argc == 3);
-    pin_test_require_fixture(argv[1]);
-    pin_test_require_fixture(argv[2]);
-    pin_test_setenv("PIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
+    marvin_test_require_fixture(argv[1]);
+    marvin_test_require_fixture(argv[2]);
+    marvin_test_setenv("MARVIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
 
     long pal_len = 0, ntsc_len = 0;
     unsigned char *pal = read_whole_file(argv[1], &pal_len);

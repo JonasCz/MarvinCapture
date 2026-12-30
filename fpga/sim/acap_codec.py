@@ -1,5 +1,5 @@
 """Python reference of the two line coders, written from docs/reference/codec.md (not from the HDL or
-pin_codec.c), for check_acap.py. Both decoders also check that the bits are the ones the encoder rules give
+marvin_codec.c), for check_acap.py. Both decoders also check that the bits are the ones the encoder rules give
 (escapes, raw blocks, padding, length), so a stream that decodes to the right samples without an error is
 bit-exact."""
 

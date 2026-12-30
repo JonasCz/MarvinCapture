@@ -47,7 +47,7 @@ struct RetryOptionsView: View {
             Field("\(kind.repairLabel) mode") {
                 Picker("\(kind.repairLabel) mode", selection: $kind.repairModeIndex) {
                     ForEach(kind.repairModes, id: \.self) { m in
-                        Text(Pin.repairModeLabel(m)).tag(m).selectionDisabled(!kind.repairModeAllowed(m))
+                        Text(Marvin.repairModeLabel(m)).tag(m).selectionDisabled(!kind.repairModeAllowed(m))
                     }
                 }
                 .labelsHidden()
@@ -64,8 +64,8 @@ struct RetryOptionsView: View {
             if kind.repairSlow {
                 Field("Speed to use for slow play") {
                     Picker("Speed to use for slow play", selection: $kind.slowSpeedIndex) {
-                        ForEach(0..<Pin.slowSpeedCount, id: \.self) { i in
-                            Text(Pin.slowSpeedLabel(i)).tag(i).selectionDisabled(!kind.slowSpeedAllowed(i))
+                        ForEach(0..<Marvin.slowSpeedCount, id: \.self) { i in
+                            Text(Marvin.slowSpeedLabel(i)).tag(i).selectionDisabled(!kind.slowSpeedAllowed(i))
                         }
                     }
                     .labelsHidden()

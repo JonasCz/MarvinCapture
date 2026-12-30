@@ -202,7 +202,7 @@ unsigned pout_deck_rsearch_op(pout_deck_t *d, double now)
     return d->mode == POUT_DECK_RSEARCH ? d->rs_op : 0;
 }
 
-int pout_deck_search_tc(pout_deck_t *d, double now, const pin_tc_t *tc)
+int pout_deck_search_tc(pout_deck_t *d, double now, const marvin_tc_t *tc)
 {
     if (!d->ops.frame_of_tc)
         return -1;
@@ -255,7 +255,7 @@ int64_t pout_deck_position(pout_deck_t *d, double now)
     return f < 0 ? 0 : f;
 }
 
-int pout_deck_timecode(pout_deck_t *d, double now, pin_tc_t *tc)
+int pout_deck_timecode(pout_deck_t *d, double now, marvin_tc_t *tc)
 {
     if (!d->ops.tc_of_frame || d->ops.frames <= 0)
         return -1;

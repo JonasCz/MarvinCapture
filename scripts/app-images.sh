@@ -19,8 +19,8 @@
 #
 # The names are APP_IMAGES (every platform) and APP_IMAGES_PHONE (Android: the modes a phone offers;
 # araw, the raw samples for the software decoder, is not one) below; they must match the core's mode
-# table (src/core/pinnacle_mode.c), which ctest app_images_shipped checks. The path and SHA-256 of
-# each come from the hash manifest src/core/pin_images_manifest.c. The shipped .rbf files (and their
+# table (src/core/marvin_hw_mode.c), which ctest app_images_shipped checks. The path and SHA-256 of
+# each come from the hash manifest src/core/marvin_images_manifest.c. The shipped .rbf files (and their
 # .rbf.lint) are tracked in git at their build path fpga/<design>/out/; fpga/<design>/build.sh
 # rebuilds them (byte-identical when nothing changed), then python3 -I scripts/images-manifest.py.
 #
@@ -40,7 +40,7 @@ APP_IMAGES="dv dvout acap araw aplay"
 APP_IMAGES_PHONE="dv dvout acap aplay"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MANIFEST="$ROOT/src/core/pin_images_manifest.c"
+MANIFEST="$ROOT/src/core/marvin_images_manifest.c"
 
 phone=0
 if [ "${1:-}" = --phone ]; then
@@ -74,17 +74,17 @@ if [ "$mode" = copy-to ] || [ "$mode" = verify ]; then
     command -v cmake >/dev/null 2>&1 || { echo "app-images.sh: cmake not found" >&2; exit 1; }
     case "$dir" in /*) ;; *) dir="$(pwd)/$dir" ;; esac
     if [ "$mode" = copy-to ]; then
-        var=PIN_IMAGES_DEST
+        var=MARVIN_IMAGES_DEST
     else
-        var=PIN_IMAGES_VERIFY
+        var=MARVIN_IMAGES_VERIFY
     fi
-    exec cmake -DPIN_SOURCE_DIR="$ROOT" -D"$var=$dir" -DPIN_IMAGES_PHONE="$phone" -P "$ROOT/cmake/app_images.cmake"
+    exec cmake -DMARVIN_SOURCE_DIR="$ROOT" -D"$var=$dir" -DMARVIN_IMAGES_PHONE="$phone" -P "$ROOT/cmake/app_images.cmake"
 fi
 
 names="$APP_IMAGES"
 [ "$phone" = 1 ] && names="$APP_IMAGES_PHONE"
 for name in $names; do
-    path="$(sed -n "s/^[[:space:]]*{[[:space:]]*\"$name\",[[:space:]]*PIN_IMAGE_FPGA,[^\"]*\"\([^\"]*\)\".*/\1/p" "$MANIFEST" | head -n 1)"
+    path="$(sed -n "s/^[[:space:]]*{[[:space:]]*\"$name\",[[:space:]]*MARVIN_IMAGE_FPGA,[^\"]*\"\([^\"]*\)\".*/\1/p" "$MANIFEST" | head -n 1)"
     if [ -z "$path" ]; then
         echo "app-images.sh: warning: image '$name' is not in the manifest" >&2
         continue

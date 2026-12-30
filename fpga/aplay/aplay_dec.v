@@ -1,5 +1,5 @@
 // aplay_dec: decoder for host-coded video lines (docs/reference/fpga-aplay.md#video-line-coding; C model
-// src/engine/pin_aplay_vcode.c, which is normative: this module must match it bit for bit).
+// src/engine/marvin_aplay_vcode.c, which is normative: this module must match it bit for bit).
 //
 // A coded line is 180 blocks of 8 output bytes (Cb Y Cr Y Cb Y Cr Y); each block: a 6-bit header
 // (b2:0 width code of the chroma bytes, b5:3 of the luma bytes; code 0..6 = width, 7 = 8 bits), then

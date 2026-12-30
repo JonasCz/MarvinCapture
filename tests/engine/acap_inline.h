@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Test shorthand: a record and its samples in one buffer, straight into pin_acap (no pin_ajoin). The
+/* Test shorthand: a record and its samples in one buffer, straight into marvin_acap (no marvin_ajoin). The
  * number of samples (0-7) stands in header byte 5 b2:0 and the samples (s16 LE L, R) follow the payload,
  * before a diagnostics trailer; the FPGA's records have neither. A line's video stands there as its 1440
  * bytes and is coded here. The sample index is extended here. */
@@ -25,24 +25,24 @@
 
 #include <string.h>
 
-#include "pin_acap.h"
-#include "pin_acapline.h"
+#include "marvin_acap.h"
+#include "marvin_acapline.h"
 
-static inline void acap_inline(pin_acap_t *a, const uint8_t *rec, unsigned len)
+static inline void acap_inline(marvin_acap_t *a, const uint8_t *rec, unsigned len)
 {
-    static uint64_t next;      /* of the one pin_acap_t in use */
+    static uint64_t next;      /* of the one marvin_acap_t in use */
     static uint8_t buf[8192];
-    if (!pin_acap_stats(a)->records)
+    if (!marvin_acap_stats(a)->records)
         next = 0;
-    if (!rec || len < PIN_ACAP_HEADER || len > sizeof(buf)) {
-        pin_acap_on_record(a, rec, len, next);
+    if (!rec || len < MARVIN_ACAP_HEADER || len > sizeof(buf)) {
+        marvin_acap_on_record(a, rec, len, next);
         return;
     }
-    unsigned n = rec[5] & 7u, tl = rec[5] & PIN_ACAP_5_DIAG ? PIN_ACAP_DIAG_TRAILER : 0;
+    unsigned n = rec[5] & 7u, tl = rec[5] & MARVIN_ACAP_5_DIAG ? MARVIN_ACAP_DIAG_TRAILER : 0;
     uint64_t idx = next + (((unsigned)(rec[3] | rec[4] << 8) - (unsigned)next) & 0xffffu);
     memcpy(buf, rec, len);
-    if (len < PIN_ACAP_HEADER + 4 * n + tl) {   /* not all there: byte 5 stays: malformed */
-        pin_acap_on_record(a, buf, len, idx);
+    if (len < MARVIN_ACAP_HEADER + 4 * n + tl) {  /* not all there: byte 5 stays: malformed */
+        marvin_acap_on_record(a, buf, len, idx);
         return;
     }
     const uint8_t *sp = rec + len - tl - 4 * n;
@@ -51,17 +51,17 @@ static inline void acap_inline(pin_acap_t *a, const uint8_t *rec, unsigned len)
         pcm[i] = (int16_t)(uint16_t)(sp[2 * i] | sp[2 * i + 1] << 8);
     unsigned end = (unsigned)(sp - rec);
     buf[5] &= 0xf8;
-    if ((buf[0] & (PIN_ACAP_H_PAYLOAD | PIN_ACAP_H_RAW)) == PIN_ACAP_H_PAYLOAD && !(buf[5] & PIN_ACAP_5_CODED) &&
-        end == PIN_ACAP_HEADER + 1440u) {
+    if ((buf[0] & (MARVIN_ACAP_H_PAYLOAD | MARVIN_ACAP_H_RAW)) == MARVIN_ACAP_H_PAYLOAD && !(buf[5] & MARVIN_ACAP_5_CODED) &&
+        end == MARVIN_ACAP_HEADER + 1440u) {
         size_t cl = 0;
-        if (pin_acapline_encode(rec + PIN_ACAP_HEADER, 1440, buf + PIN_ACAP_HEADER, sizeof(buf) - 64, &cl) != 0)
+        if (marvin_acapline_encode(rec + MARVIN_ACAP_HEADER, 1440, buf + MARVIN_ACAP_HEADER, sizeof(buf) - 64, &cl) != 0)
             return;
-        end = PIN_ACAP_HEADER + (unsigned)cl;
-        buf[5] |= PIN_ACAP_5_CODED;
+        end = MARVIN_ACAP_HEADER + (unsigned)cl;
+        buf[5] |= MARVIN_ACAP_5_CODED;
     }
     memcpy(buf + end, sp + 4 * n, tl);
-    pin_acap_on_record(a, buf, end + tl, idx);
-    pin_acap_on_audio(a, idx, pcm, n);
+    marvin_acap_on_record(a, buf, end + tl, idx);
+    marvin_acap_on_audio(a, idx, pcm, n);
     next = idx + n;
 }
 

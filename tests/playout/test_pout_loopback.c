@@ -148,9 +148,9 @@ static int run_hdv(const char *dir)
 
 int main(void)
 {
-    const char *dir = getenv("PIN_TEST_DATA");
+    const char *dir = getenv("MARVIN_TEST_DATA");
     if (!dir || !*dir) {
-        fprintf(stderr, "PIN_TEST_DATA not set, skipping\n");
+        fprintf(stderr, "MARVIN_TEST_DATA not set, skipping\n");
         return 77;
     }
     int r1 = run_dv(dir, "dv-pal.dv", 1);

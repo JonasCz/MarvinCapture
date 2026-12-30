@@ -23,13 +23,13 @@ most (owner, 2026-12-29: lean slightly towards avoiding them, not excessively). 
 
 | Step | Where |
 |---|---|
-| 1. HDV landings are not taken from a clock that runs on | `runs_on()`, `picture_there()`, `locate()` in `pin_retry_travel.c` |
-| 2. The return by the cheapest way; with damage and attempts left, back at once | `rt_reread_covered()`, `leave_quickly()` in `pin_retry_section.c`; `choose_forward()` in `pin_retry_travel.c` |
-| 3. The wait by expected cost | `pin_plan_hold()` in `pin_retryplan.c` |
-| 4. A change of direction counts 10 instead of 5 | `PIN_PLAN_WEAR_TURN` |
-| 5. Status "winding forward"; the wait with its reason and the return in the log; docs | `PIN_RETRY_PHASE_FORWARDING`, `hold_plan()`, `rt_return_log()` |
-| 6. The deck in the next recording, not read yet, is recognized and brought back | `found_after_end()`, `past_end_by_tc()`, `still_after_end()` in `pin_retry_travel.c` |
-| 7. The start of the next recording at the end of a re-read is new tape; what is left out there is counted | `stray_is_new()`, `rt_reread_tick()` in `pin_retry_travel.c` |
+| 1. HDV landings are not taken from a clock that runs on | `runs_on()`, `picture_there()`, `locate()` in `marvin_retry_travel.c` |
+| 2. The return by the cheapest way; with damage and attempts left, back at once | `rt_reread_covered()`, `leave_quickly()` in `marvin_retry_section.c`; `choose_forward()` in `marvin_retry_travel.c` |
+| 3. The wait by expected cost | `marvin_plan_hold()` in `marvin_retryplan.c` |
+| 4. A change of direction counts 10 instead of 5 | `MARVIN_PLAN_WEAR_TURN` |
+| 5. Status "winding forward"; the wait with its reason and the return in the log; docs | `MARVIN_RETRY_PHASE_FORWARDING`, `hold_plan()`, `rt_return_log()` |
+| 6. The deck in the next recording, not read yet, is recognized and brought back | `found_after_end()`, `past_end_by_tc()`, `still_after_end()` in `marvin_retry_travel.c` |
+| 7. The start of the next recording at the end of a re-read is new tape; what is left out there is counted | `stray_is_new()`, `rt_reread_tick()` in `marvin_retry_travel.c` |
 
 The wait `w` is the one with the least
 
@@ -93,7 +93,7 @@ By kind of tape, measured with a prototype of steps 2 to 4 (26869 s, 649 winds b
 implemented: ZR85 tape, slow: 884 -> 686 s, winds back 27 -> 31 (its errors are far apart: lone visits are right there). Isolated errors: no change.
 Periodic errors, slow: fewer seconds (-21 %) but 67 winds back for 31.
 
-**Random decks** (`test_pin_retry_decks`), how many fail (tape lost, doubled or out of order, or another check):
+**Random decks** (`test_marvin_retry_decks`), how many fail (tape lost, doubled or out of order, or another check):
 
 | Seeds | Before | Implemented |
 |---|---|---|

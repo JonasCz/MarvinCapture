@@ -19,13 +19,13 @@
 /*
  * ctest: a tape with DV, then HDV, then DV again (dvusb-dv-hdv-dv.bin: PAL DV 14
  * frames, HDV 1080i 50 pictures, NTSC DV 30 frames, as one dv image stream), captured
- * end to end through pin_api.h on the replay device from its start to its end:
+ * end to end through marvin_api.h on the replay device from its start to its end:
  *   - to files (raw DV / raw HDV, no scene split): "name.dv" with every PAL frame,
  *     "name-0002.m2t" starting with PAT, PMT and a picture with a sequence header,
  *     "name-0003.dv" with the NTSC frames (the replay drops the frame still being read
  *     at the end of the file);
  *   - to standard output ("-"): a pipe carries one format, so the capture ends at the
- *     change with PIN_STOP_ERROR and says why; what went out is every PAL frame;
+ *     change with MARVIN_STOP_ERROR and says why; what went out is every PAL frame;
  *   - as DV AVI with aspect 16:9, aspect_hdv 4:3 and a title: each file gets its own kind's
  *     aspect and the title where its format has one, so both AVIs (the one opened after the HDV
  *     file too) read back (libavformat) as 16:9 with the title, and the raw .m2t has it as its
@@ -98,26 +98,26 @@ static int gop_start(const unsigned char *p)
 
 /* Plays the tape from its start (the replay winds back in 2 s, then PLAY and the capture
  * start together) and waits for the capture to end; returns the final status. */
-static pin_status_snapshot_t capture_tape(const char *dump, const pin_capture_opts_t *opts)
+static marvin_status_snapshot_t capture_tape(const char *dump, const marvin_capture_opts_t *opts)
 {
-    pin_session_t *s = pin_test_open_replay(dump);
-    pin_test_prepare_dv(s);
-    pin_status_snapshot_t snap;
+    marvin_session_t *s = marvin_test_open_replay(dump);
+    marvin_test_prepare_dv(s);
+    marvin_status_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     snap.size = sizeof(snap);
-    CHECK(pin_deck(s, PIN_DECK_CMD_REW) == PIN_OK);
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_REW) == MARVIN_OK);
     int stopped = 0;
     for (int i = 0; i < 300 && !stopped; i++) {
-        pin_test_sleep_ms(20);
-        pin_get_status(s, &snap);
-        stopped = snap.deck == PIN_DECK_STOPPED;
+        marvin_test_sleep_ms(20);
+        marvin_get_status(s, &snap);
+        stopped = snap.deck == MARVIN_DECK_STOPPED;
     }
     CHECK(stopped);
-    CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
-    CHECK(pin_capture_start(s, opts, 1) == PIN_OK);
-    pin_test_wait_capture_end(s, 20000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
-    pin_close(s);
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_PLAY) == MARVIN_OK);
+    CHECK(marvin_capture_start(s, opts, 1) == MARVIN_OK);
+    marvin_test_wait_capture_end(s, 20000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    marvin_close(s);
     return snap;
 }
 
@@ -194,14 +194,14 @@ static void check_ts_title(const char *path, const char *title)
 
 int main(int argc, char **argv)
 {
-    pin_test_setenv("PIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
-    pin_test_setenv("PIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
+    marvin_test_setenv("MARVIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
+    marvin_test_setenv("MARVIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
     CHECK(argc == 2);
     char dump[4096], pal_path[4096], ntsc_path[4096];
     snprintf(dump, sizeof(dump), "%s/dvusb-dv-hdv-dv.bin", argv[1]);
     snprintf(pal_path, sizeof(pal_path), "%s/dv-pal-32k.dv", argv[1]);
     snprintf(ntsc_path, sizeof(ntsc_path), "%s/dv-ntsc.dv", argv[1]);
-    pin_test_require_fixture(dump);
+    marvin_test_require_fixture(dump);
     file_t pal = read_file(pal_path), ntsc = read_file(ntsc_path);
 
     /* 1. to files: .dv, .m2t, .dv */
@@ -210,18 +210,18 @@ int main(int argc, char **argv)
                             "mixed_kind-0002.dv", "mixed_kind-0003.m2t" };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
         remove(names[i]);
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, "mixed_kind", sizeof(opts.path) - 1);
-    opts.format_dv = PIN_FMT_DV_RAW;
-    opts.format_hdv = PIN_FMT_HDV_TS;
-    pin_status_snapshot_t snap = capture_tape(dump, &opts);
-    CHECK_EQ_I(snap.stop_reason, PIN_STOP_END_OF_TAPE);
+    opts.format_dv = MARVIN_FMT_DV_RAW;
+    opts.format_hdv = MARVIN_FMT_HDV_TS;
+    marvin_status_snapshot_t snap = capture_tape(dump, &opts);
+    CHECK_EQ_I(snap.stop_reason, MARVIN_STOP_END_OF_TAPE);
     printf("captured %llu unit(s), %llu with errors\n", (unsigned long long)snap.frames,
            (unsigned long long)snap.frames_error);
     CHECK(snap.frames_error == 0);
     for (size_t i = 3; i < sizeof(names) / sizeof(names[0]); i++)
-        CHECK(!pin_test_file_exists(names[i]));
+        CHECK(!marvin_test_file_exists(names[i]));
     file_t f1 = read_file("mixed_kind.dv"), f2 = read_file("mixed_kind-0002.m2t"),
            f3 = read_file("mixed_kind-0003.dv");
     printf("files: %ld PAL frame(s), %ld TS packet(s), %ld NTSC frame(s)\n", f1.len / 144000,
@@ -243,14 +243,14 @@ int main(int argc, char **argv)
     CHECK(saved >= 0);
     CHECK(DUP2(fd, 1) >= 0);
     CLOSE(fd);
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, "-", sizeof(opts.path) - 1);
     snap = capture_tape(dump, &opts);
     fflush(stdout);
     CHECK(DUP2(saved, 1) >= 0);
     CLOSE(saved);
     printf("pipe: %s\n", snap.stop_text);
-    CHECK_EQ_I(snap.stop_reason, PIN_STOP_ERROR);
+    CHECK_EQ_I(snap.stop_reason, MARVIN_STOP_ERROR);
     CHECK(strstr(snap.stop_text, "the input changed from DV to HDV; a pipe carries one format only"));
     file_t p = read_file("mixed_kind_pipe.out");
     CHECK(p.len == pal.len && !memcmp(p.data, pal.data, (size_t)pal.len));
@@ -262,19 +262,19 @@ int main(int argc, char **argv)
                                 "mixed_kind_avi-0004.avi", "mixed_kind_avi-0004.m2t" };
     for (size_t i = 0; i < sizeof(avi_names) / sizeof(avi_names[0]); i++)
         remove(avi_names[i]);
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, "mixed_kind_avi", sizeof(opts.path) - 1);
     strncpy(opts.title, "Mixed tape", sizeof(opts.title) - 1);
-    opts.format_dv = PIN_FMT_DV_AVI;
-    opts.format_hdv = PIN_FMT_HDV_TS;
-    opts.aspect = PIN_ASPECT_16_9;
-    opts.aspect_hdv = PIN_ASPECT_4_3;
+    opts.format_dv = MARVIN_FMT_DV_AVI;
+    opts.format_hdv = MARVIN_FMT_HDV_TS;
+    opts.aspect = MARVIN_ASPECT_16_9;
+    opts.aspect_hdv = MARVIN_ASPECT_4_3;
     snap = capture_tape(dump, &opts);
-    CHECK_EQ_I(snap.stop_reason, PIN_STOP_END_OF_TAPE);
+    CHECK_EQ_I(snap.stop_reason, MARVIN_STOP_END_OF_TAPE);
     CHECK(snap.frames_error == 0);
-    CHECK(pin_test_file_exists(avi_names[0]) && pin_test_file_exists(avi_names[1]) &&
-          pin_test_file_exists(avi_names[2]));
-    CHECK(!pin_test_file_exists(avi_names[3]) && !pin_test_file_exists(avi_names[4]));
+    CHECK(marvin_test_file_exists(avi_names[0]) && marvin_test_file_exists(avi_names[1]) &&
+          marvin_test_file_exists(avi_names[2]));
+    CHECK(!marvin_test_file_exists(avi_names[3]) && !marvin_test_file_exists(avi_names[4]));
     probed_t a1 = probe(avi_names[0]), a3 = probe(avi_names[2]);
     CHECK(a1.height == 576 && a1.frames == pal.len / 144000);
     CHECK(a3.height == 480 && a3.frames == ntsc.len / 120000);
@@ -286,18 +286,18 @@ int main(int argc, char **argv)
     /* 4. a tape that starts on HDV: raw .m2t, then DV AVI with aspect 16:9 (not aspect_hdv's 4:3) */
     char hdv_dv[4096];
     snprintf(hdv_dv, sizeof(hdv_dv), "%s/dvusb-hdv-dv.bin", argv[1]);
-    pin_test_require_fixture(hdv_dv);
+    marvin_test_require_fixture(hdv_dv);
     const char *hd_names[] = { "mixed_kind_hdv.m2t", "mixed_kind_hdv-0002.avi", "mixed_kind_hdv-0003.avi",
                                "mixed_kind_hdv-0003.m2t", "mixed_kind_hdv.avi" };
     for (size_t i = 0; i < sizeof(hd_names) / sizeof(hd_names[0]); i++)
         remove(hd_names[i]);
     strncpy(opts.path, "mixed_kind_hdv", sizeof(opts.path) - 1);
     snap = capture_tape(hdv_dv, &opts);
-    CHECK_EQ_I(snap.stop_reason, PIN_STOP_END_OF_TAPE);
+    CHECK_EQ_I(snap.stop_reason, MARVIN_STOP_END_OF_TAPE);
     CHECK(snap.frames_error == 0);
-    CHECK(pin_test_file_exists(hd_names[0]) && pin_test_file_exists(hd_names[1]));
+    CHECK(marvin_test_file_exists(hd_names[0]) && marvin_test_file_exists(hd_names[1]));
     for (size_t i = 2; i < sizeof(hd_names) / sizeof(hd_names[0]); i++)
-        CHECK(!pin_test_file_exists(hd_names[i]));
+        CHECK(!marvin_test_file_exists(hd_names[i]));
     check_ts_title(hd_names[0], "Mixed tape");
     probed_t h2 = probe(hd_names[1]);
     CHECK(h2.height == 576 && h2.frames == 50 && h2.dar_num == 16 && h2.dar_den == 9);

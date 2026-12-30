@@ -23,7 +23,7 @@
 
 #include "pout_csr.h"
 
-#include "pinnacle_1394.h"
+#include "marvin_hw_1394.h"
 
 #include <stdio.h>
 #include <string.h>

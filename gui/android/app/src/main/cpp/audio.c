@@ -20,7 +20,7 @@
  * Audio with AAudio (NDK): one output stream, with two reasons to run it.
  *
  * 1. The live monitor (audible): the stream's data callback pumps the core's PCM ring
- *    (pin_monitor_read, 48 kHz s16 interleaved stereo) straight into the stream's buffer. Port
+ *    (marvin_monitor_read, 48 kHz s16 interleaved stereo) straight into the stream's buffer. Port
  *    of the macOS CoreAudioMonitor: all buffering is the core's (a read gives a whole
  *    buffer or nothing), so this is a dumb pump plus a restart when the output device changes (headphones).
  *    The callback runs on AAudio's real-time thread: it only TRY-locks the session lock
@@ -38,7 +38,7 @@
  * The stream exists while either reason holds; a change of the performance mode reopens it.
  *
  * A monitor can also play a file player's sound (audioAttachPlayer, the library's player, with
- * a monitor of its own): the callback then pulls pin_player_audio_read, which keeps the sound in
+ * a monitor of its own): the callback then pulls marvin_player_audio_read, which keeps the sound in
  * step with the picture given the stream's latency (its buffer).
  */
 
@@ -48,14 +48,14 @@
 #include <string.h>
 
 #include "jni_util.h"
-#include "pin_api.h"
+#include "marvin_api.h"
 
 #define RATE 48000
 
 typedef struct {
     pthread_mutex_t lock;     /* session, player; try-locked by the callback */
-    pin_session_t *session;
-    pin_player_t *player;     /* instead of a session */
+    marvin_session_t *session;
+    marvin_player_t *player;  /* instead of a session */
     int latency_frames;       /* the open stream's buffer: how late what is written is heard */
 
     pthread_mutex_t ctl;      /* stream start / stop / restart */
@@ -74,10 +74,10 @@ static aaudio_data_callback_result_t monitor_cb(AAudioStream *st, void *user, vo
     if (__atomic_load_n(&m->want_audible, __ATOMIC_RELAXED) && pthread_mutex_trylock(&m->lock) == 0) {
         if (m->player) {
             double latency = (__atomic_load_n(&m->latency_frames, __ATOMIC_RELAXED) + n) / (double)RATE;
-            pin_player_audio_read(m->player, out, n, latency);
+            marvin_player_audio_read(m->player, out, n, latency);
             played = n;
         } else if (m->session) {
-            int got = pin_monitor_read(m->session, out, n);
+            int got = marvin_monitor_read(m->session, out, n);
             played = got < 0 ? 0 : got > n ? n : got;
         }
         pthread_mutex_unlock(&m->lock);
@@ -202,12 +202,12 @@ MJ_FN(void, audioAttach)(JNIEnv *env, jclass c, jlong h, jlong session)
     if (!m)
         return;
     pthread_mutex_lock(&m->lock);
-    m->session = (pin_session_t *)(intptr_t)session;
+    m->session = (marvin_session_t *)(intptr_t)session;
     m->player = NULL;
     pthread_mutex_unlock(&m->lock);
 }
 
-/* Plays a file player's sound instead of a session's. Detach before pin_player_close(). */
+/* Plays a file player's sound instead of a session's. Detach before marvin_player_close(). */
 MJ_FN(void, audioAttachPlayer)(JNIEnv *env, jclass c, jlong h, jlong player)
 {
     (void)env; (void)c;
@@ -216,7 +216,7 @@ MJ_FN(void, audioAttachPlayer)(JNIEnv *env, jclass c, jlong h, jlong player)
         return;
     pthread_mutex_lock(&m->lock);
     m->session = NULL;
-    m->player = (pin_player_t *)(intptr_t)player;
+    m->player = (marvin_player_t *)(intptr_t)player;
     pthread_mutex_unlock(&m->lock);
 }
 

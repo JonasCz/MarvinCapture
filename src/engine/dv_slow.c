@@ -177,7 +177,7 @@ static void copy_add(dv_slow_t *h, const uint8_t *f, int first)
         int bad = 0;
         for (size_t i = 0; i < h->len / DV_BLOCK_SIZE && !bad; i++)
             bad = h->map[i] > DV_BLOCK_SUSPECT;
-        /* TODO: this loop and the one in merge_into() (pin_retry.c) could become one function next to the
+        /* TODO: this loop and the one in merge_into() (marvin_retry.c) could become one function next to the
          * grading (dv_error.h), something like dv_error_merge(best, map, other, other_map, len, audio);
          * audio: by block, all of it or none (the retry's audio_whole). */
         if (bad && dv_error_block_map(f, h->len, NULL, 0, m) >= 0)

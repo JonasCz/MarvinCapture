@@ -8,7 +8,7 @@ namespace PinnacleCapture.ViewModels;
 /// attempts per section and the seconds at the start of a capture whose damage is not
 /// re-read. Everything else (how far to wind, how, the preroll, where held tape is kept, what damage
 /// counts) is automatic in the core; the CLI can still set it. Ranges, defaults and help texts come
-/// from the core (pin_retry_setting_range / _help); stored per device by MainViewModel
+/// from the core (marvin_retry_setting_range / _help); stored per device by MainViewModel
 /// (gui.retry_attempts_dv, gui.retry_ignore_dv, the same with _hdv).
 /// </summary>
 public sealed partial class RetryOptionsViewModel : ObservableObject
@@ -39,15 +39,15 @@ public sealed partial class RetryOptionsViewModel : ObservableObject
     private static int Whole(double v, int fallback) => double.IsNaN(v) ? fallback : (int)Math.Round(v);
 
     /// <summary>Into the capture options (the core clamps what is out of range; 0 = automatic).</summary>
-    public void ApplyTo(ref PinCaptureOpts o)
+    public void ApplyTo(ref MarvinCaptureOpts o)
     {
         o.RetryAttempts = Whole(Attempts, 0);
         o.RetryIgnoreS = Whole(IgnoreStartSeconds, 0);
         o.RetryWindowS = 0;
         o.RetryPrerollS = 0;
-        o.RetryTrigger = (int)PinRetryOn.AnyDamage;
-        o.RetryMode = (int)PinRetryMode.Auto;
-        o.RetryWind = (int)PinRetryBack.Auto;
-        o.RetryStorage = (int)PinRetryStorage.Auto;
+        o.RetryTrigger = (int)MarvinRetryOn.AnyDamage;
+        o.RetryMode = (int)MarvinRetryMode.Auto;
+        o.RetryWind = (int)MarvinRetryBack.Auto;
+        o.RetryStorage = (int)MarvinRetryStorage.Auto;
     }
 }

@@ -35,7 +35,7 @@ struct SourceCard: View {
                 .frame(maxWidth: .infinity)
             // The device itself is in the pop-up; only the USB-hub warning is worth a line of its own.
             if let d = model.selectedDevice, d.isBehindHub { HubWarning(device: d) }
-            // An input the core cannot bring up (pin_input_available) is a disabled segment with the
+            // An input the core cannot bring up (marvin_input_available) is a disabled segment with the
             // core's reason as its tooltip and as the caption below.
             InputSegments(
                 labels: ["DV / HDV", "S-Video", "Composite"],

@@ -118,7 +118,7 @@
 #define FX2FW_FEAT_POWER 0x40 /* 1.3: POWER op (PA1 power enable: 500/510/700/710, full build) */
 /* fw 0.6 (full build): alt 3 sets EPxFIFOCFG.ZEROLENIN on EP2 / EP6 (0x4C), so the dv image's PKTEND on an
  * empty buffer goes out as a zero-length packet. The host reads DV in transfers larger than 512 B only
- * with this bit (pinnacle_mode_usbq_fw). Minimal build: the same alt 3 value, bit not
+ * with this bit (marvin_hw_mode_usbq_fw). Minimal build: the same alt 3 value, bit not
  * advertised (no FPGA, no DV path). */
 #define FX2FW_FEAT_ZEROLENIN 0x80
 

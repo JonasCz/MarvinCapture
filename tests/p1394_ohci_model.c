@@ -47,8 +47,8 @@ static int sclk(const p1394_ohci_model_t *m) { return (m->hc & P1394_HC_LPS) != 
 
 static int may_master(const p1394_ohci_model_t *m)
 {
-    return (m->command & 4) && (m->ctl & PIN_PCI_CTL_PARK) && (m->ctl & PIN_PCI_CTL_TARGET) &&
-           (m->ctl & PIN_PCI_CTL_ENABLE);
+    return (m->command & 4) && (m->ctl & MARVIN_PCI_CTL_PARK) && (m->ctl & MARVIN_PCI_CTL_TARGET) &&
+           (m->ctl & MARVIN_PCI_CTL_ENABLE);
 }
 
 static void dma_write(p1394_ohci_model_t *m, uint32_t addr, uint32_t data)
@@ -535,7 +535,7 @@ static void reg_write(p1394_ohci_model_t *m, unsigned off, uint32_t v)
 static void i2c_access(p1394_ohci_model_t *m)
 {
     unsigned long long now = p1394_now_ms();
-    if (m->keepalive_limit_ms && m->last_access_ms && (m->ctl & PIN_PCI_CTL_ENABLE) &&
+    if (m->keepalive_limit_ms && m->last_access_ms && (m->ctl & MARVIN_PCI_CTL_ENABLE) &&
         now - m->last_access_ms > m->keepalive_limit_ms) {
         m->ctl = 0;                    /* switched off (soft): cycles refused until enabled again */
         m->keepalive_expired = 1;
@@ -543,7 +543,7 @@ static void i2c_access(p1394_ohci_model_t *m)
     m->last_access_ms = now;
 }
 
-int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
+int p1394_ohci_entry(void *user, marvin_pci_entry_t *e, marvin_pci_reply_t *r)
 {
     p1394_ohci_model_t *m = user;
     memset(r, 0, sizeof(*r));
@@ -552,12 +552,12 @@ int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
     i2c_access(m);
     m->cycles = (m->cycles + m->cycles_per_entry) % 64000u;
     switch (e->op) {
-    case PIN_PCI_OP_CTL: {
-        int parked = (m->ctl & PIN_PCI_CTL_PARK) != 0;
-        m->ctl = (uint8_t)(e->data & ~PIN_PCI_CTL_CLEAR_FAULT);
-        if (e->data & PIN_PCI_CTL_CLEAR_FAULT)
+    case MARVIN_PCI_OP_CTL: {
+        int parked = (m->ctl & MARVIN_PCI_CTL_PARK) != 0;
+        m->ctl = (uint8_t)(e->data & ~MARVIN_PCI_CTL_CLEAR_FAULT);
+        if (e->data & MARVIN_PCI_CTL_CLEAR_FAULT)
             m->keepalive_expired = 0;
-        if (!parked && (m->ctl & PIN_PCI_CTL_PARK) && m->nstale) {
+        if (!parked && (m->ctl & MARVIN_PCI_CTL_PARK) && m->nstale) {
             /* the earlier session's pending writes go through as soon as the bus is granted */
             uint32_t cmd = m->command;
             m->command |= 4;
@@ -568,44 +568,44 @@ int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
         }
         return 0;
     }
-    case PIN_PCI_OP_RAM_WR:
+    case MARVIN_PCI_OP_RAM_WR:
         if (e->addr + 4 > m->map.ram_size) {
-            r->status = PIN_PCI_ST_BADOP;
+            r->status = MARVIN_PCI_ST_BADOP;
             return 0;
         }
         put32(m->ram + e->addr, e->data);
         m->ram_writes++;
         return 0;
-    case PIN_PCI_OP_RAM_RD:
+    case MARVIN_PCI_OP_RAM_RD:
         if (e->addr + 4 > m->map.ram_size) {
-            r->status = PIN_PCI_ST_BADOP;
+            r->status = MARVIN_PCI_ST_BADOP;
             return 0;
         }
         r->data = get32(m->ram + e->addr);
         return 0;
-    case PIN_PCI_OP_CYCLE:
+    case MARVIN_PCI_OP_CYCLE:
         break;
     default:
-        r->status = PIN_PCI_ST_BADOP;
+        r->status = MARVIN_PCI_ST_BADOP;
         return 0;
     }
-    if (!(m->ctl & PIN_PCI_CTL_ENABLE)) {
-        r->status = PIN_PCI_ST_REFUSED;
+    if (!(m->ctl & MARVIN_PCI_CTL_ENABLE)) {
+        r->status = MARVIN_PCI_ST_REFUSED;
         return 0;
     }
     if (m->gnt_timeouts) {
         m->gnt_timeouts--;
-        r->status = PIN_PCI_ST_NOGRANT;
+        r->status = MARVIN_PCI_ST_NOGRANT;
         return 0;
     }
-    if (e->cmd == PIN_PCI_CMD_CFG_RD || e->cmd == PIN_PCI_CMD_CFG_WR) {
+    if (e->cmd == MARVIN_PCI_CMD_CFG_RD || e->cmd == MARVIN_PCI_CMD_CFG_WR) {
         m->cfg_cycles++;
         unsigned reg = e->addr & 0xfc;
-        int wr = e->cmd == PIN_PCI_CMD_CFG_WR;
+        int wr = e->cmd == MARVIN_PCI_CMD_CFG_WR;
         if (m->cfg_not_ready) {          /* still in reset: no DEVSEL#, writes are lost */
             m->cfg_not_ready--;
             m->master_aborts++;
-            r->status = PIN_PCI_ST_MABORT;
+            r->status = MARVIN_PCI_ST_MABORT;
             r->data = 0xffffffffu;
             return 0;
         }
@@ -637,22 +637,22 @@ int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
         }
         return 0;
     }
-    if (e->cmd == PIN_PCI_CMD_MEM_RD || e->cmd == PIN_PCI_CMD_MEM_WR) {
+    if (e->cmd == MARVIN_PCI_CMD_MEM_RD || e->cmd == MARVIN_PCI_CMD_MEM_WR) {
         m->mem_cycles++;
         if (!(m->command & 2) || e->addr < m->bar0 || e->addr >= m->bar0 + 0x1000u) {
             m->master_aborts++;
-            r->status = PIN_PCI_ST_MABORT;
+            r->status = MARVIN_PCI_ST_MABORT;
             r->data = 0xffffffffu;
             return 0;
         }
         unsigned off = e->addr - m->bar0;
-        if (e->cmd == PIN_PCI_CMD_MEM_WR)
+        if (e->cmd == MARVIN_PCI_CMD_MEM_WR)
             reg_write(m, off, e->data);
         else
             r->data = reg_read(m, off);
         return 0;
     }
-    r->status = PIN_PCI_ST_BADOP;
+    r->status = MARVIN_PCI_ST_BADOP;
     return 0;
 }
 
@@ -703,7 +703,7 @@ int p1394_ohci_reg_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n
 
 /* Encodes the queued DMA writes as stream type 2 records (type 2, then type 3 while addresses
  * continue) and feeds them to the transport. */
-int p1394_ohci_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
+int p1394_ohci_poll(void *user, marvin_hw_1394_t *l, unsigned timeout_ms)
 {
     p1394_ohci_model_t *m = user;
     (void)timeout_ms;

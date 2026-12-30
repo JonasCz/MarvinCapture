@@ -62,7 +62,7 @@ static void on_audio(void *user, const uint8_t *f, int len, int64_t cam, int sr,
     g->cam[g->n++] = cam;
 }
 
-static void on_error(void *user, pin_status_t e)
+static void on_error(void *user, marvin_status_t e)
 {
     (void)user;
     (void)e;

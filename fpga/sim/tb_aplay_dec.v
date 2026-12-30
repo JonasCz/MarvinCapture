@@ -1,5 +1,5 @@
 // tb_aplay_dec: the aplay line decoder (fpga/aplay/aplay_dec.v) alone against the C model
-// (src/engine/pin_aplay_vcode.c) on a stream from aplay_dec_gen.c: raw lines update the reference,
+// (src/engine/marvin_aplay_vcode.c) on a stream from aplay_dec_gen.c: raw lines update the reference,
 // coded lines (1-D / 2-D, cut short, extra bytes) are fed with random gaps (input not ready / not
 // valid) as the record parser would, eof the cycle after the last byte; every decoded byte, its
 // address and the count are compared. Records flagged abort (desc b8): clr for 2 cycles after half

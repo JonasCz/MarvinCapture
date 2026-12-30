@@ -37,7 +37,7 @@
 #endif
 
 #include "sinks_internal.h"
-#include "../core/pin_fs.h"
+#include "../core/marvin_fs.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -161,10 +161,10 @@ static uint8_t *moov_with_rap(const uint8_t *b, size_t len, long long *out_len)
 
 long long mov_add_rap_group(const char *path)
 {
-    long long added = -1, size = pin_fs_size(path), pos = 0, moov_at = -1, new_len = 0;
+    long long added = -1, size = marvin_fs_size(path), pos = 0, moov_at = -1, new_len = 0;
     uint8_t *moov = NULL, *out = NULL;
     size_t moov_len = 0;
-    FILE *f = pin_fs_fopen(path, "r+b");
+    FILE *f = marvin_fs_fopen(path, "r+b");
     if (!f)
         return -1;
 

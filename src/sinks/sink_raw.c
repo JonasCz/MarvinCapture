@@ -20,15 +20,15 @@
  * .dv / .ts passthrough: the units byte for byte. The sink itself adds nothing, hence
  * supports_title = 0: a raw .dv has no place for a title, and a raw .m2t / .ts
  * gets its title as a DVB SDT packet the session puts among the units
- * (hdv_emit_psi() in pin_session.c).
+ * (hdv_emit_psi() in marvin_session.c).
  */
 
-#include "pin_sink.h"
+#include "marvin_sink.h"
 #include "sinks_internal.h"
 #include "../engine/dv_subcode.h"
-#include "../core/pin_log.h"
-#include "../core/pin_fs.h"
-#include "pin_stdout.h"
+#include "../core/marvin_log.h"
+#include "../core/marvin_fs.h"
+#include "marvin_stdout.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,11 +36,11 @@
 
 typedef struct {
     FILE *f;
-    uint64_t io_left;         /* bytes the file may still take: the test seam PIN_TEST_WRITE_FAIL_AFTER */
-    int to_stdout;            /* path "-": pin_stdout_write(), no file */
-    pin_kind_t kind;
-    pin_sink_status_t st;
-    pin_sink_status_pub_t pub;   /* st as of the last call, for other threads */
+    uint64_t io_left;         /* bytes the file may still take: the test seam MARVIN_TEST_WRITE_FAIL_AFTER */
+    int to_stdout;            /* path "-": marvin_stdout_write(), no file */
+    marvin_kind_t kind;
+    marvin_sink_status_t st;
+    marvin_sink_status_pub_t pub;  /* st as of the last call, for other threads */
 } raw_priv_t;
 
 static int is_valid_dv_unit_len(size_t len)
@@ -49,104 +49,104 @@ static int is_valid_dv_unit_len(size_t len)
            len == (size_t)DV_SEQ_COUNT_PAL * DV_SEQ_SIZE;
 }
 
-static pin_status_t raw_open_call(pin_sink_t *s, const char *path, const pin_sink_params_t *params)
+static marvin_status_t raw_open_call(marvin_sink_t *s, const char *path, const marvin_sink_params_t *params)
 {
     raw_priv_t *p = s->priv;
     p->kind = params->kind;
-    if (pin_path_is_stdout(path)) {
-        pin_stdout_prepare();
+    if (marvin_path_is_stdout(path)) {
+        marvin_stdout_prepare();
         p->to_stdout = 1;
-        return PIN_OK;
+        return MARVIN_OK;
     }
-    p->f = pin_fs_fopen(path, "wb");
+    p->f = marvin_fs_fopen(path, "wb");
     if (!p->f) {
-        p->st.last_error = PIN_ERR_IO;
-        return PIN_ERR_IO;
+        p->st.last_error = MARVIN_ERR_IO;
+        return MARVIN_ERR_IO;
     }
     setvbuf(p->f, NULL, _IOFBF, 4 << 20);
-    p->io_left = pin_sink_fault_budget();
-    return PIN_OK;
+    p->io_left = marvin_sink_fault_budget();
+    return MARVIN_OK;
 }
 
-static pin_status_t raw_write_unit_call(pin_sink_t *s, const uint8_t *data, size_t len)
+static marvin_status_t raw_write_unit_call(marvin_sink_t *s, const uint8_t *data, size_t len)
 {
     raw_priv_t *p = s->priv;
     if (!p->f && !p->to_stdout)
-        return PIN_ERR_STATE;
+        return MARVIN_ERR_STATE;
 
     /* HDV pictures vary in size (a GOP's worth of TS packets); only DV
-     * frames have a fixed, checkable size; this is the check pin_sink.h
+     * frames have a fixed, checkable size; this is the check marvin_sink.h
      * asks every sink to make. */
-    if (p->kind == PIN_KIND_DV && !is_valid_dv_unit_len(len)) {
+    if (p->kind == MARVIN_KIND_DV && !is_valid_dv_unit_len(len)) {
         p->st.units_damaged++;
-        pin_logf(PIN_LOG_WARN, "sink_raw: dropping a %zu-byte DV unit (not 10 or 12 whole "
+        marvin_logf(MARVIN_LOG_WARN, "sink_raw: dropping a %zu-byte DV unit (not 10 or 12 whole "
                                 "DIF sequences)\n", len);
-        return PIN_OK;
+        return MARVIN_OK;
     }
 
     if (p->to_stdout) {
-        int rc = pin_stdout_write(data, len);
-        if (rc != PIN_STDOUT_OK) {
-            p->st.pipe_closed = rc == PIN_STDOUT_CLOSED;
-            p->st.last_error = PIN_ERR_IO;
-            return PIN_ERR_IO;
+        int rc = marvin_stdout_write(data, len);
+        if (rc != MARVIN_STDOUT_OK) {
+            p->st.pipe_closed = rc == MARVIN_STDOUT_CLOSED;
+            p->st.last_error = MARVIN_ERR_IO;
+            return MARVIN_ERR_IO;
         }
-    } else if (pin_sink_fault_fwrite(data, len, p->f, &p->io_left) != len) {
-        p->st.last_error = PIN_ERR_IO;
-        return PIN_ERR_IO;
+    } else if (marvin_sink_fault_fwrite(data, len, p->f, &p->io_left) != len) {
+        p->st.last_error = MARVIN_ERR_IO;
+        return MARVIN_ERR_IO;
     }
     p->st.bytes_written += len;
     p->st.units_written++;
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
-static pin_status_t raw_close(pin_sink_t *s)
+static marvin_status_t raw_close(marvin_sink_t *s)
 {
     raw_priv_t *p = s->priv;
-    pin_status_t rc = PIN_OK;
+    marvin_status_t rc = MARVIN_OK;
     if (p->f) {
         if (fclose(p->f) != 0)
-            rc = PIN_ERR_IO;
+            rc = MARVIN_ERR_IO;
         p->f = NULL;
     }
-    pin_sink_status_pub_destroy(&p->pub);
+    marvin_sink_status_pub_destroy(&p->pub);
     free(p);
     free(s);
     return rc;
 }
 
-static pin_status_t raw_open(pin_sink_t *s, const char *path, const pin_sink_params_t *params)
+static marvin_status_t raw_open(marvin_sink_t *s, const char *path, const marvin_sink_params_t *params)
 {
-    pin_status_t r = raw_open_call(s, path, params);
+    marvin_status_t r = raw_open_call(s, path, params);
     raw_priv_t *p = s->priv;
-    pin_sink_status_publish(&p->pub, &p->st);
+    marvin_sink_status_publish(&p->pub, &p->st);
     return r;
 }
 
-static pin_status_t raw_write_unit(pin_sink_t *s, const uint8_t *data, size_t len)
+static marvin_status_t raw_write_unit(marvin_sink_t *s, const uint8_t *data, size_t len)
 {
-    pin_status_t r = raw_write_unit_call(s, data, len);
+    marvin_status_t r = raw_write_unit_call(s, data, len);
     raw_priv_t *p = s->priv;
-    pin_sink_status_publish(&p->pub, &p->st);
+    marvin_sink_status_publish(&p->pub, &p->st);
     return r;
 }
 
-static void raw_get_status(pin_sink_t *s, pin_sink_status_t *out)
+static void raw_get_status(marvin_sink_t *s, marvin_sink_status_t *out)
 {
     raw_priv_t *p = s->priv;
-    pin_sink_status_read(&p->pub, out);
+    marvin_sink_status_read(&p->pub, out);
 }
 
-pin_sink_t *sink_raw_create(void)
+marvin_sink_t *sink_raw_create(void)
 {
-    pin_sink_t *s = calloc(1, sizeof(*s));
+    marvin_sink_t *s = calloc(1, sizeof(*s));
     raw_priv_t *p = calloc(1, sizeof(*p));
     if (!s || !p) {
         free(s);
         free(p);
         return NULL;
     }
-    pin_sink_status_pub_init(&p->pub);
+    marvin_sink_status_pub_init(&p->pub);
     s->priv = p;
     s->open = raw_open;
     s->write_unit = raw_write_unit;

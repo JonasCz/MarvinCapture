@@ -18,10 +18,10 @@
 
 /*
  * ctest: the capture device disappears during a capture (USB unplug). The replay
- * device fakes it (PIN_REPLAY_UNPLUG_AFTER=<frames>) and the session goes through
+ * device fakes it (MARVIN_REPLAY_UNPLUG_AFTER=<frames>) and the session goes through
  * the same stream_failed() path as a real LIBUSB_ERROR_NO_DEVICE: the open file
  * must be finalised (raw DV whole frames, DV AVI with its idx1 index, HDV TS whole
- * packets), the stop reason must be PIN_STOP_DEVICE_LOST (abnormal), the session
+ * packets), the stop reason must be MARVIN_STOP_DEVICE_LOST (abnormal), the session
  * ends in ERROR, the stop text names the file, and a new session opens afterwards.
  *
  * Usage: test_replay_unplug <dv_frames_file.dv> <hdv.ts> (both made at test time, see
@@ -63,40 +63,40 @@ static int file_contains(const char *path, const char *needle)
 static void run_case(const char *trace, const char *base, const char *ext, int dv_fmt, int hdv_fmt,
                      const char *unplug_after)
 {
-    pin_test_setenv("PIN_REPLAY_UNPLUG_AFTER", unplug_after);
-    pin_session_t *s = pin_test_open_replay(trace);
-    pin_test_prepare_dv(s);
+    marvin_test_setenv("MARVIN_REPLAY_UNPLUG_AFTER", unplug_after);
+    marvin_session_t *s = marvin_test_open_replay(trace);
+    marvin_test_prepare_dv(s);
 
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, base, sizeof(opts.path) - 1);
-    opts.format_dv = (pin_format_t)dv_fmt;
-    opts.format_hdv = (pin_format_t)hdv_fmt;
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
+    opts.format_dv = (marvin_format_t)dv_fmt;
+    opts.format_hdv = (marvin_format_t)hdv_fmt;
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
 
-    pin_status_snapshot_t snap;
-    pin_test_wait_state(s, PIN_STATE_ERROR, -1, 10000, &snap); /* no hang */
-    CHECK(snap.state == PIN_STATE_ERROR);
-    CHECK(snap.stop_reason == PIN_STOP_DEVICE_LOST);
-    CHECK(pin_stop_reason_abnormal(snap.stop_reason));
+    marvin_status_snapshot_t snap;
+    marvin_test_wait_state(s, MARVIN_STATE_ERROR, -1, 10000, &snap); /* no hang */
+    CHECK(snap.state == MARVIN_STATE_ERROR);
+    CHECK(snap.stop_reason == MARVIN_STOP_DEVICE_LOST);
+    CHECK(marvin_stop_reason_abnormal(snap.stop_reason));
     CHECK(strstr(snap.stop_text, "disconnected") != NULL);
     CHECK(strstr(snap.stop_text, base) != NULL);   /* "saved up to that point: <path>" */
     CHECK(snap.error_text[0] != 0);
-    CHECK(snap.last_error == PIN_ERR_UNPLUGGED);   /* its own code, not a generic USB error */
+    CHECK(snap.last_error == MARVIN_ERR_UNPLUGGED);  /* its own code, not a generic USB error */
 
     int saw_ended = 0, saw_closed = 0, saw_error = 0;
-    pin_event_t ev;
+    marvin_event_t ev;
     memset(&ev, 0, sizeof(ev));
     ev.size = sizeof(ev);
-    while (pin_poll_event(s, &ev)) {
-        if (ev.kind == PIN_EVT_CAPTURE_ENDED) { saw_ended = 1; CHECK(ev.a == PIN_STOP_DEVICE_LOST); }
-        if (ev.kind == PIN_EVT_FILE_CLOSED) { saw_closed = 1; CHECK(ev.a == PIN_OK); }
-        if (ev.kind == PIN_EVT_ERROR) { saw_error = 1; CHECK(ev.a == PIN_ERR_UNPLUGGED); }
+    while (marvin_poll_event(s, &ev)) {
+        if (ev.kind == MARVIN_EVT_CAPTURE_ENDED) { saw_ended = 1; CHECK(ev.a == MARVIN_STOP_DEVICE_LOST); }
+        if (ev.kind == MARVIN_EVT_FILE_CLOSED) { saw_closed = 1; CHECK(ev.a == MARVIN_OK); }
+        if (ev.kind == MARVIN_EVT_ERROR) { saw_error = 1; CHECK(ev.a == MARVIN_ERR_UNPLUGGED); }
         ev.size = sizeof(ev);
     }
     CHECK(saw_ended && saw_closed && saw_error);
 
-    pin_close(s); /* must not hang on the dead session */
+    marvin_close(s); /* must not hang on the dead session */
 
     char path[256];
     snprintf(path, sizeof(path), "%s.%s", base, ext);
@@ -110,22 +110,22 @@ static void run_case(const char *trace, const char *base, const char *ext, int d
         CHECK(file_contains(path, "idx1")); /* index written: playable up to the cut */
 
     /* the device is back: a new session works without restarting */
-    pin_test_setenv("PIN_REPLAY_UNPLUG_AFTER", "");
-    s = pin_test_open_replay(trace);
-    pin_test_prepare_dv(s);
-    pin_close(s);
+    marvin_test_setenv("MARVIN_REPLAY_UNPLUG_AFTER", "");
+    s = marvin_test_open_replay(trace);
+    marvin_test_prepare_dv(s);
+    marvin_close(s);
     printf("OK: %s (%ld bytes)\n", path, n);
 }
 
 int main(int argc, char **argv)
 {
     CHECK(argc == 3);
-    pin_test_require_fixture(argv[1]);
-    pin_test_require_fixture(argv[2]);
-    run_case(argv[1], "unplug_raw", "dv", PIN_FMT_DV_RAW, PIN_FMT_HDV_TS, "5");
-    run_case(argv[1], "unplug_avi", "avi", PIN_FMT_DV_AVI, PIN_FMT_HDV_TS, "5");
+    marvin_test_require_fixture(argv[1]);
+    marvin_test_require_fixture(argv[2]);
+    run_case(argv[1], "unplug_raw", "dv", MARVIN_FMT_DV_RAW, MARVIN_FMT_HDV_TS, "5");
+    run_case(argv[1], "unplug_avi", "avi", MARVIN_FMT_DV_AVI, MARVIN_FMT_HDV_TS, "5");
     /* the raw TS's default extension; an HDV file starts at the first GOP after the capture
      * starts (hdv.ts: every 12 pictures), so the unplug comes after 20 */
-    run_case(argv[2], "unplug_hdv", "m2t", PIN_FMT_DV_RAW, PIN_FMT_HDV_TS, "20");
+    run_case(argv[2], "unplug_hdv", "m2t", MARVIN_FMT_DV_RAW, MARVIN_FMT_HDV_TS, "20");
     return 0;
 }

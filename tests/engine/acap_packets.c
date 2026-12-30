@@ -18,24 +18,24 @@
 /* acap_packets: reads a packet file as the HDL simulation writes it ("P <ep 2|6> <cycle> <1024 hex
  * digits>" per USB packet, "A <cycle> <128 hex digits>" per audio packet of EP 0x81 (the CPU route; on the
  * direct route they are in the P 6 packets), "N" = new stream session; raw-dump-packets.py, in the git history, makes one from a
- * fw-acap-capture --raw dump) and prints what pin_acap reconstructs from it (fpga/sim/run_acap.sh).
+ * fw-acap-capture --raw dump) and prints what marvin_acap reconstructs from it (fpga/sim/run_acap.sh).
  * Not a ctest: the HDL benches' checker. Options before the path: --ntsc, --line-len N, --max-bad N,
  * --raw-pairs N, --line-pairs N (2-D reference distance of coded raw records), --design N (2 acap,
- * 4 araw), --diag (the acap_diag trailers through pin_acapdiag), --raw-out FILE (every raw record,
+ * 4 araw), --diag (the acap_diag trailers through marvin_acapdiag), --raw-out FILE (every raw record,
  * decoded: "rec flags hex"). Coded raw records are also re-encoded with the reference encoder
- * (pin_acap_code_raw, from the decoded bytes and the decoder's own reference) and compared with
+ * (marvin_acap_code_raw, from the decoded bytes and the decoder's own reference) and compared with
  * the FPGA's bytes: any difference is an error (bit-exactness of the HDL coder); coded lines (coder A)
- * likewise with pin_acapline_encode. --trace-out FILE:
+ * likewise with marvin_acapline_encode. --trace-out FILE:
  * the reference encoder's per-sample values of each coded record ("R", then "lane x p k z" per
  * sample, lane 0 first), as tb_acap's +ctrace writes them from the HDL (compare_ctrace.py).
- * The ctest cases of pin_acap are in test_pin_acap.c. */
+ * The ctest cases of marvin_acap are in test_marvin_acap.c. */
 
-#include "pin_acap.h"
-#include "pin_acapdiag.h"
-#include "pin_acapline.h"
-#include "pin_ajoin.h"
-#include "pin_codec.h"
-#include "pin_fpkt.h"
+#include "marvin_acap.h"
+#include "marvin_acapdiag.h"
+#include "marvin_acapline.h"
+#include "marvin_ajoin.h"
+#include "marvin_codec.h"
+#include "marvin_fpkt.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -57,7 +57,7 @@ static uint8_t pattern(uint64_t fc, unsigned fl, unsigned s)
 }
 
 /* frame line of row r under the geometry */
-static unsigned row_line(const pin_acap_config_t *c, const raster_t *r, unsigned row)
+static unsigned row_line(const marvin_acap_config_t *c, const raster_t *r, unsigned row)
 {
     unsigned F = (row & 1) ? (c->top_f ^ 1) : c->top_f;
     unsigned li = c->field_first[F] + row / 2;
@@ -66,14 +66,14 @@ static unsigned row_line(const pin_acap_config_t *c, const raster_t *r, unsigned
 
 #define FH_SIZE 8192
 static FILE *g_trace_out; /* --trace-out: per-sample encoder trace of every coded record */
-static unsigned g_design = PIN_FPKT_DESIGN_ACAP; /* --design: 2 acap, 4 araw */
+static unsigned g_design = MARVIN_FPKT_DESIGN_ACAP; /* --design: 2 acap, 4 araw */
 typedef struct {
-    pin_acap_config_t cfg;
+    marvin_acap_config_t cfg;
     const raster_t *r;
     unsigned frames_pattern, frames_checked;
     uint64_t audio_zero;
-    pin_acap_t *a;
-    pin_ajoin_t *j;
+    marvin_acap_t *a;
+    marvin_ajoin_t *j;
     /* coded lines (coder A) */
     uint64_t lcoded, lexact, lmismatch, lbad, lbytes;
     unsigned lmin, lmax;
@@ -90,8 +90,8 @@ typedef struct {
 /* a coded line: decoded, and coded again by the reference encoder: the FPGA's bytes */
 static void line_check(file_recv_t *fr, const uint8_t *p, unsigned len)
 {
-    static uint8_t line[PIN_ACAPLINE_MAX], out[PIN_ACAPLINE_BOUND(PIN_ACAPLINE_MAX)];
-    unsigned n = fr->cfg.line_len, plen = len - PIN_ACAP_HEADER - (p[5] & PIN_ACAP_5_DIAG ? PIN_ACAP_DIAG_TRAILER : 0);
+    static uint8_t line[MARVIN_ACAPLINE_MAX], out[MARVIN_ACAPLINE_BOUND(MARVIN_ACAPLINE_MAX)];
+    unsigned n = fr->cfg.line_len, plen = len - MARVIN_ACAP_HEADER - (p[5] & MARVIN_ACAP_5_DIAG ? MARVIN_ACAP_DIAG_TRAILER : 0);
     size_t ol = 0;
     fr->lcoded++;
     fr->lbytes += plen;
@@ -99,20 +99,20 @@ static void line_check(file_recv_t *fr, const uint8_t *p, unsigned len)
         fr->lmin = plen;
     if (plen > fr->lmax)
         fr->lmax = plen;
-    int rc = pin_acapline_decode(p + PIN_ACAP_HEADER, plen, line, n);
-    if (rc != PIN_ACAPLINE_OK) {
+    int rc = marvin_acapline_decode(p + MARVIN_ACAP_HEADER, plen, line, n);
+    if (rc != MARVIN_ACAPLINE_OK) {
         if (fr->lbad++ < 5)
             printf("coded line at sample %u: not decodable (%d), %u bytes\n", p[3] | p[4] << 8, rc, plen);
         return;
     }
-    if (pin_acapline_encode(line, n, out, sizeof(out), &ol) == PIN_ACAPLINE_OK && ol == plen &&
-        !memcmp(out, p + PIN_ACAP_HEADER, plen)) {
+    if (marvin_acapline_encode(line, n, out, sizeof(out), &ol) == MARVIN_ACAPLINE_OK && ol == plen &&
+        !memcmp(out, p + MARVIN_ACAP_HEADER, plen)) {
         fr->lexact++;
         return;
     }
     if (fr->lmismatch++ < 5) {
         size_t k = 0;
-        while (k < ol && k < plen && out[k] == p[PIN_ACAP_HEADER + k])
+        while (k < ol && k < plen && out[k] == p[MARVIN_ACAP_HEADER + k])
             k++;
         printf("coded line at sample %u: reference %zu bytes, FPGA %u, first difference at byte %zu\n",
                p[3] | p[4] << 8, ol, plen, k);
@@ -124,19 +124,19 @@ static void file_on_record(void *user, const uint8_t *p, unsigned len, uint64_t 
     file_recv_t *fr = user;
     fr->rec = p;
     fr->rec_len = len;
-    if (len >= PIN_ACAP_HEADER + (p[5] & PIN_ACAP_5_DIAG ? PIN_ACAP_DIAG_TRAILER : 0u) && (p[5] & PIN_ACAP_5_CODED) &&
-        (p[0] & (PIN_ACAP_H_PAYLOAD | PIN_ACAP_H_RAW)) == PIN_ACAP_H_PAYLOAD)
+    if (len >= MARVIN_ACAP_HEADER + (p[5] & MARVIN_ACAP_5_DIAG ? MARVIN_ACAP_DIAG_TRAILER : 0u) && (p[5] & MARVIN_ACAP_5_CODED) &&
+        (p[0] & (MARVIN_ACAP_H_PAYLOAD | MARVIN_ACAP_H_RAW)) == MARVIN_ACAP_H_PAYLOAD)
         line_check(fr, p, len);
-    pin_acap_on_record(fr->a, p, len, index);
+    marvin_acap_on_record(fr->a, p, len, index);
 }
 
 static void file_on_samples(void *user, uint64_t first, const int16_t *pcm, unsigned n)
 {
-    pin_acap_on_audio(((file_recv_t *)user)->a, first, pcm, n);
+    marvin_acap_on_audio(((file_recv_t *)user)->a, first, pcm, n);
 }
 
 /* counts raw blocks of a lane body: re-decoding is not needed, the encoder trace says it */
-static void blk_cb(void *user, const pin_codec_trace *t)
+static void blk_cb(void *user, const marvin_codec_trace *t)
 {
     file_recv_t *fr = user;
     if (fr->trace_out)
@@ -156,33 +156,33 @@ static void file_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t 
             fprintf(fr->raw_out, "%02x", data[i]);
         fputc('\n', fr->raw_out);
     }
-    if (!(flags & PIN_ACAP_RAW_CODED) || !fr->rec)
+    if (!(flags & MARVIN_ACAP_RAW_CODED) || !fr->rec)
         return;
-    static uint8_t vpo[2 * PIN_CODEC_MAX_N];
-    if ((flags & PIN_ACAP_RAW_SWAPPED) && len <= sizeof vpo) {
-        /* pin_acap put Y first: back to VPO order, as the FPGA coded it */
+    static uint8_t vpo[2 * MARVIN_CODEC_MAX_N];
+    if ((flags & MARVIN_ACAP_RAW_SWAPPED) && len <= sizeof vpo) {
+        /* marvin_acap put Y first: back to VPO order, as the FPGA coded it */
         for (unsigned i = 0; i + 1 < len; i += 2) {
             vpo[i] = data[i + 1];
             vpo[i + 1] = data[i];
         }
         data = vpo;
     }
-    const uint8_t *cp = fr->rec + PIN_ACAP_HEADER;
-    unsigned clen = fr->rec_len - PIN_ACAP_HEADER;
-    pin_acap_code_cfg_t c;
+    const uint8_t *cp = fr->rec + MARVIN_ACAP_HEADER;
+    unsigned clen = fr->rec_len - MARVIN_ACAP_HEADER;
+    marvin_acap_code_cfg_t c;
     unsigned n, rl;
     fr->coded++;
     fr->coded_bytes += clen;
     fr->coded_raw_bytes += len;
-    if (pin_acap_laneset_peek(cp, clen, &c, &n, &rl) != 0 || rl != len) {
+    if (marvin_acap_laneset_peek(cp, clen, &c, &n, &rl) != 0 || rl != len) {
         fr->mismatch++;
         return;
     }
-    unsigned two = c.pred1 != PIN_ACAP_LANE_NONE;
+    unsigned two = c.pred1 != MARVIN_ACAP_LANE_NONE;
     uint64_t pos = rec * n;
     const uint8_t *ref = NULL;
-    static uint8_t refb[PIN_CODEC_MAX_N];
-    if (pin_codec_pred_is_2d(c.pred0) == 1) {
+    static uint8_t refb[MARVIN_CODEC_MAX_N];
+    if (marvin_codec_pred_is_2d(c.pred0) == 1) {
         fr->coded_2d++;
         uint64_t st = pos - fr->cfg.pairs_per_line;
         if (pos >= fr->cfg.pairs_per_line && st >= fr->yh_from && st + n <= fr->yh_end) {
@@ -191,15 +191,15 @@ static void file_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t 
             ref = refb;
         }
     }
-    if (flags & PIN_ACAP_RAW_BADCODE) {
+    if (flags & MARVIN_ACAP_RAW_BADCODE) {
         fr->badcode++;
     } else {
-        static uint8_t out[3 * PIN_CODEC_MAX_N];
+        static uint8_t out[3 * MARVIN_CODEC_MAX_N];
         size_t ol = 0;
-        int rc = pin_acap_code_raw(&c, data, len, ref, out, sizeof out, &ol);
+        int rc = marvin_acap_code_raw(&c, data, len, ref, out, sizeof out, &ol);
         if (!(rc == 0 && ol == clen && memcmp(out, cp, clen) == 0)) {
             c.force_raw = 1;   /* the escape-only step: every block raw (not in the header) */
-            rc = pin_acap_code_raw(&c, data, len, ref, out, sizeof out, &ol);
+            rc = marvin_acap_code_raw(&c, data, len, ref, out, sizeof out, &ol);
             if (!(rc == 0 && ol == clen && memcmp(out, cp, clen) == 0))
                 c.force_raw = 0;
         }
@@ -217,7 +217,7 @@ static void file_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t 
             fr->mismatch++;
         }
         /* raw-block statistics per lane */
-        uint8_t lane[PIN_CODEC_MAX_N];
+        uint8_t lane[MARVIN_CODEC_MAX_N];
         if (fr->trace_out)
             fprintf(fr->trace_out, "R\n");
         for (unsigned l = 0; l <= two; l++) {
@@ -225,29 +225,29 @@ static void file_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t 
             for (unsigned i = 0; i < n; i++)
                 lane[i] = two ? data[2 * i + (l ^ c.swap)] : data[i];
             unsigned pred = l ? c.pred1 : c.pred0;
-            pin_codec_cfg cc = {(uint8_t)pred, (uint8_t)(c.force_raw ? PIN_CODEC_ENC_FORCE_RAW : 0),
+            marvin_codec_cfg cc = {(uint8_t)pred, (uint8_t)(c.force_raw ? MARVIN_CODEC_ENC_FORCE_RAW : 0),
                                 (uint8_t)c.block_code};
             size_t bl;
-            pin_codec_encode_body(&cc, lane, n, l ? NULL : ref, out, sizeof out, &bl, blk_cb, fr);
+            marvin_codec_encode_body(&cc, lane, n, l ? NULL : ref, out, sizeof out, &bl, blk_cb, fr);
         }
     }
     /* own history (as the host's), positions in pairs */
-    if (pos != fr->yh_end || (flags & PIN_ACAP_RAW_BADCODE))
+    if (pos != fr->yh_end || (flags & MARVIN_ACAP_RAW_BADCODE))
         fr->yh_from = pos;
     for (unsigned i = 0; i < n; i++)
         fr->yh[(pos + i) % FH_SIZE] = two ? data[2 * i + c.swap] : data[i];
     fr->yh_end = pos + n;
-    if (flags & PIN_ACAP_RAW_BADCODE)
+    if (flags & MARVIN_ACAP_RAW_BADCODE)
         fr->yh_from = fr->yh_end;
 }
 
 static void file_on_frame(void *user, uint64_t slot, const uint8_t *frame, unsigned line_len, unsigned h,
-                          unsigned flags, const pin_acap_frame_info_t *info)
+                          unsigned flags, const marvin_acap_frame_info_t *info)
 {
     (void)info;
     (void)slot;
     file_recv_t *fr = user;
-    if (flags & (PIN_ACAP_FRAME_REPEATED | PIN_ACAP_FRAME_BLACK))
+    if (flags & (MARVIN_ACAP_FRAME_REPEATED | MARVIN_ACAP_FRAME_BLACK))
         return;
     fr->frames_checked++;
     /* frame counter from row 0 byte 0, then the whole frame */
@@ -284,15 +284,15 @@ static int hexval(int ch)
 
 #define U(x) ((unsigned long long)(x))
 
-static void print_session(unsigned n, const pin_fpkt_stats_t *fs, const pin_acap_stats_t *s, const file_recv_t *fr)
+static void print_session(unsigned n, const marvin_fpkt_stats_t *fs, const marvin_acap_stats_t *s, const file_recv_t *fr)
 {
-    const pin_fpkt_stream_stats_t *v = &fs->stream[3];
+    const marvin_fpkt_stream_stats_t *v = &fs->stream[3];
     printf("session %u:\n", n);
     printf("  fpkt: packets %llu lost %llu dropped %llu records %llu pad %llu framing %llu broken %llu; "
            "crc errors %llu, bad headers %llu\n",
            U(v->packets), U(v->lost), U(v->dropped), U(v->records), U(v->pad_bytes), U(v->framing_errors),
            U(v->broken_records), U(fs->crc_errors[0] + fs->crc_errors[1]), U(fs->bad_headers));
-    const pin_ajoin_stats_t *js = pin_ajoin_stats(fr->j);
+    const marvin_ajoin_stats_t *js = marvin_ajoin_stats(fr->j);
     printf("  records %llu malformed %llu unknown %llu missing (line gaps) %llu\n", U(s->records),
            U(s->malformed), U(js->unknown), U(s->records_missing));
     printf("  audio packets %llu malformed %llu stray %llu; samples lost %llu in %llu gaps, late %llu; not-ready %llu "
@@ -328,7 +328,7 @@ static void print_session(unsigned n, const pin_fpkt_stats_t *fs, const pin_acap
            U(fr->audio_zero));
     printf("  raw records %llu bytes %llu decimated %llu gaps %llu lost %llu cut %llu; Y/C phase %d (changes %llu, "
            "records while unknown %llu)\n", U(s->raw_records), U(s->raw_bytes), U(s->raw_decimated),
-           U(s->raw_gaps), U(s->raw_lost), U(s->raw_vdrop), pin_acap_raw_phase(fr->a), U(s->raw_phase_changes),
+           U(s->raw_gaps), U(s->raw_lost), U(s->raw_vdrop), marvin_acap_raw_phase(fr->a), U(s->raw_phase_changes),
            U(s->raw_phase_unknown));
     if (s->raw_coded)
         printf("  coded raw records %llu (2-D %llu, noref %llu, badcode %llu): %llu coded bytes for %llu raw "
@@ -342,30 +342,30 @@ static void print_session(unsigned n, const pin_fpkt_stats_t *fs, const pin_acap
 
 /* Reads a packet file; returns the number of parse errors. good_slots (may be NULL) receives the
  * last session's good slots. */
-static unsigned run_packets_file(FILE *fp, const pin_acap_config_t *base, const raster_t *r, int verbose,
+static unsigned run_packets_file(FILE *fp, const marvin_acap_config_t *base, const raster_t *r, int verbose,
                                  uint64_t *good_slots, FILE *raw_out)
 {
     static char line[4096];
     unsigned errors = 0, session = 0, lineno = 0;
     static file_recv_t fr;
-    pin_fpkt_t *f = NULL;
+    marvin_fpkt_t *f = NULL;
     for (;;) {
         int eof = !fgets(line, sizeof(line), fp);
         lineno++;
         int newsess = !eof && line[0] == 'N';
         if ((eof || newsess) && f) {
-            pin_fpkt_flush(f);
-            pin_ajoin_flush(fr.j);
-            pin_acap_flush(fr.a);
+            marvin_fpkt_flush(f);
+            marvin_ajoin_flush(fr.j);
+            marvin_acap_flush(fr.a);
             if (verbose)
-                print_session(session, pin_fpkt_stats(f), pin_acap_stats(fr.a), &fr);
+                print_session(session, marvin_fpkt_stats(f), marvin_acap_stats(fr.a), &fr);
             if (good_slots)
-                *good_slots = pin_acap_stats(fr.a)->slots_good;
-            errors += (unsigned)fr.mismatch + (unsigned)pin_acap_stats(fr.a)->raw_badcode + (unsigned)fr.lmismatch +
-                      (unsigned)fr.lbad + (unsigned)pin_ajoin_stats(fr.j)->malformed;
-            pin_fpkt_free(f);
-            pin_ajoin_free(fr.j);
-            pin_acap_free(fr.a);
+                *good_slots = marvin_acap_stats(fr.a)->slots_good;
+            errors += (unsigned)fr.mismatch + (unsigned)marvin_acap_stats(fr.a)->raw_badcode + (unsigned)fr.lmismatch +
+                      (unsigned)fr.lbad + (unsigned)marvin_ajoin_stats(fr.j)->malformed;
+            marvin_fpkt_free(f);
+            marvin_ajoin_free(fr.j);
+            marvin_acap_free(fr.a);
             f = NULL;
             session++;
         }
@@ -385,21 +385,21 @@ static unsigned run_packets_file(FILE *fp, const pin_acap_config_t *base, const 
             fr.trace_out = g_trace_out;
             if (raw_out && session)
                 fprintf(raw_out, "N\n");
-            fr.a = pin_acap_new(&fr.cfg);
-            pin_ajoin_config_t jc;
+            fr.a = marvin_acap_new(&fr.cfg);
+            marvin_ajoin_config_t jc;
             memset(&jc, 0, sizeof(jc));
             jc.on_record = file_on_record;
             jc.on_audio = file_on_samples;
             jc.user = &fr;
-            fr.j = pin_ajoin_new(&jc);
+            fr.j = marvin_ajoin_new(&jc);
             if (!fr.a || !fr.j) {
                 printf("bad geometry\n");
                 return errors + 1;
             }
-            pin_fpkt_config_t fc = { g_design, 2, 4096, 1000, pin_ajoin_on_record, fr.j };
-            f = pin_fpkt_new(&fc);
+            marvin_fpkt_config_t fc = { g_design, 2, 4096, 1000, marvin_ajoin_on_record, fr.j };
+            f = marvin_fpkt_new(&fc);
         }
-        unsigned ep = 2, psize = line[0] == 'A' ? PIN_AJOIN_PACKET : PIN_FPKT_SIZE;
+        unsigned ep = 2, psize = line[0] == 'A' ? MARVIN_AJOIN_PACKET : MARVIN_FPKT_SIZE;
         unsigned long long cycle;
         int pos = 0;
         if (line[0] == 'A' ? sscanf(line, "A %llu %n", &cycle, &pos) != 1
@@ -408,7 +408,7 @@ static unsigned run_packets_file(FILE *fp, const pin_acap_config_t *base, const 
             errors++;
             continue;
         }
-        uint8_t pkt[PIN_FPKT_SIZE];
+        uint8_t pkt[MARVIN_FPKT_SIZE];
         const char *h = line + pos;
         int ok = 1;
         for (unsigned i = 0; i < psize && ok; i++) {
@@ -423,18 +423,18 @@ static unsigned run_packets_file(FILE *fp, const pin_acap_config_t *base, const 
             errors++;
             continue;
         }
-        pin_ajoin_feed(fr.j, f, line[0] == 'A' ? PIN_AJOIN_EP_AUDIO : ep == 6, pkt, psize, cycle / 48000);
+        marvin_ajoin_feed(fr.j, f, line[0] == 'A' ? MARVIN_AJOIN_EP_AUDIO : ep == 6, pkt, psize, cycle / 48000);
     }
     return errors;
 }
 
-/* --diag: the acap_diag trailers into pin_acapdiag (the bench's packets) */
-static pin_acapdiag_stats_t g_dg;
+/* --diag: the acap_diag trailers into marvin_acapdiag (the bench's packets) */
+static marvin_acapdiag_stats_t g_dg;
 static int g_dg_on;
 static void file_on_diag(void *user, const uint8_t *rec, unsigned len, const uint8_t *tr)
 {
     (void)user;
-    pin_acapdiag_feed(&g_dg, rec, len, tr);
+    marvin_acapdiag_feed(&g_dg, rec, len, tr);
 }
 
 int main(int argc, char **argv)
@@ -443,15 +443,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: %s [options] packets.txt (see the header of this file)\n", argv[0]);
         return 2;
     }
-    pin_acap_config_t c;
-    pin_acap_config_pal(&c);
+    marvin_acap_config_t c;
+    marvin_acap_config_pal(&c);
     const raster_t *r = &PAL;
     FILE *raw_out = NULL;
     int i = 1;
     for (; i < argc - 1; i++) {
         if (!strcmp(argv[i], "--ntsc")) {
             unsigned ll = c.line_len, mb = c.max_bad_rows, rp = c.raw_pairs, lp = c.pairs_per_line;
-            pin_acap_config_ntsc(&c);
+            marvin_acap_config_ntsc(&c);
             c.line_len = ll;
             c.max_bad_rows = mb;
             c.raw_pairs = rp;
@@ -494,15 +494,15 @@ int main(int argc, char **argv)
         return 2;
     }
     if (g_dg_on) {
-        pin_acapdiag_config_t dc;
-        pin_acapdiag_config(&dc, r == &NTSC, 48);
-        pin_acapdiag_init(&g_dg, &dc);
+        marvin_acapdiag_config_t dc;
+        marvin_acapdiag_config(&dc, r == &NTSC, 48);
+        marvin_acapdiag_init(&g_dg, &dc);
         c.on_diag = file_on_diag;
     }
     unsigned err = run_packets_file(fp, &c, r, 1, NULL, raw_out);
     if (g_dg_on) {
         static char rep[8192];
-        pin_acapdiag_report(&g_dg, 0, rep, sizeof rep);
+        marvin_acapdiag_report(&g_dg, 0, rep, sizeof rep);
         fputs(rep, stdout);
         printf("diag records %llu, + detections %llu, - detections %llu\n", (unsigned long long)g_dg.records,
                (unsigned long long)g_dg.det_p, (unsigned long long)g_dg.det_n);

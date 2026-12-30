@@ -25,10 +25,10 @@ import UniformTypeIdentifiers
 /// Port of Windows' D3DPreview.
 ///
 /// Threads and pacing
-/// - The render thread blocks in `pin_preview_wait` (100 ms slices) while nothing arrives, so an idle
+/// - The render thread blocks in `marvin_preview_wait` (100 ms slices) while nothing arrives, so an idle
 ///   or signal-less preview costs nothing. When a frame is queued it switches the view's display link
 ///   on; every display-link tick (main run loop, cheap: it only stores a timestamp and signals) wakes
-///   the thread, which calls `pin_preview_lock_due(now: targetTimestamp)`, uploads the planes,
+///   the thread, which calls `marvin_preview_lock_due(now: targetTimestamp)`, uploads the planes,
 ///   unlocks, draws and presents. When the core has no frame queued any more the link is switched
 ///   off again and the thread goes back to waiting.
 /// - Which timestamp: a CADisplayLink callback fires about one refresh BEFORE the picture it is
@@ -36,11 +36,11 @@ import UniformTypeIdentifiers
 ///   previous one. A frame submitted in this callback is shown at `targetTimestamp`, so asking the core
 ///   for the frames due at `targetTimestamp` shows each one on the first refresh at or after its
 ///   present_time (with `timestamp` every frame would wait one refresh longer for no gain). Both are
-///   on the CACurrentMediaTime clock, which is pin_clock_now()'s clock, so no conversion is needed.
+///   on the CACurrentMediaTime clock, which is marvin_clock_now()'s clock, so no conversion is needed.
 ///   Presenting is a plain `present(drawable)`: it lands on the next vsync, which is that refresh.
 ///
-/// Session lifetime: the model detaches the preview before pin_close. `detach()` is synchronous: it
-/// clears the session under `state` and waits until the thread is out of every pin_preview_* call
+/// Session lifetime: the model detaches the preview before marvin_close. `detach()` is synchronous: it
+/// clears the session under `state` and waits until the thread is out of every marvin_preview_* call
 /// (`inCore`). The thread only enters the core through `enterCore()`, which hands out the session
 /// only while it is still attached. (D3DPreview holds a SafeHandle reference for the same reason.)
 ///
@@ -70,7 +70,7 @@ final class PreviewRenderer: @unchecked Sendable {
     private var tickPending = false
     private var tickTarget = 0.0
     private var lastSeq: UInt64 = 0
-    private var lastFrameClock = 0.0         // pin_clock_now() at the last presented frame, 0 = none
+    private var lastFrameClock = 0.0         // marvin_clock_now() at the last presented frame, 0 = none
     private var frameDar: (num: Int, den: Int)?
     private var linkAvailable = false
     private var thread: Thread?
@@ -144,7 +144,7 @@ final class PreviewRenderer: @unchecked Sendable {
         session = s
         lastSeq = 0
         paused = !enabled
-        pin_preview_enable(s, enabled ? 1 : 0)
+        marvin_preview_enable(s, enabled ? 1 : 0)
         state.broadcast()
         state.unlock()
     }
@@ -170,14 +170,14 @@ final class PreviewRenderer: @unchecked Sendable {
     func setVisible(_ visible: Bool) {
         state.lock()
         paused = !visible
-        if let s = session { pin_preview_enable(s, visible ? 1 : 0) }
+        if let s = session { marvin_preview_enable(s, visible ? 1 : 0) }
         state.broadcast()
         state.unlock()
     }
 
     var hasRecentFrame: Bool {
         state.lock(); defer { state.unlock() }
-        return lastFrameClock > 0 && pin_clock_now() - lastFrameClock < 1.0
+        return lastFrameClock > 0 && marvin_clock_now() - lastFrameClock < 1.0
     }
 
     var currentDar: (num: Int, den: Int)? {
@@ -239,7 +239,7 @@ final class PreviewRenderer: @unchecked Sendable {
             if !alive { return }
 
             guard let s = enterCore() else { continue }
-            let r = pin_preview_wait(s, seq, 100)
+            let r = marvin_preview_wait(s, seq, 100)
             leaveCore()
             if r < 0 { Thread.sleep(forTimeInterval: 0.05); continue }   // closing (the model detaches first)
             if r == 0 { continue }
@@ -260,21 +260,21 @@ final class PreviewRenderer: @unchecked Sendable {
             let target = tickTarget
             state.unlock()
             // No link tick (no window / link unavailable): fall back to the clock, so the picture still moves.
-            let now = ticked ? target : pin_clock_now()
+            let now = ticked ? target : marvin_clock_now()
 
             guard let s = enterCore() else { return }
-            var frame = pin_frame_t()
-            frame.size = UInt32(MemoryLayout<pin_frame_t>.size)
+            var frame = marvin_frame_t()
+            frame.size = UInt32(MemoryLayout<marvin_frame_t>.size)
             var more = false
-            if pin_preview_lock_due(s, now, &frame) == PIN_OK {
+            if marvin_preview_lock_due(s, now, &frame) == MARVIN_OK {
                 present(frame)
-                pin_preview_unlock(s)   // right after the upload; drawing needs only our textures
+                marvin_preview_unlock(s)  // right after the upload; drawing needs only our textures
                 state.lock()
                 lastSeq = frame.seq
                 state.unlock()
             }
             var t = 0.0
-            more = pin_preview_next_time(s, &t) != 0
+            more = marvin_preview_next_time(s, &t) != 0
             leaveCore()
             if !more { return }
         }
@@ -282,12 +282,12 @@ final class PreviewRenderer: @unchecked Sendable {
 
     // MARK: upload + draw (render thread, planes locked)
 
-    private func present(_ f: pin_frame_t) {
+    private func present(_ f: marvin_frame_t) {
         gate.lock(); defer { gate.unlock() }
         guard inflight.wait(timeout: .now() + 0.2) == .success else { return }
         guard upload(f) else { inflight.signal(); return }
         var m = [Float](repeating: 0, count: 12)
-        pin_yuv_to_rgb_matrix(f.matrix, f.full_range, &m)
+        marvin_yuv_to_rgb_matrix(f.matrix, f.full_range, &m)
         lastMatrix = m
         lastDar = (Int(f.dar_num), Int(f.dar_den))
         if !draw() { return }   // draw() signals `inflight` itself on every path
@@ -297,14 +297,14 @@ final class PreviewRenderer: @unchecked Sendable {
             dumpFrame(f, matrix: m, to: path)
         }
         state.lock()
-        lastFrameClock = pin_clock_now()
+        lastFrameClock = marvin_clock_now()
         frameDar = lastDar
         state.unlock()
     }
 
     /// Copies the three planes into the next texture set of the ring. The GPU may still be reading
     /// the sets of the last two frames, so each frame gets its own (replaceRegion does not wait for it).
-    private func upload(_ f: pin_frame_t) -> Bool {
+    private func upload(_ f: marvin_frame_t) -> Bool {
         let w = Int(f.width), h = Int(f.height)
         guard w > 0, h > 0, let p0 = f.plane.0, let p1 = f.plane.1, let p2 = f.plane.2 else { return false }
         let sx = Int(f.chroma_shift_x), sy = Int(f.chroma_shift_y)
@@ -374,8 +374,8 @@ final class PreviewRenderer: @unchecked Sendable {
         pass.colorAttachments[0].storeAction = .store
         guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         var x: Int32 = 0, yy: Int32 = 0, rw: Int32 = 0, rh: Int32 = 0
-        pin_fit_rect(Int32(clamping: lastDar.num), Int32(clamping: lastDar.den),
-                     Int32(target.width), Int32(target.height), &x, &yy, &rw, &rh)
+        marvin_fit_rect(Int32(clamping: lastDar.num), Int32(clamping: lastDar.den),
+                        Int32(target.width), Int32(target.height), &x, &yy, &rw, &rh)
         enc.setViewport(MTLViewport(originX: Double(x), originY: Double(yy),
                                     width: Double(Swift.max(1, rw)), height: Double(Swift.max(1, rh)),
                                     znear: 0, zfar: 1))
@@ -396,7 +396,7 @@ final class PreviewRenderer: @unchecked Sendable {
     /// which a CAMetalLayer's drawable cannot be); `<path>.cpu.png` is the same conversion done on the
     /// CPU from the locked planes with the same matrix (nearest chroma), to tell shader bugs from
     /// upload bugs.
-    private func dumpFrame(_ f: pin_frame_t, matrix m: [Float], to path: String) {
+    private func dumpFrame(_ f: marvin_frame_t, matrix m: [Float], to path: String) {
         let w = Int(f.width), h = Int(f.height)
         // CPU
         var cpu = [UInt8](repeating: 255, count: w * h * 4)

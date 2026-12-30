@@ -48,7 +48,7 @@ the FX2's RAM (the unit's boot EEPROM is never written), then loads the FPGA ima
 (`dv` for DV/HDV capture). Each image file is checked against the core's list of hashes and
 refused if it differs. The core looks for the images in this order:
 
-1. the folder set with `pin_set_firmware_dir()`;
+1. the folder set with `marvin_set_firmware_dir()`;
 2. the settings key `Paths/firmware_dir`;
 3. `firmware/` next to the core library (`marvin-core.dll`, `libmarvin-core.dylib`, `.so`);
 4. `firmware/` next to the executable;
@@ -143,7 +143,7 @@ to stream to stdout, exit codes) is in [cli.md](cli.md).
 
 A capture that ends, however it ends (a wait, `--stop`, Ctrl+C), takes the same
 shutdown path: the frames already received are written, and a frame the stop landed
-in the middle of is dropped (`pin_dvunits_finish`), so the file always ends on a whole
+in the middle of is dropped (`marvin_dvunits_finish`), so the file always ends on a whole
 frame.
 
 The format is detected from the stream. A DV camera gives a raw DV elementary
@@ -165,7 +165,7 @@ held frames are appended to the previous file instead, so a few odd frames
 with a weird timecode at the end of a scene or tape don't leave a tiny file
 behind (the very first file is always created). Only content-triggered splits
 are deferred this way; a hard size limit would not be. Details:
-`src/engine/pin_split.h`. HDV: the timecode, recording date and rec start mark the camera recorded, and its clock; a break counts
+`src/engine/marvin_split.h`. HDV: the timecode, recording date and rec start mark the camera recorded, and its clock; a break counts
 after three GOPs, and the new file starts with PAT, PMT and the picture that opens the GOP where
 the new recording begins ([hdv.md](reference/hdv.md#scene-split---split)). HDV to MOV / MKV always
 splits, `--split` or not: those files are written live with damaged GOPs repaired and
@@ -193,7 +193,7 @@ held in memory meanwhile, so the change is back-dated to its first frame. Then:
 | any | DV <-> HDV: the new file has the other kind's format and extension (`--format` per kind), an HDV one starts with PAT, PMT and a GOP |
 
 The new file gets the new format's parameters, and its own kind's options: the format
-(`--format` per kind, the GUI's DV and HDV tabs), the aspect (`pin_capture_opts_t`'s
+(`--format` per kind, the GUI's DV and HDV tabs), the aspect (`marvin_capture_opts_t`'s
 `aspect` for DV, `aspect_hdv` for HDV: the GUI's DV and HDV tabs; `--aspect` sets both)
 and the title, which goes into every file whose format stores one, so a DV AVI after an
 HDV `.m2t` has it whichever kind the capture started on. Scene split, the no-signal stop,
@@ -204,7 +204,7 @@ name and the ones after a change are numbered: `name.dv`, `name-0002.m2t`,
 scene number. A format change is a hard cut: it never waits for the 1 s / 1 MB minimum,
 and a scene break still pending before it is merged into the previous file as usual.
 The name check before a capture covers both kinds' extensions. The status shows the
-confirmed format, and `PIN_EVT_INPUT_FORMAT` is sent when it changes. Nothing is lost
+confirmed format, and `MARVIN_EVT_INPUT_FORMAT` is sent when it changes. Nothing is lost
 at a PAL / NTSC or DV parameter change (the frame assembler sizes every frame by its own
 header, [host-1394.md](reference/host-1394.md)); at DV <-> HDV the last DV frame is kept if it is
 complete and the HDV picture in progress is dropped ([hdv.md](reference/hdv.md#tapes-that-mix-dv-and-hdv-or-hdv-formats)).
@@ -235,7 +235,7 @@ No data has several causes. Two checks separate them.
 **The firmware or the FPGA image did not come up.** The open fails with a message
 that says which step failed, for example "loading our FX2 firmware failed: ...",
 "the FPGA image dv (dv.rbf) was not found next to the program (firmware/) or in the
-image folder set", or a failed load or identity read of the image (`PIN_ERR_USB`,
+image folder set", or a failed load or identity read of the image (`MARVIN_ERR_USB`,
 exit 2). A unit that does not recover from that needs a physical replug (a warm reboot
 or rebinding the host controller does not cut VBUS).
 
@@ -264,7 +264,7 @@ off tape), so timecode cannot verify continuity here, and ffmpeg prints
 
 What is used instead:
 
-**CIP/DBC continuity**, tracked from the `dv` image's records (`pin_dvunits.h`: a DBC
+**CIP/DBC continuity**, tracked from the `dv` image's records (`marvin_dvunits.h`: a DBC
 break is reported as data lost in transit; the replay tests check it). The shipped
 programs report its effect on frames rather than as a continuity line: a DV
 frame that lost some of its blocks comes out with them zero-filled and counts in
@@ -297,7 +297,7 @@ counter" below); a clean run shows zeros ([analog.md](reference/analog.md)).
 
 ### Frames with error (live counters)
 
-The status snapshot (`pin_get_status`, see `pin_api.h`) carries error counters
+The status snapshot (`marvin_get_status`, see `marvin_api.h`) carries error counters
 next to the frame counts, as a total (since the capture started, or since the
 session started while not capturing) and for the current clip (restarts with
 every output file): `frames`/`frames_error`/`frames_dropped` and
@@ -333,9 +333,9 @@ confirmed, the hold-back FIFO: about a second) land in the previous clip.
 
 ### The frame counter (status bar and tooltip)
 
-The status bar shows the counts short, numbers first (`pin_format_frames`): DV / HDV
+The status bar shows the counts short, numbers first (`marvin_format_frames`): DV / HDV
 `61.8k · 45 err · 0 missed`, analog `61.8k · 18 missed`
-(missed: frames lost, the one before shown again in their place, or refused by a too slow disk). Its tooltip (`pin_format_frames_detail`) says whose totals they are
+(missed: frames lost, the one before shown again in their place, or refused by a too slow disk). Its tooltip (`marvin_format_frames_detail`) says whose totals they are
 ("Since capture start (41m12s)", "Since the input was selected (3m05s)", or "Last capture (ended
 14:32, 41m12s long, 3 files)": when a capture ends its totals stay as they were, nothing more is
 counted, until the next capture or input switch). While no video comes in and no capture runs, a click on
@@ -394,7 +394,7 @@ The causes are grouped; one without frames is left out:
 Missed frames above 0.01 % add a hint to check that the unit does not share its USB bandwidth.
 
 After a capture has ended, the message over the empty preview shows the same text below its sentence
-(`pin_preview_capture_info`) until video comes in again.
+(`marvin_preview_capture_info`) until video comes in again.
 
 The Computer and USB group ends with the unit's own numbers over the last 5 minutes of frames, e.g. `Device buffer 62 % peak,
 18 % average · 3.7 MB/s (last 5 min)`: how full its **device buffer** got and its **USB bandwidth** (all it sends).
@@ -412,7 +412,7 @@ as video, so every "err" frame is in at least one line:
 | HDV `.m2t` | gap, transport error or bad sync byte on the audio PID | any other: the picture's own damage or its reference's, data lost in transit (which PID is unknown; if audio went too, its counter shows it), damage on PAT / PMT / AUX |
 | HDV MOV / MKV, repaired `.m2t` | audio replaced by silence | re-encoded picture |
 
-The fields are in `pin_status_snapshot_t` (`frames_error_video` / `_audio`, "Frame counters by cause", `head_blocks` / `head_bad`, `device_buffer_peak` / `_avg`, `usb_bytes_per_s`).
+The fields are in `marvin_status_snapshot_t` (`frames_error_video` / `_audio`, "Frame counters by cause", `head_blocks` / `head_bad`, `device_buffer_peak` / `_avg`, `usb_bytes_per_s`).
 
 ### Sizes and time left (live)
 
@@ -430,25 +430,25 @@ analog AVI from what the core writes (YUY2 720x576 at 25 fps or 720x480 at
 `est_rate_source` says which (0 / 1 / 2) and `est_bytes_per_hour` is the rate.
 An FFV1 capture saves its 10-minute average every minute and when it ends as
 `ffv1_bytes_per_hour` in the `[core]` section of the settings file
-(`core.ffv1_bytes_per_hour` for `pin_settings_get/set`), as the "fast" level's
+(`core.ffv1_bytes_per_hour` for `marvin_settings_get/set`), as the "fast" level's
 rate; implausible values (< 1 GB/h, > 300 GB/h) are ignored.
 
 ### When a capture stops by itself
 
 Every end of a capture is reported once, after its files are closed, as
-`PIN_EVT_CAPTURE_ENDED` (`a` = `pin_stop_reason_t`, text = one sentence such as
+`MARVIN_EVT_CAPTURE_ENDED` (`a` = `marvin_stop_reason_t`, text = one sentence such as
 "Capture stopped with 12m30s captured, because the output drive is almost
 full (60 MB left)." or, for a normal end, "Capture finished: 12m30s captured. The end of the tape was reached.") and in the status (`stop_reason`, `stop_captured_s`,
 `stop_text`, kept until the next capture starts). The captured time is the
 frame count, not the wall time (a retry's re-reads are not counted twice).
 
-`pin_stop_reason_abnormal()` splits the reasons. **Abnormal** (device or camera
+`marvin_stop_reason_abnormal()` splits the reasons. **Abnormal** (device or camera
 gone, disk full, write error, any error): the GUI shows the sentence in a
 dialog (with a button to the saved file), and `MarvinCaptureCLI` exits with 4. **Normal** (the
 user's stop, the no-signal timeout, the time limit, end of tape): no dialog;
 the GUI shows the sentence in the status bar instead of "Ready" until the next
 capture starts (not for the user's own stop), followed by the saved file: "Saved tape-0001.avi"
-(`pin_format_saved_file()`, status field `saved_file`), which is all it shows after the user's own stop.
+(`marvin_format_saved_file()`, status field `saved_file`), which is all it shows after the user's own stop.
 "Show in folder" / "Show in Finder" (Android: the library) is in the message over the empty preview, on the
 notification, and a click on the status text away; a click on the storage item opens the output folder. Advice
 about the tape or the cable is only given when the capture got no video.
@@ -473,11 +473,11 @@ written (an empty tape: the wait conditions are met or the capture is stopped
 while nothing ever arrived) leaves no file behind: no output file, no
 `--keep-raw` file, no temporary file, and an existing file that `--overwrite`
 would have replaced is not touched. The sinks create a file only when its first
-video unit is written (`pin_sink_lazy`, `src/sinks/sink_lazy.c`; audio that
+video unit is written (`marvin_sink_lazy`, `src/sinks/sink_lazy.c`; audio that
 arrives before the first video is dropped), and a scene file that gets no unit is
 never created. The core reports it as `stop_no_video` in the status (1 until the
 next capture starts) and, when the end was not abnormal, as
-`PIN_EVT_NO_VIDEO` right after `PIN_EVT_CAPTURE_ENDED`; `stop_text` and the
+`MARVIN_EVT_NO_VIDEO` right after `MARVIN_EVT_CAPTURE_ENDED`; `stop_text` and the
 `CAPTURE_ENDED` text are then "No video received; nothing was captured to PATH."
 (to standard output for `-`), plus " The capture stopped because ..." when it
 was not the user's stop. The GUI shows it as a warning bar and in the status bar;
@@ -497,18 +497,18 @@ not reading and dropped whole bus cycles.
 
 So the USB side never touches the disk. With the `dv` image a reader thread keeps 256 reads
 of 512 bytes queued on each of EP 0x82 and EP 0x86 and puts the isochronous records into an
-8 MB ring (about 2 s of DV, `pin_dvlink.h`); the session turns them into frames and hands
-them to a 64 MB ring drained by a second thread that writes the file (`pin_writer`). If
+8 MB ring (about 2 s of DV, `marvin_dvlink.h`); the session turns them into frames and hands
+them to a 64 MB ring drained by a second thread that writes the file (`marvin_writer`). If
 that queue ever overflows, the capture stops (`DISK_SLOW`, above).
 
 Closing a file is the other long wait on the disk: it drains the writer queue
 and finalises the container (HDV to MOV / MKV also waits for the GOP repairs still
 running). A file is therefore handed to a closer thread
-(`src/engine/pin_closer.c`) and the capture goes straight on into the next
+(`src/engine/marvin_closer.c`) and the capture goes straight on into the next
 scene; the files close one at a time, in order, each with its
-`PIN_EVT_FILE_CLOSED` (now also for a scene split). The end of a capture
-(`PIN_EVT_CAPTURE_ENDED`, `capture_end_seq`) is still reported only once every
-file is closed; until then the session is in `PIN_STATE_STOPPING` with the
+`MARVIN_EVT_FILE_CLOSED` (now also for a scene split). The end of a capture
+(`MARVIN_EVT_CAPTURE_ENDED`, `capture_end_seq`) is still reported only once every
+file is closed; until then the session is in `MARVIN_STATE_STOPPING` with the
 session lock released, so status calls answer at once and the GUIs show
 "Finishing NAME…" (the Stop buttons read "Finishing the file…", disabled).
 Commands posted meanwhile stay pending and run after it. The free-space check adds what the files still
@@ -525,8 +525,8 @@ are accepted as they are:
 | AVI audio `strh dwLength` is 32-bit samples | `avi_close` | 24.8 h at 48 kHz: players show the wrong audio length; the data is intact |
 | Windows GUI analog elapsed time is formatted `hh:mm:ss` | `MainViewModel.StatusTimeText` | 24 h: the display wraps to 00:00:00 |
 | Windows GUI "Stop after" / "Stop no signal" | `Maximum="600"` | 10 h |
-| `MarvinCaptureCLI` durations (`HH:MM:SS`, `80s`, `1h2m3s`, seconds) | `pin_dur_parse` | 99:59:59 |
-| `MarvinCaptureCLI` waits at most 30 min for a file to close | `close_capture` in `src/engine/pin_script_run.c` | not in practice: closing drains the writer queue (at most 64 MB for DV / HDV) |
+| `MarvinCaptureCLI` durations (`HH:MM:SS`, `80s`, `1h2m3s`, seconds) | `marvin_dur_parse` | 99:59:59 |
+| `MarvinCaptureCLI` waits at most 30 min for a file to close | `close_capture` in `src/engine/marvin_script_run.c` | not in practice: closing drains the writer queue (at most 64 MB for DV / HDV) |
 | MPEG-TS PTS/PCR are 33-bit at 90 kHz | the HDV MOV / MKV sink, the scene split, FFmpeg (preview) | 26.5 h; all of them handle the wrap |
 
 Not a time limit, but the same in practice: a FAT32 drive takes no file over
@@ -537,8 +537,8 @@ and PMT in front (HDV), each file 64 MiB short of the limit, which leaves room
 for an AVI's index or a MOV's `moov`. HDV MOV and MKV files are cut 304 MiB
 short of it (about 3.7 GiB): their sink holds up to 224 MiB of its own that only
 reaches the file later (64 MiB of GOPs waiting to be checked, 160 MiB waiting
-behind a repair; `PIN_HDVMUX_QUEUE_MAX` in `src/sinks/pin_sink.h`), plus 16 MiB
-for the index written at close (`pin_stop_file_cap_queued()`). An analog capture stops there instead
+behind a repair; `MARVIN_HDVMUX_QUEUE_MAX` in `src/sinks/marvin_sink.h`), plus 16 MiB
+for the index written at close (`marvin_stop_file_cap_queued()`). An analog capture stops there instead
 (`DISK_FULL`, "the file reached the 4 GB size limit of the FAT32 drive"; about
 3.5 min of AVI, 8 min of FFV1), with the file finished. Standard output is not
 affected. The output check says which happens before the capture starts. Use
@@ -554,7 +554,7 @@ is 32-bit on Windows, so it must not hold bytes, samples or device ticks.
 ## H.264 / HEVC (the system's video encoder)
 
 Analog and DV can also be written as H.264 or HEVC with FLAC audio in Matroska
-(`PIN_FMT_ANALOG_H264_MKV`, `_HEVC_MKV`, `PIN_FMT_DV_H264_MKV`, `_HEVC_MKV`; on the command
+(`MARVIN_FMT_ANALOG_H264_MKV`, `_HEVC_MKV`, `MARVIN_FMT_DV_H264_MKV`, `_HEVC_MKV`; on the command
 line `--format h264-mkv`, `hevc-mkv`, `dv-h264-mkv`, `dv-hevc-mkv`). They are lossy: small
 files (about 4 GB per hour for H.264 and 3 GB for HEVC at the default settings, against
 30 GB for FFV1 and 13 GB for DV), not an archive copy. HDV is not offered (its transport
@@ -562,7 +562,7 @@ stream is compact already). The file is written live, like FFV1: a crash leaves 
 file and nothing is remuxed at the end.
 
 The encoder is the operating system's own, through FFmpeg's wrappers
-(`src/sinks/pin_hwenc.c`), so the build stays LGPL:
+(`src/sinks/marvin_hwenc.c`), so the build stays LGPL:
 
 | Platform | Encoder | Quality setting becomes |
 |---|---|---|
@@ -571,7 +571,7 @@ The encoder is the operating system's own, through FFmpeg's wrappers
 | Windows | `h264_mf` / `hevc_mf`: the GPU's encoder (`hw_encoding=1`), else Microsoft's software one | constant QP = the value (`rate_control=quality`, `CODECAPI_AVEncVideoEncodeQP`); the bit rate below is set too for an encoder that ignores it |
 | Linux | none: the formats are not offered | |
 
-The quality setting (`pin_capture_opts_t.video_quality`, `--quality`) is on x264's CRF scale:
+The quality setting (`marvin_capture_opts_t.video_quality`, `--quality`) is on x264's CRF scale:
 0 (best, biggest) to 51, default 18, 6 steps double or halve the size. Where an encoder has
 no constant-quality mode the bit rate is
 
@@ -580,7 +580,7 @@ no constant-quality mode the bit rate is
 
 clamped to 0.25 - 20 Mbit/s (12 Mbit/s on Android, the limit of its software AVC encoder):
 5.5 Mbit/s for PAL H.264 at 18, 3.1 at 23. The same formula gives the size estimate before a
-capture has measured its own rate (`pin_estimate.h`, `pin_format_quality_hint()`).
+capture has measured its own rate (`marvin_estimate.h`, `marvin_format_quality_hint()`).
 
 Interlacing (`deinterlace`, `--deinterlace`): none of the encoders can code fields, so either
 
@@ -598,20 +598,20 @@ audio (32, 44.1 or 48 kHz, one or two stereo pairs) goes through the same per-fr
 and silence padding as DV to AVI / MOV. Scene split and the retry of bad sections work as for
 the other DV formats.
 
-**Availability.** `pin_formats()` lists these formats only where the encoder opens:
-`pin_encoders_probe()` opens each one once (720 x 576, 25 fps) on a thread of its own and
+**Availability.** `marvin_formats()` lists these formats only where the encoder opens:
+`marvin_encoders_probe()` opens each one once (720 x 576, 25 fps) on a thread of its own and
 caches the result for the process, typically 50-300 ms per encoder, up to about a second on
 a phone that needs every fallback (NV12 or YUV420P input, with or without the profile);
 GUIs call it from a worker thread at start-up. A capture with a format whose encoder is
-missing is refused (`PIN_ERR_CODEC`, the reason in `pin_check_output()`'s message; exit 1
+missing is refused (`MARVIN_ERR_CODEC`, the reason in `marvin_check_output()`'s message; exit 1
 on the command line). An encoder that fails or hangs (no picture taken for 10 s) during a
 capture ends it with an error.
 
-**Settings for GUIs.** `pin_format_options()` says which of `deinterlace` and `video_quality`
+**Settings for GUIs.** `marvin_format_options()` says which of `deinterlace` and `video_quality`
 apply to a format (`has_ffv1_compression` is always 0: FFV1 is always written at "smallest"), with ranges, defaults, labels and help texts;
-`pin_format_quality_hint()` is the size line under the quality control.
+`marvin_format_quality_hint()` is the size line under the quality control.
 
-**Testing without an encoder.** `PIN_HWENC_ENCODER=ffv1` (tests only) makes FFV1 stand in for
+**Testing without an encoder.** `MARVIN_HWENC_ENCODER=ffv1` (tests only) makes FFV1 stand in for
 both encoders, so the whole path runs on Linux (`tests/sinks/test_hwenc_sink.c`,
 `tests/engine_replay/test_replay_hwenc.c`); the file then holds FFV1.
 
@@ -634,7 +634,7 @@ the first line of the console output. On Windows "..." > "Open current log file"
 folder" open it (Notepad++ if installed, else Notepad; Explorer); on macOS the same two items
 are in the Help menu.
 
-What the session and the deck do is logged in words (`pin_format_event()`): `Deck: Rewinding`,
+What the session and the deck do is logged in words (`marvin_format_event()`): `Deck: Rewinding`,
 `Session: capturing`, `File opened: ...`, `Capture ended: ...`.
 
 Every dropped frame of a capture gets a warning line: how many, what happened, where (the
@@ -674,8 +674,8 @@ For a window that stops responding ("not responding") the log says why:
 - `diag: the UI thread has not been back for 3.0 s; its call into the core now: ...` while
   the window's thread is stuck (with the call into the core it is in, if any), and
   `diag: the UI thread is back after 7.4 s` when it recovers;
-- `diag: pin_... took 812 ms` for a call from the window that took 0.25 s or more, and
-  `diag: pin_... has been running for 2.0 s` while one takes longer than 2 s;
+- `diag: marvin_... took 812 ms` for a call from the window that took 0.25 s or more, and
+  `diag: marvin_... has been running for 2.0 s` while one takes longer than 2 s;
 - `diag: ... waited ... ms for the session lock (held by ...)` and `diag: ... held the
   session lock for ... ms` for waits on, and long holds of, the session's lock.
 
@@ -683,7 +683,7 @@ One environment variable, for testing:
 
 | variable | effect |
 |---|---|
-| `PIN_REPLAY=<file>` | the virtual replay device, see below (used by the ctest suite) |
+| `MARVIN_REPLAY=<file>` | the virtual replay device, see below (used by the ctest suite) |
 
 ## A trap
 
@@ -693,8 +693,8 @@ bricked by the stop sequence when it had not.
 
 ## Testing without hardware
 
-Set `PIN_REPLAY=<file>` or pass `-d <file>` (a `.dv`, an MPEG-2 TS such as a `.ts` / `.m2t`
-HDV capture, or a dv image USB dump: magic `MCDVUSB1`, `src/engine/pin_dvsynth.h`, such as the
+Set `MARVIN_REPLAY=<file>` or pass `-d <file>` (a `.dv`, an MPEG-2 TS such as a `.ts` / `.m2t`
+HDV capture, or a dv image USB dump: magic `MCDVUSB1`, `src/engine/marvin_dvsynth.h`, such as the
 `dvusb-*.bin` files the ctest suite makes in `build/<os>-<arch>/core/tests/data/`) to get a
 virtual "replay" device that plays a recording back through the full pipeline.
 

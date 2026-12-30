@@ -17,15 +17,15 @@
  */
 
 /*
- * ctest: pin_sink_lazy() -- a file sink that creates its file with the first
+ * ctest: marvin_sink_lazy() -- a file sink that creates its file with the first
  * video unit: nothing is created (or touched) when no video arrives, whatever
  * the container, and the first unit makes a normal file.
  */
 
 #include "test_util.h"
-#include "../../src/sinks/pin_sink.h"
+#include "../../src/sinks/marvin_sink.h"
 #include "../../src/engine/dv_subcode.h"
-#include "../../src/core/pin_fs.h"
+#include "../../src/core/marvin_fs.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +56,7 @@ static long size_of(const char *path)
 }
 
 #if !defined(_WIN32)
-/* numbered output: "lazy_n-NNNN.dv" from 5 on (the engine builds these with pin_naming_build) */
+/* numbered output: "lazy_n-NNNN.dv" from 5 on (the engine builds these with marvin_naming_build) */
 static int name_after(void *ctx, unsigned k, char *out, size_t cap)
 {
     unsigned first = *(const unsigned *)ctx;
@@ -80,9 +80,9 @@ static void write_file(const char *path, const char *text)
 }
 #endif
 
-static pin_sink_params_t params(pin_kind_t kind, int w, int h, int fn, int fd, pin_aspect_t aspect)
+static marvin_sink_params_t params(marvin_kind_t kind, int w, int h, int fn, int fd, marvin_aspect_t aspect)
 {
-    pin_sink_params_t p;
+    marvin_sink_params_t p;
     memset(&p, 0, sizeof(p));
     p.kind = kind;
     p.width = w;
@@ -94,26 +94,26 @@ static pin_sink_params_t params(pin_kind_t kind, int w, int h, int fn, int fd, p
     p.aspect = aspect;
     p.audio_rate = 48000;
     p.audio_channels = 2;
-    p.colour_matrix = PIN_MATRIX_BT601;
+    p.colour_matrix = MARVIN_MATRIX_BT601;
     return p;
 }
 
 /* opens a lazy sink of `format`, closes it without a unit: no file at all */
-static void empty_leaves_nothing(pin_format_t format, pin_kind_t kind, const char *path, const char *tmp_extra)
+static void empty_leaves_nothing(marvin_format_t format, marvin_kind_t kind, const char *path, const char *tmp_extra)
 {
-    pin_sink_params_t p = kind == PIN_KIND_HDV ? params(kind, 1440, 1080, 25, 1, PIN_ASPECT_16_9)
-                                               : params(kind, 720, 576, 25, 1, PIN_ASPECT_4_3);
+    marvin_sink_params_t p = kind == MARVIN_KIND_HDV ? params(kind, 1440, 1080, 25, 1, MARVIN_ASPECT_16_9)
+                                               : params(kind, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
     remove(path);
-    pin_sink_t *s = pin_sink_lazy(pin_sink_create(format));
+    marvin_sink_t *s = marvin_sink_lazy(marvin_sink_create(format));
     CHECK(s);
-    CHECK_EQ_I(s->open(s, path, &p), PIN_OK);
+    CHECK_EQ_I(s->open(s, path, &p), MARVIN_OK);
     CHECK(!exists(path));                       /* open() creates nothing */
     if (tmp_extra)
         CHECK(!exists(tmp_extra));
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
     s->get_status(s, &st);
     CHECK_EQ_I(st.units_written, 0);
-    CHECK_EQ_I(s->close(s), PIN_OK);
+    CHECK_EQ_I(s->close(s), MARVIN_OK);
     CHECK(!exists(path));
     if (tmp_extra)
         CHECK(!exists(tmp_extra));
@@ -121,35 +121,35 @@ static void empty_leaves_nothing(pin_format_t format, pin_kind_t kind, const cha
 
 /* A sink whose open() creates the file and then fails, as ffv1_open() / hwenc_open() do when the
  * header or the encoder fails after avio_open(). */
-static pin_status_t stub_open(pin_sink_t *s, const char *path, const pin_sink_params_t *params)
+static marvin_status_t stub_open(marvin_sink_t *s, const char *path, const marvin_sink_params_t *params)
 {
     (void)params;
     if (!s->priv)
-        return PIN_ERR_IO;          /* refuses without touching the file */
+        return MARVIN_ERR_IO;       /* refuses without touching the file */
     FILE *f = fopen(path, "wb");
     CHECK(f);
     fputs("partial", f);
     fclose(f);
-    return PIN_ERR_CODEC;
+    return MARVIN_ERR_CODEC;
 }
-static pin_status_t stub_write(pin_sink_t *s, const uint8_t *d, size_t n)
+static marvin_status_t stub_write(marvin_sink_t *s, const uint8_t *d, size_t n)
 {
     (void)s; (void)d; (void)n;
-    return PIN_OK;
+    return MARVIN_OK;
 }
-static pin_status_t stub_close(pin_sink_t *s)
+static marvin_status_t stub_close(marvin_sink_t *s)
 {
     free(s);
-    return PIN_OK;
+    return MARVIN_OK;
 }
-static pin_sink_t *stub_sink(int creates)
+static marvin_sink_t *stub_sink(int creates)
 {
-    pin_sink_t *s = calloc(1, sizeof(*s));
+    marvin_sink_t *s = calloc(1, sizeof(*s));
     CHECK(s);
     s->priv = creates ? (void *)s : NULL;
     s->open = stub_open;
     s->write_unit = stub_write;
-    s->write_video = (pin_status_t (*)(pin_sink_t *, const uint8_t *, size_t))stub_write;
+    s->write_video = (marvin_status_t (*)(marvin_sink_t *, const uint8_t *, size_t))stub_write;
     s->close = stub_close;
     return s;
 }
@@ -161,15 +161,15 @@ int main(void)
     CHECK(fr);
 
     /* nothing arrives: no file, in every container */
-    static const struct { pin_format_t fmt; pin_kind_t kind; const char *path, *tmp; } empty[] = {
-        { PIN_FMT_DV_RAW, PIN_KIND_DV, "lazy_a.dv", NULL },
-        { PIN_FMT_HDV_TS, PIN_KIND_HDV, "lazy_a.ts", NULL },
-        { PIN_FMT_DV_AVI, PIN_KIND_DV, "lazy_a.avi", NULL },
-        { PIN_FMT_DV_MOV, PIN_KIND_DV, "lazy_a.mov", NULL },
-        { PIN_FMT_HDV_MKV, PIN_KIND_HDV, "lazy_a.mkv", "lazy_a.mkv.rawts.tmp" },
-        { PIN_FMT_HDV_MOV, PIN_KIND_HDV, "lazy_a_h.mov", "lazy_a_h.mov.rawts.tmp" },
-        { PIN_FMT_ANALOG_AVI, PIN_KIND_ANALOG, "lazy_a2.avi", NULL },
-        { PIN_FMT_ANALOG_FFV1_MKV, PIN_KIND_ANALOG, "lazy_a2.mkv", NULL },
+    static const struct { marvin_format_t fmt; marvin_kind_t kind; const char *path, *tmp; } empty[] = {
+        { MARVIN_FMT_DV_RAW, MARVIN_KIND_DV, "lazy_a.dv", NULL },
+        { MARVIN_FMT_HDV_TS, MARVIN_KIND_HDV, "lazy_a.ts", NULL },
+        { MARVIN_FMT_DV_AVI, MARVIN_KIND_DV, "lazy_a.avi", NULL },
+        { MARVIN_FMT_DV_MOV, MARVIN_KIND_DV, "lazy_a.mov", NULL },
+        { MARVIN_FMT_HDV_MKV, MARVIN_KIND_HDV, "lazy_a.mkv", "lazy_a.mkv.rawts.tmp" },
+        { MARVIN_FMT_HDV_MOV, MARVIN_KIND_HDV, "lazy_a_h.mov", "lazy_a_h.mov.rawts.tmp" },
+        { MARVIN_FMT_ANALOG_AVI, MARVIN_KIND_ANALOG, "lazy_a2.avi", NULL },
+        { MARVIN_FMT_ANALOG_FFV1_MKV, MARVIN_KIND_ANALOG, "lazy_a2.mkv", NULL },
     };
     for (size_t i = 0; i < sizeof(empty) / sizeof(empty[0]); i++)
         empty_leaves_nothing(empty[i].fmt, empty[i].kind, empty[i].path, empty[i].tmp);
@@ -177,23 +177,23 @@ int main(void)
 
     /* a unit the sink drops as damaged is not video: no count, and a file with only those is removed */
     {
-        pin_sink_params_t p = params(PIN_KIND_DV, 720, 576, 25, 1, PIN_ASPECT_4_3);
-        pin_sink_t *s = pin_sink_lazy(pin_sink_create(PIN_FMT_DV_RAW));
-        CHECK(s && s->open(s, "lazy_dmg.dv", &p) == PIN_OK);
-        CHECK_EQ_I(s->write_unit(s, fr, 1000), PIN_OK);
-        pin_sink_status_t st;
+        marvin_sink_params_t p = params(MARVIN_KIND_DV, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
+        marvin_sink_t *s = marvin_sink_lazy(marvin_sink_create(MARVIN_FMT_DV_RAW));
+        CHECK(s && s->open(s, "lazy_dmg.dv", &p) == MARVIN_OK);
+        CHECK_EQ_I(s->write_unit(s, fr, 1000), MARVIN_OK);
+        marvin_sink_status_t st;
         s->get_status(s, &st);
         CHECK_EQ_I(st.units_written, 0);
-        CHECK_EQ_I(s->close(s), PIN_OK);
+        CHECK_EQ_I(s->close(s), MARVIN_OK);
         CHECK(!exists("lazy_dmg.dv"));
 
-        s = pin_sink_lazy(pin_sink_create(PIN_FMT_DV_RAW));
-        CHECK(s && s->open(s, "lazy_dmg.dv", &p) == PIN_OK);
-        CHECK_EQ_I(s->write_unit(s, fr, 1000), PIN_OK);
-        CHECK_EQ_I(s->write_unit(s, fr, frame), PIN_OK);
+        s = marvin_sink_lazy(marvin_sink_create(MARVIN_FMT_DV_RAW));
+        CHECK(s && s->open(s, "lazy_dmg.dv", &p) == MARVIN_OK);
+        CHECK_EQ_I(s->write_unit(s, fr, 1000), MARVIN_OK);
+        CHECK_EQ_I(s->write_unit(s, fr, frame), MARVIN_OK);
         s->get_status(s, &st);
         CHECK_EQ_I(st.units_written, 1);
-        CHECK_EQ_I(s->close(s), PIN_OK);
+        CHECK_EQ_I(s->close(s), MARVIN_OK);
         CHECK_EQ_I(size_of("lazy_dmg.dv"), (long)frame);
         remove("lazy_dmg.dv");
     }
@@ -201,22 +201,22 @@ int main(void)
 
     /* an open that fails after creating the file leaves nothing; one that fails before keeps the old file */
     {
-        pin_sink_params_t p = params(PIN_KIND_DV, 720, 576, 25, 1, PIN_ASPECT_4_3);
-        pin_sink_t *s = pin_sink_lazy(stub_sink(1));
-        CHECK(s && s->open(s, "lazy_fail.dv", &p) == PIN_OK);
-        CHECK_EQ_I(s->write_unit(s, fr, frame), PIN_ERR_CODEC);
+        marvin_sink_params_t p = params(MARVIN_KIND_DV, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
+        marvin_sink_t *s = marvin_sink_lazy(stub_sink(1));
+        CHECK(s && s->open(s, "lazy_fail.dv", &p) == MARVIN_OK);
+        CHECK_EQ_I(s->write_unit(s, fr, frame), MARVIN_ERR_CODEC);
         CHECK(exists("lazy_fail.dv"));
-        CHECK_EQ_I(s->close(s), PIN_ERR_CODEC);
+        CHECK_EQ_I(s->close(s), MARVIN_ERR_CODEC);
         CHECK(!exists("lazy_fail.dv"));
 
         FILE *of = fopen("lazy_old.dv", "wb");
         CHECK(of);
         fputs("old take", of);
         fclose(of);
-        s = pin_sink_lazy(stub_sink(0));
-        CHECK(s && s->open(s, "lazy_old.dv", &p) == PIN_OK);
-        CHECK_EQ_I(s->write_unit(s, fr, frame), PIN_ERR_IO);
-        CHECK_EQ_I(s->close(s), PIN_ERR_IO);
+        s = marvin_sink_lazy(stub_sink(0));
+        CHECK(s && s->open(s, "lazy_old.dv", &p) == MARVIN_OK);
+        CHECK_EQ_I(s->write_unit(s, fr, frame), MARVIN_ERR_IO);
+        CHECK_EQ_I(s->close(s), MARVIN_ERR_IO);
         CHECK_EQ_I(size_of("lazy_old.dv"), 8);
         remove("lazy_old.dv");
     }
@@ -226,15 +226,15 @@ int main(void)
     /* the file cannot be created (the name is a directory): close() must not write a header into a
      * muxer without a file */
     {
-        pin_sink_params_t p = params(PIN_KIND_DV, 720, 576, 25, 1, PIN_ASPECT_4_3);
-        pin_format_t fmts[] = { PIN_FMT_DV_AVI, PIN_FMT_DV_MOV };
+        marvin_sink_params_t p = params(MARVIN_KIND_DV, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
+        marvin_format_t fmts[] = { MARVIN_FMT_DV_AVI, MARVIN_FMT_DV_MOV };
         for (int i = 0; i < 2; i++) {
             const char *dir = i ? "lazy_isdir.mov" : "lazy_isdir.avi";
             CHECK(mkdir(dir, 0777) == 0);
-            pin_sink_t *s = pin_sink_lazy(pin_sink_create(fmts[i]));
-            CHECK(s && s->open(s, dir, &p) == PIN_OK);
-            CHECK(s->write_unit(s, fr, frame) != PIN_OK);
-            CHECK(s->close(s) != PIN_OK);
+            marvin_sink_t *s = marvin_sink_lazy(marvin_sink_create(fmts[i]));
+            CHECK(s && s->open(s, dir, &p) == MARVIN_OK);
+            CHECK(s->write_unit(s, fr, frame) != MARVIN_OK);
+            CHECK(s->close(s) != MARVIN_OK);
             rmdir(dir);
         }
     }
@@ -247,11 +247,11 @@ int main(void)
         CHECK(f);
         fwrite("old take", 1, 8, f);
         fclose(f);
-        pin_sink_params_t p = params(PIN_KIND_DV, 720, 576, 25, 1, PIN_ASPECT_4_3);
-        pin_sink_t *s = pin_sink_lazy(pin_sink_create(PIN_FMT_DV_RAW));
-        CHECK(s && s->open(s, "lazy_keep.dv", &p) == PIN_OK);
+        marvin_sink_params_t p = params(MARVIN_KIND_DV, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
+        marvin_sink_t *s = marvin_sink_lazy(marvin_sink_create(MARVIN_FMT_DV_RAW));
+        CHECK(s && s->open(s, "lazy_keep.dv", &p) == MARVIN_OK);
         CHECK_EQ_I(size_of("lazy_keep.dv"), 8);
-        CHECK_EQ_I(s->close(s), PIN_OK);
+        CHECK_EQ_I(s->close(s), MARVIN_OK);
         CHECK_EQ_I(size_of("lazy_keep.dv"), 8);
         remove("lazy_keep.dv");
     }
@@ -259,38 +259,38 @@ int main(void)
 
     /* the first unit creates the file; units are counted */
     {
-        pin_sink_params_t p = params(PIN_KIND_DV, 720, 576, 25, 1, PIN_ASPECT_4_3);
-        pin_sink_t *s = pin_sink_lazy(pin_sink_create(PIN_FMT_DV_RAW));
-        CHECK(s && s->open(s, "lazy_b.dv", &p) == PIN_OK);
+        marvin_sink_params_t p = params(MARVIN_KIND_DV, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
+        marvin_sink_t *s = marvin_sink_lazy(marvin_sink_create(MARVIN_FMT_DV_RAW));
+        CHECK(s && s->open(s, "lazy_b.dv", &p) == MARVIN_OK);
         CHECK(!exists("lazy_b.dv"));
-        CHECK_EQ_I(s->write_unit(s, fr, frame), PIN_OK);
+        CHECK_EQ_I(s->write_unit(s, fr, frame), MARVIN_OK);
         CHECK(exists("lazy_b.dv"));
-        CHECK_EQ_I(s->write_unit(s, fr, frame), PIN_OK);
-        pin_sink_status_t st;
+        CHECK_EQ_I(s->write_unit(s, fr, frame), MARVIN_OK);
+        marvin_sink_status_t st;
         s->get_status(s, &st);
         CHECK_EQ_I(st.units_written, 2);
-        CHECK_EQ_I(s->close(s), PIN_OK);
+        CHECK_EQ_I(s->close(s), MARVIN_OK);
         CHECK_EQ_I(size_of("lazy_b.dv"), 2 * (long)frame);
         remove("lazy_b.dv");
     }
 
     /* analog: audio before the first frame is dropped and does not create the file */
     {
-        pin_sink_params_t p = params(PIN_KIND_ANALOG, 720, 576, 25, 1, PIN_ASPECT_4_3);
-        pin_sink_t *s = pin_sink_lazy(pin_sink_create(PIN_FMT_ANALOG_AVI));
+        marvin_sink_params_t p = params(MARVIN_KIND_ANALOG, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
+        marvin_sink_t *s = marvin_sink_lazy(marvin_sink_create(MARVIN_FMT_ANALOG_AVI));
         int16_t pcm[2 * 100] = { 0 };
-        CHECK(s && s->open(s, "lazy_c.avi", &p) == PIN_OK);
-        CHECK_EQ_I(s->write_audio(s, pcm, 100), PIN_OK);
+        CHECK(s && s->open(s, "lazy_c.avi", &p) == MARVIN_OK);
+        CHECK_EQ_I(s->write_audio(s, pcm, 100), MARVIN_OK);
         CHECK(!exists("lazy_c.avi"));
         uint8_t *yuyv = calloc(1, 720 * 576 * 2);
         CHECK(yuyv);
-        CHECK_EQ_I(s->write_video(s, yuyv, 720 * 576 * 2), PIN_OK);
+        CHECK_EQ_I(s->write_video(s, yuyv, 720 * 576 * 2), MARVIN_OK);
         CHECK(exists("lazy_c.avi"));
-        CHECK_EQ_I(s->write_audio(s, pcm, 100), PIN_OK);
-        pin_sink_status_t st;
+        CHECK_EQ_I(s->write_audio(s, pcm, 100), MARVIN_OK);
+        marvin_sink_status_t st;
         s->get_status(s, &st);
         CHECK_EQ_I(st.units_written, 1);
-        CHECK_EQ_I(s->close(s), PIN_OK);
+        CHECK_EQ_I(s->close(s), MARVIN_OK);
         CHECK(size_of("lazy_c.avi") > 720 * 576 * 2);
         remove("lazy_c.avi");
         free(yuyv);
@@ -298,10 +298,10 @@ int main(void)
 
     /* a directory that is not there is reported by open(), as before */
     {
-        pin_sink_params_t p = params(PIN_KIND_DV, 720, 576, 25, 1, PIN_ASPECT_4_3);
-        pin_sink_t *s = pin_sink_lazy(pin_sink_create(PIN_FMT_DV_RAW));
+        marvin_sink_params_t p = params(MARVIN_KIND_DV, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
+        marvin_sink_t *s = marvin_sink_lazy(marvin_sink_create(MARVIN_FMT_DV_RAW));
         CHECK(s);
-        CHECK_EQ_I(s->open(s, "no_such_dir_lazy/x.dv", &p), PIN_ERR_IO);
+        CHECK_EQ_I(s->open(s, "no_such_dir_lazy/x.dv", &p), MARVIN_ERR_IO);
         s->close(s);
     }
     printf("OK: first unit creates the file; audio first is dropped; missing directory\n");
@@ -315,19 +315,19 @@ int main(void)
         write_file("lazy_n-0005.dv", "taken");
         write_file("lazy_n-0006.dv", "taken too");
         remove("lazy_n-0007.dv");
-        pin_sink_params_t p = params(PIN_KIND_DV, 720, 576, 25, 1, PIN_ASPECT_4_3);
-        pin_sink_t *s = pin_sink_lazy(pin_sink_create(PIN_FMT_DV_RAW));
+        marvin_sink_params_t p = params(MARVIN_KIND_DV, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
+        marvin_sink_t *s = marvin_sink_lazy(marvin_sink_create(MARVIN_FMT_DV_RAW));
         CHECK(s);
         g_ctx_freed = 0;
-        pin_sink_lazy_set_renumber(s, name_after, &first, ctx_free);
-        CHECK_EQ_I(s->open(s, "lazy_n-0005.dv", &p), PIN_OK);
+        marvin_sink_lazy_set_renumber(s, name_after, &first, ctx_free);
+        CHECK_EQ_I(s->open(s, "lazy_n-0005.dv", &p), MARVIN_OK);
         char used[256] = "";
-        CHECK_EQ_I(pin_sink_lazy_renumbered(s, used, sizeof(used)), 0);   /* not yet created */
-        CHECK_EQ_I(s->write_unit(s, fr, frame), PIN_OK);
-        CHECK_EQ_I(pin_sink_lazy_renumbered(s, used, sizeof(used)), 2);
+        CHECK_EQ_I(marvin_sink_lazy_renumbered(s, used, sizeof(used)), 0);  /* not yet created */
+        CHECK_EQ_I(s->write_unit(s, fr, frame), MARVIN_OK);
+        CHECK_EQ_I(marvin_sink_lazy_renumbered(s, used, sizeof(used)), 2);
         CHECK(strcmp(used, "lazy_n-0007.dv") == 0);
-        CHECK_EQ_I(s->write_unit(s, fr, frame), PIN_OK);
-        CHECK_EQ_I(s->close(s), PIN_OK);
+        CHECK_EQ_I(s->write_unit(s, fr, frame), MARVIN_OK);
+        CHECK_EQ_I(s->close(s), MARVIN_OK);
         CHECK_EQ_I(g_ctx_freed, 1);
         CHECK_EQ_I(size_of("lazy_n-0005.dv"), 5);
         CHECK_EQ_I(size_of("lazy_n-0006.dv"), 9);
@@ -341,27 +341,27 @@ int main(void)
         static unsigned first = 10;
         remove("lazy_n-0010.dv");
         remove("lazy_n-0011.dv");
-        pin_sink_params_t p = params(PIN_KIND_DV, 720, 576, 25, 1, PIN_ASPECT_4_3);
-        pin_sink_t *s = pin_sink_lazy(pin_sink_create(PIN_FMT_DV_RAW));
+        marvin_sink_params_t p = params(MARVIN_KIND_DV, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
+        marvin_sink_t *s = marvin_sink_lazy(marvin_sink_create(MARVIN_FMT_DV_RAW));
         CHECK(s);
-        pin_sink_lazy_set_renumber(s, name_after, &first, NULL);
-        CHECK_EQ_I(s->open(s, "lazy_n-0010.dv", &p), PIN_OK);
+        marvin_sink_lazy_set_renumber(s, name_after, &first, NULL);
+        CHECK_EQ_I(s->open(s, "lazy_n-0010.dv", &p), MARVIN_OK);
         CHECK(!exists("lazy_n-0010.dv"));
-        CHECK_EQ_I(s->write_unit(s, fr, frame), PIN_OK);
-        CHECK_EQ_I(pin_sink_lazy_renumbered(s, NULL, 0), 0);
-        CHECK_EQ_I(s->close(s), PIN_OK);
+        CHECK_EQ_I(s->write_unit(s, fr, frame), MARVIN_OK);
+        CHECK_EQ_I(marvin_sink_lazy_renumbered(s, NULL, 0), 0);
+        CHECK_EQ_I(s->close(s), MARVIN_OK);
         CHECK_EQ_I(size_of("lazy_n-0010.dv"), (long)frame);
         CHECK(!exists("lazy_n-0011.dv"));
         remove("lazy_n-0010.dv");
     }
     /* not a lazy sink: the context is freed at once, nothing else happens */
     {
-        pin_sink_t *s = pin_sink_create(PIN_FMT_DV_RAW);
+        marvin_sink_t *s = marvin_sink_create(MARVIN_FMT_DV_RAW);
         CHECK(s);
         g_ctx_freed = 0;
-        pin_sink_lazy_set_renumber(s, name_after, NULL, ctx_free);
+        marvin_sink_lazy_set_renumber(s, name_after, NULL, ctx_free);
         CHECK_EQ_I(g_ctx_freed, 1);
-        CHECK_EQ_I(pin_sink_lazy_renumbered(s, NULL, 0), 0);
+        CHECK_EQ_I(marvin_sink_lazy_renumbered(s, NULL, 0), 0);
         s->close(s);
     }
     printf("OK: numbered output skips taken names\n");
@@ -371,39 +371,39 @@ int main(void)
      * AVI (avi_writer) and FFV1 MKV (FFmpeg's avio) all create, write and finish their file */
     {
         char dir[900] = "lazy_\xc3\xa9t\xc3\xa9";
-        pin_fs_mkdir(dir, 0755);
+        marvin_fs_mkdir(dir, 0755);
         for (int level = 0; level < 3; level++) {
             size_t n = strlen(dir);
             n += (size_t)snprintf(dir + n, sizeof(dir) - n, "/Caf\xc3\xa9-\xe2\x82\xac-%d-", level);
             for (int i = 0; i < 80; i++)
                 dir[n++] = 'z';
             dir[n] = 0;
-            pin_fs_mkdir(dir, 0755);
+            marvin_fs_mkdir(dir, 0755);
         }
-        CHECK(strlen(dir) > 260 && pin_fs_is_dir(dir));
+        CHECK(strlen(dir) > 260 && marvin_fs_is_dir(dir));
         char path[1000];
         uint8_t *yuyv = calloc(1, 720 * 576 * 2);
         CHECK(yuyv);
-        struct { pin_format_t fmt; pin_kind_t kind; const char *name; } cases[] = {
-            { PIN_FMT_DV_RAW, PIN_KIND_DV, "\xc3\x89t\xc3\xa9 1.dv" },
-            { PIN_FMT_ANALOG_AVI, PIN_KIND_ANALOG, "\xc3\x89t\xc3\xa9 2.avi" },
-            { PIN_FMT_ANALOG_FFV1_MKV, PIN_KIND_ANALOG, "\xc3\x89t\xc3\xa9 3.mkv" },
+        struct { marvin_format_t fmt; marvin_kind_t kind; const char *name; } cases[] = {
+            { MARVIN_FMT_DV_RAW, MARVIN_KIND_DV, "\xc3\x89t\xc3\xa9 1.dv" },
+            { MARVIN_FMT_ANALOG_AVI, MARVIN_KIND_ANALOG, "\xc3\x89t\xc3\xa9 2.avi" },
+            { MARVIN_FMT_ANALOG_FFV1_MKV, MARVIN_KIND_ANALOG, "\xc3\x89t\xc3\xa9 3.mkv" },
         };
         for (int i = 0; i < 3; i++) {
             snprintf(path, sizeof(path), "%s/%s", dir, cases[i].name);
-            pin_fs_remove(path);
-            pin_sink_params_t p = params(cases[i].kind, 720, 576, 25, 1, PIN_ASPECT_4_3);
-            pin_sink_t *s = pin_sink_lazy(pin_sink_create(cases[i].fmt));
-            CHECK(s && s->open(s, path, &p) == PIN_OK);
-            if (cases[i].kind == PIN_KIND_DV) {
-                CHECK_EQ_I(s->write_unit(s, fr, frame), PIN_OK);
+            marvin_fs_remove(path);
+            marvin_sink_params_t p = params(cases[i].kind, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
+            marvin_sink_t *s = marvin_sink_lazy(marvin_sink_create(cases[i].fmt));
+            CHECK(s && s->open(s, path, &p) == MARVIN_OK);
+            if (cases[i].kind == MARVIN_KIND_DV) {
+                CHECK_EQ_I(s->write_unit(s, fr, frame), MARVIN_OK);
             } else {
                 for (int k = 0; k < 3; k++)
-                    CHECK_EQ_I(s->write_video(s, yuyv, 720 * 576 * 2), PIN_OK);
+                    CHECK_EQ_I(s->write_video(s, yuyv, 720 * 576 * 2), MARVIN_OK);
             }
-            CHECK_EQ_I(s->close(s), PIN_OK);
-            CHECK(pin_fs_size(path) > 0);
-            CHECK_EQ_I(pin_fs_remove(path), 0);
+            CHECK_EQ_I(s->close(s), MARVIN_OK);
+            CHECK(marvin_fs_size(path) > 0);
+            CHECK_EQ_I(marvin_fs_remove(path), 0);
         }
         free(yuyv);
     }

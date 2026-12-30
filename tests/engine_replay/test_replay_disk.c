@@ -18,16 +18,16 @@
 
 /*
  * ctest: the output drive gets full, fails or is slow during a DV capture (replay device),
- * through the test seams (pin_session.c's test_seams_read(), pin_sink_fault.c):
- *   - a drive with little room (PIN_TEST_FREE_SPACE, and PIN_TEST_WRITE_FAIL_AFTER at the same
- *     size): the capture stops with PIN_STOP_DISK_FULL while there is room to finish the file:
+ * through the test seams (marvin_session.c's test_seams_read(), marvin_sink_fault.c):
+ *   - a drive with little room (MARVIN_TEST_FREE_SPACE, and MARVIN_TEST_WRITE_FAIL_AFTER at the same
+ *     size): the capture stops with MARVIN_STOP_DISK_FULL while there is room to finish the file:
  *     no write fails, raw DV is whole frames, every one counted; the DV AVI has its index and
  *     libavformat reads every frame;
- *   - writes that fail (PIN_TEST_WRITE_FAIL_AFTER alone, the drive still showing room): the
- *     capture stops with PIN_STOP_WRITE_ERROR at once, the file is closed and libavformat reads
+ *   - writes that fail (MARVIN_TEST_WRITE_FAIL_AFTER alone, the drive still showing room): the
+ *     capture stops with MARVIN_STOP_WRITE_ERROR at once, the file is closed and libavformat reads
  *     what reached it (an AVI whose index could not be written is read without one);
- *   - a slow drive (PIN_TEST_SINK_DELAY_MS, a small PIN_TEST_WRITER_QUEUE): the queue fills, the
- *     capture stops with PIN_STOP_DISK_SLOW, and the file holds every frame up to the last one
+ *   - a slow drive (MARVIN_TEST_SINK_DELAY_MS, a small MARVIN_TEST_WRITER_QUEUE): the queue fills, the
+ *     capture stops with MARVIN_STOP_DISK_SLOW, and the file holds every frame up to the last one
  *     queued, in order, without a hole (compared with the source).
  *
  * Usage: test_replay_disk <dv-pal.dv>
@@ -66,44 +66,44 @@ static int contains(const unsigned char *buf, long n, const char *needle)
 }
 
 typedef struct {
-    pin_status_snapshot_t snap;
+    marvin_status_snapshot_t snap;
     unsigned long long frames; /* the capture's, from stop_captured_s (snap.frames counts on
                                   after the capture: the replay keeps playing) */
-    int closed_status;   /* PIN_EVT_FILE_CLOSED's status, -1 if none came */
+    int closed_status;   /* MARVIN_EVT_FILE_CLOSED's status, -1 if none came */
 } result_t;
 
 /* One capture of the replay file to base.<format's extension>, with the seams in env set
  * ("NAME=value" pairs, NULL-terminated) and cleared again afterwards; it must end on its own. */
-static void capture(const char *trace, const char *base, pin_format_t fmt, const char *const *env,
+static void capture(const char *trace, const char *base, marvin_format_t fmt, const char *const *env,
                     result_t *r)
 {
     for (int i = 0; env[i]; i += 2)
-        pin_test_setenv(env[i], env[i + 1]);
-    pin_session_t *s = pin_test_open_replay(trace);
-    pin_test_prepare_dv(s);
+        marvin_test_setenv(env[i], env[i + 1]);
+    marvin_session_t *s = marvin_test_open_replay(trace);
+    marvin_test_prepare_dv(s);
 
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, base, sizeof(opts.path) - 1);
     opts.format_dv = fmt;
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
     /* it ends by itself (the replay file's end is 2 s away at most); no hang while finishing */
-    pin_test_wait_capture_end(s, 10000, &r->snap);
-    CHECK(r->snap.state == PIN_STATE_READY);
+    marvin_test_wait_capture_end(s, 10000, &r->snap);
+    CHECK(r->snap.state == MARVIN_STATE_READY);
 
     r->frames = (unsigned long long)(r->snap.stop_captured_s * 25.0 + 0.5);
     r->closed_status = -1;
-    pin_event_t ev;
+    marvin_event_t ev;
     memset(&ev, 0, sizeof(ev));
     ev.size = sizeof(ev);
-    while (pin_poll_event(s, &ev)) {
-        if (ev.kind == PIN_EVT_FILE_CLOSED)
+    while (marvin_poll_event(s, &ev)) {
+        if (ev.kind == MARVIN_EVT_FILE_CLOSED)
             r->closed_status = ev.a;
         ev.size = sizeof(ev);
     }
-    pin_close(s);
+    marvin_close(s);
     for (int i = 0; env[i]; i += 2)
-        pin_test_setenv(env[i], "");
+        marvin_test_setenv(env[i], "");
     printf("%s: stop %d \"%s\", %llu frame(s), %llu byte(s) written, %llu dropped, file closed %d\n",
            base, (int)r->snap.stop_reason, r->snap.stop_text, r->frames,
            (unsigned long long)r->snap.total_bytes_written,
@@ -145,22 +145,22 @@ static void test_disk_full(const char *trace)
     /* 1.5 MB beyond the 64 MiB the session keeps free: it stops a second into the capture */
     char room[32];
     snprintf(room, sizeof(room), "%llu", (64ull << 20) + 1500000ull);
-    const char *env[] = { "PIN_TEST_FREE_SPACE", room, "PIN_TEST_WRITE_FAIL_AFTER", room, NULL };
+    const char *env[] = { "MARVIN_TEST_FREE_SPACE", room, "MARVIN_TEST_WRITE_FAIL_AFTER", room, NULL };
     result_t r;
 
-    capture(trace, "disk_full_raw", PIN_FMT_DV_RAW, env, &r);
-    CHECK(r.snap.stop_reason == PIN_STOP_DISK_FULL);
+    capture(trace, "disk_full_raw", MARVIN_FMT_DV_RAW, env, &r);
+    CHECK(r.snap.stop_reason == MARVIN_STOP_DISK_FULL);
     CHECK(strstr(r.snap.stop_text, "almost full") != NULL);
-    CHECK(r.closed_status == PIN_OK);
+    CHECK(r.closed_status == MARVIN_OK);
     long n;
     free(read_file("disk_full_raw.dv", &n));
     CHECK(n > 0 && n % PAL_FRAME == 0);
     CHECK((unsigned long long)n == r.frames * PAL_FRAME);
     CHECK((unsigned long long)n == r.snap.total_bytes_written);
 
-    capture(trace, "disk_full_avi", PIN_FMT_DV_AVI, env, &r);
-    CHECK(r.snap.stop_reason == PIN_STOP_DISK_FULL);
-    CHECK(r.closed_status == PIN_OK);
+    capture(trace, "disk_full_avi", MARVIN_FMT_DV_AVI, env, &r);
+    CHECK(r.snap.stop_reason == MARVIN_STOP_DISK_FULL);
+    CHECK(r.closed_status == MARVIN_OK);
     unsigned char *buf = read_file("disk_full_avi.avi", &n);
     CHECK(buf && contains(buf, n, "idx1"));   /* the index is there */
     free(buf);
@@ -176,41 +176,41 @@ static void test_disk_full(const char *trace)
  * damaged; an AVI's index cannot be written any more, libavformat reads it without one. */
 static void test_write_error(const char *trace)
 {
-    const char *env[] = { "PIN_TEST_WRITE_FAIL_AFTER", "1000000", NULL };   /* 6.9 frames */
+    const char *env[] = { "MARVIN_TEST_WRITE_FAIL_AFTER", "1000000", NULL };  /* 6.9 frames */
     result_t r;
     double audio_s;
     long long header_frames;
 
-    capture(trace, "write_error_raw", PIN_FMT_DV_RAW, env, &r);
-    CHECK(r.snap.stop_reason == PIN_STOP_WRITE_ERROR);
+    capture(trace, "write_error_raw", MARVIN_FMT_DV_RAW, env, &r);
+    CHECK(r.snap.stop_reason == MARVIN_STOP_WRITE_ERROR);
     CHECK(strstr(r.snap.stop_text, "writing the file failed") != NULL);
-    CHECK(r.closed_status != PIN_OK && r.closed_status != -1);   /* reported closed, with the error */
+    CHECK(r.closed_status != MARVIN_OK && r.closed_status != -1);  /* reported closed, with the error */
     long n;
     free(read_file("write_error_raw.dv", &n));
     CHECK(n == 1000000);   /* all that the drive took */
     CHECK(lavf_frames("write_error_raw.dv", &audio_s, &header_frames) >= 6);
 
-    capture(trace, "write_error_avi", PIN_FMT_DV_AVI, env, &r);
-    CHECK(r.snap.stop_reason == PIN_STOP_WRITE_ERROR);
-    CHECK(r.closed_status != PIN_OK && r.closed_status != -1);
+    capture(trace, "write_error_avi", MARVIN_FMT_DV_AVI, env, &r);
+    CHECK(r.snap.stop_reason == MARVIN_STOP_WRITE_ERROR);
+    CHECK(r.closed_status != MARVIN_OK && r.closed_status != -1);
     CHECK(lavf_frames("write_error_avi.avi", &audio_s, &header_frames) >= 6);
 }
 
-/* A file that cannot be closed completely (no write failed on the way; PIN_TEST_CLOSE_FAIL) makes
+/* A file that cannot be closed completely (no write failed on the way; MARVIN_TEST_CLOSE_FAIL) makes
  * the capture a failed one: WRITE_ERROR instead of the normal end, the file named in the text. */
 static void test_close_error(const char *trace)
 {
     result_t r;
-    const char *env[] = { "PIN_TEST_CLOSE_FAIL", "1", "PIN_REPLAY_FAST", "1", NULL };
-    capture(trace, "close_error_raw", PIN_FMT_DV_RAW, env, &r);
-    CHECK(r.snap.stop_reason == PIN_STOP_WRITE_ERROR);
+    const char *env[] = { "MARVIN_TEST_CLOSE_FAIL", "1", "MARVIN_REPLAY_FAST", "1", NULL };
+    capture(trace, "close_error_raw", MARVIN_FMT_DV_RAW, env, &r);
+    CHECK(r.snap.stop_reason == MARVIN_STOP_WRITE_ERROR);
     CHECK(strstr(r.snap.stop_text, "close_error_raw.dv could not be written completely") != NULL);
-    CHECK(r.closed_status != PIN_OK && r.closed_status != -1);
+    CHECK(r.closed_status != MARVIN_OK && r.closed_status != -1);
 
     /* the old file of a size cut fails to close: the capture ends there, not at the tape's end */
-    const char *env2[] = { "PIN_TEST_CLOSE_FAIL", "1", "PIN_TEST_FAT32_LIMIT", "2000000", "PIN_REPLAY_FAST", "1", NULL };
-    capture(trace, "close_error_cut", PIN_FMT_DV_RAW, env2, &r);
-    CHECK(r.snap.stop_reason == PIN_STOP_WRITE_ERROR);
+    const char *env2[] = { "MARVIN_TEST_CLOSE_FAIL", "1", "MARVIN_TEST_FAT32_LIMIT", "2000000", "MARVIN_REPLAY_FAST", "1", NULL };
+    capture(trace, "close_error_cut", MARVIN_FMT_DV_RAW, env2, &r);
+    CHECK(r.snap.stop_reason == MARVIN_STOP_WRITE_ERROR);
     CHECK(strstr(r.snap.stop_text, "close_error_cut.dv could not be written completely") != NULL);
     CHECK(r.snap.total_bytes_written < 4000000ull);   /* the replay holds 30 frames, 4.3 MB */
 }
@@ -219,12 +219,12 @@ static void test_close_error(const char *trace)
 static void test_disk_slow(const char *trace)
 {
     /* a 1 MB queue (6 frames) drained at 5 frames a second fills in about half a second */
-    const char *env[] = { "PIN_TEST_SINK_DELAY_MS", "200", "PIN_TEST_WRITER_QUEUE", "1000000", NULL };
+    const char *env[] = { "MARVIN_TEST_SINK_DELAY_MS", "200", "MARVIN_TEST_WRITER_QUEUE", "1000000", NULL };
     result_t r;
-    capture(trace, "disk_slow_raw", PIN_FMT_DV_RAW, env, &r);
-    CHECK(r.snap.stop_reason == PIN_STOP_DISK_SLOW);
+    capture(trace, "disk_slow_raw", MARVIN_FMT_DV_RAW, env, &r);
+    CHECK(r.snap.stop_reason == MARVIN_STOP_DISK_SLOW);
     CHECK(strstr(r.snap.stop_text, "could not keep up") != NULL);
-    CHECK(r.closed_status == PIN_OK);
+    CHECK(r.closed_status == MARVIN_OK);
     CHECK(r.snap.write_dropped > 0);
     CHECK_EQ_I(r.snap.clip_frames_dropped, r.snap.frames_dropped + r.snap.write_dropped);   /* the clip counts them too */
 
@@ -249,7 +249,7 @@ static void test_disk_slow(const char *trace)
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
-    pin_test_require_fixture(argv[1]);
+    marvin_test_require_fixture(argv[1]);
     test_disk_full(argv[1]);
     test_write_error(argv[1]);
     test_close_error(argv[1]);

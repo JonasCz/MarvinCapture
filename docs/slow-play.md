@@ -12,8 +12,8 @@ normal speed, in every DV format, raw `.dv` included.
 - CLI: `--double-speed --play-mode slow --capture tape.dv --wait captured=00:10:00 --stop`. The flag corrects
   the file, `--play-mode slow` finds the deck's best slow mode; `slow-fwd-1` etc. ask for one. Retries play slowly
   too, at the speed asked for.
-- API: `pin_capture_opts_t.slow_play`, `retry_slow`, `slow_play_speed`; `pin_repair_*()`, `pin_slow_speed_*()`,
-  `pin_deck_speed()`.
+- API: `marvin_capture_opts_t.slow_play`, `retry_slow`, `slow_play_speed`; `marvin_repair_*()`, `marvin_slow_speed_*()`,
+  `marvin_deck_speed()`.
 
 ## What it is good for
 
@@ -92,7 +92,7 @@ delay). Camera data packs (VAUX 70, 71) are missing: the decks leave them out in
 Copies are told by timecode and video, not by counting, so the speed may vary. Frames that come once pass
 unchanged. With slowed sound, a frame of which a copy was lost has its audio marked as error.
 
-## Which slow mode (`src/engine/pin_slowtry.[ch]`)
+## Which slow mode (`src/engine/marvin_slowtry.[ch]`)
 
 Tried from slow-fwd-1 on, while the tape plays (what arrives goes into the capture at any speed, with that mode's damage).
 One that is refused, stands still or plays at normal speed is out. One without any damage ends the trial: slower ones cannot
@@ -135,7 +135,7 @@ The result holds until another camera is attached, or until a retry finds a spee
 
 ## Starting from a stopped deck
 
-`pin_slowstart_*` in `src/engine/pin_slowtry.[ch]`. A Samsung takes slow play from STOP, says it plays slowly and sends no picture; the tape stands still. From PLAY it works
+`marvin_slowstart_*` in `src/engine/marvin_slowtry.[ch]`. A Samsung takes slow play from STOP, says it plays slowly and sends no picture; the tape stands still. From PLAY it works
 (2026-12-24, slow 1, 6 and slowest). So slow play goes out first; if no frame comes within 7 s of the deck taking it, PLAY
 goes out, and slow play as soon as frames arrive. That is remembered until another camera is attached: PLAY is
 always first then. After a rewind the wait is 30 s, for a blank start of the tape (about 8 s of tape at 1/3): black frames
@@ -159,10 +159,10 @@ Preview, meters and monitor show what the deck plays. Everything in the capture 
 speed: elapsed time, time limit, no-signal timeout, scene split, `captured=`. At 1/5, 5 minutes without signal are 25 real ones.
 
 The Panasonic does flag errors in slow motion; whether the Sony does is not known. The slowed sound of two
-reads differs, so a retry mends a frame's audio whole then (`pin_retry_cfg_t.audio_whole`).
+reads differs, so a retry mends a frame's audio whole then (`marvin_retry_cfg_t.audio_whole`).
 
 ## Tests
 
-`test_dv_slow`, `test_pin_slowtry`, `test_replay_slow`; live on both Canons with `--play-mode slow`, and on the Samsung also started by "Automatic rewind & capture" (through the
+`test_dv_slow`, `test_marvin_slowtry`, `test_replay_slow`; live on both Canons with `--play-mode slow`, and on the Samsung also started by "Automatic rewind & capture" (through the
 API) and by a retry (two re-reads after a reverse search: PLAY, then slow play; 200 frames mended). Not tested on
 hardware: the choice of the mode by picture and sound, a blank tape start, a deck whose slow-fwd-1 does not work, 32 kHz tapes.

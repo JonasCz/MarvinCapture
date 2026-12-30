@@ -51,7 +51,7 @@
 #ifndef HDV_DEMUX_H
 #define HDV_DEMUX_H
 
-#include "../api/pin_api.h"
+#include "../api/marvin_api.h"
 #include "../engine/hdv_aux.h"
 
 #include <stddef.h>
@@ -143,7 +143,7 @@ typedef struct {
     void (*audio)(void *user, const uint8_t *frame, int len, int64_t cam, int sample_rate,
                   int channels, int kbps);
     /* out of memory: the stream can no longer be followed */
-    void (*error)(void *user, pin_status_t err);
+    void (*error)(void *user, marvin_status_t err);
     void *user;
 } hdv_demux_cb_t;
 

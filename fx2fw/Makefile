@@ -7,7 +7,7 @@
 #   make clean
 #
 # Output per image in build/<board>-<variant>/: fx2fw.ihx, fx2fw.bin (flat RAM
-# image from 0x0000, what pinnacle_fx2_download() writes), fx2fw.map, and
+# image from 0x0000, what marvin_hw_fx2_download() writes), fx2fw.map, and
 # fx2fw_<board>_<variant>.c/.h (byte array + length for the host to embed).
 
 SDCC    ?= sdcc

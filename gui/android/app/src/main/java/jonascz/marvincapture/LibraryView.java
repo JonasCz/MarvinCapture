@@ -50,7 +50,7 @@ import java.util.concurrent.Executors;
 /**
  * The captures in the chosen storage place (only this app's captures are visible to it anyway)
  * as a grid of thumbnails, and a player (PlayerView). The core reads and decodes what a capture
- * writes (pin_media_probe / pin_media_thumbnail: DV, HDV, FFV1, uncompressed AVI); the H.264 /
+ * writes (marvin_media_probe / marvin_media_thumbnail: DV, HDV, FFV1, uncompressed AVI); the H.264 /
  * HEVC files, which it does not decode, go to Android's own MediaMetadataRetriever. A file
  * neither can read is listed with a placeholder. Thumbnails are made on two worker threads and
  * cached.

@@ -50,7 +50,7 @@ extern "C" {
 #define DV_SLOW_COPIES 16   /* copies whose slowed sound is kept */
 #define DV_SLOW_RUNS 32     /* tape frames the speed is measured over */
 #define DV_SLOW_STILL 60    /* a picture that comes this often in a row is a deck standing still: from
-                               there each copy is passed on, the session must see it (pin_playdir.h) */
+                               there each copy is passed on, the session must see it (marvin_playdir.h) */
 
 typedef enum { DV_SLOW_AUDIO_UNKNOWN = 0, DV_SLOW_AUDIO_REPEATED, DV_SLOW_AUDIO_SLOWED } dv_slow_audio_t;
 

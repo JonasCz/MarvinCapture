@@ -2,8 +2,8 @@
 
 `MarvinPlayoutDV` plays a `.dv` (DV) or `.m2t` / `.ts` (HDV) file out of the unit's FireWire port as a
 **virtual tape deck**, on every model. It is a separate program next to `MarvinCaptureCLI` (owner
-decision 2026-12-20: not a CLI verb) and a thin front end of the core's `pin_dvplay_*` API
-(`src/api/pin_api.h`). It runs on our own `dvout` FPGA image; the image (IT engine, OUT records,
+decision 2026-12-20: not a CLI verb) and a thin front end of the core's `marvin_dvplay_*` API
+(`src/api/marvin_api.h`). It runs on our own `dvout` FPGA image; the image (IT engine, OUT records,
 registers, events) is described in [fpga-dv.md](fpga-dv.md), the host 1394 stack in
 [host-1394.md](host-1394.md). Analog playout is the separate program `MarvinPlayoutAnalog`
 ([../cli.md](../cli.md#analog-playout-marvinplayoutanalog), [core-runtime.md](core-runtime.md#analog-playout-in-the-app),
@@ -32,7 +32,7 @@ MarvinPlayoutDV --play --channel 63 tape.dv     # a recorder that only listens
 One file; AVI / MOV are not read. Ends when the file has played to its end after a PLAY, or with Ctrl+C.
 Exit codes: 0 played, 1 usage or a file it cannot play, 2 device, 4 the stream had a fault (frames late on
 FireWire), 5 nothing sent (no recorder connected), 130 Ctrl+C. The command line and help text live in the
-core (`pin_dvplay_parse_args`, `pin_dvplay_help`; test `test_pin_dvplay`).
+core (`marvin_dvplay_parse_args`, `marvin_dvplay_help`; test `test_marvin_dvplay`).
 
 The developer tool `MarvinFpgaTool fw-dv-out FILE...` runs the same engine with more options: several
 files as one tape, `--secs`, `--stall-ms` (forced underruns), `--queue-ms`, `--zero-len`, `--no-debt`,
@@ -56,18 +56,18 @@ files as one tape, `--secs`, `--stall-ms` (forced underruns), `--queue-ms`, `--z
 
 ## How it runs
 
-`pin_dvplay_*` (`src/engine/pin_dvplay.c`): one thread per playout takes the unit's lock, opens it with
-our firmware (`pinnacle_bringup_open`), loads dvout (`pin_session_load_image`: manifest, model and platform
-rules, the [GUID check](core-runtime.md#guid-check-after-a-firewire-image)), then runs `pin_dvout_run`
-(`src/engine/pin_dvout.{c,h}`), the engine MarvinFpgaTool `fw-dv-out` runs too. Its report goes to the log,
-its progress into `pin_dvplay_status_t`.
+`marvin_dvplay_*` (`src/engine/marvin_dvplay.c`): one thread per playout takes the unit's lock, opens it with
+our firmware (`marvin_hw_bringup_open`), loads dvout (`marvin_session_load_image`: manifest, model and platform
+rules, the [GUID check](core-runtime.md#guid-check-after-a-firewire-image)), then runs `marvin_dvout_run`
+(`src/engine/marvin_dvout.{c,h}`), the engine MarvinFpgaTool `fw-dv-out` runs too. Its report goes to the log,
+its progress into `marvin_dvplay_status_t`.
 
-`pin_dvout_run`:
+`marvin_dvout_run`:
 
 1. Alt 2, PA3 low, drain on, events held with fault notices; link up over the I2C tunnel with the AV/C
    config ROM; `pout_tun_link` serves the target side (plug registers, FCP).
 2. Two threads (`src/playout/pout_runner`): the **producer** runs the playout session (deck, tape read,
-   `pout_cip`, `pin_itrec` OUT records, IT start / stop); the calling thread **pumps the link** every
+   `pout_cip`, `marvin_itrec` OUT records, IT start / stop); the calling thread **pumps the link** every
    ~1 ms. Why: an AV/C command must be answered within 100 ms and must not wait for a frame period or an OUT
    back-pressure wait. One fair link lock serializes the tunnel (I2C) and p1394 calls; the deck has its own
    lock; order link, then deck; back-pressure waits hold no lock. The pump publishes the link state
@@ -79,13 +79,13 @@ its progress into `pin_dvplay_status_t`.
    bytes = 5 x 12 per write). Measured: AV/C answers mean 52.5 ms, max 58 ms, none over 100 ms (unbatched:
    mean 76 ms, max 85 ms).
 4. **OUT stream:** 16 KiB chunks (32 x 512-byte packets, register 61 = 1f) alternated between EP 0x02 and
-   EP 0x06, ~500 ms queued as for the capture (`pinnacle_mode_usbq`'s dvout row: 57 transfers in flight + 2 chunks
+   EP 0x06, ~500 ms queued as for the capture (`marvin_hw_mode_usbq`'s dvout row: 57 transfers in flight + 2 chunks
    waiting per endpoint; settings `[USB] dvout_queued_ms`), a 3000 ms OUT transfer timeout (fatal). The queue is
    bounded in bus cycles too (`cyc_max`): a chunk of blank tape lasts 157 ms, one of DV 4.4 ms. The context starts
    after 12 chunks or 500 ms of blanks, not after a full queue. What the deck gives goes out ~500 ms later, so
-   `pin_dvout` takes that off the deck's play and pause delays and off the timecode it reports while playing
+   `marvin_dvout` takes that off the deck's play and pause delays and off the timecode it reports while playing
    (`output_lag`): PLAY to picture stays 1.0 s, PAUSE and STOP take ~0.5 s instead of 0.3 s. The writer thread (`fdo_writer_main`) is boosted and only does USB; a libusb event
-   error ends the run with the reason, an unplugged unit = `PIN_ERR_UNPLUGGED`.
+   error ends the run with the reason, an unplugged unit = `MARVIN_ERR_UNPLUGGED`.
 5. Start / stop of the IT context (reset, template, prefill, cycleMatch start, stop):
    [fpga-dv.md](fpga-dv.md).
 
@@ -97,9 +97,9 @@ stopped, file ended) are normal.
 | File | What |
 |---|---|
 | `src/cli/marvin_playout_dv.c` | `main()`: the command line (from the core), Ctrl+C, status lines |
-| `src/engine/pin_dvplay.{c,h}` | the API: unit, firmware, image, thread, status, exit codes; options and help text |
-| `src/engine/pin_dvout.{c,h}` | the engine: link, virtual deck, OUT writer, IT engine control, report |
-| `src/engine/pin_itrec.{c,h}` | OUT record writer, dvout register map and status decoding, a C model of the IT engine (tests) |
+| `src/engine/marvin_dvplay.{c,h}` | the API: unit, firmware, image, thread, status, exit codes; options and help text |
+| `src/engine/marvin_dvout.{c,h}` | the engine: link, virtual deck, OUT writer, IT engine control, report |
+| `src/engine/marvin_itrec.{c,h}` | OUT record writer, dvout register map and status decoding, a C model of the IT engine (tests) |
 | `src/playout/pout_cip` | IEC 61883-2 / -4 packetizer: a frame in, one packet per bus cycle out (CIP header, DBC, SYT / SPH, empty packets) |
 | `src/playout/pout_tape` | the tape: files, frame index, timecode per frame, timecode -> frame, frame reads; mixed formats |
 | `src/playout/pout_deck` | the transport model with timing (pure, fake-clock testable) |
@@ -113,7 +113,7 @@ stopped, file ended) are normal.
 | `src/playout/pout_out.h`, `pout_out_file.c` | output interface; the file output (tests: packets taken apart again, CIP DBC checked) |
 | `src/playout/pout_dirt` | test seam `POUT_TEST_DIRT`: tape frames sent damaged, for testing a capture's retry |
 
-`src/playout` builds into `pinnacle_playout_pure` (no libusb); each `tests/playout/test_*.c` is a ctest
+`src/playout` builds into `marvin_playout_pure` (no libusb); each `tests/playout/test_*.c` is a ctest
 test. The packetizer was proven on hardware before dvout and is not duplicated.
 
 ## Virtual deck

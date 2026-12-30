@@ -1,5 +1,5 @@
 // usbtest_gen: record and audio generator of the USB stress test image (MarvinUSBtest), IFCLK domain.
-// The host verifier (src/engine/pin_usbtest.c) is the reference for every byte.
+// The host verifier (src/engine/marvin_usbtest.c) is the reference for every byte.
 //
 // Record (type 1, stream 3): 0-1 record header (type 1, length), then 10 + n payload bytes:
 //   0 b0 CUT, b1 burst phase B, b5:4 pattern; 1-4 record counter (every attempt); 5-6 sample index at

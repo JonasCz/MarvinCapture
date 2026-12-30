@@ -61,7 +61,7 @@ repo or needed afterwards; `scripts/build-ffmpeg.sh` downloads it on demand:
   if the install directory is missing.
 - To use a different FFmpeg, edit `FFMPEG_VERSION` and `FFMPEG_SHA256` at the
   top of the script, or point CMake at an existing build with
-  `-DPIN_FFMPEG_PREFIX=<prefix>`.
+  `-DMARVIN_FFMPEG_PREFIX=<prefix>`.
 
 ### Rebuilding
 

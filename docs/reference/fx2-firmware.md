@@ -1,8 +1,8 @@
 # Our FX2 firmware (fx2fw)
 
 The 8051 firmware we RAM-load into the Cypress FX2 of every unit: `fx2fw/` (plain C, sdcc 4.6, our own
-register header, no fx2lib; AGPL-3.0-or-later). The host side is `src/core/pinnacle_fx2fw.c/.h` (EP1 client,
-takeover, power, stamp), `src/core/pinnacle_fx2ram.c/.h` (0xA0 RAM access), `src/core/pinnacle_bringup.c`
+register header, no fx2lib; AGPL-3.0-or-later). The host side is `src/core/marvin_hw_fx2fw.c/.h` (EP1 client,
+takeover, power, stamp), `src/core/marvin_hw_fx2ram.c/.h` (0xA0 RAM access), `src/core/marvin_hw_bringup.c`
 (what the app does at every open) and `src/cli/marvin_fpga.c` (`fw-*` commands,
 [fpga-tool.md](fpga-tool.md)).
 
@@ -46,7 +46,7 @@ Rules that hold everywhere:
 | `fx2fw/tools/sim_test.py` | runs each image in ucsim (`s51`): start-up, EP0, alts, every EP1 op, the POWER sequences, PA1 / PA3 rules, FPGA_STAMP, AUDIO (handshake and ring; the autopointers and the FPGA are not modelled) |
 | `scripts/re/fx2_desc_extract.py` | extracts the descriptors from `ee700.bin` and emits `startup.asm` (vectors, descriptors, info block, the GSFINAL jump, RAM-clear / XINIT hooks, stack); `--check`, `--verify-bin`, `--compare ee500.bin` |
 | `scripts/fx2fw-embed.sh` | regenerates the committed C arrays `src/core/fx2fw_images/fx2fw_<board>_<variant>.c/.h`; `--check` compares them with a fresh build (ctest `fx2fw_images_current`) |
-| `cmake/fx2fw_images.cmake`, `src/core/pinnacle_fx2fw_images.c` | the arrays in the core (`pinnacle_fx2fw_embedded`) |
+| `cmake/fx2fw_images.cmake`, `src/core/marvin_hw_fx2fw_images.c` | the arrays in the core (`marvin_hw_fx2fw_embedded`) |
 
 Outputs per image in `fx2fw/build/<board>-<variant>/` (git-ignored): `fx2fw.ihx`, `fx2fw.bin` (flat RAM image
 from 0x0000, what the host writes), `fx2fw.map`, `fx2fw_<board>_<variant>.c/.h`. Needs `sdcc`, `sdas8051`,
@@ -107,10 +107,10 @@ Two sdcc traps the simulator found (both fixed, keep them in mind):
   testable), Deluxe port E inputs cannot be driven (its FPGA path only to the nSTATUS timeout), and the
   simulator cannot show the I2C bus speed.
 
-Host ctests: `pinnacle_fx2fw_client_b0` / `_b1` (`tests/test_fx2fw_client.c`: op layouts, host refusals, the
+Host ctests: `marvin_hw_fx2fw_client_b0` / `_b1` (`tests/test_fx2fw_client.c`: op layouts, host refusals, the
 takeover against a fake FX2 with the real `ee700.bin` / `ee500.bin` descriptors, reload over another build
-of ours, power up / cycle timing, PA3 on open, ZEROLENIN, the bring-up's I2C speed), `pinnacle_fx2ram`
-(`test_fx2ram`), `pinnacle_bootee` (`test_bootee`, ee-dump), `fx2fw_images_current`. Tests that need
+of ours, power up / cycle timing, PA3 on open, ZEROLENIN, the bring-up's I2C speed), `marvin_hw_fx2ram`
+(`test_fx2ram`), `marvin_hw_bootee` (`test_bootee`, ee-dump), `fx2fw_images_current`. Tests that need
 `docs/datasheets` skip (return 77) without it.
 
 ## Variants
@@ -165,7 +165,7 @@ PKTEND PA6; EPxCFG / FIFOCFG / PINFLAGS / FIFOPINPOLAR per alt identical. Board 
 Two maps: the Deluxe has 8 KB, everything below 0x2000. On the 500/700 the code must end below the ring
 (`Makefile` `CODE_SIZE` = `audio.c` `RING_LO` << 8; move both together, in steps of 0x100 = 1.25 ms of audio),
 and the ring leaves no main RAM for xdata. The host loads up to 0x4000 for these units
-(`PINNACLE_FX2RAM_CODE_END_LP`) and up to 0x2000 for the Deluxe (`PINNACLE_FX2RAM_CODE_END_FX2`).
+(`MARVIN_HW_FX2RAM_CODE_END_LP`) and up to 0x2000 for the Deluxe (`MARVIN_HW_FX2RAM_CODE_END_FX2`).
 
 ### Image sizes
 
@@ -195,10 +195,10 @@ CONFIG / ALT (`fx2fw_proto.h` `FX2FW_INFO_*`):
 | 6, 7 | configuration, alt at load time |
 | 8-15 | the unit's 1394 GUID (opaque to the firmware: the host's stash, so it survives an app restart) |
 | 16-17 | PID (LE) |
-| 24-31 | image id: first 8 bytes of SHA-256 over the image's used bytes (address order, info block excluded, patch points unpatched), `pinnacle_fx2fw_image_id` |
+| 24-31 | image id: first 8 bytes of SHA-256 over the image's used bytes (address order, info block excluded, patch points unpatched), `marvin_hw_fx2fw_image_id` |
 
 At every open the bring-up keeps a running firmware only when its INFO block carries this build's image id;
-otherwise it loads ours over it (`pinnacle_bringup_open`).
+otherwise it loads ours over it (`marvin_hw_bringup_open`).
 
 ## Byte-identical descriptors
 
@@ -210,7 +210,7 @@ Byte identity with what the running vendor firmware serves is what lets the take
   The vendor 700 / 500 images differ in exactly 0x006A and 0x0084. **The host patches from the device's live
   descriptors** before the load and refuses to load on any difference in the compare (500/700; the Deluxe only
   warns: it re-enumerates). We never read an EEPROM for this. Expected values for a warning
-  (`pinnacle_fx2fw_expected_power`): 700 80 / C8, 500 and 510 80 / 96 (the dumps), 710 80 / C8 (a guess: as the 700, no dump), Deluxe C0 / 00.
+  (`marvin_hw_fx2fw_expected_power`): 700 80 / C8, 500 and 510 80 / 96 (the dumps), 710 80 / C8 (a guess: as the 700, no dump), Deluxe C0 / 00.
 - The config type bytes are patched in RAM exactly as the vendor's reset / high-speed ISRs do (0x007D / 0x0121
   = 02 for the current speed, 07 for the other). The descriptor compare normalises only that byte.
 - Served with SUDPTR auto mode (EP0 max packet 64, all offsets even; length clipped to wLength by the core).
@@ -223,7 +223,7 @@ On purpose, at EP0:
 - SET_INTERFACE to the current alt re-applies it and resets the data toggles (USB requires it; the vendor
   skips it). Windows never sends it, though: WinUSB answers a SET_INTERFACE for the current alt with success
   and the unit sees nothing (measured, [host-1394.md](host-1394.md#isochronous-transmit-host-side)). A host that
-  wants the reset uses `pinnacle_reselect_alt` (through the other of alt 2 / 3). Unknown alts, a wrong
+  wants the reset uses `marvin_hw_reselect_alt` (through the other of alt 2 / 3). Unknown alts, a wrong
   bmRequestType, vendor / class requests, SET_DESCRIPTOR, SYNCH_FRAME and TEST_MODE STALL (the vendor dispatches
   on bRequest only and accepts any alt silently).
 - GET_STATUS(device): self-powered bit from the current-speed config's bmAttributes (700: HS 0 / FS 1;
@@ -307,16 +307,16 @@ FPGA_STAMP and AUDIO have no feature bit (b0-b7 are taken or retired): they exis
 
 Opcodes 40-70 avoid the vendor's (01-09, 0c, 80, 81, e0), so a command sent to the vendor firmware by mistake
 is ignored. **PROBE shares F8 with the vendor's version op**: send `f8 <tag>`; the vendor replies 2 bytes
-(`f8 65` 500/700, `f8 6f` Deluxe), ours 24 bytes `f8 <tag> 00 'MCFW' ...`. `pinnacle_fx2fw_probe`:
+(`f8 65` 500/700, `f8 6f` Deluxe), ours 24 bytes `f8 <tag> 00 'MCFW' ...`. `marvin_hw_fx2fw_probe`:
 
 - our full reply -> OK; another build of ours (our magic, status OK, at least
-  `PINNACLE_FX2FW_PROBE_MIN_LEN` = 11 bytes but shorter than 24) -> `ours_other`, versions filled, `ERR_PROTO`.
+  `MARVIN_HW_FX2FW_PROBE_MIN_LEN` = 11 bytes but shorter than 24) -> `ours_other`, versions filled, `ERR_PROTO`.
   Only a reload goes on over it (GUID from its INFO block: magic `MCIB`, bytes 8..15, unchanged since 1.0);
   shorter than 11 bytes is not ours.
 - a 2-byte f8 answer -> the vendor (reading goes on for `vendor_wait_ms`: our tagged reply may follow a stale
   vendor one).
 
-The host guard `pinnacle_fx2fw_request_forbidden` (`src/core/pinnacle_cfg_guard.h`) allows only our opcodes,
+The host guard `marvin_hw_fx2fw_request_forbidden` (`src/core/marvin_hw_cfg_guard.h`) allows only our opcodes,
 mirrors the firmware's I2C allow-list and keeps every vendor refusal ([hazards](#hazards)).
 
 ### Protocol history
@@ -386,7 +386,7 @@ and the clock the running FPGA image was built for. So:
   (nCONFIG low). Reason: the TRM documents no glitch-free switch of the internal 30 / 48 MHz mux (§15.5.2),
   so IFCLK changes only while no FPGA logic runs. `delay_us(5)` separates nCONFIG low and the IFCONFIG write.
 - **The host chooses IFCLK per FPGA image at load time** (manifest `ifclk_mhz` / `release_prst`,
-  `pinnacle_fx2fw_image_clock`; the host always sends `SET_IFCLK`).
+  `marvin_hw_fx2fw_image_clock`; the host always sends `SET_IFCLK`).
 - **48 MHz only for images that don't use PCI, with the FW3226 held in PRST#**, enforced by the firmware:
   **any** IFCONFIG change (also 30 MHz, inversion; owner, conservative) is refused unless PRST# is held (PD2
   shadow 0, **known**, OED.2 = 1), and while IFCLK is driven out at 48 MHz (IFCONFIG & 0xE0 == 0xE0; 0xDF has
@@ -419,9 +419,9 @@ the firmware (the vendor hangs).
 this changes nothing (the EEPROM boot loader already sets 400 kHz: C2 config byte 0x41, inherited; the vendor
 firmware itself never writes I2CTL). The host also sets each model's speed with I2C_SPEED right after the load
 and before any I2C transfer of the open, reads it back and refuses the open on a mismatch
-(`pinnacle_bringup_i2c_khz`: 400 for every model; log `bringup: I2C 400 kHz (I2CTL 01, <model>)`).
-**Fallback for the Deluxe:** setting `[USB] deluxe_i2c_khz=100` (`pin_settings_deluxe_i2c_khz`, 100 or 400,
-anything else ignored; `pinnacle_bringup_i2c_khz_opt` applies it to a Deluxe only; scripts:
+(`marvin_hw_bringup_i2c_khz`: 400 for every model; log `bringup: I2C 400 kHz (I2CTL 01, <model>)`).
+**Fallback for the Deluxe:** setting `[USB] deluxe_i2c_khz=100` (`marvin_settings_deluxe_i2c_khz`, 100 or 400,
+anything else ignored; `marvin_hw_bringup_i2c_khz_opt` applies it to a Deluxe only; scripts:
 `DELUXE_I2C_KHZ=100`).
 
 Why the Deluxe bus is safe at 400 kHz (owner measured 2026-12-19: ID EEPROM VCC 3.3 V, 2.7 kOhm pull-ups;
@@ -447,7 +447,7 @@ Deluxe full build only: `I2C_READ` of 0xA0 (or 0xA1) with **exactly one** sub-ad
 (`pol_i2c_ee_read_ok`, asked in `i2c_read` and again in `i2c_addr`). With the 24C01's 1-byte addressing one
 byte only sets the address pointer; no data byte is ever sent, so no write cycle can start. `I2C_WRITE` never
 takes it; 0xA2-0xAF stay refused; the 500/510/700/710 build has no such code. The host mirrors it
-(`pinnacle_fx2fw_ee_read_ok`: board 1 from a PROBE, exactly `51 tag a0 nr sub`, nr 1..16). Used for the GUID
+(`marvin_hw_fx2fw_ee_read_ok`: board 1 from a PROBE, exactly `51 tag a0 nr sub`, nr 1..16). Used for the GUID
 ([Deluxe ID EEPROM and GUID](#deluxe-id-eeprom-and-guid)) and the Deluxe `ee-dump` ([fpga-tool.md](fpga-tool.md)).
 
 ## FPGA loader
@@ -485,15 +485,15 @@ Protocol 1.4, 500/510/700/710 full build. A host-owned 16-byte stamp of the imag
 session can keep the image instead of loading it again (owner 2026-12-20).
 
 - The host writes the first 16 bytes of the image's manifest SHA-256 after every verified load
-  (`pinnacle_fx2fw_fpga_stamp`).
+  (`marvin_hw_fx2fw_fpga_stamp`).
 - The firmware clears it whenever the FPGA may be reconfigured or unpowered: FPGA_BEGIN (before nCONFIG goes
   low), POWER UP / DOWN, and its own start (RAM contents never count).
 - Set is accepted only while no load runs and CONF_DONE is high (else `STATE`, nothing changed); the reply's
   valid byte is 1 only with a stamp set, CONF_DONE high and no load active.
 - A fresh bring-up keeps the image when the stamp matches the mode's image, registers 00-03 answer with its
   design, IFCLK is the image's and (dv / dvout) our GUID is held; it then soft-resets the image (register
-  09 = A5, proven by its uptime counter) and pulses PRST# as a load does (`pinnacle_bringup_ensure` /
-  `pinnacle_bringup_keep_stamped`). On the Deluxe (`NOT_BUILT`) the image is always loaded.
+  09 = A5, proven by its uptime counter) and pulses PRST# as a load does (`marvin_hw_bringup_ensure` /
+  `marvin_hw_bringup_keep_stamped`). On the Deluxe (`NOT_BUILT`) the image is always loaded.
 - **Not yet run on hardware** (2026-12-20; the simulator checks set, read, bad length, clear by FPGA_BEGIN).
 
 ## FPGA and analog power: PA1
@@ -537,11 +537,11 @@ pull-ups collapse within 0.5 s and the SAA7113 NACKs, coming back with its reset
 
 ### Power cycle
 
-DOWN, the rail off for `off_ms` (default `PINNACLE_FX2FW_POWER_OFF_MS` = 500 ms, a guess: long enough for the
+DOWN, the rail off for `off_ms` (default `MARVIN_HW_FX2FW_POWER_OFF_MS` = 500 ms, a guess: long enough for the
 rails to discharge), UP: a hardware reset of the FPGA and the analog section without a replug (a stuck FPGA
 after `FPGA_FAIL`, a wedged codec, the FW3226's write-once PCI config 70/74). The FPGA is unconfigured
-afterwards. Host only (`pinnacle_fx2fw_power_cycle`; CLI `fw-power up|down|status|cycle [--off-ms N]`).
-**`pinnacle_fx2fw_load_image` powers up first** when the unit has the op and the power is not on (a cold unit).
+afterwards. Host only (`marvin_hw_fx2fw_power_cycle`; CLI `fw-power up|down|status|cycle [--off-ms N]`).
+**`marvin_hw_fx2fw_load_image` powers up first** when the unit has the op and the power is not on (a cold unit).
 Measured on the 700: down 0.03 s, up 0.58 s wall, cycle 1.08 s; the next load OK. Not available on the Deluxe
 (a replug is the only reset there).
 
@@ -617,7 +617,7 @@ shadow, then OEA.3 on):
 - **on a USB bus reset and on every SET_CONFIGURATION**, i.e. whenever a host session starts or the host went
   away. Reason: our FPGA images clear their outputs (aplay PIXOE and AC-link, the dv layer) while PA3 is high,
   so a crashed or re-opened host never leaves an image driving.
-- **by the host on every open of our firmware** (`pinnacle_fx2fw_open`: drain, PROBE, AUDIO OFF where the firmware has
+- **by the host on every open of our firmware** (`marvin_hw_fx2fw_open`: drain, PROBE, AUDIO OFF where the firmware has
   it, LINE fpga-blk high, before anything else; also the takeover's last step), because **macOS never passes an unchanged
   SET_CONFIGURATION to the device** (IOKit answers it itself; measured 2026-12-18 with libusb 1.0.30).
 
@@ -668,8 +668,8 @@ FIFORESET 0x0BD2), applied in the vendor's order; bit meanings TRM §15.5-15.6. 
   image ends the host's read with a ZLP after idle that way; without it a DV read larger than 512 B loses data
   at idle. Nothing else changes (AUTOIN packetising unchanged; OUT endpoints ignore it). PKTEND must still not be
   asserted without a free buffer, even for a ZLP (an FPGA matter). PROBE feature b7 advertises it (full only);
-  the host reads DV in 4 KiB transfers only with the bit, else 512 B (`pinnacle_fx2fw_has_zerolenin`,
-  `pinnacle_mode_usbq_fw`). Not yet confirmed on hardware.
+  the host reads DV in 4 KiB transfers only with the bit, else 512 B (`marvin_hw_fx2fw_has_zerolenin`,
+  `marvin_hw_mode_usbq_fw`). Not yet confirmed on hardware.
 - **Alts never move pins.** The vendor's handlers set PA3, PD2 and PD3 per alt; ours do not. The host does it
   with LINE after SET_INTERFACE 2 / 3: codec reset released, FPGA block released (PA3 low), PRST# as the image
   wants (released for 1394). Exception: the Deluxe's PD5 / PD6 mode lines ([Deluxe build](#deluxe-build)).
@@ -702,7 +702,7 @@ Deluxe: the [cold init](#deluxe-build), then the same, plus the re-enumeration a
 
 ## Load procedure
 
-The core's takeover (`pinnacle_fx2fw_takeover`, called by `pinnacle_bringup_open`; CLI `fw-load`):
+The core's takeover (`marvin_hw_fx2fw_takeover`, called by `marvin_hw_bringup_open`; CLI `fw-load`):
 
 1. Nothing else talks to the device during the load (no streams, no outstanding transfers).
 2. PROBE `f8`: ours already running (this build's image id in INFO -> kept, nothing loaded); another build of
@@ -715,14 +715,14 @@ The core's takeover (`pinnacle_fx2fw_takeover`, called by `pinnacle_bringup_open
 4. Patch PID / HS bmAttributes / bMaxPower from the device's live descriptors; fill the info block and the image
    id; **compare 0x0060-0x01AF with what GET_DESCRIPTOR returns** (device, qualifier, both configurations,
    strings): any difference -> no load (500/700).
-5. RAM load (`pinnacle_fx2ram_load`): 0xA0 write CPUCS (0xE600) = 1, **then** the image in 512-byte blocks from
+5. RAM load (`marvin_hw_fx2ram_load`): 0xA0 write CPUCS (0xE600) = 1, **then** the image in 512-byte blocks from
    0x0000, read back, CPUCS = 0. A failed write or read-back leaves the 8051 held: replug.
 6. 500/700: at once SET_CONFIGURATION(1), SET_INTERFACE(0, wanted alt) (both reset toggles on both sides).
-   Deluxe: it re-enumerates (~1.5-2 s); the host follows it by its port path (`pinnacle_fx2ram_wait_back_dev`).
-   A borrowed file descriptor (Android) cannot follow that (`PINNACLE_ERR_FD_REENUMERATE`).
+   Deluxe: it re-enumerates (~1.5-2 s); the host follows it by its port path (`marvin_hw_fx2ram_wait_back_dev`).
+   A borrowed file descriptor (Android) cannot follow that (`MARVIN_HW_ERR_FD_REENUMERATE`).
 7. Drain EP1 IN, PROBE with a fresh tag (retried); accept only `f8 <tag> 00 'MCFW'`. No answer -> replug
    brings the vendor firmware back.
-8. Every later open: `pinnacle_fx2fw_open` (drain, PROBE, AUDIO OFF, PA3 high); I2C speed set and read back; the GUID.
+8. Every later open: `marvin_hw_fx2fw_open` (drain, PROBE, AUDIO OFF, PA3 high); I2C speed set and read back; the GUID.
    From cold, POWER_UP before the first FPGA load. FPGA images: alt 0, FPGA_BEGIN with `SET_IFCLK` (30 MHz for
    images that use PCI; 48 MHz only with PRST# held); before streaming, the LINE ops for PD3 / PA3 / PRST#.
 
@@ -796,7 +796,7 @@ header `c2 2304 0206` + a small boot stub at 0x00-0x5B, zeros to 0x6F, then:
 | 0x7C-0x7F | `02 88 db fe` | the low word again |
 
 So that unit's GUID is `00308d12:0288dbfe`. The core reads it through our firmware's [one EEPROM
-read](#deluxe-id-eeprom-read) after the I2C speed is set (`pinnacle_read_guid`, `pinnacle_deluxe_guid_parse`):
+read](#deluxe-id-eeprom-read) after the I2C speed is set (`marvin_hw_read_guid`, `marvin_hw_deluxe_guid_parse`):
 check 0x74-0x77 == 0x7C-0x7F and no word 0 / ffffffff; on failure the open is refused (no fallback). The 10th
 label digit is not stored and is no known check digit. The Deluxe vendor image also reads PID bytes 3-4 of this
 EEPROM into its RAM descriptor at boot.
@@ -819,13 +819,13 @@ anything but the GUID read before the takeover and `ee-dump`.
   config **0x41**: bit 0 = 400 kHz boot I2C, bit 6 = DISCON, the part powers up with the D+ pull-up
   disconnected, so the device is electrically absent for the first ~0.6 s), then records `[len16 (bit 15 = last) |
   addr16 | data]`: code 0x0000-0x15CC (5581 bytes), and a final 1-byte record writing 0x00 to CPUCS (0xE600),
-  which starts the 8051. Parsed by `pinnacle_fx2ram_parse_c2`.
+  which starts the 8051. Parsed by `marvin_hw_fx2ram_parse_c2`.
 - The rest of the 8 KB is 0xFF except the GUID block: **0x1FE8 the unit's 1394 GUID** (8 bytes, as `80 03 08`
   returns it), 0x1FF0 / 0x1FF8 two more words.
 - **700 vs 500 differ in exactly two code bytes**: 0x006A (PID low, 12 / 13) and 0x0084 (bMaxPower c8 200 mA /
   96 150 mA); no model branch in code. **510 (0223): `ee510.bin` (2026-12-19) holds the 500's code**; it
   differs from ee500 only in the PID byte (0x03), the GUID (0x1FE8-0x1FEB) and 0x1FF8-0x1FFD. 710 (0224):
-  no dump yet (`pinnacle_fx2ram_eeprom_name` names `ee710.bin`; make it with `ee-dump`).
+  no dump yet (`marvin_hw_fx2ram_eeprom_name` names `ee710.bin`; make it with `ee-dump`).
 - `docs/datasheets/fx2-eeprom/ee700.bin` / `ee500.bin` (git-ignored, read-only) are what the fx2fw build, the
   embed check and several tests need. Recreate them read-only with `MarvinFpgaTool ee-dump FILE` on a freshly
   replugged unit ([fpga-tool.md](fpga-tool.md)).
@@ -841,7 +841,7 @@ control (RENUM = 1, never cleared; a DISCON pulse ~0.45 s; if no SETUP comes wit
 retries).
 
 The USBRESET / HISPEED ISRs patch the descriptor type bytes 0x007D / 0x0121 (02 / 07): a dump of a running
-unit differs from the EEPROM exactly there (`pinnacle_fx2ram_vendor_volatile`; measured: 0x0121 = 07 at high
+unit differs from the EEPROM exactly there (`marvin_hw_fx2ram_vendor_volatile`; measured: 0x0121 = 07 at high
 speed, nothing else of 0x0000-0x15CC changes at run time).
 
 ### Vendor descriptors
@@ -906,7 +906,7 @@ re-enumerate (our takeover); the vendor firmware restarted from 0x0000 does re-e
 ### Hazards
 
 - **Never send op 81** (boot-EEPROM write) or **op 01 to 8-bit 0xA0-0xAF** (a raw EEPROM write): either can brick
-  the boot image (chip-clip recovery). `pinnacle_cfg_request_forbidden` refuses them, op 01 to the 0x10
+  the boot image (chip-clip recovery). `marvin_hw_cfg_request_forbidden` refuses them, op 01 to the 0x10
   pseudo-device (writes port D behind the firmware's back: PD6 = 0 wipes the FPGA), op 02 to 0xA0-0xAF with more
   than one address byte (a second byte would be data on the Deluxe's 1-byte-address EEPROM), and op 80 idx 2
   outside 1..16 bytes inside 0x0000-0x1FFF.

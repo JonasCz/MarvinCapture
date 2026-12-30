@@ -17,11 +17,11 @@
  */
 
 /*
- * make_dvusb -- builds a "dv image USB dump" (src/engine/pin_dvsynth.h: magic "MCDVUSB1", then
+ * make_dvusb -- builds a "dv image USB dump" (src/engine/marvin_dvsynth.h: magic "MCDVUSB1", then
  * units of 1 byte endpoint index + one 512-byte packet, in arrival order): the USB stream our own dv
  * FPGA image sends while its isochronous receive runs (docs/reference/stream-format.md, records of
  * docs/reference/fpga-dv.md#ir-records), made from plain DV and MPEG-2 TS files by
- * pin_dvsynth, so the replay tests can drive the session without a recording of the device.
+ * marvin_dvsynth, so the replay tests can drive the session without a recording of the device.
  *
  * usage: make_dvusb [options] <out.bin> <in.dv|in.ts>[@N]...
  *
@@ -50,8 +50,8 @@
  * always give the same dump.
  */
 
-#include "pin_dvsynth.h"
-#include "pin_fpkt.h"
+#include "marvin_dvsynth.h"
+#include "marvin_fpkt.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -80,7 +80,7 @@ static void on_packet(void *user, unsigned ep, const uint8_t *pkt)
 {
     (void)user;
     uint8_t e = (uint8_t)ep;
-    if (fwrite(&e, 1, 1, out) != 1 || fwrite(pkt, 1, PIN_FPKT_SIZE, out) != PIN_FPKT_SIZE)
+    if (fwrite(&e, 1, 1, out) != 1 || fwrite(pkt, 1, MARVIN_FPKT_SIZE, out) != MARVIN_FPKT_SIZE)
         die("write failed", NULL);
     units++;
 }
@@ -90,7 +90,7 @@ static int is_dif_frame_start(const uint8_t *p)
     return p[0] == 0x1F && p[1] == 0x07 && p[2] == 0x00; /* header block, Dseq 0 */
 }
 
-static void wrap_dv(pin_dvsynth_t *s, FILE *in, const char *path, unsigned long limit)
+static void wrap_dv(marvin_dvsynth_t *s, FILE *in, const char *path, unsigned long limit)
 {
     static uint8_t frame[DV_FRAME_PAL];
     unsigned long frames = 0, pal_frames = 0;
@@ -108,8 +108,8 @@ static void wrap_dv(pin_dvsynth_t *s, FILE *in, const char *path, unsigned long 
             fprintf(stderr, "make_dvusb: %s: frame %lu is cut short\n", path, frames);
             exit(1);
         }
-        if (pin_dvsynth_dv_frame(s, frame, len) != 0)
-            die("pin_dvsynth_dv_frame failed", path);
+        if (marvin_dvsynth_dv_frame(s, frame, len) != 0)
+            die("marvin_dvsynth_dv_frame failed", path);
         frames++;
         pal_frames += (unsigned long)pal;
     }
@@ -119,7 +119,7 @@ static void wrap_dv(pin_dvsynth_t *s, FILE *in, const char *path, unsigned long 
             frames - pal_frames);
 }
 
-static void wrap_ts(pin_dvsynth_t *s, FILE *in, const char *path, unsigned long limit)
+static void wrap_ts(marvin_dvsynth_t *s, FILE *in, const char *path, unsigned long limit)
 {
     uint8_t ts[HDV_MAX_PER_PACKET * TS_PACKET];
     unsigned long packets = 0;
@@ -143,8 +143,8 @@ static void wrap_ts(pin_dvsynth_t *s, FILE *in, const char *path, unsigned long 
             packets++;
         }
         if (got > 0 || (want == 0 && !eof))
-            if (pin_dvsynth_hdv_packet(s, ts, got, NULL) != 0)
-                die("pin_dvsynth_hdv_packet failed", path);
+            if (marvin_dvsynth_hdv_packet(s, ts, got, NULL) != 0)
+                die("marvin_dvsynth_hdv_packet failed", path);
     }
     if (packets == 0)
         die("no TS packets in", path);
@@ -166,7 +166,7 @@ static void range_arg(const char *v, uint64_t *at, unsigned *n)
 
 int main(int argc, char **argv)
 {
-    pin_dvsynth_config_t cfg;
+    marvin_dvsynth_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.out = on_packet;
     cfg.xfer_packets = 8;
@@ -205,9 +205,9 @@ int main(int argc, char **argv)
     if (!out)
         die("cannot create", argv[arg]);
     setvbuf(out, NULL, _IOFBF, 1u << 20);
-    if (fwrite(PIN_DVUSB_MAGIC, 1, PIN_DVUSB_MAGIC_LEN, out) != PIN_DVUSB_MAGIC_LEN)
+    if (fwrite(MARVIN_DVUSB_MAGIC, 1, MARVIN_DVUSB_MAGIC_LEN, out) != MARVIN_DVUSB_MAGIC_LEN)
         die("write failed", argv[arg]);
-    pin_dvsynth_t *s = pin_dvsynth_new(&cfg);
+    marvin_dvsynth_t *s = marvin_dvsynth_new(&cfg);
     if (!s)
         die("out of memory", NULL);
 
@@ -236,14 +236,14 @@ int main(int argc, char **argv)
             die("neither DV (DIF header block) nor MPEG-2 TS (0x47)", path);
         fclose(in);
     }
-    pin_dvsynth_flush(s);
-    const pin_dvsynth_stats_t *st = pin_dvsynth_stats(s);
+    marvin_dvsynth_flush(s);
+    const marvin_dvsynth_stats_t *st = marvin_dvsynth_stats(s);
     fprintf(stderr, "make_dvusb: %s: %llu USB packets (%llu on EP 0x82, %llu on EP 0x86), %llu records "
                     "(%llu full), %llu isochronous packets (%llu empty)\n",
             argv[arg], units, (unsigned long long)st->usb_out[0], (unsigned long long)st->usb_out[1],
             (unsigned long long)st->records, (unsigned long long)(st->full + st->full_prev_bad),
             (unsigned long long)st->iso_packets, (unsigned long long)st->empty_packets);
-    pin_dvsynth_free(s);
+    marvin_dvsynth_free(s);
     if (fclose(out) != 0)
         die("write failed", argv[arg]);
     return 0;

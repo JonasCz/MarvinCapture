@@ -226,7 +226,7 @@ both inputs; a tape-like carrier 0.15 % off and jittery; thread invariance), `Sy
 On hardware (the 700's aplay 75 % bars in NTSC into the 500, araw, 2026-12-20):
 composite bars within 1-2 codes of BT.601 (hue -0.5 degrees, saturation 1.002), S-Video -0.4 degrees,
 0.985; the PAL run the same way +0.4 degrees, 0.990. The core now takes araw for NTSC-M too
-(`pin_asrc_use_raw`; PAL-M, PAL-N, NTSC-J and SECAM stay on acap: the decoder does not do them; before,
+(`marvin_asrc_use_raw`; PAL-M, PAL-N, NTSC-J and SECAM stay on acap: the decoder does not do them; before,
 PAL-N went to araw and was decoded as PAL).
 
 **NTSC 4.43 and PAL-60** (2026-12-23; `--ntsc443`, `--pal60`, C `standard = 2 / 3`, decoder ABI 5): NTSC's
@@ -280,6 +280,6 @@ Real captures through `ycdec` (file reading and y4m writing included): ~10.5x on
 on 8; a stretch with lost sync (`--skip 10` of the bars capture, half the lines searched for)
 ~10x / ~35x.
 
-Building: CMake (`PIN_BUILD_DECODER`) runs nightly's own cargo and rustc (`rustup which ...
+Building: CMake (`MARVIN_BUILD_DECODER`) runs nightly's own cargo and rustc (`rustup which ...
 --toolchain nightly`): `rustup run nightly cargo` can find another cargo (Homebrew's) on PATH,
 which then builds with its stable rustc. The crate builds on stable too.

@@ -17,7 +17,7 @@ the same commands):
   milliseconds, and takes effect immediately.
 - That was confirmed independently of the camera's replies by the vendor bitstream's
   EP 0x88 stream: about 3.6 MB/s of HDV while the tape moves, 0 when stopped.
-- The GUI and `MarvinCaptureCLI` use it through the session engine (`pin_deck`).
+- The GUI and `MarvinCaptureCLI` use it through the session engine (`marvin_deck`).
 - The capture flow (rewind first, time limit, no-signal stop) was
   also verified on a Pinnacle 510-USB with a DV camcorder (short tape), see
   "Capture flow in the session engine" and "Verified on the DV camcorder".
@@ -26,7 +26,7 @@ the same commands):
   "Verified on the Canon HDV camcorder".
 
 The transport lives in the core library:
-[`src/core/pinnacle_1394.c`](../../src/core/pinnacle_1394.c) provides
+[`src/core/marvin_hw_1394.c`](../../src/core/marvin_hw_1394.c) provides
 `p1394_avc()`. It relies on the start-up described in
 [startup.md](startup.md). Over our `dv` image it runs on the tunnel transport
 (`src/core/p1394_transport_tunnel.h`); the vendor bitstream's message framing on
@@ -194,7 +194,7 @@ FASTEST (4.15). Only FASTEST FORWARD / REVERSE are mandatory. A deck with one sp
 answer NOT IMPLEMENTED to the others, or take them all as FASTEST; one with several must take every
 FAST n and map it to a speed it has. TRANSPORT STATE (4.29, Table 46) answers `c3 <mode>`: the
 actual speed, or with one speed only the UNSPECIFIED code (`4f` for any fast reverse, `3f` fast
-forward, `31` / `41` slow), so it need not echo what was sent. `pin_deck_state_from_avc()` maps
+forward, `31` / `41` slow), so it need not echo what was sent. `marvin_deck_state_from_avc()` maps
 `49`-`4f` to REWINDING and `39`-`3f` to FAST_FORWARD.
 
 WIND (`c4`, 4.30): `60` STOP, `65` REWIND, `75` FAST FORWARD (M), `45` HIGH SPEED REWIND (O). The
@@ -222,7 +222,7 @@ Other tape subunit commands, all *untested* (neither test deck has been asked):
 - **NOT_IMPLEMENTED means "busy".** While the mechanism changes mode (for
   example tape threading after PLAY, or mid-rewind), the camera may answer
   transport commands and TRANSPORT STATE with NOT_IMPLEMENTED (`08`), where
-  it should say REJECTED or INTERIM. `pin_deck` retries transport commands
+  it should say REJECTED or INTERIM. `marvin_deck` retries transport commands
   up to 5 times, 0.7 s apart.
 - **ACCEPTED means received, not done.** A TRANSPORT STATE sent a few
   milliseconds after STOP can still report the old mode (`STABLE PLAY`);
@@ -295,16 +295,16 @@ state does not permit execution", AV/C General 4.1 clause 9): 4.6 s after a REW,
 after a reverse search ran into the start of the tape. A STOP in that
 time has to be repeated; the tape winds on meanwhile (18 s of tape).
 
-What the stack does (`P1394_BUSY_*`, `P1394_*_SETTLE_MS` in `pinnacle_1394.h`, for every camera):
+What the stack does (`P1394_BUSY_*`, `P1394_*_SETTLE_MS` in `marvin_hw_1394.h`, for every camera):
 
 - A busied request goes out again as the same packet every 20 ms for up to 1 s (4 times the longest busy
   time seen). Write responses that come up in between go first. A busied write response is repeated only
   within the split timeout (100 ms).
 - No AV/C command earlier than 1 s after a bus reset or 50 ms after our last read or lock.
 - A transport command answered REJECTED is repeated like NOT_IMPLEMENTED, 0.7 s apart, 12 times
-  (`PIN_DECK_REJECT_RETRIES`), so a real refusal (no cassette) is reported after 8.4 s.
+  (`MARVIN_DECK_REJECT_RETRIES`), so a real refusal (no cassette) is reported after 8.4 s.
 - `avc_fail` keeps apart: not delivered because busy, not delivered at all, delivered but not answered.
-  The messages follow (`pin_deck_fail_text()`: "the deck stayed busy and did not take PLAY"); "refused"
+  The messages follow (`marvin_deck_fail_text()`: "the deck stayed busy and did not take PLAY"); "refused"
   is only said when the deck answered so.
 
 Before and after, same tape:
@@ -333,10 +333,10 @@ link comes up, retry_X in the request header, repeated REJECTED answers; the bus
 
 ## Capture flow in the session engine
 
-`src/engine/pin_session.c` drives the deck during a capture (`dv_tick()`, run
+`src/engine/marvin_session.c` drives the deck during a capture (`dv_tick()`, run
 from the stream loop's tick hook, about every 100 ms). Rules that matter:
 
-- **One AV/C transaction at a time, through `pin_deck_async_t`.** It only
+- **One AV/C transaction at a time, through `marvin_deck_async_t`.** It only
   advances while `deck_busy` is set, and the 1 Hz TRANSPORT STATE poll reuses
   the same struct. Always send commands with `deck_send()`, never by starting the
   struct directly: that was why "Automatic rewind & capture" never
@@ -349,7 +349,7 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   nothing, so the stream kind is unknown until PLAY: REW must not wait for it
   and PLAY does not wait for a stream either). BOT is accepted only 3 s after REW was
   acknowledged, because a status query right after REW can still say
-  "stopped". The 2.5 s (`PIN_DECK_REWIND_REST_S`, `pin_deck_rewind_rested()`) let the
+  "stopped". The 2.5 s (`MARVIN_DECK_REWIND_REST_S`, `marvin_deck_rewind_rested()`) let the
   mechanism settle: a Panasonic NV-GS17 (2026-12-15) accepted a PLAY sent at once after a
   44 s rewind and reported "stopped" 2 s later, so the capture ran into the no-signal
   timeout. That the early PLAY was the cause is a guess, and the delay has not been tried on
@@ -362,7 +362,7 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
 - **The deck's own rewind at the end of the tape is no tape.** Seen on the DV
   camcorder (2026-12-09): at the tape's end it went to REW (`c4 65` in the
   TRANSPORT STATE poll, no command sent), then stopped (`c4 60`), sending reverse
-  search pictures and a still frame meanwhile. `pin_playdir.h` keeps units whose
+  search pictures and a still frame meanwhile. `marvin_playdir.h` keeps units whose
   timecode goes back a second time in a row, or repeats, out of the capture and
   out of "signal" (see retry.md, "The end of the tape"). Reasoned from the log
   and unit-tested; the capture with it has not run on the camcorder yet.
@@ -370,27 +370,27 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   command; it must not be mapped to a transport state.
 - **A refused rewind is not a finished one.** A transport command still
   answered 08 or REJECTED (0a) after its retries, or not answered, is FAILED
-  (`pin_deck_judge_answer()`), and only an accepted one sets `deck_cmd_done_s`
-  (`pin_deck_rewind_finished()`). A REW that fails before the capture
-  ends it with `PIN_STOP_ERROR` ("the camera did not rewind
+  (`marvin_deck_judge_answer()`), and only an accepted one sets `deck_cmd_done_s`
+  (`marvin_deck_rewind_finished()`). A REW that fails before the capture
+  ends it with `MARVIN_STOP_ERROR` ("the camera did not rewind
   the tape") instead of sending PLAY where the tape is. While the capture
-  rewinds, `pin_deck()` takes only Stop, which ends the capture. Reasoned from
+  rewinds, `marvin_deck()` takes only Stop, which ends the capture. Reasoned from
   the code, not tried on a deck that refuses REW: to test on hardware.
 - **Stopping.** The no-signal timeout (`idle_stop_minutes`; time since data
   last arrived) and the time limit (`max_duration_minutes`, capture time,
   `elapsed_s`) end the capture: they close the file and, if `start_deck`, send
   Stop. Neither runs while a retry winds back and re-reads.
-  `pin_status_snapshot_t.idle_stop_remaining_s` / `duration_remaining_s` give
-  the seconds left (-1 = off); `pin_format_remaining()` formats "5m30s".
-- **Manual stop.** `pin_capture_stop()` sends deck Stop only if the capture was
-  started with `start_deck`. `pin_capture_stop_ex(s, PIN_STOP_DECK_NO | _YES)`
+  `marvin_status_snapshot_t.idle_stop_remaining_s` / `duration_remaining_s` give
+  the seconds left (-1 = off); `marvin_format_remaining()` formats "5m30s".
+- **Manual stop.** `marvin_capture_stop()` sends deck Stop only if the capture was
+  started with `start_deck`. `marvin_capture_stop_ex(s, MARVIN_STOP_DECK_NO | _YES)`
   overrides that either way (the GUI's "continue tape" / "stop tape" buttons);
   the Stop goes through `deck_send()` like every other deck command.
 - **Retry of bad sections** (replaces multi-pass; [retry.md](../retry.md)). The
-  retry engine (`pin_retry.c`) asks through `retry_tick()` for a reverse or forward search (PLAY
+  retry engine (`marvin_retry.c`) asks through `retry_tick()` for a reverse or forward search (PLAY
   `49`-`4f` / `39`-`3f`, sent with `deck_send_bytes()` and one NOT_IMPLEMENTED retry), REW, FF,
   PLAY, STOP or PAUSE. `retry_tick()` also tells the engine what TRANSPORT STATE says, when the
-  deck refused a command (`retry_cmd_failed`) or reached BOT (`pin_deck_rewind_finished()` from
+  deck refused a command (`retry_cmd_failed`) or reached BOT (`marvin_deck_rewind_finished()` from
   the retry's REW). The state stays CAPTURING. The TIME CODE poll runs while the
   tape winds (no stream) and, for HDV without GOP timecode, during play; every
   answer is kept as `deck_tc_frames` for the engine (where to stop winding, the
@@ -400,36 +400,36 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   far a real deck runs on after REW and PLAY, its TIME CODE answers while
   winding.
 - **Why it ended.** Every end of a capture goes through `capture_end()`, which
-  closes the file, sends Stop if asked, and reports a `pin_stop_reason_t` with a
-  ready-made sentence (`PIN_EVT_CAPTURE_ENDED`, `stop_*` in the status). See
+  closes the file, sends Stop if asked, and reports a `marvin_stop_reason_t` with a
+  ready-made sentence (`MARVIN_EVT_CAPTURE_ENDED`, `stop_*` in the status). See
   usage.md "When a capture stops by itself".
 - **Bus reset during a capture.** The bus watch (`SelfIDCount` every 0.5 s)
   runs while a capture is active too. A topology change while the capture is
-  under way (file open, or rewinding for it) ends it with `PIN_STOP_CAMERA_LOST`
+  under way (file open, or rewinding for it) ends it with `MARVIN_STOP_CAMERA_LOST`
   (no deck Stop: the node may have changed) and then re-scans as when idle. A
   capture still waiting for its first frame keeps waiting. Untested.
-- **End of the tape (`pin_tapeend.c`).** The deck "left PLAY by itself" when,
+- **End of the tape (`marvin_tapeend.c`).** The deck "left PLAY by itself" when,
   after it played forward with pictures arriving for 2 s, it reports stopped,
   rewinding, fast forward or no tape, or plays without the pictures going
   forward (its own reverse search), with no transport command of ours in the
   3 s before (any command, `cmd[0] == 0x00`, starts it over). It counts only
-  once that lasted 3 s (`PIN_TAPEEND_SETTLE_S`) without a break: pictures played
+  once that lasted 3 s (`MARVIN_TAPEEND_SETTLE_S`) without a break: pictures played
   forward arriving again, or PAUSED, start the wait over (a damaged stretch that
   repeats one timecode looks like a still frame for a few dozen ms while the
   camera plays on; 2026-12-19). PAUSED is not an
   end. The snapshot has it as `deck_left_play`; a script's `tape-end` waits for
   it, and an "Automatic rewind & capture" (start_deck) ends with
-  `PIN_STOP_END_OF_TAPE` when it is set, once the retry is idle (a held section at
+  `MARVIN_STOP_END_OF_TAPE` when it is set, once the retry is idle (a held section at
   the end is re-read first), without a deck Stop. A camcorder that keeps PLAY
   into blank tape never triggers it: the no-signal timeout covers that. Not yet
   tested on a camera.
 - **Blank section at the start.** A capture started while the deck is already
   in a blank section never gets a first frame and stays "capturing" (internally READY). With
   `start_deck` (the engine sent PLAY itself) the no-signal timeout runs from that PLAY
-  (`waiting_first_frame()`, `idle_since()`) and ends it with `PIN_STOP_NO_SIGNAL`; without it the
+  (`waiting_first_frame()`, `idle_since()`) and ends it with `MARVIN_STOP_NO_SIGNAL`; without it the
   wait has no limit (the user may still have to press play). Reasoned from the code, not tried on
   a deck: the replay has no deck.
-- Not yet verified on hardware: `pin_capture_stop_ex` variants (GUI only) and
+- Not yet verified on hardware: `marvin_capture_stop_ex` variants (GUI only) and
   bus reset / camera loss during a capture.
 - The deck's own timecode while winding is described under "Timecode while
   winding" below.
@@ -454,7 +454,7 @@ On the DV camcorder TIME CODE answers during PLAY and when stopped mid-tape,
 and is REJECTED (0a) during FF, at the start/end of the tape and in blank
 sections. During REW a single poll was REJECTED, but the engine's alternating
 polling did show a live timecode while rewinding. The parsing is covered by
-`tests/engine/test_pin_deck.c`.
+`tests/engine/test_marvin_deck.c`.
 
 ## Verified on the DV camcorder
 
@@ -517,7 +517,7 @@ tape (1440x1080 25 fps, 7+ minutes recorded), 2026-10-03:
 ## Tool
 
 `MarvinCaptureCLI` (`--rew`, `--ff`, `--play`, `--pause`, `--stop`, `--wait`,
-[cli.md](../cli.md)) and the GUI drive the deck through `pin_deck`. The tape keeps
+[cli.md](../cli.md)) and the GUI drive the deck through `marvin_deck`. The tape keeps
 doing whatever it was last told when the program exits (`--stop` also stops
 it), and the camera's plug is released on exit. `--debug` logs every AV/C
 exchange and the link layer; see [cli.md](../cli.md#log-file-and-stopping). The old
@@ -530,7 +530,7 @@ vendor bitstream.
 Measured 2026-12-29 (DV, SP): an NTSC tape in a Canon MV890 (PAL), a PAL tape in a Canon ZR85 (NTSC). Both play it
 at the right tape speed and send DIF frames of the camera's own system, filled with the tape's compressed blocks as read.
 
-**Detection** (`pin_tapesys.c`, warned once per tape): the DSF bit of the DIF header is the camera's system,
+**Detection** (`marvin_tapesys.c`, warned once per tape): the DSF bit of the DIF header is the camera's system,
 the 50/60 bit (PC3 bit 5) of the VAUX source pack 0x60 and AAUX source pack 0x50 is the tape's. An unset
 pack (all FF, in the frames the ZR85 conceals) would read as PAL and is ignored; 10 frames in a row are needed.
 
@@ -561,8 +561,8 @@ Once per camera (when it is found on the bus) the session asks whether it ejects
 a SPECIFIC INQUIRY of LOAD MEDIUM eject (`02 20 c1 60`; AV/C General 4.1: a deck answers it
 without acting on it): IMPLEMENTED (`0c`) or NOT IMPLEMENTED (`08`). The status says so
 (`deck_can_eject`: 1, 0, -1 not known yet), and the GUIs show an **Eject** button next to the
-transport buttons only for a deck that can (`pin_deck_eject_button()`; macOS also has Deck >
-Eject). `PIN_DECK_CMD_EJECT` sends `00 20 c1 60`, after a WIND stop when the tape moves. The CLI
+transport buttons only for a deck that can (`marvin_deck_eject_button()`; macOS also has Deck >
+Eject). `MARVIN_DECK_CMD_EJECT` sends `00 20 c1 60`, after a WIND stop when the tape moves. The CLI
 action `--eject` does the same, and fails (exit 3) on a deck that cannot. Not tried on hardware.
 
 ## Playback speed menu
@@ -570,7 +570,7 @@ action `--eject` does the same, and fails (exit 3) on a deck that cannot. Not tr
 The "..." button next to Eject in the GUIs lists normal speed (`c3 75`), fast forward 1 to 6 and fastest
 (`c3 39`-`3f`, "7") and slow forward 1 to 6 and slowest (`c3 37`-`31`, "7"), then the same in
 reverse: normal speed (`c3 65`), fast (`c3 49`-`4f`) and slow (`c3 47`-`41`); the table is `SPEEDS` in
-`src/engine/pin_deck_modes.c`, the API `pin_deck_speed_*()`. Each is in the probe below: NOT IMPLEMENTED
+`src/engine/marvin_deck_modes.c`, the API `marvin_deck_speed_*()`. Each is in the probe below: NOT IMPLEMENTED
 sets its bit in the status's `deck_speed_missing`, which greys it out; without a clear answer it stays
 enabled (normal speed always does). The decks measured so far answer IMPLEMENTED for all of them, whatever speeds they really have
 ([slow-play.md](../slow-play.md)). The deck reports a slow mode as playing, so Play is disabled then and
@@ -579,7 +579,7 @@ enabled (normal speed always does). The decks measured so far answer IMPLEMENTED
 ## What a deck supports (probe)
 
 Once per camera the session sends a SPECIFIC INQUIRY for each tape command it might use, and a few
-status queries (`pin_deck_probe()` in `src/engine/pin_deck.c`), one per idle poll slot, and logs
+status queries (`marvin_deck_probe()` in `src/engine/marvin_deck.c`), one per idle poll slot, and logs
 the answers at INFO ("what the deck supports"; `MarvinCaptureCLI --debug`). The eject answer is
 the status's `deck_can_eject`.
 
@@ -596,7 +596,7 @@ blank tape.
 
 ## Seeking (`--seek`) and the frame rate
 
-`--seek` (`src/engine/pin_locate.c`) winds with FF / REW, watches the deck's TIME CODE, and plays the
+`--seek` (`src/engine/marvin_locate.c`) winds with FF / REW, watches the deck's TIME CODE, and plays the
 last stretch by the pictures' timecode. It never uses the deck's own TIME CODE search (no test deck
 implements it).
 
@@ -622,8 +622,8 @@ target into a frame count at 25 (236 s = 5900) and compared it with the pictures
 `--play-mode NAME` sends any PLAY (`c3`) or WIND (`c4`) operand of the spec by name, `--avc-play OP`
 / `--avc-wind OP` any operand byte, and `--list-play-modes` asks the deck with a SPECIFIC INQUIRY
 (ctype `02`) for each named mode and prints IMPLEMENTED / NOT IMPLEMENTED / REJECTED / no answer
-(docs/cli.md). The table is `pin_deck_modes.c` (`pin_deck_mode_*()` in `pin_api.h`); the commands
-go out through the session like the other deck commands (`pin_session_deck_bytes()`, which keeps
+(docs/cli.md). The table is `marvin_deck_modes.c` (`marvin_deck_mode_*()` in `marvin_api.h`); the commands
+go out through the session like the other deck commands (`marvin_session_deck_bytes()`, which keeps
 the deck's answer so a refusal ends the script with exit 3). Like the other transport actions they
 close an open capture first and are refused while a capture runs.
 
@@ -634,7 +634,7 @@ What the deck sends when it has nothing to play (measured 2026-12-29 on the 700-
 stopped, the last frame it read again and again, bit for bit the same, with that frame's timecode. In PLAY over blank tape
 after the recording, nothing; it answers `IN_TRANSITION 0b 20 c3 75` all the while (we show "Playing"). Colour bars, which
 it can send too, were not seen. Of an HDV recording it makes frames with most blocks marked bad, no timecode or one of a while ago, and stills of up to several seconds.
-`pin_playdir` takes such a still for no signal after a second, `pin_tapeend` for the tape's end after 15 s, the retry
+`marvin_playdir` takes such a still for no signal after a second, `marvin_tapeend` for the tape's end after 15 s, the retry
 engine for no picture after 3 frames. A still is one tape frame with both its fields, so it combs where the picture moved.
 
 Tried from a stopped deck, watching the stream timecode in the status line:

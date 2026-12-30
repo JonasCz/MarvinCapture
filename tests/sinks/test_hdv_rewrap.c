@@ -34,7 +34,7 @@
  */
 
 #include "test_util.h"
-#include "../../src/sinks/pin_sink.h"
+#include "../../src/sinks/marvin_sink.h"
 #include "../../src/sinks/sinks_internal.h"
 
 #include <libavformat/avformat.h>
@@ -136,30 +136,30 @@ static void check_mov_rap(const char *path, const uint8_t *key, int n)
 /* Rewraps the capture into one container and checks it. w, h, fps and interlaced are the
  * capture's format, handed over as the engine would (what the stream says). pcm: the audio
  * converted to PCM; tc: the timecode asked for and expected, NULL: neither. */
-static void run(const char *cap_path, pin_format_t fmt, const char *out_path, int w, int h,
+static void run(const char *cap_path, marvin_format_t fmt, const char *out_path, int w, int h,
                 int fps_num, int fps_den, int interlaced, int pcm, const char *tc)
 {
     FILE *in = fopen(cap_path, "rb");
     CHECK(in);
 
-    pin_sink_params_t params;
+    marvin_sink_params_t params;
     memset(&params, 0, sizeof(params));
-    params.kind = PIN_KIND_HDV;
+    params.kind = MARVIN_KIND_HDV;
     params.width = w;
     params.height = h;
     params.fps_num = fps_num;
     params.fps_den = fps_den;
     params.interlaced = interlaced;
     params.top_field_first = interlaced;
-    params.aspect = PIN_ASPECT_16_9;
-    params.colour_matrix = PIN_MATRIX_BT709;
+    params.aspect = MARVIN_ASPECT_16_9;
+    params.colour_matrix = MARVIN_MATRIX_BT709;
     params.pcm_audio = pcm;
     params.timecode_track = tc != NULL;
     snprintf(params.title, sizeof(params.title), "marvin-core HDV rewrap test");
 
-    pin_sink_t *s = pin_sink_create(fmt);
+    marvin_sink_t *s = marvin_sink_create(fmt);
     CHECK(s);
-    CHECK(s->open(s, out_path, &params) == PIN_OK);
+    CHECK(s->open(s, out_path, &params) == MARVIN_OK);
 
     uint8_t buf[TS_PACKET * CHUNK_PACKETS];
     size_t total = 0;
@@ -170,7 +170,7 @@ static void run(const char *cap_path, pin_format_t fmt, const char *out_path, in
         size_t whole = (n / TS_PACKET) * TS_PACKET;
         if (whole == 0)
             break;
-        CHECK(s->write_unit(s, buf, whole) == PIN_OK);
+        CHECK(s->write_unit(s, buf, whole) == MARVIN_OK);
         total += whole;
         units++;
     }
@@ -179,10 +179,10 @@ static void run(const char *cap_path, pin_format_t fmt, const char *out_path, in
     CHECK(units > 0);
 
     /* the size the sink reports at close is the file's, trailer (MOV moov, MKV cues) included */
-    pin_sink_status_t fst;
+    marvin_sink_status_t fst;
     memset(&fst, 0, sizeof(fst));
     s->final_status = &fst;
-    CHECK(s->close(s) == PIN_OK);
+    CHECK(s->close(s) == MARVIN_OK);
     {
         FILE *f = fopen(out_path, "rb");
         CHECK(f);
@@ -274,11 +274,11 @@ static void run(const char *cap_path, pin_format_t fmt, const char *out_path, in
         CHECK(llabs(samples - want) <= 1152);
         CHECK(loud > samples / 2);
     }
-    if (fmt == PIN_FMT_HDV_MOV)
+    if (fmt == MARVIN_FMT_HDV_MOV)
         check_mov_rap(out_path, key, (int)vframes);
 }
 
-#include "../../src/engine/pin_stop.h"
+#include "../../src/engine/marvin_stop.h"
 #include <time.h>
 
 static int ts_payload(const uint8_t *pkt)
@@ -333,37 +333,37 @@ static void run_no_audio(const char *cap_path, int video_only)
         kept++;
     }
 
-    pin_sink_params_t params;
+    marvin_sink_params_t params;
     memset(&params, 0, sizeof(params));
-    params.kind = PIN_KIND_HDV;
+    params.kind = MARVIN_KIND_HDV;
     params.width = 1440;
     params.height = 1080;
     params.fps_num = 25;
     params.fps_den = 1;
     params.interlaced = params.top_field_first = 1;
-    params.aspect = PIN_ASPECT_16_9;
-    params.colour_matrix = PIN_MATRIX_BT709;
+    params.aspect = MARVIN_ASPECT_16_9;
+    params.colour_matrix = MARVIN_MATRIX_BT709;
     const char *out = video_only ? "test_hdv_videoonly.mkv" : "test_hdv_noaudio.mkv";
     remove(out);
-    pin_sink_t *s = pin_sink_create(PIN_FMT_HDV_MKV);
-    CHECK(s && s->open(s, out, &params) == PIN_OK);
-    pin_status_t rc = PIN_OK;
-    for (size_t i = 0; i < kept && rc == PIN_OK; i += CHUNK_PACKETS) {
+    marvin_sink_t *s = marvin_sink_create(MARVIN_FMT_HDV_MKV);
+    CHECK(s && s->open(s, out, &params) == MARVIN_OK);
+    marvin_status_t rc = MARVIN_OK;
+    for (size_t i = 0; i < kept && rc == MARVIN_OK; i += CHUNK_PACKETS) {
         size_t k = kept - i < CHUNK_PACKETS ? kept - i : CHUNK_PACKETS;
         rc = s->write_unit(s, ts + i * TS_PACKET, k * TS_PACKET);
     }
     /* the decision is made by the sink's decode thread once 2 s of pictures are in */
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
     for (int waited = 0; waited < 10000; waited += 20) {
         s->get_status(s, &st);
-        if (st.last_error != PIN_OK || video_only)
+        if (st.last_error != MARVIN_OK || video_only)
             break;
         struct timespec ts20 = { 0, 20 * 1000000L };
         nanosleep(&ts20, NULL);
     }
     if (video_only) {
-        CHECK_EQ_I(rc, PIN_OK);
-        CHECK_EQ_I(s->close(s), PIN_OK);
+        CHECK_EQ_I(rc, MARVIN_OK);
+        CHECK_EQ_I(s->close(s), MARVIN_OK);
         AVFormatContext *fc = NULL;
         CHECK(avformat_open_input(&fc, out, NULL, NULL) >= 0);
         CHECK(avformat_find_stream_info(fc, NULL) >= 0);
@@ -376,9 +376,9 @@ static void run_no_audio(const char *cap_path, int video_only)
         CHECK(nv == 1 && na == 0);
         printf("OK: a stream that is video-only by its PMT is written without audio\n");
     } else {
-        CHECK_EQ_I(st.last_error, PIN_ERR_CODEC);
-        CHECK_EQ_I(st.fail_reason, PIN_SINK_FAIL_NO_AUDIO);
-        CHECK_EQ_I(s->close(s), PIN_ERR_CODEC);
+        CHECK_EQ_I(st.last_error, MARVIN_ERR_CODEC);
+        CHECK_EQ_I(st.fail_reason, MARVIN_SINK_FAIL_NO_AUDIO);
+        CHECK_EQ_I(s->close(s), MARVIN_ERR_CODEC);
         FILE *f = fopen(out, "rb");
         CHECK(f == NULL);   /* nothing was written: no file is left */
         if (f)
@@ -392,16 +392,16 @@ int main(int argc, char **argv)
 {
     CHECK(argc >= 2 && argc <= 4);
 
-    if (!pin_test_have_fixture(argv[1]))
+    if (!marvin_test_have_fixture(argv[1]))
         return 0;
     /* hdv.ts starts at this GOP timecode, and its first GOP has no leading B pictures */
-    run(argv[1], PIN_FMT_HDV_MOV, "test_hdv.mov", 1440, 1080, 25, 1, 1, 1, "00:10:00:00");
-    run(argv[1], PIN_FMT_HDV_MOV, "test_hdv_mp2.mov", 1440, 1080, 25, 1, 1, 0, NULL);
-    run(argv[1], PIN_FMT_HDV_MKV, "test_hdv_pcm.mkv", 1440, 1080, 25, 1, 1, 1, "00:10:00:00");
+    run(argv[1], MARVIN_FMT_HDV_MOV, "test_hdv.mov", 1440, 1080, 25, 1, 1, 1, "00:10:00:00");
+    run(argv[1], MARVIN_FMT_HDV_MOV, "test_hdv_mp2.mov", 1440, 1080, 25, 1, 1, 0, NULL);
+    run(argv[1], MARVIN_FMT_HDV_MKV, "test_hdv_pcm.mkv", 1440, 1080, 25, 1, 1, 1, "00:10:00:00");
     /* 720p59.94: progressive, square samples */
-    if (argc == 3 && pin_test_have_fixture(argv[2]))
-        run(argv[2], PIN_FMT_HDV_MKV, "test_hdv_720p.mkv", 1280, 720, 60000, 1001, 0, 0, NULL);
-    if (argc == 4 && pin_test_have_fixture(argv[3])) {
+    if (argc == 3 && marvin_test_have_fixture(argv[2]))
+        run(argv[2], MARVIN_FMT_HDV_MKV, "test_hdv_720p.mkv", 1280, 720, 60000, 1001, 0, 0, NULL);
+    if (argc == 4 && marvin_test_have_fixture(argv[3])) {
         run_no_audio(argv[3], 0);
         run_no_audio(argv[3], 1);
     }

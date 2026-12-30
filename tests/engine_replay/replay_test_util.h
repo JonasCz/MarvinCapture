@@ -18,21 +18,21 @@
 
 /*
  * Shared helpers for tests/engine_replay: hardware-free ctest coverage of
- * the session engine (pin_session/pin_deck/pin_preview) driven entirely
- * through pin_api.h against the replay (virtual device) source, exactly as
+ * the session engine (marvin_session/marvin_deck/marvin_preview) driven entirely
+ * through marvin_api.h against the replay (virtual device) source, exactly as
  * a real GUI or MarvinCaptureCLI would use it -- no libusb, no device, no rig.
  *
  * Every test in this directory links only marvin-core (the shared
- * pin_api.h library) plus whatever else it specifically needs (libavformat
- * to probe a muxed output, pinnacle_engine_pure to build a synthetic DV
+ * marvin_api.h library) plus whatever else it specifically needs (libavformat
+ * to probe a muxed output, marvin_engine_pure to build a synthetic DV
  * frame for the scene-split test). None of them talk to src/engine's
  * internals directly.
  */
 
-#ifndef PIN_REPLAY_TEST_UTIL_H
-#define PIN_REPLAY_TEST_UTIL_H
+#ifndef MARVIN_REPLAY_TEST_UTIL_H
+#define MARVIN_REPLAY_TEST_UTIL_H
 
-#include "pin_api.h"
+#include "marvin_api.h"
 #include "../test_fixture.h"
 
 #include <stdio.h>
@@ -59,26 +59,26 @@
 
 #if defined(_WIN32)
 #include <windows.h>
-static inline void pin_test_sleep_ms(int ms) { Sleep((DWORD)ms); }
-static inline void pin_test_setenv(const char *name, const char *value)
+static inline void marvin_test_sleep_ms(int ms) { Sleep((DWORD)ms); }
+static inline void marvin_test_setenv(const char *name, const char *value)
 {
     _putenv_s(name, value);
 }
 #else
 #include <time.h>
 #include <stdlib.h>
-static inline void pin_test_sleep_ms(int ms)
+static inline void marvin_test_sleep_ms(int ms)
 {
     struct timespec ts = { .tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000L };
     nanosleep(&ts, NULL);
 }
-static inline void pin_test_setenv(const char *name, const char *value)
+static inline void marvin_test_setenv(const char *name, const char *value)
 {
     setenv(name, value, 1);
 }
 #endif
 
-static inline int pin_test_file_exists(const char *path)
+static inline int marvin_test_file_exists(const char *path)
 {
     FILE *f = fopen(path, "rb");
     if (!f)
@@ -90,44 +90,44 @@ static inline int pin_test_file_exists(const char *path)
 /* For a fixture the suite makes at test time (tests/data/README.md): when it is missing
  * (no ffmpeg) the test prints SKIP and exits 0, but fails when the environment variable CI
  * is set (see ../test_fixture.h). */
-static inline void pin_test_require_fixture(const char *path)
+static inline void marvin_test_require_fixture(const char *path)
 {
-    if (!pin_test_have_fixture(path))
+    if (!marvin_test_have_fixture(path))
         exit(0);
 }
 
-/* Points PIN_REPLAY at `trace_path` and opens a session on it (pin_open with
- * device_id NULL falls back to the env var, see pin_session_open's
+/* Points MARVIN_REPLAY at `trace_path` and opens a session on it (marvin_open with
+ * device_id NULL falls back to the env var, see marvin_session_open's
  * resolve_device_id()). Aborts the test on failure. */
-static inline pin_session_t *pin_test_open_replay(const char *trace_path)
+static inline marvin_session_t *marvin_test_open_replay(const char *trace_path)
 {
-    pin_test_setenv("PIN_REPLAY", trace_path);
-    pin_session_t *s = NULL;
-    pin_status_t st = pin_open(NULL, &s);
-    if (st != PIN_OK) {
-        fprintf(stderr, "pin_open(replay:%s) failed: %s\n", trace_path, pin_strerror(st));
+    marvin_test_setenv("MARVIN_REPLAY", trace_path);
+    marvin_session_t *s = NULL;
+    marvin_status_t st = marvin_open(NULL, &s);
+    if (st != MARVIN_OK) {
+        fprintf(stderr, "marvin_open(replay:%s) failed: %s\n", trace_path, marvin_strerror(st));
         exit(1);
     }
     return s;
 }
 
-/* Polls pin_get_status() until it matches one of the two target states (a
+/* Polls marvin_get_status() until it matches one of the two target states (a
  * second target of -1 to only look for one) or timeout_ms elapses; fills
  * *out with the last snapshot read. Returns the state reached. */
-static inline pin_state_t pin_test_wait_state(pin_session_t *s, pin_state_t target_a, int target_b,
-                                        int timeout_ms, pin_status_snapshot_t *out)
+static inline marvin_state_t marvin_test_wait_state(marvin_session_t *s, marvin_state_t target_a, int target_b,
+                                        int timeout_ms, marvin_status_snapshot_t *out)
 {
-    pin_status_snapshot_t snap;
+    marvin_status_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     snap.size = sizeof(snap);
     int waited = 0;
     for (;;) {
-        pin_get_status(s, &snap);
+        marvin_get_status(s, &snap);
         if (snap.state == target_a || (target_b >= 0 && (int)snap.state == target_b))
             break;
         if (waited >= timeout_ms)
             break;
-        pin_test_sleep_ms(20);
+        marvin_test_sleep_ms(20);
         waited += 20;
     }
     if (out)
@@ -137,21 +137,21 @@ static inline pin_state_t pin_test_wait_state(pin_session_t *s, pin_state_t targ
 
 /* Waits for a capture started in a fresh session (no capture has ended in it before) to have
  * ended: READY again with a stop reason (the capture may be over before the first poll when the
- * replay runs unpaced, PIN_REPLAY_FAST=1), or ERROR. Returns the state; *out is the last status. */
-static inline pin_state_t pin_test_wait_capture_end(pin_session_t *s, int timeout_ms,
-                                                    pin_status_snapshot_t *out)
+ * replay runs unpaced, MARVIN_REPLAY_FAST=1), or ERROR. Returns the state; *out is the last status. */
+static inline marvin_state_t marvin_test_wait_capture_end(marvin_session_t *s, int timeout_ms,
+                                                          marvin_status_snapshot_t *out)
 {
-    pin_status_snapshot_t snap;
+    marvin_status_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     snap.size = sizeof(snap);
     int waited = 0;
     for (;;) {
-        pin_get_status(s, &snap);
-        if (snap.state == PIN_STATE_ERROR || (snap.state == PIN_STATE_READY && snap.stop_reason != PIN_STOP_NONE))
+        marvin_get_status(s, &snap);
+        if (snap.state == MARVIN_STATE_ERROR || (snap.state == MARVIN_STATE_READY && snap.stop_reason != MARVIN_STOP_NONE))
             break;
         if (waited >= timeout_ms)
             break;
-        pin_test_sleep_ms(20);
+        marvin_test_sleep_ms(20);
         waited += 20;
     }
     if (out)
@@ -161,12 +161,12 @@ static inline pin_state_t pin_test_wait_capture_end(pin_session_t *s, int timeou
 
 /* Brings a freshly opened replay session up on the DV input and waits for
  * READY (or ERROR, which the caller should check for). */
-static inline void pin_test_prepare_dv(pin_session_t *s)
+static inline void marvin_test_prepare_dv(marvin_session_t *s)
 {
-    pin_set_input(s, PIN_INPUT_DV);
-    pin_status_snapshot_t snap;
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 5000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
+    marvin_set_input(s, MARVIN_INPUT_DV);
+    marvin_status_snapshot_t snap;
+    marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 5000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
 }
 
-#endif /* PIN_REPLAY_TEST_UTIL_H */
+#endif /* MARVIN_REPLAY_TEST_UTIL_H */

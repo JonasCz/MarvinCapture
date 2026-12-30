@@ -251,7 +251,7 @@ struct hdv_demux {
 static void nomem(hdv_demux_t *m)
 {
     if (!m->failed && m->cb.error)
-        m->cb.error(m->cb.user, PIN_ERR_NOMEM);
+        m->cb.error(m->cb.user, MARVIN_ERR_NOMEM);
     m->failed = 1;
 }
 

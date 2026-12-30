@@ -2,15 +2,15 @@ using PinnacleCapture.Interop;
 
 namespace PinnacleCapture.ViewModels;
 
-/// <summary>One row of the device ComboBox: name, id, and a status badge derived from pin_dev_state_t.</summary>
+/// <summary>One row of the device ComboBox: name, id, and a status badge derived from marvin_dev_state_t.</summary>
 public sealed partial class DeviceItemViewModel
 {
     public string Id { get; }
     public string Name { get; }
-    public PinDevState State { get; }
+    public MarvinDevState State { get; }
     public uint OwnerPid { get; }
 
-    /// <summary>Hubs between the computer and the device (core's pin_device_info_t.hub_depth): 0 direct, &gt;0 behind a hub, -1 unknown.</summary>
+    /// <summary>Hubs between the computer and the device (core's marvin_device_info_t.hub_depth): 0 direct, &gt;0 behind a hub, -1 unknown.</summary>
     public int HubDepth { get; }
 
     /// <summary>Plugged in through a USB hub, where it shares bandwidth (advisory; unknown = false).</summary>
@@ -19,7 +19,7 @@ public sealed partial class DeviceItemViewModel
     /// <summary>Line under the id in the picker for a device behind a hub.</summary>
     public string HubLine => "⚠ connected via USB hub";
 
-    /// <summary>The core's advice for a device behind a hub (pin_usb_hub_hint), else null: the entry's tooltip.</summary>
+    /// <summary>The core's advice for a device behind a hub (marvin_usb_hub_hint), else null: the entry's tooltip.</summary>
     public string? HubHint => IsBehindHub ? HubHintText.Value : null;
 
     private static readonly Lazy<string?> HubHintText = new(() =>
@@ -50,7 +50,7 @@ public sealed partial class DeviceItemViewModel
 
     public string Serial { get; }
 
-    /// <summary>Shown in the list after the name: the user's label (pin_device_label), else the serial as on the box label ("61702907", pin_format_serial) once known, else the USB port id.</summary>
+    /// <summary>Shown in the list after the name: the user's label (marvin_device_label), else the serial as on the box label ("61702907", marvin_format_serial) once known, else the USB port id.</summary>
     public string ShortId { get; }
 
     public string DisplayName => $"{Name} ({ShortId})";
@@ -70,9 +70,9 @@ public sealed partial class DeviceItemViewModel
     /// <summary>Semantic colour key consumed by a XAML converter/resource lookup (Success/Caution/Critical/Neutral).</summary>
     public string StatusBrushKey => IsCapturingHere ? "SystemFillColorCriticalBrush" : State switch
     {
-        PinDevState.Ready or PinDevState.OpenHere or PinDevState.InUse => "ControlAltFillColorQuarternaryBrush",
-        PinDevState.Preparing => "SystemFillColorCautionBackgroundBrush",
-        PinDevState.NoDriver or PinDevState.Unsupported => "SystemFillColorCriticalBrush",
+        MarvinDevState.Ready or MarvinDevState.OpenHere or MarvinDevState.InUse => "ControlAltFillColorQuarternaryBrush",
+        MarvinDevState.Preparing => "SystemFillColorCautionBackgroundBrush",
+        MarvinDevState.NoDriver or MarvinDevState.Unsupported => "SystemFillColorCriticalBrush",
         _ => "SystemFillColorNeutralBrush",
     };
 
@@ -83,9 +83,9 @@ public sealed partial class DeviceItemViewModel
             out var b) ? b as Microsoft.UI.Xaml.Media.Brush : null;
 
     /// <summary>The core's entry this row was made from (for the core's pick / remember rules).</summary>
-    public PinDeviceInfo Info { get; }
+    public MarvinDeviceInfo Info { get; }
 
-    public DeviceItemViewModel(PinDeviceInfo info, bool capturingHere = false)
+    public DeviceItemViewModel(MarvinDeviceInfo info, bool capturingHere = false)
     {
         Info = info;
         IsCapturingHere = capturingHere;
@@ -104,7 +104,7 @@ public sealed partial class DeviceItemViewModel
         }
         catch (Exception)
         {
-            // the serial is shown only as the core formats it (pin_format_serial)
+            // the serial is shown only as the core formats it (marvin_format_serial)
             ShortId = Id;
         }
     }

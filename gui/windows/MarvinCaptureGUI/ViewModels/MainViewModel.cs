@@ -11,7 +11,7 @@ using PinnacleCapture.Services;
 namespace PinnacleCapture.ViewModels;
 
 /// <summary>An entry of the video standard or decoder drop-down: its text and whether it can be chosen
-/// depend on the other one (the core's, pin_format_std_item / pin_format_decoder_item).</summary>
+/// depend on the other one (the core's, marvin_format_std_item / marvin_format_decoder_item).</summary>
 public abstract partial class NotedItem : ObservableObject
 {
     [ObservableProperty] private string _name = "";
@@ -19,9 +19,9 @@ public abstract partial class NotedItem : ObservableObject
     public override string ToString() => Name;
 }
 
-public sealed partial class StdItem(PinStd std) : NotedItem
+public sealed partial class StdItem(MarvinStd std) : NotedItem
 {
-    public PinStd Std { get; } = std;
+    public MarvinStd Std { get; } = std;
 }
 
 public sealed partial class DecoderItem(int value) : NotedItem
@@ -34,8 +34,8 @@ public sealed partial class DecoderItem(int value) : NotedItem
 /// nothing here touches XAML types, so it could be driven headless.
 ///
 /// Update model: MainWindow runs one DispatcherQueueTimer at 100 ms that
-/// calls <see cref="Tick"/>, which snapshots pin_get_status and drains
-/// pin_poll_event. There is no other polling.
+/// calls <see cref="Tick"/>, which snapshots marvin_get_status and drains
+/// marvin_poll_event. There is no other polling.
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
@@ -47,7 +47,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(HasSelectedDevice), nameof(DeviceComboHeight))]
     private DeviceItemViewModel? _selectedDevice;
 
-    // The Windows power plan warning (the core decides: pin_perf_check). Closing it hides it until
+    // The Windows power plan warning (the core decides: marvin_perf_check). Closing it hides it until
     // the plan has been fine once and is bad again.
     [ObservableProperty]
     private bool _powerPlanWarningOpen;
@@ -108,21 +108,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(PlayAndCaptureEnabled), nameof(ManualCaptureTip), nameof(CaptureEnabled), nameof(CanStop),
                               nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckSpeedEnabled), nameof(DeckEjectEnabled), nameof(DeckEjectShown), nameof(DvAutoCaptureEnabled))]
-    private PinState _sessionState = PinState.Closed;
+    private MarvinState _sessionState = MarvinState.Closed;
 
-    /// <summary>The core's rule for a capture button (pin_capture_action_allowed).</summary>
-    private bool CaptureAllowed(PinCaptureAction action) =>
+    /// <summary>The core's rule for a capture button (marvin_capture_action_allowed).</summary>
+    private bool CaptureAllowed(MarvinCaptureAction action) =>
         Native.CaptureActionAllowed(SessionState, DeckAvailable, action);
 
     /// <summary>Stop is possible while writing (or while a retry winds back); not while already finalising.</summary>
-    public bool CanStop => CaptureAllowed(PinCaptureAction.Stop);
+    public bool CanStop => CaptureAllowed(MarvinCaptureAction.Stop);
 
     /// <summary>The Capture/Stop button (analog) and the Play-and-capture/Stop button (DV).</summary>
-    public bool CaptureEnabled => CaptureAllowed(IsCapturing ? PinCaptureAction.Stop : PinCaptureAction.StartManual);
+    public bool CaptureEnabled => CaptureAllowed(IsCapturing ? MarvinCaptureAction.Stop : MarvinCaptureAction.StartManual);
 
     /// <summary>Idle: start a capture without touching the tape. Capturing: stop it and leave the tape alone (always available, however the capture was started).</summary>
     public bool PlayAndCaptureEnabled => IsCapturing
-        ? CaptureAllowed(PinCaptureAction.Stop)
+        ? CaptureAllowed(MarvinCaptureAction.Stop)
         : Native.ManualCaptureAllowed(SessionState, DeckAvailable, DeckState, SignalLocked);
 
     /// <summary>Tooltip of the Manual capture button (always set; a Grid around the button shows it while the button is disabled). Idle and disabled for want of signal: the core's reason.</summary>
@@ -132,7 +132,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             if (IsCapturing)
             {
-                return Native.CaptureActionHelp(PinCaptureAction.Stop);
+                return Native.CaptureActionHelp(MarvinCaptureAction.Stop);
             }
             if (!PlayAndCaptureEnabled)
             {
@@ -142,7 +142,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     return t;
                 }
             }
-            return Native.CaptureActionHelp(PinCaptureAction.StartManual);
+            return Native.CaptureActionHelp(MarvinCaptureAction.StartManual);
         }
     }
 
@@ -150,7 +150,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _captureWithDeck;
 
     /// <summary>The capture has ended and its last file is being finished (an HDV remux can take minutes): the Stop buttons say so (the core's state text) instead of "Stop capture".</summary>
-    private bool IsFinishing => SessionState == PinState.Stopping;
+    private bool IsFinishing => SessionState == MarvinState.Stopping;
 
     public string ManualCaptureTitle => IsFinishing ? SessionStateText : IsCapturing ? "Stop capture" : "Manual capture";
     public string ManualCaptureGlyph => IsCapturing ? "" : ""; // Stop / Download
@@ -161,15 +161,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                               nameof(PlayAndCaptureEnabled), nameof(ManualCaptureTip))]
     private bool _deckAvailable = true;
 
-    /// <summary>The core's rule for a deck button (pin_deck_cmd_allowed): idle and READY with a camera and a tape, and not already doing what the button asks.</summary>
-    private bool DeckCmdAllowed(PinDeckCmd cmd) => Native.DeckCmdAllowed(SessionState, DeckAvailable, DeckState, cmd);
+    /// <summary>The core's rule for a deck button (marvin_deck_cmd_allowed): idle and READY with a camera and a tape, and not already doing what the button asks.</summary>
+    private bool DeckCmdAllowed(MarvinDeckCmd cmd) => Native.DeckCmdAllowed(SessionState, DeckAvailable, DeckState, cmd);
 
-    public bool DeckRewEnabled => DeckCmdAllowed(PinDeckCmd.Rew);
-    public bool DeckPlayEnabled => DeckCmdAllowed(PinDeckCmd.Play);
-    public bool DeckStopEnabled => DeckCmdAllowed(PinDeckCmd.Stop);
-    public bool DeckFfEnabled => DeckCmdAllowed(PinDeckCmd.Ff);
+    public bool DeckRewEnabled => DeckCmdAllowed(MarvinDeckCmd.Rew);
+    public bool DeckPlayEnabled => DeckCmdAllowed(MarvinDeckCmd.Play);
+    public bool DeckStopEnabled => DeckCmdAllowed(MarvinDeckCmd.Stop);
+    public bool DeckFfEnabled => DeckCmdAllowed(MarvinDeckCmd.Ff);
 
-    /// <summary>The "..." button with the playback speeds (pin_deck_speed_button).</summary>
+    /// <summary>The "..." button with the playback speeds (marvin_deck_speed_button).</summary>
     public bool DeckSpeedEnabled => Native.DeckSpeedButton(SessionState, DeckAvailable, DeckState);
 
     // the speeds the deck does not have (status deck_speed_missing); read when the menu opens
@@ -184,7 +184,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(DeckEjectEnabled), nameof(DeckEjectShown))]
     private int _deckCanEject = -1;
 
-    /// <summary>The Eject button (pin_deck_eject_button): only for a deck that can eject.</summary>
+    /// <summary>The Eject button (marvin_deck_eject_button): only for a deck that can eject.</summary>
     public bool DeckEjectShown => Native.DeckEjectButton(SessionState, DeckAvailable, DeckState, DeckCanEject, out _);
     public bool DeckEjectEnabled
     {
@@ -196,13 +196,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>"Automatic rewind &amp; capture" drives the deck, so it needs a camera. While capturing (however it was started) it stops the capture and the tape.</summary>
-    public bool DvAutoCaptureEnabled => CaptureAllowed(IsCapturing ? PinCaptureAction.StopTape : PinCaptureAction.StartAuto);
+    public bool DvAutoCaptureEnabled => CaptureAllowed(IsCapturing ? MarvinCaptureAction.StopTape : MarvinCaptureAction.StartAuto);
 
     /// <summary>The Auto button is "Stop capture &amp; stop tape" (red) while a capture runs; idle it is the accent Start button.</summary>
     public bool DvAutoStopRed => IsCapturing;
     public bool DvAutoIdle => !DvAutoStopRed;
 
-    public string DvAutoCaptureTip => Native.CaptureActionHelp(IsCapturing ? PinCaptureAction.StopTape : PinCaptureAction.StartAuto);
+    public string DvAutoCaptureTip => Native.CaptureActionHelp(IsCapturing ? MarvinCaptureAction.StopTape : MarvinCaptureAction.StartAuto);
 
     public string PrimaryDvTitle => IsFinishing ? SessionStateText : IsCapturing ? "Stop capture & stop tape" : "Automatic rewind & capture";
     public string PrimaryDvGlyph => IsCapturing ? "\uE71A" : "\uE896"; // Stop / Download
@@ -219,7 +219,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
     /// <summary>Analog button's second line: what Capture records, or while capturing the stop countdown (none otherwise).</summary>
     public string AnalogSubtitle => IsFinishing ? "" : IsCapturing ? _analogStopLine
-        : $"Capture {(SelectedInput == PinInput.SVideo ? "S-Video" : "composite")} input to file";
+        : $"Capture {(SelectedInput == MarvinInput.SVideo ? "S-Video" : "composite")} input to file";
 
     public string CaptureButtonGlyph => IsCapturing ? "" : ""; // Stop / Download
 
@@ -229,14 +229,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     // ================================================================== input
 
-    public PinSessionHandle? Session { get; private set; }
+    public MarvinSessionHandle? Session { get; private set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ActivePanelIndex), nameof(IsDvInput), nameof(AnalogSubtitle))]
-    private int _inputIndex; // PinInput order: DV, S-Video, Composite
+    private int _inputIndex; // MarvinInput order: DV, S-Video, Composite
 
-    public PinInput SelectedInput => (PinInput)InputIndex;
-    public bool IsDvInput => SelectedInput == PinInput.Dv;
+    public MarvinInput SelectedInput => (MarvinInput)InputIndex;
+    public bool IsDvInput => SelectedInput == MarvinInput.Dv;
 
     /// <summary>0 = analog panel, 1 = DV panel (fed to SameHeightSwitchPanel.ActiveIndex).</summary>
     public int ActivePanelIndex => IsDvInput ? 1 : 0;
@@ -255,7 +255,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         if (Session is { IsInvalid: false } && !_loading)
         {
-            Report(Native.SetInput(Session, (PinInput)value), "Could not switch the input");
+            Report(Native.SetInput(Session, (MarvinInput)value), "Could not switch the input");
             RefreshControls();
         }
         SaveSetting("gui.last_input", value.ToString(CultureInfo.InvariantCulture));
@@ -263,7 +263,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         PushOutputHint();
     }
 
-    // Which inputs this build has (pin_input_available; the analog ones only once the core has an
+    // Which inputs this build has (marvin_input_available; the analog ones only once the core has an
     // analog source). Asked again on every RefreshInputs, so they come back by themselves.
     [ObservableProperty] private bool _sVideoAvailable = true;
     [ObservableProperty] private bool _compositeAvailable = true;
@@ -277,20 +277,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Re-reads which inputs the core can bring up; an unavailable selected input falls back to DV.</summary>
     public void RefreshInputs()
     {
-        SVideoAvailable = Native.InputAvailable(PinInput.SVideo, out var whyS);
-        CompositeAvailable = Native.InputAvailable(PinInput.Composite, out var whyC);
+        SVideoAvailable = Native.InputAvailable(MarvinInput.SVideo, out var whyS);
+        CompositeAvailable = Native.InputAvailable(MarvinInput.Composite, out var whyC);
         SVideoUnavailableText = SVideoAvailable || whyS.Length == 0 ? null : whyS;
         CompositeUnavailableText = CompositeAvailable || whyC.Length == 0 ? null : whyC;
         AnalogUnavailableHint = !SVideoAvailable ? whyS : !CompositeAvailable ? whyC : "";
         if (UsableInput(InputIndex) != InputIndex)
         {
-            InputIndex = (int)PinInput.Dv;
+            InputIndex = (int)MarvinInput.Dv;
         }
     }
 
     /// <summary>i if the core has that input, otherwise DV (a saved or command-line analog input).</summary>
     private static int UsableInput(int i) =>
-        i != (int)PinInput.Dv && !Native.InputAvailable((PinInput)i, out _) ? (int)PinInput.Dv : i;
+        i != (int)MarvinInput.Dv && !Native.InputAvailable((MarvinInput)i, out _) ? (int)MarvinInput.Dv : i;
 
     // ================================================================== analog
 
@@ -308,7 +308,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (value is not null && Session is { IsInvalid: false } && !_loading)
         {
             Report(Native.SetStandard(Session, value.Std), "Could not set the video standard");
-            // Hue is only meaningful for NTSC; the core flips pin_control_info_t.enabled.
+            // Hue is only meaningful for NTSC; the core flips marvin_control_info_t.enabled.
             RefreshControls();
         }
     }
@@ -321,8 +321,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// decoder's options (the decoder choice itself is <see cref="DecoderChoice"/>) (the core's list, <see cref="Native.DecoderOptionList"/>).</summary>
     public ObservableCollection<ControlSliderViewModel> DecoderOptions { get; } = new();
 
-    /// <summary>Every decoder option (PinControl.FirstDecoderOption .. Count - 1), shown or not.</summary>
-    private readonly Dictionary<PinControl, ControlSliderViewModel> _decoderOptionsAll = new();
+    /// <summary>Every decoder option (MarvinControl.FirstDecoderOption .. Count - 1), shown or not.</summary>
+    private readonly Dictionary<MarvinControl, ControlSliderViewModel> _decoderOptionsAll = new();
 
     /// <summary>Every control: the sliders, the audio gain and the decoder options.</summary>
     private IEnumerable<ControlSliderViewModel> AllControls => PictureSliders.Append(AudioGain).Concat(_decoderOptionsAll.Values);
@@ -330,10 +330,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _decoderListSoftware = true; // forces the first build
 
     /// <summary>Hardware or software decoder: at the top of the flyout, with its note.</summary>
-    public ControlSliderViewModel DecoderChoice => _decoderOptionsAll[PinControl.Decoder];
+    public ControlSliderViewModel DecoderChoice => _decoderOptionsAll[MarvinControl.Decoder];
 
     /// <summary>The hardware / software decoder choice is offered only where the core offers the raw
-    /// capture image (araw, pin_capture_image_available): not on phones; the software decoder is araw.</summary>
+    /// capture image (araw, marvin_capture_image_available): not on phones; the software decoder is araw.</summary>
     public bool DecoderChoiceOffered { get; } = Native.CaptureImageAvailable(1);
 
     /// <summary>The decoder drop-down's entries.</summary>
@@ -343,7 +343,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// standard is chosen, are greyed out and say so.</summary>
     private void UpdateDecoderNotes()
     {
-        bool sw = _decoderOptionsAll.TryGetValue(PinControl.Decoder, out var d) && d.Value != 0;
+        bool sw = _decoderOptionsAll.TryGetValue(MarvinControl.Decoder, out var d) && d.Value != 0;
         foreach (var s in Standards)
         {
             s.IsEnabled = Native.StdItem(s.Std, sw, out string text);
@@ -351,13 +351,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         foreach (var i in DecoderItems)
         {
-            i.IsEnabled = Native.DecoderItem(i.Value, SelectedStandard?.Std ?? PinStd.Auto, out string text);
+            i.IsEnabled = Native.DecoderItem(i.Value, SelectedStandard?.Std ?? MarvinStd.Auto, out string text);
             i.Name = text;
         }
     }
 
     /// <summary>The list's entry for a standard; one it does not offer (a command line's --std) is added.</summary>
-    private StdItem StandardFor(PinStd std)
+    private StdItem StandardFor(MarvinStd std)
     {
         var item = Standards.FirstOrDefault(s => s.Std == std);
         if (item is null)
@@ -372,7 +372,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void RebuildDecoderOptions()
     {
         UpdateDecoderNotes();
-        bool sw = _decoderOptionsAll.TryGetValue(PinControl.Decoder, out var d) && d.Value != 0;
+        bool sw = _decoderOptionsAll.TryGetValue(MarvinControl.Decoder, out var d) && d.Value != 0;
         if (sw == _decoderListSoftware && DecoderOptions.Count > 0)
         {
             return;
@@ -381,7 +381,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         DecoderOptions.Clear();
         foreach (var c in Native.DecoderOptionList(sw))
         {
-            if (c != PinControl.Decoder && _decoderOptionsAll.TryGetValue(c, out var o))
+            if (c != MarvinControl.Decoder && _decoderOptionsAll.TryGetValue(c, out var o))
             {
                 o.SetDecoder(sw);
                 o.GroupHeader = Native.ControlGroup(c, sw);
@@ -397,7 +397,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         foreach (var o in DecoderOptions.ToList())
         {
-            if (o.Control != PinControl.Decoder)
+            if (o.Control != MarvinControl.Decoder)
             {
                 o.Value = o.Def;
             }
@@ -413,7 +413,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private FormatItem? _analogFormat;
 
     /// <summary>A saved or command-line analog format the list may not have yet (see <see cref="RefreshFormats"/>).</summary>
-    private PinFormat? _wantedAnalogFormat;
+    private MarvinFormat? _wantedAnalogFormat;
 
     /// <summary>The format settings the user chose (deinterlace, quality), stored per device.</summary>
     public FormatChoices FormatChoices { get; } = new();
@@ -471,7 +471,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         PushOutputHint();
     }
 
-    /// <summary>Aspect override for analog sources (PinAspect order: Auto, 4:3, 16:9): the user's choice,
+    /// <summary>Aspect override for analog sources (MarvinAspect order: Auto, 4:3, 16:9): the user's choice,
     /// kept while the drop-down is disabled.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AnalogEffectiveAspect))]
@@ -482,13 +482,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool AnalogAspectEnabled => AnalogFormat?.SupportsAspect ?? false;
 
     /// <summary>The analog aspect the file and the preview use: the choice, or Auto while the drop-down is disabled.</summary>
-    public PinAspect AnalogEffectiveAspect => AnalogAspectEnabled ? (PinAspect)AnalogAspectIndex : PinAspect.Auto;
+    public MarvinAspect AnalogEffectiveAspect => AnalogAspectEnabled ? (MarvinAspect)AnalogAspectIndex : MarvinAspect.Auto;
 
     /// <summary>Tooltip of the analog aspect drop-down, from the core.</summary>
     public string AnalogAspectHelp => AnalogFormat is null ? "" : Native.FormatAspectHelp(AnalogFormat.Format);
 
     /// <summary>Tooltip of the analog name field, from the core: whether the selected format stores the title.</summary>
-    public string AnalogNameHelp => Native.FormatTitleHelp(PinInput.SVideo, AnalogFormat?.Format ?? PinFormat.Count, PinFormat.Count);
+    public string AnalogNameHelp => Native.FormatTitleHelp(MarvinInput.SVideo, AnalogFormat?.Format ?? MarvinFormat.Count, MarvinFormat.Count);
 
     /// <summary>Shows the analog aspect in the format settings (the gear's flyout).</summary>
     private void SyncAnalogAspect() => AnalogFormatOptions?.SyncAspect(AnalogAspectIndex, AnalogAspectEnabled, AnalogAspectHelp);
@@ -524,8 +524,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public KindSettingsViewModel HdvSettings { get; }
 
     /// <summary>Tooltip of the DV / HDV name field, from the core: which of the DV and HDV formats store the title.</summary>
-    public string DvNameHelp => Native.FormatTitleHelp(PinInput.Dv, DvSettings.SelectedFormat?.Format ?? PinFormat.Count,
-                                                       HdvSettings.SelectedFormat?.Format ?? PinFormat.Count);
+    public string DvNameHelp => Native.FormatTitleHelp(MarvinInput.Dv, DvSettings.SelectedFormat?.Format ?? MarvinFormat.Count,
+                                                       HdvSettings.SelectedFormat?.Format ?? MarvinFormat.Count);
 
     /// <summary>DV / HDV file-options tab. Follows the detected stream; remembered for the next start.</summary>
     [ObservableProperty] private int _selectedKindTabIndex;
@@ -536,7 +536,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckSpeedEnabled),
                               nameof(PlayAndCaptureEnabled), nameof(ManualCaptureTip))]
-    private PinDeckState _deckState = PinDeckState.Unknown;
+    private MarvinDeckState _deckState = MarvinDeckState.Unknown;
     [ObservableProperty] private bool _isRewChecked;
     [ObservableProperty] private bool _isPlayChecked;
     [ObservableProperty] private bool _isStopChecked;
@@ -551,13 +551,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     private bool _applyingDeckStatus;
 
-    private PinKind _lastStreamKind = PinKind.Dv;
+    private MarvinKind _lastStreamKind = MarvinKind.Dv;
     /// <summary>DV or HDV is arriving now (the last status).</summary>
     private bool _streaming;
 
     /// <summary>The tab whose options a capture takes: that of the stream arriving, else the one shown.</summary>
     private KindSettingsViewModel CaptureKind =>
-        (_streaming ? _lastStreamKind == PinKind.Hdv : SelectedKindTabIndex == 1) ? HdvSettings : DvSettings;
+        (_streaming ? _lastStreamKind == MarvinKind.Hdv : SelectedKindTabIndex == 1) ? HdvSettings : DvSettings;
 
     // ================================================================== preview strip
 
@@ -566,12 +566,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// The message box floating over the preview (black while there is no picture): its text and whether it
-    /// shows. With a session both come from the core (pin_preview_message, in ApplyStatus); without one it
+    /// shows. With a session both come from the core (marvin_preview_message, in ApplyStatus); without one it
     /// shows the view model's own text (no device, opening, ...).
     /// </summary>
     [ObservableProperty] private string _noVideoText = "No device open";
     [ObservableProperty] private bool _previewBoxVisible = true;
-    /// <summary>Below that text once a capture has ended, until video comes in again: its counts (pin_preview_capture_info).</summary>
+    /// <summary>Below that text once a capture has ended, until video comes in again: its counts (marvin_preview_capture_info).</summary>
     [ObservableProperty] private string _captureInfoText = "";
     [ObservableProperty] private bool _captureInfoVisible;
     /// <summary>"Saved tape-0001.avi" above those counts, with the "Show in folder" button.</summary>
@@ -592,7 +592,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private double _activeDurationS;   // its per-pass time limit, for the taskbar
 
     /// <summary>Taskbar progress as decided by the core from the last status (see Native.StatusProgress).</summary>
-    public PinProgressMode TaskbarMode { get; private set; }
+    public MarvinProgressMode TaskbarMode { get; private set; }
     public double TaskbarFraction { get; private set; }
 
     /// <summary>Progress bar in the preview pane while the device is being prepared.</summary>
@@ -623,11 +623,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>The aspect override that applies to what is arriving right now: the analog one, or
     /// the DV / HDV tab's, depending on the input and the detected stream; Auto where that format
     /// stores no aspect (its drop-down is disabled). Drives the preview.</summary>
-    public PinAspect ActiveAspect => !IsDvInput
+    public MarvinAspect ActiveAspect => !IsDvInput
         ? AnalogEffectiveAspect
-        : (_lastStreamKind == PinKind.Hdv ? HdvSettings : DvSettings).EffectiveAspect;
+        : (_lastStreamKind == MarvinKind.Hdv ? HdvSettings : DvSettings).EffectiveAspect;
 
-    private PinAspect? _appliedAspect;
+    private MarvinAspect? _appliedAspect;
 
     private void ApplyPreviewAspect()
     {
@@ -663,7 +663,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _statusLine = "Idle";
 
     /// <summary>Status bar, row 1 of the file item: the file being written while capturing, else the
-    /// state ("Ready", "Preparing: ...") or the error. The full pin_format_status_line text is only the
+    /// state ("Ready", "Preparing: ...") or the error. The full marvin_format_status_line text is only the
     /// automation name (live region).</summary>
     [ObservableProperty] private string _statusShortText = "No device open";
 
@@ -771,19 +771,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             AspectChosen = v => AnalogAspectIndex = v,   // the display aspect ratio, in the format's settings
         };
-        DvSettings = new KindSettingsViewModel(PinKind.Dv, "DV", FormatChoices);
-        HdvSettings = new KindSettingsViewModel(PinKind.Hdv, "HDV", FormatChoices);
+        DvSettings = new KindSettingsViewModel(MarvinKind.Dv, "DV", FormatChoices);
+        HdvSettings = new KindSettingsViewModel(MarvinKind.Hdv, "HDV", FormatChoices);
         KindTabs.Add(DvSettings);
         KindTabs.Add(HdvSettings);
         FormatChoices.PropertyChanged += (_, e) => OnFormatChoiceChanged(e.PropertyName);
 
-        foreach (var c in new[] { PinControl.Brightness, PinControl.Contrast, PinControl.Saturation,
-                                  PinControl.Hue, PinControl.Sharpness })
+        foreach (var c in new[] { MarvinControl.Brightness, MarvinControl.Contrast, MarvinControl.Saturation,
+                                  MarvinControl.Hue, MarvinControl.Sharpness })
         {
             PictureSliders.Add(new ControlSliderViewModel(c, OnSliderChanged));
         }
-        AudioGain = new ControlSliderViewModel(PinControl.AudioGain, OnSliderChanged) { IsDb = true };
-        for (var c = PinControl.FirstDecoderOption; c < PinControl.Count; c++)
+        AudioGain = new ControlSliderViewModel(MarvinControl.AudioGain, OnSliderChanged) { IsDb = true };
+        for (var c = MarvinControl.FirstDecoderOption; c < MarvinControl.Count; c++)
         {
             _decoderOptionsAll[c] = new ControlSliderViewModel(c, OnSliderChanged);
         }
@@ -820,18 +820,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void OnSliderChanged(PinControl c, int value)
+    private void OnSliderChanged(MarvinControl c, int value)
     {
         if (Session is { IsInvalid: false })
         {
             Native.SetControl(Session, c, value);
             // an AGC switch enables its fixed gain, and so on: the core says which
-            if (c >= PinControl.FirstDecoderOption)
+            if (c >= MarvinControl.FirstDecoderOption)
             {
                 RefreshControls();
             }
         }
-        if (c == PinControl.Decoder)
+        if (c == MarvinControl.Decoder)
         {
             RebuildDecoderOptions();
         }
@@ -867,7 +867,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Finds out once which H.264 / HEVC encoders this machine has (pin_encoders_probe opens each,
+    /// Finds out once which H.264 / HEVC encoders this machine has (marvin_encoders_probe opens each,
     /// 50-300 ms; blocking, so on a worker thread), then fills the format lists, which offer those
     /// formats only where the encoder opened. Call it early at startup.
     /// </summary>
@@ -888,7 +888,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// (Re)fills the analog, DV and HDV format lists (pin_formats; returns at once after the probe).
+    /// (Re)fills the analog, DV and HDV format lists (marvin_formats; returns at once after the probe).
     /// A saved or command-line choice that arrived while the lists were empty is selected now; a
     /// format this machine does not offer falls back to the kind's default on screen, without
     /// overwriting the stored choice.
@@ -901,7 +901,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             var keep = AnalogFormat?.Format ?? _wantedAnalogFormat;
             AnalogFormats.Clear(); // the ComboBox may push a null selection meanwhile
-            foreach (var f in Native.Formats(PinKind.Analog))
+            foreach (var f in Native.Formats(MarvinKind.Analog))
             {
                 AnalogFormats.Add(new FormatItem(f));
             }
@@ -921,7 +921,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Selects an analog format (saved or from the command line), now or once the list has it.</summary>
-    private void SelectAnalogFormat(PinFormat format)
+    private void SelectAnalogFormat(MarvinFormat format)
     {
         _wantedAnalogFormat = format;
         var af = AnalogFormats.FirstOrDefault(f => f.Format == format);
@@ -954,7 +954,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool DevicesPending { get; private set; }
 
     /// <summary>
-    /// Re-reads the device list: the core's device watcher keeps it (pin_devices_list), so this
+    /// Re-reads the device list: the core's device watcher keeps it (marvin_devices_list), so this
     /// never waits for USB. While the first list is being made nothing changes here; the device
     /// watch then calls this again.
     /// </summary>
@@ -1006,7 +1006,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// The device to open while none is open (startup, device list changes): the core's rule
-    /// (pin_device_pick_initial: --device, else the one used last time, else the first usable one).
+    /// (marvin_device_pick_initial: --device, else the one used last time, else the first usable one).
     /// When that is not the device asked for / used last time the core says so, shown once.
     /// </summary>
     public DeviceItemViewModel? PickInitialDevice(string? preferredId)
@@ -1039,7 +1039,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         var status = Native.Open(dev.Id, out var session);
-        if (status != PinStatus.Ok || session is null)
+        if (status != MarvinStatus.Ok || session is null)
         {
             ShowInfo("Could not open the device", $"{dev.Name}: {Native.ErrorText(status)}", 3);
             NoVideoText = "Could not open the device";
@@ -1093,7 +1093,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         foreach (var slider in AllControls)
         {
-            if (Native.GetControl(Session, slider.Control, out var info) == PinStatus.Ok)
+            if (Native.GetControl(Session, slider.Control, out var info) == MarvinStatus.Ok)
             {
                 slider.LoadFrom(in info);
             }
@@ -1102,16 +1102,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>With the software decoder's automatic gain the video gain slider is disabled and shows the gain
-    /// the decoder has set now (the core returns it as the value, pin_get_control): re-read it on every tick,
+    /// the decoder has set now (the core returns it as the value, marvin_get_control): re-read it on every tick,
     /// only while it is disabled. LoadFrom does not write the value back (the user's fixed gain stays).</summary>
     private void RefreshLiveGain()
     {
         if (Session is not { IsInvalid: false } ||
-            !_decoderOptionsAll.TryGetValue(PinControl.VideoGain, out var gain) || gain.IsEnabled)
+            !_decoderOptionsAll.TryGetValue(MarvinControl.VideoGain, out var gain) || gain.IsEnabled)
         {
             return;
         }
-        if (Native.GetControl(Session, PinControl.VideoGain, out var info) == PinStatus.Ok &&
+        if (Native.GetControl(Session, MarvinControl.VideoGain, out var info) == MarvinStatus.Ok &&
             info.Enabled == 0 && info.Value != gain.Value)
         {
             gain.LoadFrom(in info);
@@ -1120,7 +1120,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void RefreshLiveTexts()
     {
-        foreach (var control in new[] { PinControl.VideoGain, PinControl.SwAutoGain })
+        foreach (var control in new[] { MarvinControl.VideoGain, MarvinControl.SwAutoGain })
         {
             if (Session is { IsInvalid: false } && _decoderOptionsAll.TryGetValue(control, out var option))
             {
@@ -1138,9 +1138,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _openedDeviceId = null;
         _audio.Stop();
         _audio.SetSource(null, null); // never call into a closed session
-        Session.Dispose(); // pin_close_async: the core closes it on a thread of its own
+        Session.Dispose(); // marvin_close_async: the core closes it on a thread of its own
         Session = null;
-        SessionState = PinState.Closed;
+        SessionState = MarvinState.Closed;
         SessionStateText = "No device open";
         StatusShortText = "No device open";
         IsCapturing = false;
@@ -1155,7 +1155,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     // ================================================================== deck
 
     /// <summary>Called by the view when the user clicks a deck button (Eject included).</summary>
-    public void UserRequestedDeck(PinDeckCmd cmd)
+    public void UserRequestedDeck(MarvinDeckCmd cmd)
     {
         if (_applyingDeckStatus || Session is not { IsInvalid: false })
         {
@@ -1189,17 +1189,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     // the status snapshot's camera_name ("Vendor Model", "" without one), shown before the deck state
     private string _cameraName = "";
 
-    private void ApplyDeckStatus(PinDeckState state, bool busy)
+    private void ApplyDeckStatus(MarvinDeckState state, bool busy)
     {
         DeckBusy = busy;
         _applyingDeckStatus = true;
         try
         {
             DeckState = state;
-            IsRewChecked = state == PinDeckState.Rewinding;
-            IsPlayChecked = state is PinDeckState.Playing or PinDeckState.Recording;
-            IsStopChecked = state == PinDeckState.Stopped;
-            IsFfChecked = state == PinDeckState.FastForward;
+            IsRewChecked = state == MarvinDeckState.Rewinding;
+            IsPlayChecked = state is MarvinDeckState.Playing or MarvinDeckState.Recording;
+            IsStopChecked = state == MarvinDeckState.Stopped;
+            IsFfChecked = state == MarvinDeckState.FastForward;
             DeckStateText = Native.FormatDeckState(state, _cameraName);
             DeckTip = Native.FormatDeckTip(state, busy);
         }
@@ -1214,7 +1214,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     // ================================================================== capture
 
     /// <summary>Capture options from the current UI state; <paramref name="startDeck"/> = "Play and capture".</summary>
-    public PinCaptureOpts BuildCaptureOpts(bool startDeck, bool rewindFirst = false)
+    public MarvinCaptureOpts BuildCaptureOpts(bool startDeck, bool rewindFirst = false)
     {
         var o = Native.CaptureOptsDefaults();
         bool analog = !IsDvInput;
@@ -1255,20 +1255,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         return o;
     }
 
-    public PinStatus CheckOutput(in PinCaptureOpts o, out PinOutputCheck check)
+    public MarvinStatus CheckOutput(in MarvinCaptureOpts o, out MarvinOutputCheck check)
     {
-        check = PinOutputCheck.Create();
-        return Session is { IsInvalid: false } ? Native.CheckOutput(Session, in o, out check) : PinStatus.ErrState;
+        check = MarvinOutputCheck.Create();
+        return Session is { IsInvalid: false } ? Native.CheckOutput(Session, in o, out check) : MarvinStatus.ErrState;
     }
 
-    public PinStatus StartCapture(in PinCaptureOpts o, bool overwrite)
+    public MarvinStatus StartCapture(in MarvinCaptureOpts o, bool overwrite)
     {
         if (Session is not { IsInvalid: false })
         {
-            return PinStatus.ErrState;
+            return MarvinStatus.ErrState;
         }
         var st = Native.CaptureStart(Session, in o, overwrite);
-        if (st == PinStatus.Ok)
+        if (st == MarvinStatus.Ok)
         {
             if (InfoSeverity == 3)
             {
@@ -1329,7 +1329,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     // meter timer's reads would otherwise take the peaks away from the single read of the tick.
     private double _textPeakL = double.NegativeInfinity, _textPeakR = double.NegativeInfinity;
 
-    private void FeedMeter(in PinStatusSnapshot st)
+    private void FeedMeter(in MarvinStatusSnapshot st)
     {
         _meterAccL = Math.Max(_meterAccL, st.AudioPeakDb0);
         _meterAccR = Math.Max(_meterAccR, st.AudioPeakDb1);
@@ -1340,7 +1340,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Meter timer (~30 Hz): fresh status read, peak with a short decay.</summary>
     public void UpdateMeters()
     {
-        if (Session is { IsInvalid: false } && Native.GetStatus(Session, out var st) == PinStatus.Ok)
+        if (Session is { IsInvalid: false } && Native.GetStatus(Session, out var st) == MarvinStatus.Ok)
         {
             FeedMeter(in st);
         }
@@ -1373,7 +1373,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (Native.GetStatus(Session, out var st) == PinStatus.Ok)
+        if (Native.GetStatus(Session, out var st) == MarvinStatus.Ok)
         {
             ApplyStatus(in st);
         }
@@ -1397,7 +1397,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>The open device is plugged in through a USB hub (core hub_depth &gt; 0; advisory).</summary>
     private bool OpenDeviceBehindHub => OpenDevice is { IsBehindHub: true };
 
-    private void ApplyStatus(in PinStatusSnapshot st)
+    private void ApplyStatus(in MarvinStatusSnapshot st)
     {
         SessionState = st.State;
         SessionStateText = Native.FormatState(in st);
@@ -1414,7 +1414,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _activeDurationS = st.CaptureDurationS;
         }
         StatusSubText = capturingState ? SessionStateText : "";
-        SavedFilePath = st.State == PinState.Ready ? st.SavedFile : "";
+        SavedFilePath = st.State == MarvinState.Ready ? st.SavedFile : "";
         string tip = StatusSubText.Length > 0 && StatusSubText != StatusShortText
             ? $"{StatusSubText}\n{StatusShortText}" : StatusShortText;
         // one assignment: a tooltip string that changes and changes back every tick would never show
@@ -1425,7 +1425,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         Timecode = string.IsNullOrEmpty(st.Timecode) ? "--:--:--:--" : st.Timecode;
-        if (st.Input == PinInput.Dv)
+        if (st.Input == MarvinInput.Dv)
         {
             StatusTimeText = Timecode;
             StatusTimeTip = "Tape timecode";
@@ -1436,7 +1436,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             StatusTimeTip = "Time since capture start";
         }
 
-        RecDateText = st.Input == PinInput.Dv ? st.RecDatetime : "";
+        RecDateText = st.Input == MarvinInput.Dv ? st.RecDatetime : "";
 
         SignalLocked = st.Signal != 0;
         SignalLockText = SignalLocked ? "Receiving" : "No signal";
@@ -1458,11 +1458,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         AnalogFormatOptions.Is60Hz = DvSettings.FormatOptions.Is60Hz = HdvSettings.FormatOptions.Is60Hz = is60Hz;
         // The DV / HDV tab follows the stream: when its kind changes, and when it begins to arrive (the
         // other tab may have been opened meanwhile).
-        bool streaming = IsDvInput && st.Signal != 0 && st.StreamKind is PinKind.Dv or PinKind.Hdv;
+        bool streaming = IsDvInput && st.Signal != 0 && st.StreamKind is MarvinKind.Dv or MarvinKind.Hdv;
         bool kindChanged = _lastStreamKind != st.StreamKind;
-        if (st.StreamKind is PinKind.Dv or PinKind.Hdv && (kindChanged || (streaming && !_streaming)))
+        if (st.StreamKind is MarvinKind.Dv or MarvinKind.Hdv && (kindChanged || (streaming && !_streaming)))
         {
-            SelectedKindTabIndex = st.StreamKind == PinKind.Hdv ? 1 : 0;
+            SelectedKindTabIndex = st.StreamKind == MarvinKind.Hdv ? 1 : 0;
         }
         _streaming = streaming;
         if (kindChanged)
@@ -1503,7 +1503,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         UpdateStopSubtitles(in st);
         NoSignalCountdownVisible = counting;
-        ProgressVisible = st.State == PinState.Preparing;
+        ProgressVisible = st.State == MarvinState.Preparing;
         ProgressIndeterminate = st.ProgressPercent < 0;
         ProgressValue = Math.Max(0, st.ProgressPercent);
         TaskbarMode = Native.StatusProgress(in st, _activeIdleStopS, _activeDurationS, out var taskbarFraction);
@@ -1520,9 +1520,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Second line of the stop buttons (pin_format_stop_line): only on the button the running capture was started with.
+    /// Second line of the stop buttons (marvin_format_stop_line): only on the button the running capture was started with.
     /// </summary>
-    private void UpdateStopSubtitles(in PinStatusSnapshot st)
+    private void UpdateStopSubtitles(in MarvinStatusSnapshot st)
     {
         string line = Native.FormatStopLine(in st);
         string analog = IsDvInput ? "" : line;
@@ -1542,12 +1542,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private static string FormatDb(float db) => db <= -143 ? "silent" : $"{db:0.0} dBFS";
 
-    private void HandleEvent(in PinEvent evt)
+    private void HandleEvent(in MarvinEvent evt)
     {
         ConsoleOutput.WriteEvent(in evt);
         switch (evt.Kind)
         {
-            case PinEventKind.Log:
+            case MarvinEventKind.Log:
                 LastLogLine = evt.Text;
                 if (evt.A >= 3)
                 {
@@ -1558,49 +1558,49 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     ShowInfo("Warning", evt.Text, 2);
                 }
                 break;
-            case PinEventKind.Error:
+            case MarvinEventKind.Error:
                 ShowInfo("Error", evt.Text, 3);
                 break;
-            case PinEventKind.FileOpened:
+            case MarvinEventKind.FileOpened:
                 LastLogLine = $"Writing {evt.Text}";
                 break;
-            case PinEventKind.FileClosed:
-                LastLogLine = (PinStatus)evt.A == PinStatus.Ok
+            case MarvinEventKind.FileClosed:
+                LastLogLine = (MarvinStatus)evt.A == MarvinStatus.Ok
                     ? $"Saved {evt.Text}"
-                    : $"{evt.Text} may be incomplete. {Native.ErrorText((PinStatus)evt.A)}";
-                if ((PinStatus)evt.A != PinStatus.Ok)
+                    : $"{evt.Text} may be incomplete. {Native.ErrorText((MarvinStatus)evt.A)}";
+                if ((MarvinStatus)evt.A != MarvinStatus.Ok)
                 {
                     ShowInfo("A file could not be completed", LastLogLine, 3);
                 }
                 break;
-            case PinEventKind.Scene:
+            case MarvinEventKind.Scene:
                 LastLogLine = $"Scene {evt.A}";
                 break;
-            case PinEventKind.Retry:
+            case MarvinEventKind.Retry:
                 LastLogLine = evt.Text;
                 break;
-            case PinEventKind.Deck:
-                ApplyDeckStatus((PinDeckState)evt.A, DeckBusy);
+            case MarvinEventKind.Deck:
+                ApplyDeckStatus((MarvinDeckState)evt.A, DeckBusy);
                 break;
-            case PinEventKind.InputFormat:
+            case MarvinEventKind.InputFormat:
                 RefreshControls(); // e.g. hue enabled/disabled after a 50/60 Hz change
                 break;
-            case PinEventKind.Devices:
+            case MarvinEventKind.Devices:
                 RefreshDevices();
                 break;
-            case PinEventKind.CaptureEnded:
+            case MarvinEventKind.CaptureEnded:
                 LastLogLine = evt.Text; // abnormal: MainWindow's dialog; the status bar shows it either way
                 break;
-            case PinEventKind.State:
-                SessionState = (PinState)evt.A;
+            case MarvinEventKind.State:
+                SessionState = (MarvinState)evt.A;
                 RefreshDevices(); // badge: Open / Capturing
                 RefreshControls(); // e.g. the decoder choice: greyed out only while capturing
                 break;
-            case PinEventKind.Step:
-            case PinEventKind.Message:
+            case MarvinEventKind.Step:
+            case MarvinEventKind.Message:
                 LastLogLine = evt.Text;
                 break;
-            case PinEventKind.Done:
+            case MarvinEventKind.Done:
                 // A = exit code (docs/cli.md), Text = the reason when it is not 0
                 if (evt.A == 0)
                 {
@@ -1625,18 +1625,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         InfoOpen = true;
     }
 
-    private void Report(PinStatus st, string what)
+    private void Report(MarvinStatus st, string what)
     {
-        if (st != PinStatus.Ok)
+        if (st != MarvinStatus.Ok)
         {
-            ShowInfo(what, Native.ErrorText(st), st == PinStatus.ErrState ? 2 : 3);
+            ShowInfo(what, Native.ErrorText(st), st == MarvinStatus.ErrState ? 2 : 3);
         }
     }
 
     // ================================================================== settings
 
     // Every option except the app-global ones (window geometry, last device, mute) is stored per
-    // device: the core builds the "dev_<GUID>." key prefix (pin_device_settings_key). With no device
+    // device: the core builds the "dev_<GUID>." key prefix (marvin_device_settings_key). With no device
     // selected there is no scope: loads give the defaults and nothing is written.
     private string? _settingsScope;
 
@@ -1759,8 +1759,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             AnalogIdleStopMinutes = Math.Max(0, LoadInt("gui.idle_analog", 5));
             AnalogMaxDurationMinutes = Math.Max(0, LoadInt("gui.duration_analog", 0));
             SelectedKindTabIndex = Math.Clamp(LoadInt("gui.last_kind", 0), 0, 1);
-            _lastStreamKind = SelectedKindTabIndex == 1 ? PinKind.Hdv : PinKind.Dv;
-            int std = LoadInt("gui.std", (int)PinStd.Auto);
+            _lastStreamKind = SelectedKindTabIndex == 1 ? MarvinKind.Hdv : MarvinKind.Dv;
+            int std = LoadInt("gui.std", (int)MarvinStd.Auto);
             SelectedStandard = Standards.FirstOrDefault(x => (int)x.Std == std) ?? Standards[0];
             LoadOutput("dv", "tape", out var dvDir, out var dvName);
             DvOutputDir = dvDir;
@@ -1769,10 +1769,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             int fa = LoadInt("gui.format_analog", -1);
             if (fa >= 0)
             {
-                SelectAnalogFormat((PinFormat)fa);
+                SelectAnalogFormat((MarvinFormat)fa);
             }
 
-            // -1 (or missing) = the format's own default (pin_format_options)
+            // -1 (or missing) = the format's own default (marvin_format_options)
             FormatChoices.DeinterlaceAnalog = LoadInt("gui.deinterlace_analog", -1);
             FormatChoices.DeinterlaceDv = LoadInt("gui.deinterlace_dv", -1);
             FormatChoices.QualityAnalog = LoadInt("gui.quality_analog", -1);
@@ -1787,13 +1787,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 int f = LoadInt($"gui.format_{p}", -1);
                 if (f >= 0)
                 {
-                    k.ApplyFormat((PinFormat)f);
+                    k.ApplyFormat((MarvinFormat)f);
                 }
                 k.SplitIntoScenes = LoadInt($"gui.split_{p}", 1) != 0;
                 k.RepairOn = LoadInt($"gui.retry_{p}", 0) != 0;
-                k.RepairMode = (PinRepairMode)Math.Clamp(LoadInt($"gui.repair_mode_{p}", 0), 0, (int)PinRepairMode.Count - 1);
+                k.RepairMode = (MarvinRepairMode)Math.Clamp(LoadInt($"gui.repair_mode_{p}", 0), 0, (int)MarvinRepairMode.Count - 1);
                 k.SlowSpeed = LoadInt($"gui.slow_speed_{p}", 0);
-                // 0 / missing = the core's default (pin_retry_setting_range)
+                // 0 / missing = the core's default (marvin_retry_setting_range)
                 var r = k.RetryOptions;
                 int ra = LoadInt($"gui.retry_attempts_{p}", 0);
                 r.Attempts = ra > 0 ? ra : Native.RetrySettingRange(Native.RetrySetting.Attempts).Default;
@@ -1828,13 +1828,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     // ================================================================== command line
 
     /// <summary>
-    /// Applies the settings a command line gave before its first action (pin_script_settings) over
+    /// Applies the settings a command line gave before its first action (marvin_script_settings) over
     /// the loaded settings: input, standard, formats, aspect, split, the format settings
     /// (deinterlace, quality) and the analog controls (which are applied when the
     /// device opens, like the saved ones). The title and --keep-raw have no
     /// field in this window; the script's own captures use them.
     /// </summary>
-    public void ApplyScriptSettings(in PinScriptSettings l)
+    public void ApplyScriptSettings(in MarvinScriptSettings l)
     {
         if (l.HasInput != 0)
         {
@@ -1894,11 +1894,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    public PinStatus RunScript(PinScriptHandle script)
+    public MarvinStatus RunScript(MarvinScriptHandle script)
     {
         if (Session is not { IsInvalid: false })
         {
-            return PinStatus.ErrState;
+            return MarvinStatus.ErrState;
         }
         var st = Native.ScriptRun(Session, script);
         Report(st, "Could not run the command line");
@@ -1914,11 +1914,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 public sealed partial class EngineEventArgs : EventArgs
 {
-    public PinEventKind Kind { get; }
+    public MarvinEventKind Kind { get; }
     public int A { get; }
     public string Text { get; }
 
-    public EngineEventArgs(PinEventKind kind, int a, string text)
+    public EngineEventArgs(MarvinEventKind kind, int a, string text)
     {
         Kind = kind;
         A = a;

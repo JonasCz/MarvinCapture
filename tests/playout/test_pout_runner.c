@@ -79,7 +79,7 @@ typedef struct {
     unsigned long periods;
 } ctx_t;
 
-/* Both threads have a deadline: raised on Windows while the runner runs (pin_thread_serve_begin). */
+/* Both threads have a deadline: raised on Windows while the runner runs (marvin_thread_serve_begin). */
 #ifdef _WIN32
 static int prio(void) { return GetThreadPriority(GetCurrentThread()); }
 #define RAISED THREAD_PRIORITY_HIGHEST
@@ -334,7 +334,7 @@ static int run(const char *dv, ctx_t *c, char *err, size_t cap)
 
 int main(void)
 {
-    const char *dir = getenv("PIN_TEST_DATA");
+    const char *dir = getenv("MARVIN_TEST_DATA");
     char pal[1024];
     if (!dir)
         return 77;

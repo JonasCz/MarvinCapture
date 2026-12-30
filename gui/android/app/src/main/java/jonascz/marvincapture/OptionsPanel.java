@@ -50,10 +50,10 @@ import java.util.function.BooleanSupplier;
  * with the format's own settings, aspect, file name, scene split, the two automatic stops, the
  * analog picture and audio-gain controls, screen and performance options, about. In place of the
  * status panel, so the preview stays visible (useful for the picture controls). Every list,
- * label, help text and warning comes from the core (pin_formats, pin_format_options,
- * pin_format_warning, pin_format_title_help, pin_format_aspect_help, pin_get_control,
- * pin_std_name); the values are stored by Settings. Locked
- * while a capture runs (pin_state_is_capturing), except the picture controls, which are live.
+ * label, help text and warning comes from the core (marvin_formats, marvin_format_options,
+ * marvin_format_warning, marvin_format_title_help, marvin_format_aspect_help, marvin_get_control,
+ * marvin_std_name); the values are stored by Settings. Locked
+ * while a capture runs (marvin_state_is_capturing), except the picture controls, which are live.
  */
 final class OptionsPanel extends LinearLayout {
     interface Host {
@@ -361,7 +361,7 @@ final class OptionsPanel extends LinearLayout {
         if (inputSeg != null) inputSeg.setChosen(i);
     }
 
-    /** Greys out the inputs the core cannot bring up (pin_input_available), with its reason as the
+    /** Greys out the inputs the core cannot bring up (marvin_input_available), with its reason as the
      *  line under the selector; asked each time, so the analog inputs come back by themselves. */
     void refreshInputs() {
         if (inputSeg == null) return;

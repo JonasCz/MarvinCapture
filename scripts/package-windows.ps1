@@ -156,7 +156,7 @@ $cmakeExe = @((Join-Path $Msys2 'ucrt64\bin\cmake.exe'), (Join-Path $Msys2 'clan
     Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $cmakeExe) { $cmakeExe = (Get-Command cmake -ErrorAction SilentlyContinue).Source }
 if (-not $cmakeExe) { throw "cmake not found (MSYS2 $Msys2): needed to verify the FPGA images" }
-& $cmakeExe "-DPIN_SOURCE_DIR=$($root -replace '\\', '/')" "-DPIN_IMAGES_VERIFY=$((Join-Path $dist 'firmware') -replace '\\', '/')" `
+& $cmakeExe "-DMARVIN_SOURCE_DIR=$($root -replace '\\', '/')" "-DMARVIN_IMAGES_VERIFY=$((Join-Path $dist 'firmware') -replace '\\', '/')" `
     -P (Join-Path $root 'cmake\app_images.cmake')
 if ($LASTEXITCODE -ne 0) { throw "the FPGA images in $dist\firmware are not the shipped set (see above)" }
 

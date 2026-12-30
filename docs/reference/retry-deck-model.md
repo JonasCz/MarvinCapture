@@ -37,7 +37,7 @@ the tape it passes: the start, and from PLAY to the first good picture.
 
 ## Picture fingerprints
 
-What was read once is known by its picture, with no timecode at all (`src/engine/pin_tapemap.h`).
+What was read once is known by its picture, with no timecode at all (`src/engine/marvin_tapemap.h`).
 
 | | Fingerprint | Memory for an hour |
 |---|---|---|

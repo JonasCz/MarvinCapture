@@ -18,7 +18,7 @@
 
 #include "pout_session.h"
 
-#include "pin_log.h"
+#include "marvin_log.h"
 #include "pout_switch.h"
 #include "pout_dirt.h"
 
@@ -189,8 +189,8 @@ static int read_and_send(pout_session_t *s, int64_t frame)
     deck_unlock(s);
     if (rd != 0) {
         if (!s->read_warned) {
-            pin_logf(PIN_LOG_WARN, "playout: cannot read tape frame %lld, sending nothing for it\n",
-                     (long long)frame);
+            marvin_logf(MARVIN_LOG_WARN, "playout: cannot read tape frame %lld, sending nothing for it\n",
+                        (long long)frame);
             s->read_warned = 1;
         }
         return blank_period(s);
@@ -203,8 +203,8 @@ static int read_and_send(pout_session_t *s, int64_t frame)
         /* malformed frame (a short DV frame, too many HDV packets for a period): the period
          * is filled with empty packets instead and the run goes on */
         if (!s->read_warned) {
-            pin_logf(PIN_LOG_WARN, "playout: tape frame %lld (%zu bytes) cannot be packetized\n",
-                     (long long)frame, len);
+            marvin_logf(MARVIN_LOG_WARN, "playout: tape frame %lld (%zu bytes) cannot be packetized\n",
+                        (long long)frame, len);
             s->read_warned = 1;
         }
         return blank_period(s);
@@ -250,8 +250,8 @@ static void switch_begin(pout_session_t *s, const pout_frame_fmt_t *to, pout_swi
     char a[32], b[32];
     fmt_name(&s->fmt, a, sizeof a);
     fmt_name(to, b, sizeof b);
-    pin_logf(PIN_LOG_INFO, "playout: the tape changes from %s to %s (%s): %.2f s without packets, then %.2f s "
-             "of empty ones\n", a, b, pout_switch_name(kind), pol->gap_s, pol->blank_s);
+    marvin_logf(MARVIN_LOG_INFO, "playout: the tape changes from %s to %s (%s): %.2f s without packets, then %.2f s "
+                "of empty ones\n", a, b, pout_switch_name(kind), pol->gap_s, pol->blank_s);
     s->sw.active = 1;
     s->sw.phase = SW_GAP;
     s->sw.remain = cycles_of(pol->gap_s);
@@ -410,7 +410,7 @@ static int seq_poll(pout_session_t *s, double now, char *why, size_t why_cap)
         if (rc != 0) {
             char tcs[32] = "";
             if (out.cmd == POUT_ACT_GOTO)
-                pin_tc_format(&out.tc, tcs, sizeof(tcs));
+                marvin_tc_format(&out.tc, tcs, sizeof(tcs));
             pout_seq_out_t f;
             char msg[160];
             snprintf(msg, sizeof(msg), out.cmd == POUT_ACT_GOTO ? "timecode %s is not on the tape"
@@ -440,7 +440,7 @@ static const char *state_name(pout_deck_mode_t m)
 void pout_session_status_line(pout_session_t *s, char *buf, size_t cap)
 {
     double now = pout_session_time(s);
-    pin_tc_t tc;
+    marvin_tc_t tc;
     char tcs[32] = "--:--:--:--";
     deck_lock(s);
     int tc_ok = s->deck_ready && pout_deck_timecode(&s->deck, now, &tc) == 0;
@@ -448,7 +448,7 @@ void pout_session_status_line(pout_session_t *s, char *buf, size_t cap)
     int64_t pos = s->deck_ready ? pout_deck_position(&s->deck, now) : 0;
     deck_unlock(s);
     if (tc_ok)
-        pin_tc_format(&tc, tcs, sizeof(tcs));
+        marvin_tc_format(&tc, tcs, sizeof(tcs));
     int idx = 0, nfiles = pout_tape_file_count(s->cfg.tape);
     size_t n = (size_t)snprintf(buf, cap, "%-5s %s", state_name(mode), tcs);
     if (pout_tape_file_of_frame(s->cfg.tape, pos, &idx) == 0 && n < cap) {

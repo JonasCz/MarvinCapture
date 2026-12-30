@@ -17,7 +17,7 @@
  */
 
 /*
- * ctest: HDV to MOV end to end through pin_api.h on the replay device, on a
+ * ctest: HDV to MOV end to end through marvin_api.h on the replay device, on a
  * tape where only the camera clock jumps: hdv-repair-closed.ts (3 s, clock at
  * 900 s, timecode from 00:20:00:00) then hdv-repair-jump.ts (1.5 s, clock at
  * 5000 s, timecode going on from 00:20:03:00), joined with the continuity
@@ -109,27 +109,27 @@ static void probe(const char *path, int *frames, int *errors, double *v0, double
 
 /* Plays tape `src` from its start on the replay device and captures it as HDV MOV, files `base`-NNNN.mov
  * (no scene split asked for); *out: the status when the capture has ended. */
-static void capture(const char *src, const char *base, pin_status_snapshot_t *out)
+static void capture(const char *src, const char *base, marvin_status_snapshot_t *out)
 {
-    pin_session_t *s = pin_test_open_replay(src);
-    pin_test_prepare_dv(s);
-    pin_status_snapshot_t snap;
+    marvin_session_t *s = marvin_test_open_replay(src);
+    marvin_test_prepare_dv(s);
+    marvin_status_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     snap.size = sizeof(snap);
     int is_hdv = 0;
     for (int i = 0; i < 100 && !is_hdv; i++) {
-        pin_get_status(s, &snap);
-        is_hdv = snap.stream_kind == PIN_KIND_HDV;
+        marvin_get_status(s, &snap);
+        is_hdv = snap.stream_kind == MARVIN_KIND_HDV;
         if (!is_hdv)
-            pin_test_sleep_ms(50);
+            marvin_test_sleep_ms(50);
     }
     CHECK(is_hdv);
-    CHECK(pin_deck(s, PIN_DECK_CMD_REW) == PIN_OK);
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_REW) == MARVIN_OK);
     int stopped = 0;
     for (int i = 0; i < 300 && !stopped; i++) {
-        pin_test_sleep_ms(20);
-        pin_get_status(s, &snap);
-        stopped = snap.deck == PIN_DECK_STOPPED;
+        marvin_test_sleep_ms(20);
+        marvin_get_status(s, &snap);
+        stopped = snap.deck == MARVIN_DECK_STOPPED;
     }
     CHECK(stopped);
 
@@ -141,29 +141,29 @@ static void capture(const char *src, const char *base, pin_status_snapshot_t *ou
             snprintf(path, sizeof(path), "%s.mov", base);
         remove(path);
     }
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, base, sizeof(opts.path) - 1);
-    opts.format_hdv = PIN_FMT_HDV_MOV;
+    opts.format_hdv = MARVIN_FMT_HDV_MOV;
     opts.scene_split = 0;              /* the format splits all the same */
-    CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 3000, &snap);
-    CHECK(snap.state == PIN_STATE_CAPTURING);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 30000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
-    CHECK_EQ_I(snap.stop_reason, PIN_STOP_END_OF_TAPE);
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_PLAY) == MARVIN_OK);
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_CAPTURING, MARVIN_STATE_ERROR, 3000, &snap);
+    CHECK(snap.state == MARVIN_STATE_CAPTURING);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 30000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    CHECK_EQ_I(snap.stop_reason, MARVIN_STOP_END_OF_TAPE);
     *out = snap;
-    pin_close(s);
+    marvin_close(s);
 
 }
 
 int main(int argc, char **argv)
 {
-    pin_test_setenv("PIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
+    marvin_test_setenv("MARVIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
     CHECK(argc == 3);
-    pin_test_require_fixture(argv[1]);
-    pin_test_require_fixture(argv[2]);
+    marvin_test_require_fixture(argv[1]);
+    marvin_test_require_fixture(argv[2]);
 
     /* the tape: both pieces, the continuity counters running on across the join */
     size_t na, nb;
@@ -192,16 +192,16 @@ int main(int argc, char **argv)
     free(b);
     free(tape);
 
-    pin_status_snapshot_t snap;
+    marvin_status_snapshot_t snap;
     capture(src, "hdv_mov", &snap);
     printf("captured: %llu picture(s), %llu with errors\n", (unsigned long long)snap.frames,
            (unsigned long long)snap.frames_error);
     CHECK(snap.frames_error == 0 && snap.frames_dropped == 0);
 
-    CHECK(pin_test_file_exists("hdv_mov-0001.mov"));
-    CHECK(pin_test_file_exists("hdv_mov-0002.mov"));
-    CHECK(!pin_test_file_exists("hdv_mov-0003.mov"));
-    CHECK(!pin_test_file_exists("hdv_mov.mov"));
+    CHECK(marvin_test_file_exists("hdv_mov-0001.mov"));
+    CHECK(marvin_test_file_exists("hdv_mov-0002.mov"));
+    CHECK(!marvin_test_file_exists("hdv_mov-0003.mov"));
+    CHECK(!marvin_test_file_exists("hdv_mov.mov"));
     int fr1, fr2, e1, e2;
     double t1, t2, vd1, vd2, ad1, ad2;
     probe("hdv_mov-0001.mov", &fr1, &e1, &t1, &vd1, &ad1);

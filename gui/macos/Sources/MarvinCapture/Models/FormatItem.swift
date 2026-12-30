@@ -17,10 +17,10 @@
 import Foundation
 import CMarvinCore
 
-/// One output format (pin_format_info_t) with plain properties for pickers.
+/// One output format (marvin_format_info_t) with plain properties for pickers.
 struct FormatItem: Identifiable, Hashable {
-    var format: pin_format_t
-    var kind: pin_kind_t
+    var format: marvin_format_t
+    var kind: marvin_kind_t
     var label: String
     var fileExtension: String
     var supportsTitle: Bool
@@ -34,7 +34,7 @@ struct FormatItem: Identifiable, Hashable {
 
     var id: UInt32 { format.rawValue }
 
-    init(_ info: pin_format_info_t) {
+    init(_ info: marvin_format_info_t) {
         format = info.format
         kind = info.kind
         label = cString(info.label)
@@ -51,12 +51,12 @@ struct FormatItem: Identifiable, Hashable {
     func hash(into h: inout Hasher) { h.combine(format.rawValue) }
 
     /// The formats of a kind in the core's display order.
-    static func formats(for kind: pin_kind_t) -> [FormatItem] { Pin.formats(kind).map(FormatItem.init) }
+    static func formats(for kind: marvin_kind_t) -> [FormatItem] { Marvin.formats(kind).map(FormatItem.init) }
 }
 
 /// An analog standard entry ("Auto", "PAL", ...).
 struct StdItem: Identifiable, Hashable {
-    var std: pin_std_t
+    var std: marvin_std_t
     var name: String
     var id: UInt32 { std.rawValue }
 

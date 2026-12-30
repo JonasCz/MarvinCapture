@@ -22,7 +22,7 @@
  * Input: the transfer dumps MarvinFpgaTool fw-acap-capture writes with --raw FILE (every bulk
  * transfer: u8 endpoint 0x82 / 0x86, or 0x81 for an audio packet, 3 zero bytes, u32 LE length, the data;
  * dumps of another format version are refused). Each dump is run
- * through pin_fpkt and pin_anacap (the app's capture assembly, docs/reference/analog-engine.md) and
+ * through marvin_fpkt and marvin_anacap (the app's capture assembly, docs/reference/analog-engine.md) and
  * the records are tallied on the way. Reported per file (several files: side by side):
  *   LONG / SHORT / other flagged lines, missing lines, VDROP; sync losses (runs of synthetic
  *   lines) and lock drops (CLK records: the _pll images' LLC-side restarts); Y / C slips (SLIP
@@ -52,10 +52,10 @@
  * Exit: 0 OK, 1 a --max / --eq criterion failed, 2 usage / input error. */
 
 #include "avi_writer.h"
-#include "pin_acapout.h"
-#include "pin_anacap.h"
-#include "pin_anaplay.h"
-#include "pin_fs.h"
+#include "marvin_acapout.h"
+#include "marvin_anacap.h"
+#include "marvin_anaplay.h"
+#include "marvin_fs.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -167,12 +167,12 @@ typedef struct {
     /* per minute */
     unsigned nmin;
     unsigned m_long[MAXMIN], m_sync[MAXMIN], m_clk[MAXMIN], m_slip[MAXMIN];
-    pin_avsync_result_t av;
+    marvin_avsync_result_t av;
     int have_av;
 } result_t;
 
 typedef struct {
-    pin_anacap_t *c;
+    marvin_anacap_t *c;
     int ntsc, raw;
     unsigned first_f, lpf_half;
     /* sample index (extended) */
@@ -195,10 +195,10 @@ typedef struct {
     /* outputs */
     avi_writer_t *avi;
     uint8_t *conv;
-    pin_wav_t wav;
+    marvin_wav_t wav;
     FILE *fwav;
     int write_error;
-    pin_avsync_check_t av;
+    marvin_avsync_check_t av;
     int do_av;
     /* content */
     uint64_t range_hist[256], chroma_hist[256], cframes;
@@ -294,7 +294,7 @@ static void minute_add(ctx_t *x, uint64_t sample, unsigned *arr)
 
 static void tally(ctx_t *x, const uint8_t *p, unsigned len)
 {
-    if (len < PIN_ACAP_HEADER)
+    if (len < MARVIN_ACAP_HEADER)
         return;
     x->records++;
     unsigned b0 = p[0], fl = p[6];
@@ -302,28 +302,28 @@ static void tally(ctx_t *x, const uint8_t *p, unsigned len)
     x->have_idx = 1;
     x->aud_next = idx;
     result_t *r = x->r;
-    if (fl & PIN_ACAP_LINE_CLK) {
+    if (fl & MARVIN_ACAP_LINE_CLK) {
         minute_add(x, idx, r->m_clk);
         /* a new time base: line numbers unknown until the next field start; frame and field
          * lengths are measured again from there */
         x->have_field = 0;
         x->frame_start = -1;
     }
-    if (b0 & PIN_ACAP_H_RAW) {
-        if (fl & PIN_ACAP_LINE_SLIP)
+    if (b0 & MARVIN_ACAP_H_RAW) {
+        if (fl & MARVIN_ACAP_LINE_SLIP)
             minute_add(x, idx, r->m_slip);
-        pin_acap_code_cfg_t cc;
+        marvin_acap_code_cfg_t cc;
         unsigned cn, rl;
-        if ((b0 & PIN_ACAP_H_CODED) && (b0 & PIN_ACAP_H_PAYLOAD) &&
-            pin_acap_laneset_peek(p + PIN_ACAP_HEADER, len - PIN_ACAP_HEADER, &cc, &cn, &rl) == 0) {
-            x->coded_in += len - PIN_ACAP_HEADER;
+        if ((b0 & MARVIN_ACAP_H_CODED) && (b0 & MARVIN_ACAP_H_PAYLOAD) &&
+            marvin_acap_laneset_peek(p + MARVIN_ACAP_HEADER, len - MARVIN_ACAP_HEADER, &cc, &cn, &rl) == 0) {
+            x->coded_in += len - MARVIN_ACAP_HEADER;
             x->coded_out += rl;
         }
         return;
     }
-    if ((b0 & PIN_ACAP_H_PAYLOAD) && (fl & PIN_ACAP_LINE_LONG))
+    if ((b0 & MARVIN_ACAP_H_PAYLOAD) && (fl & MARVIN_ACAP_LINE_LONG))
         minute_add(x, idx, r->m_long);
-    if (b0 & PIN_ACAP_H_SYNTH) {
+    if (b0 & MARVIN_ACAP_H_SYNTH) {
         if (!x->in_synth)
             minute_add(x, idx, r->m_sync);
         x->in_synth = 1;
@@ -334,13 +334,13 @@ static void tally(ctx_t *x, const uint8_t *p, unsigned len)
     }
     x->in_synth = 0;
     unsigned w = (unsigned)(p[1] | p[2] << 8), fc5 = w >> 11;
-    if (!(b0 & PIN_ACAP_H_FSTART) && (w & 0x7ff) != 0x7ff && x->have_field && fc5 != x->cur_fc5) {
+    if (!(b0 & MARVIN_ACAP_H_FSTART) && (w & 0x7ff) != 0x7ff && x->have_field && fc5 != x->cur_fc5) {
         /* the field start record was lost (transport): this field and frame are not measured */
         x->have_field = 0;
         x->frame_start = -1;
         x->cur_F = 0xfe;
     }
-    if (b0 & PIN_ACAP_H_FSTART) {
+    if (b0 & MARVIN_ACAP_H_FSTART) {
         unsigned F = b0 & 1;
         x->cur_fc5 = fc5;
         if (x->have_field) {
@@ -391,20 +391,20 @@ static void tally(ctx_t *x, const uint8_t *p, unsigned len)
 static void on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
 {
     ctx_t *x = user;
-    if (stream == PIN_FPKT_ST_VIDEO && rtype == PIN_ACAP_REC_LINE)
+    if (stream == MARVIN_FPKT_ST_VIDEO && rtype == MARVIN_ACAP_REC_LINE)
         tally(x, p, len);
 }
 
-static void on_slot(void *user, const pin_anacap_slot_t *s)
+static void on_slot(void *user, const marvin_anacap_slot_t *s)
 {
     ctx_t *x = user;
-    if (x->fwav && pin_wav_write(&x->wav, s->pcm, s->nsamples) != 0)
+    if (x->fwav && marvin_wav_write(&x->wav, s->pcm, s->nsamples) != 0)
         x->write_error = 1;
     if (x->avi && s->video) {
         size_t n = (size_t)s->stride * s->height;
         if (avi_write_audio(x->avi, (const uint8_t *)s->pcm, (size_t)s->nsamples * 4) != 0)
             x->write_error = 1;
-        pin_acapout_swap_pairs(x->conv, s->video, n);   /* UYVY -> YUY2 */
+        marvin_acapout_swap_pairs(x->conv, s->video, n);  /* UYVY -> YUY2 */
         if (avi_write_video(x->avi, x->conv, n) != 0)
             x->write_error = 1;
     }
@@ -413,8 +413,8 @@ static void on_slot(void *user, const pin_anacap_slot_t *s)
     content_audio(x, s->pcm, s->nsamples);
     if (x->do_av) {
         if (s->frame_pos >= 0)
-            pin_avsync_check_frame(&x->av, s->video, s->width, s->height, s->stride, s->frame_pos);
-        pin_avsync_check_audio(&x->av, s->first_sample, s->pcm, s->nsamples);
+            marvin_avsync_check_frame(&x->av, s->video, s->width, s->height, s->stride, s->frame_pos);
+        marvin_avsync_check_audio(&x->av, s->first_sample, s->pcm, s->nsamples);
     }
 }
 
@@ -424,16 +424,16 @@ typedef struct {
     const char *avi, *wav;
 } opts_t;
 
-/* the endpoint of a dump's transfer (pin_anacap_feed's number), -1: not a dump */
+/* the endpoint of a dump's transfer (marvin_anacap_feed's number), -1: not a dump */
 static int dump_ep(uint8_t b)
 {
-    return b == 0x82 ? 0 : b == 0x86 ? 1 : b == 0x81 ? (int)PIN_AJOIN_EP_AUDIO : -1;
+    return b == 0x82 ? 0 : b == 0x86 ? 1 : b == 0x81 ? (int)MARVIN_AJOIN_EP_AUDIO : -1;
 }
 
 /* design id of the first video packet with a good CRC, -1 none, -2 of another format version */
 static int dump_design(const char *path)
 {
-    FILE *f = pin_fs_fopen(path, "rb");
+    FILE *f = marvin_fs_fopen(path, "rb");
     if (!f)
         return -1;
     uint8_t h[8];
@@ -448,14 +448,14 @@ static int dump_design(const char *path)
             size_t k = len - got > sizeof(buf) ? sizeof(buf) : len - got;
             if (fread(buf, 1, k, f) != k)
                 break;
-            for (size_t o = 0; o + PIN_FPKT_SIZE <= k && design < 0; o += PIN_FPKT_SIZE) {
-                pin_fpkt_header_t ph;
-                int rc = pin_fpkt_parse_header(buf + o, 0, &ph);
-                if (rc == PIN_FPKT_BAD_VERSION) {
+            for (size_t o = 0; o + MARVIN_FPKT_SIZE <= k && design < 0; o += MARVIN_FPKT_SIZE) {
+                marvin_fpkt_header_t ph;
+                int rc = marvin_fpkt_parse_header(buf + o, 0, &ph);
+                if (rc == MARVIN_FPKT_BAD_VERSION) {
                     fclose(f);
                     return -2;
                 }
-                if (rc == PIN_FPKT_OK)
+                if (rc == MARVIN_FPKT_OK)
                     design = (int)ph.design;
             }
             got += k;
@@ -479,32 +479,32 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
             fprintf(stderr, "anacheck: %s: no packet with a good CRC (not a --raw dump?)\n", path);
             return 2;
         }
-        mode = d == PIN_FPKT_DESIGN_ARAW ? PIN_ANACAP_ARAW : PIN_ANACAP_ACAP;
+        mode = d == MARVIN_FPKT_DESIGN_ARAW ? MARVIN_ANACAP_ARAW : MARVIN_ANACAP_ACAP;
     }
     ctx_t *x = calloc(1, sizeof(*x));
     if (!x)
         return 2;
     x->ntsc = o->ntsc;
-    x->raw = mode == PIN_ANACAP_ARAW;
+    x->raw = mode == MARVIN_ANACAP_ARAW;
     x->first_f = 0;
     x->lpf_half = o->ntsc ? 262 : 312;
     x->frame_start = -1;
     x->r = r;
     x->do_av = o->avsync;
-    pin_avsync_check_init(&x->av);
-    pin_anacap_config_t cfg;
-    pin_anacap_config_default(&cfg, (pin_anacap_mode_t)mode, o->ntsc);
+    marvin_avsync_check_init(&x->av);
+    marvin_anacap_config_t cfg;
+    marvin_anacap_config_default(&cfg, (marvin_anacap_mode_t)mode, o->ntsc);
     cfg.fpkt.expect_design = 0;
     cfg.fpkt.timeout_ms = 0xffffffffu;   /* no clock offline: the two-endpoint rule and the flush only */
     cfg.on_record = on_record;
     cfg.on_slot = on_slot;
     cfg.user = x;
-    x->c = pin_anacap_new(&cfg);
-    FILE *f = pin_fs_fopen(path, "rb");
+    x->c = marvin_anacap_new(&cfg);
+    FILE *f = marvin_fs_fopen(path, "rb");
     if (!x->c || !f) {
         if (!f)
             perror(path);
-        pin_anacap_free(x->c);
+        marvin_anacap_free(x->c);
         if (f)
             fclose(f);
         free(x);
@@ -519,8 +519,8 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
             fprintf(stderr, "anacheck: cannot create %s\n", o->avi);
     }
     if (o->wav) {
-        x->fwav = pin_fs_fopen(o->wav, "wb");
-        if (!x->fwav || pin_wav_open(&x->wav, x->fwav, 48000, 2) != 0)
+        x->fwav = marvin_fs_fopen(o->wav, "wb");
+        if (!x->fwav || marvin_wav_open(&x->wav, x->fwav, 48000, 2) != 0)
             fprintf(stderr, "anacheck: cannot create %s\n", o->wav);
     }
     uint8_t h[8], *buf = NULL;
@@ -546,19 +546,19 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
             fprintf(stderr, "anacheck: warning: %s ends in the middle of a transfer\n", path);
             break;
         }
-        pin_anacap_feed(x->c, (unsigned)dump_ep(h[0]), buf, len, 0);
+        marvin_anacap_feed(x->c, (unsigned)dump_ep(h[0]), buf, len, 0);
     }
     fclose(f);
     free(buf);
-    pin_anacap_finish(x->c);
-    const pin_anacap_stats_t *s = pin_anacap_stats(x->c);
-    const pin_fpkt_stats_t *fs = pin_anacap_fpkt_stats(x->c);
-    const pin_acap_stats_t *as = pin_anacap_acap_stats(x->c);
+    marvin_anacap_finish(x->c);
+    const marvin_anacap_stats_t *s = marvin_anacap_stats(x->c);
+    const marvin_fpkt_stats_t *fs = marvin_anacap_fpkt_stats(x->c);
+    const marvin_acap_stats_t *as = marvin_anacap_acap_stats(x->c);
     double *v = r->v;
     v[K_SECONDS] = (double)(s->audio_lead + s->audio_samples + s->audio_tail) / 48000.0;
     v[K_RECORDS] = (double)x->records;
-    v[K_PACKETS_LOST] = (double)fs->stream[PIN_FPKT_ST_VIDEO].lost;
-    v[K_FPGA_DROPS] = (double)fs->stream[PIN_FPKT_ST_VIDEO].dropped;
+    v[K_PACKETS_LOST] = (double)fs->stream[MARVIN_FPKT_ST_VIDEO].lost;
+    v[K_FPGA_DROPS] = (double)fs->stream[MARVIN_FPKT_ST_VIDEO].dropped;
     v[K_CRC] = (double)(fs->crc_errors[0] + fs->crc_errors[1]);
     v[K_LINES] = (double)s->lines;
     v[K_LONG] = (double)s->lines_long;
@@ -609,7 +609,7 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     v[K_AUDIO_JUMPS] = (double)s->audio_jumps;
     v[K_AUDIO_LONGEST] = (double)s->audio_lost_max;
     v[K_JOIN_HELD] = s->join_held_max;
-    /* start / stop edges: where the stream began and ended in a frame, not losses (pin_acap.h) */
+    /* start / stop edges: where the stream began and ended in a frame, not losses (marvin_acap.h) */
     v[K_EDGE_LEAD] = (double)s->audio_lead;
     v[K_EDGE_START_FILL] = (double)s->audio_start_fill;
     v[K_EDGE_TAIL] = (double)s->audio_tail;
@@ -629,9 +629,9 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
         v[K_AUDIO_ACTIVE] = x->windows ? 100.0 * (double)a / (double)x->windows : 0;
     }
     if (x->do_av) {
-        pin_avsync_check_result(&x->av, &r->av);
+        marvin_avsync_check_result(&x->av, &r->av);
         r->have_av = 1;
-        const pin_avsync_result_t *a = &r->av;
+        const marvin_avsync_result_t *a = &r->av;
         v[K_AV_FLASHES] = a->flashes;
         v[K_AV_BEEPS] = a->onsets;
         v[K_AV_PAIRS] = a->pairs;
@@ -649,7 +649,7 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     if (x->avi && avi_close(x->avi) != 0)
         x->write_error = 1;
     if (x->fwav) {
-        if (pin_wav_close(&x->wav) != 0)
+        if (marvin_wav_close(&x->wav) != 0)
             x->write_error = 1;
         fclose(x->fwav);
     }
@@ -658,7 +658,7 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
         code = 2;
     }
     free(x->conv);
-    pin_anacap_free(x->c);
+    marvin_anacap_free(x->c);
     free(x);
     return code;
 }
@@ -708,7 +708,7 @@ int main(int argc, char **argv)
         if (!strcmp(a, "--std") && i + 1 < argc) {
             o.ntsc = !strcmp(argv[++i], "ntsc");
         } else if (!strcmp(a, "--mode") && i + 1 < argc) {
-            o.mode = !strcmp(argv[++i], "araw") ? PIN_ANACAP_ARAW : PIN_ANACAP_ACAP;
+            o.mode = !strcmp(argv[++i], "araw") ? MARVIN_ANACAP_ARAW : MARVIN_ANACAP_ACAP;
         } else if (!strcmp(a, "--minutes")) {
             o.minutes = 1;
         } else if (!strcmp(a, "--avsync")) {
@@ -794,7 +794,7 @@ int main(int argc, char **argv)
         }
     if (o.avsync)
         for (int i = 0; i < nfiles; i++) {
-            const pin_avsync_result_t *a = &res[i].av;
+            const marvin_avsync_result_t *a = &res[i].av;
             printf("\n%s A/V sync: %u flashes, %u beeps, %u paired; offset (audio after video) mean %.2f samples = "
                    "%.3f ms, min %.0f, max %.0f, spread %.0f; unpaired %u flashes / %u beeps (edge %u / %u); "
                    "beeps on %s (L %u, R %u), spikes rejected L %u R %u; beep peak %d, length %.0f samples\n",

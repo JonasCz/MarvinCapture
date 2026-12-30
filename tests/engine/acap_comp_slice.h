@@ -3,7 +3,7 @@
  * NO PICTURE: a flat level (59-60 here, 56-83 in the whole capture, no sync tips: the composite input
  * was dead, docs/reference/fpga-acap.md#hardware-results); coder test data only, not bars.
  * build/hw-tests-round13-2026-12-19/r13/500-61702907/run1/stable-araw.u8 at byte 432,000,000
- * (record 1,000,000 of 432 pairs). Generated; test data for test_pin_acap (one-lane coder). */
+ * (record 1,000,000 of 432 pairs). Generated; test data for test_marvin_acap (one-lane coder). */
 static const unsigned char g_comp_slice[3456] = {
     60, 59, 60, 59, 60, 59, 60, 59, 60, 60, 59, 60, 60, 60, 60, 60, 59, 60, 60, 60, 59, 60, 59, 59,
     60, 59, 60, 60, 60, 59, 59, 59, 59, 59, 60, 59, 60, 59, 59, 60, 59, 60, 60, 60, 60, 60, 60, 59,

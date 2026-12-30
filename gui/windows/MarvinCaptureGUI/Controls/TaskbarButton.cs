@@ -17,7 +17,7 @@ public enum TaskbarProgressState
 /// Everything the window shows on its taskbar button, through ITaskbarList3: the progress bar,
 /// the "capturing" overlay dot, the flash, the thumbnail toolbar (Start / Stop) and the thumbnail
 /// clip. What to show (progress mode and fraction) is decided by the
-/// core (pin_status_progress); this class only talks to the shell and skips calls when nothing
+/// core (marvin_status_progress); this class only talks to the shell and skips calls when nothing
 /// visible changed.
 ///
 /// The window is subclassed (comctl32 SetWindowSubclass; WinUI 3 has no WndProc hook) to see
@@ -159,7 +159,7 @@ public sealed class TaskbarButton : IDisposable
     /// <summary>The shell has a fresh button (first time, or Explorer restarted): everything must be applied again.</summary>
     private void ForgetShellState()
     {
-        _mode = (PinProgressMode)(-1);
+        _mode = (MarvinProgressMode)(-1);
         _percent = -2;
         _overlayOn = null;
         _buttonsAdded = false;
@@ -168,17 +168,17 @@ public sealed class TaskbarButton : IDisposable
 
     // ================================================================== progress
 
-    private PinProgressMode _mode = PinProgressMode.None;
+    private MarvinProgressMode _mode = MarvinProgressMode.None;
     private int _percent = -1;
 
     /// <summary>Shows mode / fraction (0..1); cheap to call on every status tick.</summary>
-    public void SetProgress(PinProgressMode mode, double fraction)
+    public void SetProgress(MarvinProgressMode mode, double fraction)
     {
         if (_taskbar is null)
         {
             return;
         }
-        int percent = mode is PinProgressMode.None or PinProgressMode.Indeterminate
+        int percent = mode is MarvinProgressMode.None or MarvinProgressMode.Indeterminate
             ? -1 : (int)Math.Round(Math.Clamp(fraction, 0, 1) * 100);
         // Value first for a mode that shows one, so a bar never flashes at its old value.
         try
@@ -191,10 +191,10 @@ public sealed class TaskbarButton : IDisposable
                 }
                 _taskbar.SetProgressState(_hwnd, mode switch
                 {
-                    PinProgressMode.Indeterminate => TaskbarProgressState.Indeterminate,
-                    PinProgressMode.Normal => TaskbarProgressState.Normal,
-                    PinProgressMode.Paused => TaskbarProgressState.Paused,
-                    PinProgressMode.Error => TaskbarProgressState.Error,
+                    MarvinProgressMode.Indeterminate => TaskbarProgressState.Indeterminate,
+                    MarvinProgressMode.Normal => TaskbarProgressState.Normal,
+                    MarvinProgressMode.Paused => TaskbarProgressState.Paused,
+                    MarvinProgressMode.Error => TaskbarProgressState.Error,
                     _ => TaskbarProgressState.NoProgress,
                 });
                 _mode = mode;

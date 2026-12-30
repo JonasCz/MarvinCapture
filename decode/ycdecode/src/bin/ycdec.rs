@@ -299,7 +299,7 @@ fn cfg_svideo_pairs(dec: &Decoder) -> bool {
     dec.config().input == Input::SVideo
 }
 
-/// The files of MarvinCaptureCLI --write-raw-samples BASE (src/engine/pin_rawsamples.h):
+/// The files of MarvinCaptureCLI --write-raw-samples BASE (src/engine/marvin_rawsamples.h):
 /// BASE.<pal|ntsc>.y.u8 + .c.u8 (S-Video) or BASE.<pal|ntsc>.cvbs.u8 (composite).
 struct RawSet {
     base: String,

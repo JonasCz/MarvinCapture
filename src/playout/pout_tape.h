@@ -17,7 +17,7 @@
  */
 
 /*
- * The "virtual tape" of the DV playout (pin_dvout.c): one or more .dv or .m2t/.ts files
+ * The "virtual tape" of the DV playout (marvin_dvout.c): one or more .dv or .m2t/.ts files
  * (each one a recording) joined in the given order and indexed, so the virtual
  * deck can play any frame and search by timecode. Files are never loaded:
  * DV frame N is file-offset arithmetic, HDV gets a light index (PCR samples
@@ -71,7 +71,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "pin_script.h" /* pin_tc_t */
+#include "marvin_script.h" /* marvin_tc_t */
 
 #ifdef __cplusplus
 extern "C" {
@@ -83,8 +83,8 @@ typedef struct {
     void *ctx;
     int64_t frames;
     double fps;
-    int (*tc_of_frame)(void *ctx, int64_t frame, pin_tc_t *tc);
-    int64_t (*frame_of_tc)(void *ctx, const pin_tc_t *tc);
+    int (*tc_of_frame)(void *ctx, int64_t frame, marvin_tc_t *tc);
+    int64_t (*frame_of_tc)(void *ctx, const marvin_tc_t *tc);
 } pout_tape_ops_t;
 
 typedef enum { POUT_MEDIA_DV = 0, POUT_MEDIA_HDV } pout_media_t;
@@ -126,14 +126,14 @@ int64_t pout_tape_frames(const pout_tape_t *t);
 /* Timecode of a frame; sep is ';' (drop frame) or ':' . Returns 0, or -1 if
  * frame is outside the tape. DV reads the frame's own subcode when the file
  * has one. */
-int pout_tape_tc_of_frame(const pout_tape_t *t, int64_t frame, pin_tc_t *tc);
+int pout_tape_tc_of_frame(const pout_tape_t *t, int64_t frame, marvin_tc_t *tc);
 /* The first frame, in tape order, whose timecode is tc; else the first frame
  * of the earliest file whose timecode range contains tc; else -1. Heuristic
  * for speed: each file keeps a few linear runs of timecode (found by
  * bisecting between sampled frames), so a search is a lookup, not a scan; for
  * DV the found frame's real timecode is then verified, searching +-30
  * frames around it if it differs. */
-int64_t pout_tape_frame_of_tc(const pout_tape_t *t, const pin_tc_t *tc);
+int64_t pout_tape_frame_of_tc(const pout_tape_t *t, const marvin_tc_t *tc);
 
 /* DV: the DIF frame (120000 or 144000 bytes). HDV: the whole TS packets
  * (n * 188 bytes, M2TS prefixes dropped) whose position falls in this

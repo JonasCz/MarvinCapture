@@ -21,7 +21,7 @@
  * silent Layer II frames made by hand (header + zero bit allocation), so no encoder is needed.
  * Includes the module's source to reach its internals. */
 
-#include "../../src/engine/pin_hdv_audio.c"
+#include "../../src/engine/marvin_hdv_audio.c"
 
 #include <stdio.h>
 
@@ -96,7 +96,7 @@ static size_t ts_packets(uint8_t *out, const uint8_t *es, size_t len, int pes_st
 
 int main(void)
 {
-    pin_hdv_audio_t *a = pin_hdv_audio_create(on_pcm, NULL);
+    marvin_hdv_audio_t *a = marvin_hdv_audio_create(on_pcm, NULL);
     CHECK(a != NULL, "create");
     uint8_t es[6 * FRAME_BYTES];
     make_frames(es, 6);
@@ -104,13 +104,13 @@ int main(void)
     size_t n;
 
     n = ts_packets(buf, es, FRAME_BYTES + 100, 1);              /* frame 0, head of frame 1 */
-    pin_hdv_audio_push(a, buf, n, AUDIO_PID);
+    marvin_hdv_audio_push(a, buf, n, AUDIO_PID);
     n = ts_packets(buf, es + FRAME_BYTES + 100, FRAME_BYTES - 100, 0);   /* tail of frame 1: no PES start */
-    pin_hdv_audio_push(a, buf, n, AUDIO_PID);
+    marvin_hdv_audio_push(a, buf, n, AUDIO_PID);
     n = ts_packets(buf, es + 2 * FRAME_BYTES, 4 * FRAME_BYTES, 1);       /* frames 2..5 */
-    pin_hdv_audio_push(a, buf, n, AUDIO_PID);
+    marvin_hdv_audio_push(a, buf, n, AUDIO_PID);
 
-    pin_hdv_audio_destroy(a);   /* drains the queue */
+    marvin_hdv_audio_destroy(a);  /* drains the queue */
     CHECK(g_samples == 6u * 1152u, "frame across the boundary decoded");
     if (g_failures == 0) printf("test_hdv_audio: ok\n");
     return g_failures;

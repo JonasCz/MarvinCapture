@@ -18,8 +18,8 @@
 
 #include "pout_out.h"
 
-#include "pin_log.h"
-#include "pin_naming.h"
+#include "marvin_log.h"
+#include "marvin_naming.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,7 +77,7 @@ static int dv_block(file_out_t *f, const uint8_t *cip, const uint8_t *p)
 {
     if (dv_frame_start(p)) {
         if (f->frame_len)
-            pin_logf(PIN_LOG_DEBUG, "playout file output: dropping a DV frame cut short (%zu bytes)\n", f->frame_len);
+            marvin_logf(MARVIN_LOG_DEBUG, "playout file output: dropping a DV frame cut short (%zu bytes)\n", f->frame_len);
         f->frame_len = 0;
         f->frame_size = (cip[5] & 0x80u) ? 144000u : 120000u; /* FDF 50/60 bit */
         f->dv_synced = 1;
@@ -141,7 +141,7 @@ static void file_stop(pout_out_t *o)
     f->dv_synced = 0;
     f->started = 0;
     if (f->dbc_errors)
-        pin_logf(PIN_LOG_INFO, "playout file output: %lu DBC discontinuities\n", f->dbc_errors);
+        marvin_logf(MARVIN_LOG_INFO, "playout file output: %lu DBC discontinuities\n", f->dbc_errors);
     fflush(f->fp);
 }
 
@@ -173,17 +173,17 @@ static int name_add(file_out_t *f, const char *path)
 }
 
 /* NAME-000N.EXT: the path given without a .dv/.m2t/.ts extension, the number of the file (as a
- * capture numbers scenes, pin_naming.c) and the extension of the kind. */
+ * capture numbers scenes, marvin_naming.c) and the extension of the kind. */
 static int next_name(const file_out_t *f, pout_media_t media, char *out, size_t cap)
 {
     char base[1024], tmp[1024];
     const char *first = f->names[0];
-    if (pin_naming_strip_extension(first, "dv", base, sizeof base) != 0 ||
-        pin_naming_strip_extension(base, "m2t", tmp, sizeof tmp) != 0 ||
-        pin_naming_strip_extension(tmp, "ts", base, sizeof base) != 0)
+    if (marvin_naming_strip_extension(first, "dv", base, sizeof base) != 0 ||
+        marvin_naming_strip_extension(base, "m2t", tmp, sizeof tmp) != 0 ||
+        marvin_naming_strip_extension(tmp, "ts", base, sizeof base) != 0)
         return -1;
-    pin_naming_opts_t opts = { 0, 1, (unsigned)f->nnames + 1 };
-    return pin_naming_build(base, &opts, media == POUT_MEDIA_HDV ? "m2t" : "dv", out, cap);
+    marvin_naming_opts_t opts = { 0, 1, (unsigned)f->nnames + 1 };
+    return marvin_naming_build(base, &opts, media == POUT_MEDIA_HDV ? "m2t" : "dv", out, cap);
 }
 
 static int file_format(pout_out_t *o, const pout_frame_fmt_t *fmt)
@@ -210,7 +210,7 @@ static int file_format(pout_out_t *o, const pout_frame_fmt_t *fmt)
         return -1;
     }
     f->media = fmt->media;
-    pin_logf(PIN_LOG_INFO, "playout: the format changes, continuing in %s\n", path);
+    marvin_logf(MARVIN_LOG_INFO, "playout: the format changes, continuing in %s\n", path);
     return file_start(o);
 }
 

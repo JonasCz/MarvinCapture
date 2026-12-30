@@ -217,7 +217,7 @@
                                     </Style>
                                 </RadioButtons.Resources>
                                 <RadioButton Content="DV / HDV" AutomationProperties.HelpText="FireWire camera or deck; DV and HDV are detected automatically" />
-                                <!-- enabled only when the core has the input (pin_input_available); the reason is
+                                <!-- enabled only when the core has the input (marvin_input_available); the reason is
                                      the tooltip / help text and the caption below -->
                                 <RadioButton Content="S-Video"
                                              IsEnabled="{x:Bind VM.SVideoAvailable, Mode=OneWay}"
@@ -644,7 +644,7 @@
             </ScrollViewer>
 
             <!-- ============================== right pane: preview.
-                 PreviewFrame is sized in code to pin_fit_rect(dar, host) and centred, so the video
+                 PreviewFrame is sized in code to marvin_fit_rect(dar, host) and centred, so the video
                  fills its swap chain exactly and the window background is the "letterbox". -->
             <Grid x:Name="PreviewHost" Grid.Column="1" Margin="4,4,16,16" SizeChanged="PreviewHost_SizeChanged">
                 <Grid x:Name="PreviewFrame" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -654,7 +654,7 @@
                                     Opacity="{x:Bind local:MainWindow.OpaqueIf(VM.PreviewHasVideo), Mode=OneWay}" />
                     <!-- The one message box, over the window background (no picture) or floating over a live
                          picture (the analog decoder free-runs without a signal and sends dark frames). Whether it
-                         shows and its text are the core's (pin_preview_message: it stays up through a device or
+                         shows and its text are the core's (marvin_preview_message: it stays up through a device or
                          input switch, and over a picture comes only after 1 s without a signal). Without a picture
                          it has no background or border of its own, so it blends into the window. -->
                     <!-- One fixed size whatever it says, so it does not jump as the text changes: the text area
@@ -707,7 +707,7 @@
                                            ToolTipService.ToolTip="{x:Bind VM.SavedFilePath, Mode=OneWay}" />
                                 <Button Content="Show in folder" HorizontalAlignment="Left" Click="ShowSavedFile_Click" />
                             </StackPanel>
-                            <!-- after a capture, until video comes in again: its counts (pin_preview_capture_info), below a
+                            <!-- after a capture, until video comes in again: its counts (marvin_preview_capture_info), below a
                                  divider; scrolls when the preview is too low for them -->
                             <Border Grid.Row="3" Margin="0,20,0,0" Padding="0,14,0,0" BorderThickness="0,1,0,0"
                                     BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
@@ -733,7 +733,7 @@
              storage, time, deck
              (deck, date and storage are also hidden by state: no DV/HDV input, no date on the
              tape, no disk info);
-             the file text just trims. Counters are the core's (pin_status_snapshot_t): since capture
+             the file text just trims. Counters are the core's (marvin_status_snapshot_t): since capture
              start (since app start while idle); the clip's own numbers are in the tooltip. -->
         <Border Grid.Row="2" x:Name="StatusBar" BorderThickness="0,1,0,0"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
@@ -775,7 +775,7 @@
                 </StackPanel>
 
                 <!-- the file being written, or "Ready" / the preparing step / the error. Tooltip: the
-                     capture state too. pin_format_status_line is this live region's automation name.
+                     capture state too. marvin_format_status_line is this live region's automation name.
                      A Grid, not a horizontal StackPanel: a StackPanel measures its children with
                      unlimited width, so the text would be clipped instead of ending in "...". -->
                 <Grid ColumnSpacing="6" VerticalAlignment="Center" Background="Transparent" Tapped="StatusFile_Tapped"

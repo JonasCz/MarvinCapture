@@ -62,10 +62,10 @@ struct KindSettingsView: View {
             // The two stops, half the width each: Stop after left, Stop no signal right (same in all GUIs).
             HStack(alignment: .top, spacing: 12) {
                 NumberField(title: settings.stopAfterLabel, value: $settings.maxDurationMinutes,
-                            help: Pin.stopMinutesHelp(0, analog: false), width: nil)
+                            help: Marvin.stopMinutesHelp(0, analog: false), width: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 NumberField(title: settings.stopNoSignalLabel, value: $settings.idleStopMinutes,
-                            help: Pin.stopMinutesHelp(1, analog: false),
+                            help: Marvin.stopMinutesHelp(1, analog: false),
                             width: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

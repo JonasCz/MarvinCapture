@@ -43,13 +43,13 @@ import java.util.concurrent.Executors;
  * leaves room for them, otherwise a tap shows or hides them) over either of two
  * engines:
  * <ul>
- * <li>the core's player (pin_player_*): every format a capture writes except the H.264 / HEVC
+ * <li>the core's player (marvin_player_*): every format a capture writes except the H.264 / HEVC
  *     ones, drawn by a renderer of its own (preview.c) on a SurfaceView, with an AAudio output
  *     of its own (audio.c);</li>
  * <li>Android's VideoView for what the core does not decode (H.264 / HEVC, which the phone
  *     decodes in hardware).</li>
  * </ul>
- * pin_player_open() decides: PIN_ERR_CODEC means the phone's player. Opening and closing a core
+ * marvin_player_open() decides: MARVIN_ERR_CODEC means the phone's player. Opening and closing a core
  * player run on a worker thread (the core reads the file's header, and closing joins its decode
  * thread).
  */

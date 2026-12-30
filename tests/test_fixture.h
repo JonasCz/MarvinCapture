@@ -23,15 +23,15 @@
  * test fails, so a CI run cannot pass by skipping.
  */
 
-#ifndef PIN_TEST_FIXTURE_H
-#define PIN_TEST_FIXTURE_H
+#ifndef MARVIN_TEST_FIXTURE_H
+#define MARVIN_TEST_FIXTURE_H
 
 #include <stdio.h>
 #include <stdlib.h>
 
 /* 1 if `path` is there. If not: prints a SKIP line and returns 0 -- or, when CI is set,
  * prints FAIL and exits with 1. */
-static inline int pin_test_have_fixture(const char *path)
+static inline int marvin_test_have_fixture(const char *path)
 {
     FILE *f = fopen(path, "rb");
     if (f) {
@@ -48,4 +48,4 @@ static inline int pin_test_have_fixture(const char *path)
     return 0;
 }
 
-#endif /* PIN_TEST_FIXTURE_H */
+#endif /* MARVIN_TEST_FIXTURE_H */

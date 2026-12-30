@@ -16,12 +16,12 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* ctest for pinnacle_fx2ram.[ch]: C2 parsing on the real ee700.bin / ee500.bin, Intel HEX,
+/* ctest for marvin_hw_fx2ram.[ch]: C2 parsing on the real ee700.bin / ee500.bin, Intel HEX,
  * range / chunk rules, compare, and the hold / write / read / release sequence against a fake
  * FX2 that fails the test on any transfer a real one must never get. */
 
-#include "pinnacle_fx2ram.h"
-#include "pinnacle_fx2ram_files.h"
+#include "marvin_hw_fx2ram.h"
+#include "marvin_hw_fx2ram_files.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,29 +153,29 @@ static void fake_reset(fake_t *f)
     f->version = 0x65;
 }
 
-static void session(pinnacle_fx2ram_t *s, fake_t *f)
+static void session(marvin_hw_fx2ram_t *s, fake_t *f)
 {
-    pinnacle_fx2ram_io_t io = { fake_out, fake_in, fake_version, fake_sleep, f };
-    pinnacle_fx2ram_init(s, &io, PINNACLE_FX2RAM_CODE_END_LP);
+    marvin_hw_fx2ram_io_t io = { fake_out, fake_in, fake_version, fake_sleep, f };
+    marvin_hw_fx2ram_init(s, &io, MARVIN_HW_FX2RAM_CODE_END_LP);
 }
 
 /* ------------------------------------------------------------------ tests */
 
-static void test_c2(pinnacle_fx2ram_image_t *img, pinnacle_fx2ram_image_t *img5)
+static void test_c2(marvin_hw_fx2ram_image_t *img, marvin_hw_fx2ram_image_t *img5)
 {
     static uint8_t ee[8192], ee5[8192];
     size_t n = read_file("ee700.bin", ee, sizeof(ee));
     size_t n5 = read_file("ee500.bin", ee5, sizeof(ee5));
     CHECK(n == 8192 && n5 == 8192);
     char why[200] = "";
-    CHECK(pinnacle_fx2ram_parse_c2(ee, n, PINNACLE_FX2RAM_CODE_END_LP, img, why, sizeof(why)) == 0);
+    CHECK(marvin_hw_fx2ram_parse_c2(ee, n, MARVIN_HW_FX2RAM_CODE_END_LP, img, why, sizeof(why)) == 0);
     if (why[0])
         printf("  ee700: %s\n", why);
     CHECK(img->is_c2 && img->vid == 0x2304 && img->pid == 0x0212 && img->config == 0x41);
     CHECK(img->nrecords == 6);
     CHECK(img->has_cpucs && img->cpucs_value == 0x00);
     uint32_t first, end;
-    pinnacle_fx2ram_extent(img, 0, 0x10000, &first, &end);
+    marvin_hw_fx2ram_extent(img, 0, 0x10000, &first, &end);
     CHECK(first == 0x0000 && end == 0x15CD);   /* code 0x0000-0x15CC (5581 bytes) */
     CHECK(img->mem[0] == 0x02 && img->mem[1] == 0x0D && img->mem[2] == 0xDB); /* LJMP 0x0DDB */
     CHECK(img->mem[0x006A] == 0x12 && img->mem[0x0084] == 0xC8);
@@ -185,9 +185,9 @@ static void test_c2(pinnacle_fx2ram_image_t *img, pinnacle_fx2ram_image_t *img5)
         used += img->used[a];
     CHECK(used == 5581);
 
-    CHECK(pinnacle_fx2ram_parse_c2(ee5, n5, PINNACLE_FX2RAM_CODE_END_LP, img5, why, sizeof(why)) == 0);
+    CHECK(marvin_hw_fx2ram_parse_c2(ee5, n5, MARVIN_HW_FX2RAM_CODE_END_LP, img5, why, sizeof(why)) == 0);
     CHECK(img5->pid == 0x0213);
-    pinnacle_fx2ram_extent(img5, 0, 0x10000, &first, &end);
+    marvin_hw_fx2ram_extent(img5, 0, 0x10000, &first, &end);
     CHECK(first == 0 && end == 0x15CD);
     unsigned diff = 0;
     for (unsigned a = 0; a < 0x10000; a++)
@@ -197,36 +197,36 @@ static void test_c2(pinnacle_fx2ram_image_t *img, pinnacle_fx2ram_image_t *img5)
     /* segments: one run 0x0000-0x15CC */
     uint32_t pos = 0, len;
     uint16_t a;
-    CHECK(pinnacle_fx2ram_next_segment(img, &pos, &a, &len) == 1 && a == 0 && len == 0x15CD);
-    CHECK(pinnacle_fx2ram_next_segment(img, &pos, &a, &len) == 0);
+    CHECK(marvin_hw_fx2ram_next_segment(img, &pos, &a, &len) == 1 && a == 0 && len == 0x15CD);
+    CHECK(marvin_hw_fx2ram_next_segment(img, &pos, &a, &len) == 0);
 
     /* the original FX2's 8 KB still holds it */
-    CHECK(pinnacle_fx2ram_parse_c2(ee, n, PINNACLE_FX2RAM_CODE_END_FX2, img5, why, sizeof(why)) == 0);
+    CHECK(marvin_hw_fx2ram_parse_c2(ee, n, MARVIN_HW_FX2RAM_CODE_END_FX2, img5, why, sizeof(why)) == 0);
 
     /* malformed: truncated, not C2, a record past the RAM, last record not CPUCS */
-    pinnacle_fx2ram_image_t *t = pinnacle_fx2ram_image_new();
-    CHECK(pinnacle_fx2ram_parse_c2(ee, 0x500, PINNACLE_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
+    marvin_hw_fx2ram_image_t *t = marvin_hw_fx2ram_image_new();
+    CHECK(marvin_hw_fx2ram_parse_c2(ee, 0x500, MARVIN_HW_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
     uint8_t c0[16] = { 0xC0, 0x04, 0x23 };
-    CHECK(pinnacle_fx2ram_parse_c2(c0, sizeof(c0), PINNACLE_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
+    CHECK(marvin_hw_fx2ram_parse_c2(c0, sizeof(c0), MARVIN_HW_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
     static uint8_t bad[64];
     uint8_t hdr[8] = { 0xC2, 0x04, 0x23, 0x12, 0x02, 0, 0, 0x41 };
     memcpy(bad, hdr, 8);
     uint8_t r1[] = { 0x00, 0x04, 0x3F, 0xFE, 1, 2, 3, 4, 0x80, 0x01, 0xE6, 0x00, 0x00 }; /* 3ffe+4 crosses 0x4000 */
     memcpy(bad + 8, r1, sizeof(r1));
-    CHECK(pinnacle_fx2ram_parse_c2(bad, 8 + sizeof(r1), PINNACLE_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
+    CHECK(marvin_hw_fx2ram_parse_c2(bad, 8 + sizeof(r1), MARVIN_HW_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
     uint8_t r2[] = { 0x00, 0x02, 0xE6, 0x00, 1, 0, 0x80, 0x01, 0xE6, 0x00, 0x00 };          /* data record to CPUCS */
     memcpy(bad + 8, r2, sizeof(r2));
-    CHECK(pinnacle_fx2ram_parse_c2(bad, 8 + sizeof(r2), PINNACLE_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
+    CHECK(marvin_hw_fx2ram_parse_c2(bad, 8 + sizeof(r2), MARVIN_HW_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
     uint8_t r3[] = { 0x00, 0x02, 0x00, 0x00, 0x02, 0x00, 0x80, 0x01, 0xE6, 0x01, 0x00 };    /* last record not E600 */
     memcpy(bad + 8, r3, sizeof(r3));
-    CHECK(pinnacle_fx2ram_parse_c2(bad, 8 + sizeof(r3), PINNACLE_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
+    CHECK(marvin_hw_fx2ram_parse_c2(bad, 8 + sizeof(r3), MARVIN_HW_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
     uint8_t r4[] = { 0x00, 0x02, 0x00, 0x00, 0x02, 0x00, 0x80, 0x01, 0xE6, 0x00, 0x00 };    /* fine */
     memcpy(bad + 8, r4, sizeof(r4));
-    CHECK(pinnacle_fx2ram_parse_c2(bad, 8 + sizeof(r4), PINNACLE_FX2RAM_CODE_END_LP, t, why, sizeof(why)) == 0);
+    CHECK(marvin_hw_fx2ram_parse_c2(bad, 8 + sizeof(r4), MARVIN_HW_FX2RAM_CODE_END_LP, t, why, sizeof(why)) == 0);
     uint8_t r5[] = { 0x00, 0x02, 0x00, 0x00, 0x02, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
                      0x80, 0x01, 0xE6, 0x00, 0x00 };                                        /* overlap */
     memcpy(bad + 8, r5, sizeof(r5));
-    CHECK(pinnacle_fx2ram_parse_c2(bad, 8 + sizeof(r5), PINNACLE_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
+    CHECK(marvin_hw_fx2ram_parse_c2(bad, 8 + sizeof(r5), MARVIN_HW_FX2RAM_CODE_END_LP, t, why, sizeof(why)) != 0);
     free(t);
 }
 
@@ -236,10 +236,10 @@ static const char *IHX =
     ":02E00000AA551F\n"            /* E000: scratch AA 55 */
     ":00000001FF\n";
 
-static void test_ihx(pinnacle_fx2ram_image_t *img)
+static void test_ihx(marvin_hw_fx2ram_image_t *img)
 {
     char why[200] = "";
-    int rc = pinnacle_fx2ram_parse_ihx(IHX, strlen(IHX), PINNACLE_FX2RAM_CODE_END_LP, img, why, sizeof(why));
+    int rc = marvin_hw_fx2ram_parse_ihx(IHX, strlen(IHX), MARVIN_HW_FX2RAM_CODE_END_LP, img, why, sizeof(why));
     if (rc)
         printf("  ihx: %s\n", why);
     CHECK(rc == 0);
@@ -248,12 +248,12 @@ static void test_ihx(pinnacle_fx2ram_image_t *img)
     CHECK(img->used[0xE001] && img->mem[0xE001] == 0x55);
     uint32_t pos = 0, len;
     uint16_t a;
-    CHECK(pinnacle_fx2ram_next_segment(img, &pos, &a, &len) && a == 0 && len == 3);
-    CHECK(pinnacle_fx2ram_next_segment(img, &pos, &a, &len) && a == 6 && len == 4);
-    CHECK(pinnacle_fx2ram_next_segment(img, &pos, &a, &len) && a == 0xE000 && len == 2);
-    CHECK(!pinnacle_fx2ram_next_segment(img, &pos, &a, &len));
+    CHECK(marvin_hw_fx2ram_next_segment(img, &pos, &a, &len) && a == 0 && len == 3);
+    CHECK(marvin_hw_fx2ram_next_segment(img, &pos, &a, &len) && a == 6 && len == 4);
+    CHECK(marvin_hw_fx2ram_next_segment(img, &pos, &a, &len) && a == 0xE000 && len == 2);
+    CHECK(!marvin_hw_fx2ram_next_segment(img, &pos, &a, &len));
 
-    pinnacle_fx2ram_image_t *t = pinnacle_fx2ram_image_new();
+    marvin_hw_fx2ram_image_t *t = marvin_hw_fx2ram_image_new();
     const char *cases[] = {
         ":03000000020006F6\n:00000001FF\n",   /* checksum */
         ":03000000020006F5\n",                 /* no EOF */
@@ -266,116 +266,116 @@ static void test_ihx(pinnacle_fx2ram_image_t *img)
         "",
     };
     for (unsigned k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
-        int r = pinnacle_fx2ram_parse_ihx(cases[k], strlen(cases[k]), PINNACLE_FX2RAM_CODE_END_LP, t, why, sizeof(why));
+        int r = marvin_hw_fx2ram_parse_ihx(cases[k], strlen(cases[k]), MARVIN_HW_FX2RAM_CODE_END_LP, t, why, sizeof(why));
         if (r == 0)
             printf("FAIL: ihx case %u accepted\n", k);
         failures += r == 0;
     }
     /* the 8 KB part refuses code above 0x1FFF */
     const char *hi = ":0120000002DD\n:00000001FF\n";
-    CHECK(pinnacle_fx2ram_parse_ihx(hi, strlen(hi), PINNACLE_FX2RAM_CODE_END_LP, t, why, sizeof(why)) == 0);
-    CHECK(pinnacle_fx2ram_parse_ihx(hi, strlen(hi), PINNACLE_FX2RAM_CODE_END_FX2, t, why, sizeof(why)) != 0);
+    CHECK(marvin_hw_fx2ram_parse_ihx(hi, strlen(hi), MARVIN_HW_FX2RAM_CODE_END_LP, t, why, sizeof(why)) == 0);
+    CHECK(marvin_hw_fx2ram_parse_ihx(hi, strlen(hi), MARVIN_HW_FX2RAM_CODE_END_FX2, t, why, sizeof(why)) != 0);
     /* CRLF and a start-address record are fine */
     const char *crlf = ":03000000020006F5\r\n:0400000300000000F9\r\n:00000001FF\r\n";
-    CHECK(pinnacle_fx2ram_parse_ihx(crlf, strlen(crlf), PINNACLE_FX2RAM_CODE_END_LP, t, why, sizeof(why)) == 0);
+    CHECK(marvin_hw_fx2ram_parse_ihx(crlf, strlen(crlf), MARVIN_HW_FX2RAM_CODE_END_LP, t, why, sizeof(why)) == 0);
     free(t);
 }
 
 static void test_rules(void)
 {
-    const uint16_t LP = PINNACLE_FX2RAM_CODE_END_LP;
-    CHECK(pinnacle_fx2ram_range_ok(LP, 0, 0x4000) == 0);
-    CHECK(pinnacle_fx2ram_range_ok(LP, 0x3FFF, 2) != 0);
-    CHECK(pinnacle_fx2ram_range_ok(LP, 0xE000, 0x200) == 0);
-    CHECK(pinnacle_fx2ram_range_ok(LP, 0xE1FF, 2) != 0);
-    CHECK(pinnacle_fx2ram_range_ok(LP, 0xE600, 1) != 0);   /* CPUCS: only via hold / release */
-    CHECK(pinnacle_fx2ram_range_ok(LP, 0xE200, 1) != 0);
-    CHECK(pinnacle_fx2ram_range_ok(LP, 0x4000, 1) != 0);
-    CHECK(pinnacle_fx2ram_range_ok(LP, 0, 0) != 0);
-    CHECK(pinnacle_fx2ram_range_ok(PINNACLE_FX2RAM_CODE_END_FX2, 0x2000, 1) != 0);
+    const uint16_t LP = MARVIN_HW_FX2RAM_CODE_END_LP;
+    CHECK(marvin_hw_fx2ram_range_ok(LP, 0, 0x4000) == 0);
+    CHECK(marvin_hw_fx2ram_range_ok(LP, 0x3FFF, 2) != 0);
+    CHECK(marvin_hw_fx2ram_range_ok(LP, 0xE000, 0x200) == 0);
+    CHECK(marvin_hw_fx2ram_range_ok(LP, 0xE1FF, 2) != 0);
+    CHECK(marvin_hw_fx2ram_range_ok(LP, 0xE600, 1) != 0);  /* CPUCS: only via hold / release */
+    CHECK(marvin_hw_fx2ram_range_ok(LP, 0xE200, 1) != 0);
+    CHECK(marvin_hw_fx2ram_range_ok(LP, 0x4000, 1) != 0);
+    CHECK(marvin_hw_fx2ram_range_ok(LP, 0, 0) != 0);
+    CHECK(marvin_hw_fx2ram_range_ok(MARVIN_HW_FX2RAM_CODE_END_FX2, 0x2000, 1) != 0);
 
     uint16_t ca, cl;
-    CHECK(pinnacle_fx2ram_chunk(0, 0x15CD, 512, 0, &ca, &cl) == 0 && ca == 0 && cl == 512);
-    CHECK(pinnacle_fx2ram_chunk(0, 0x15CD, 512, 10, &ca, &cl) == 0 && ca == 0x1400 && cl == 0x1CD);
-    CHECK(pinnacle_fx2ram_chunk(0, 0x15CD, 512, 11, &ca, &cl) != 0);
-    CHECK(pinnacle_fx2ram_chunk(0, 10, 511, 0, &ca, &cl) != 0);   /* odd chunk refused */
-    CHECK(pinnacle_fx2ram_chunk(0, 10, 0, 0, &ca, &cl) != 0);
+    CHECK(marvin_hw_fx2ram_chunk(0, 0x15CD, 512, 0, &ca, &cl) == 0 && ca == 0 && cl == 512);
+    CHECK(marvin_hw_fx2ram_chunk(0, 0x15CD, 512, 10, &ca, &cl) == 0 && ca == 0x1400 && cl == 0x1CD);
+    CHECK(marvin_hw_fx2ram_chunk(0, 0x15CD, 512, 11, &ca, &cl) != 0);
+    CHECK(marvin_hw_fx2ram_chunk(0, 10, 511, 0, &ca, &cl) != 0);  /* odd chunk refused */
+    CHECK(marvin_hw_fx2ram_chunk(0, 10, 0, 0, &ca, &cl) != 0);
 
-    CHECK(strcmp(pinnacle_fx2ram_eeprom_name(0x0212), "ee700.bin") == 0);
-    CHECK(strcmp(pinnacle_fx2ram_eeprom_name(0x0213), "ee500.bin") == 0);
-    CHECK(pinnacle_fx2ram_eeprom_name(0x0206) == NULL);
+    CHECK(strcmp(marvin_hw_fx2ram_eeprom_name(0x0212), "ee700.bin") == 0);
+    CHECK(strcmp(marvin_hw_fx2ram_eeprom_name(0x0213), "ee500.bin") == 0);
+    CHECK(marvin_hw_fx2ram_eeprom_name(0x0206) == NULL);
     /* 510 / 710: their own dumps (ee500 / ee700 differ at least in the PID: C2 header and device
      * descriptor, so neither stands in); ee510.bin exists since round 13, ee710.bin not yet (the tools
      * then refuse with "not found", pointing at ee-dump) */
-    CHECK(!strcmp(pinnacle_fx2ram_eeprom_name(0x0223), "ee510.bin"));
-    CHECK(!strcmp(pinnacle_fx2ram_eeprom_name(0x0224), "ee710.bin"));
+    CHECK(!strcmp(marvin_hw_fx2ram_eeprom_name(0x0223), "ee510.bin"));
+    CHECK(!strcmp(marvin_hw_fx2ram_eeprom_name(0x0224), "ee710.bin"));
 }
 
-static void test_compare(const pinnacle_fx2ram_image_t *img)
+static void test_compare(const marvin_hw_fx2ram_image_t *img)
 {
     static uint8_t dump[0x15CE];
     memcpy(dump, img->mem, sizeof(dump));
-    pinnacle_fx2ram_cmp_t c;
-    pinnacle_fx2ram_diff_t d[4];
-    CHECK(pinnacle_fx2ram_compare(img, 0, dump, sizeof(dump), NULL, 0, d, 4, &c) == 0);
+    marvin_hw_fx2ram_cmp_t c;
+    marvin_hw_fx2ram_diff_t d[4];
+    CHECK(marvin_hw_fx2ram_compare(img, 0, dump, sizeof(dump), NULL, 0, d, 4, &c) == 0);
     CHECK(c.compared == 5581 && c.mismatches == 0 && c.missing == 0);
     dump[0x0121] = 0x07;   /* HISPEED patched the FS config type */
-    CHECK(pinnacle_fx2ram_compare(img, 0, dump, sizeof(dump), NULL, 0, d, 4, &c) != 0);
-    CHECK(pinnacle_fx2ram_compare(img, 0, dump, sizeof(dump), pinnacle_fx2ram_vendor_volatile,
-                                  pinnacle_fx2ram_vendor_volatile_count, d, 4, &c) == 0);
+    CHECK(marvin_hw_fx2ram_compare(img, 0, dump, sizeof(dump), NULL, 0, d, 4, &c) != 0);
+    CHECK(marvin_hw_fx2ram_compare(img, 0, dump, sizeof(dump), marvin_hw_fx2ram_vendor_volatile,
+                                   marvin_hw_fx2ram_vendor_volatile_count, d, 4, &c) == 0);
     CHECK(c.mismatches == 1 && c.unexpected == 0 && c.ndiffs == 1 && d[0].addr == 0x0121 && d[0].expected &&
           d[0].want == 0x02 && d[0].got == 0x07);
     for (int k = 0; k < 6; k++)
         dump[0x500 + k] ^= 1;
-    CHECK(pinnacle_fx2ram_compare(img, 0, dump, sizeof(dump), pinnacle_fx2ram_vendor_volatile,
-                                  pinnacle_fx2ram_vendor_volatile_count, d, 4, &c) != 0);
+    CHECK(marvin_hw_fx2ram_compare(img, 0, dump, sizeof(dump), marvin_hw_fx2ram_vendor_volatile,
+                                   marvin_hw_fx2ram_vendor_volatile_count, d, 4, &c) != 0);
     CHECK(c.mismatches == 7 && c.unexpected == 6 && c.ndiffs == 4 && d[1].addr == 0x500 && !d[1].expected);
     /* a dump that covers only part of the image */
-    CHECK(pinnacle_fx2ram_compare(img, 0x1000, img->mem + 0x1000, 0x100, NULL, 0, NULL, 0, &c) == 0);
+    CHECK(marvin_hw_fx2ram_compare(img, 0x1000, img->mem + 0x1000, 0x100, NULL, 0, NULL, 0, &c) == 0);
     CHECK(c.compared == 0x100 && c.missing == 5581 - 0x100);
 }
 
-static void test_session(const pinnacle_fx2ram_image_t *vendor, const pinnacle_fx2ram_image_t *ihx)
+static void test_session(const marvin_hw_fx2ram_image_t *vendor, const marvin_hw_fx2ram_image_t *ihx)
 {
     static fake_t f;
-    pinnacle_fx2ram_t s;
-    pinnacle_fx2ram_report_t rep;
+    marvin_hw_fx2ram_t s;
+    marvin_hw_fx2ram_report_t rep;
     uint8_t buf[16] = { 0x02 };
 
     /* the CPUCS rule: no RAM access before hold, none after release */
     fake_reset(&f);
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_write(&s, 0, buf, 4) == PINNACLE_FX2RAM_ERR_NOT_HELD);
-    CHECK(pinnacle_fx2ram_read(&s, 0, buf, 4) == PINNACLE_FX2RAM_ERR_NOT_HELD);
-    CHECK(pinnacle_fx2ram_release(&s) == PINNACLE_FX2RAM_ERR_NOT_HELD);
+    CHECK(marvin_hw_fx2ram_write(&s, 0, buf, 4) == MARVIN_HW_FX2RAM_ERR_NOT_HELD);
+    CHECK(marvin_hw_fx2ram_read(&s, 0, buf, 4) == MARVIN_HW_FX2RAM_ERR_NOT_HELD);
+    CHECK(marvin_hw_fx2ram_release(&s) == MARVIN_HW_FX2RAM_ERR_NOT_HELD);
     CHECK(f.out_calls == 0 && f.in_calls == 0);
-    CHECK(pinnacle_fx2ram_hold(&s) == 0 && f.cpucs == 1);
-    CHECK(pinnacle_fx2ram_write(&s, 0xE600, buf, 1) == PINNACLE_FX2RAM_ERR_RANGE);
-    CHECK(pinnacle_fx2ram_write(&s, 0xE5FF, buf, 2) == PINNACLE_FX2RAM_ERR_RANGE);
-    CHECK(pinnacle_fx2ram_write(&s, 0x3FFE, buf, 4) == PINNACLE_FX2RAM_ERR_RANGE);
-    CHECK(pinnacle_fx2ram_write(&s, 0x8000, buf, 1) == PINNACLE_FX2RAM_ERR_RANGE);
-    CHECK(pinnacle_fx2ram_read(&s, 1, buf, 4) == PINNACLE_FX2RAM_ERR_ALIGN);
-    CHECK(pinnacle_fx2ram_write(&s, 0x100, buf, 4) == 0);
-    CHECK(pinnacle_fx2ram_read(&s, 0x100, buf + 8, 4) == 0 && buf[8] == 0x02);
+    CHECK(marvin_hw_fx2ram_hold(&s) == 0 && f.cpucs == 1);
+    CHECK(marvin_hw_fx2ram_write(&s, 0xE600, buf, 1) == MARVIN_HW_FX2RAM_ERR_RANGE);
+    CHECK(marvin_hw_fx2ram_write(&s, 0xE5FF, buf, 2) == MARVIN_HW_FX2RAM_ERR_RANGE);
+    CHECK(marvin_hw_fx2ram_write(&s, 0x3FFE, buf, 4) == MARVIN_HW_FX2RAM_ERR_RANGE);
+    CHECK(marvin_hw_fx2ram_write(&s, 0x8000, buf, 1) == MARVIN_HW_FX2RAM_ERR_RANGE);
+    CHECK(marvin_hw_fx2ram_read(&s, 1, buf, 4) == MARVIN_HW_FX2RAM_ERR_ALIGN);
+    CHECK(marvin_hw_fx2ram_write(&s, 0x100, buf, 4) == 0);
+    CHECK(marvin_hw_fx2ram_read(&s, 0x100, buf + 8, 4) == 0 && buf[8] == 0x02);
     /* a second session in this process cannot hold meanwhile */
     static fake_t f2;
-    pinnacle_fx2ram_t s2;
+    marvin_hw_fx2ram_t s2;
     fake_reset(&f2);
     session(&s2, &f2);
-    CHECK(pinnacle_fx2ram_hold(&s2) == PINNACLE_FX2RAM_ERR_BUSY && f2.out_calls == 0);
-    CHECK(pinnacle_fx2ram_release(&s) == 0 && f.cpucs == 0);
-    CHECK(pinnacle_fx2ram_write(&s, 0x100, buf, 4) == PINNACLE_FX2RAM_ERR_NOT_HELD);
-    CHECK(pinnacle_fx2ram_hold(&s2) == 0 && pinnacle_fx2ram_release(&s2) == 0);
+    CHECK(marvin_hw_fx2ram_hold(&s2) == MARVIN_HW_FX2RAM_ERR_BUSY && f2.out_calls == 0);
+    CHECK(marvin_hw_fx2ram_release(&s) == 0 && f.cpucs == 0);
+    CHECK(marvin_hw_fx2ram_write(&s, 0x100, buf, 4) == MARVIN_HW_FX2RAM_ERR_NOT_HELD);
+    CHECK(marvin_hw_fx2ram_hold(&s2) == 0 && marvin_hw_fx2ram_release(&s2) == 0);
     CHECK(f.violations == 0);
     /* re-review: a failed CPUCS = 0 write keeps `held` (retry possible), a later release works */
     fake_reset(&f);
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_hold(&s) == 0 && f.cpucs == 1);
+    CHECK(marvin_hw_fx2ram_hold(&s) == 0 && f.cpucs == 1);
     f.fail_out_at = f.out_calls;
-    CHECK(pinnacle_fx2ram_release(&s) != 0 && f.cpucs == 1);
-    CHECK(pinnacle_fx2ram_write(&s, 0x100, buf, 4) == 0);         /* still held: access allowed */
-    CHECK(pinnacle_fx2ram_release(&s) == 0 && f.cpucs == 0);
-    CHECK(pinnacle_fx2ram_release(&s) == PINNACLE_FX2RAM_ERR_NOT_HELD);
+    CHECK(marvin_hw_fx2ram_release(&s) != 0 && f.cpucs == 1);
+    CHECK(marvin_hw_fx2ram_write(&s, 0x100, buf, 4) == 0);        /* still held: access allowed */
+    CHECK(marvin_hw_fx2ram_release(&s) == 0 && f.cpucs == 0);
+    CHECK(marvin_hw_fx2ram_release(&s) == MARVIN_HW_FX2RAM_ERR_NOT_HELD);
     CHECK(f.violations == 0);
 
     /* step 1: verify against a unit running the vendor image (FS config type patched to 07) */
@@ -383,8 +383,8 @@ static void test_session(const pinnacle_fx2ram_image_t *vendor, const pinnacle_f
     memcpy(f.ram, vendor->mem, 0x4000);
     f.ram[0x0121] = 0x07;
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_verify(&s, vendor, pinnacle_fx2ram_vendor_volatile,
-                                 pinnacle_fx2ram_vendor_volatile_count, 0x65, &rep) == 0);
+    CHECK(marvin_hw_fx2ram_verify(&s, vendor, marvin_hw_fx2ram_vendor_volatile,
+                                  marvin_hw_fx2ram_vendor_volatile_count, 0x65, &rep) == 0);
     CHECK(rep.first == 0 && rep.end == 0x15CD && rep.cmp.compared == 5581 && rep.cmp.missing == 0);
     CHECK(rep.cmp.mismatches == 1 && rep.cmp.unexpected == 0);
     CHECK(rep.released && rep.version_ok && rep.version == 0x65);
@@ -399,8 +399,8 @@ static void test_session(const pinnacle_fx2ram_image_t *vendor, const pinnacle_f
     memcpy(f.ram, vendor->mem, 0x4000);
     f.ram[0x0800] ^= 0x40;
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_verify(&s, vendor, pinnacle_fx2ram_vendor_volatile,
-                                 pinnacle_fx2ram_vendor_volatile_count, 0x65, &rep) == PINNACLE_FX2RAM_ERR_MISMATCH);
+    CHECK(marvin_hw_fx2ram_verify(&s, vendor, marvin_hw_fx2ram_vendor_volatile,
+                                  marvin_hw_fx2ram_vendor_volatile_count, 0x65, &rep) == MARVIN_HW_FX2RAM_ERR_MISMATCH);
     CHECK(rep.released && f.cpucs == 0 && rep.cmp.unexpected == 1 && rep.diffs[0].addr == 0x0800);
 
     /* verify: a read fails mid-way -> still released, error reported */
@@ -408,7 +408,7 @@ static void test_session(const pinnacle_fx2ram_image_t *vendor, const pinnacle_f
     memcpy(f.ram, vendor->mem, 0x4000);
     f.fail_in_at = 3;
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_verify(&s, vendor, NULL, 0, -1, &rep) == PINNACLE_FX2RAM_ERR_IO);
+    CHECK(marvin_hw_fx2ram_verify(&s, vendor, NULL, 0, -1, &rep) == MARVIN_HW_FX2RAM_ERR_IO);
     CHECK(rep.released && f.cpucs == 0);
 
     /* verify: no f8 answer afterwards */
@@ -416,7 +416,7 @@ static void test_session(const pinnacle_fx2ram_image_t *vendor, const pinnacle_f
     memcpy(f.ram, vendor->mem, 0x4000);
     f.version_answers = 0;
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_verify(&s, vendor, NULL, 0, 0x65, &rep) == PINNACLE_FX2RAM_ERR_NO_ANSWER);
+    CHECK(marvin_hw_fx2ram_verify(&s, vendor, NULL, 0, 0x65, &rep) == MARVIN_HW_FX2RAM_ERR_NO_ANSWER);
     CHECK(f.version_calls == 5);
 
     /* steps 2-3: load a small ihx image */
@@ -424,7 +424,7 @@ static void test_session(const pinnacle_fx2ram_image_t *vendor, const pinnacle_f
     memcpy(f.ram, vendor->mem, 0x4000);
     f.version = 0x80;
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_load(&s, ihx, -1, &rep) == 0);
+    CHECK(marvin_hw_fx2ram_load(&s, ihx, -1, &rep) == 0);
     CHECK(f.violations == 0 && f.cpucs == 0 && rep.released && rep.version_ok && rep.version == 0x80);
     CHECK(f.order[0] == 'H' && f.order[f.norder - 1] == 'R');
     CHECK(f.ram[0] == 0x02 && f.ram[2] == 0x06 && f.ram[0xE000] == 0xAA && f.ram[3] == vendor->mem[3]);
@@ -432,44 +432,44 @@ static void test_session(const pinnacle_fx2ram_image_t *vendor, const pinnacle_f
     /* expected version differs */
     fake_reset(&f);
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_load(&s, ihx, 0x81, &rep) == PINNACLE_FX2RAM_ERR_MISMATCH);
+    CHECK(marvin_hw_fx2ram_load(&s, ihx, 0x81, &rep) == MARVIN_HW_FX2RAM_ERR_MISMATCH);
 
     /* load: a write fails -> stays HELD, never runs half-written code */
     fake_reset(&f);
     f.fail_out_at = 2;   /* 0 = CPUCS, 1 = first segment, 2 = second */
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_load(&s, ihx, -1, &rep) == PINNACLE_FX2RAM_ERR_IO);
+    CHECK(marvin_hw_fx2ram_load(&s, ihx, -1, &rep) == MARVIN_HW_FX2RAM_ERR_IO);
     CHECK(!rep.released && f.cpucs == 1 && s.held);
-    CHECK(pinnacle_fx2ram_release(&s) == 0);   /* the session can still be released explicitly */
+    CHECK(marvin_hw_fx2ram_release(&s) == 0);  /* the session can still be released explicitly */
 
     /* load: read-back differs -> stays held */
     fake_reset(&f);
     f.corrupt_at = 7;
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_load(&s, ihx, -1, &rep) == PINNACLE_FX2RAM_ERR_MISMATCH);
+    CHECK(marvin_hw_fx2ram_load(&s, ihx, -1, &rep) == MARVIN_HW_FX2RAM_ERR_MISMATCH);
     CHECK(!rep.released && f.cpucs == 1 && rep.cmp.unexpected == 1 && rep.diffs[0].addr == 7);
-    pinnacle_fx2ram_release(&s);
+    marvin_hw_fx2ram_release(&s);
 
     /* load: no reset vector -> refused before the CPU is touched */
-    pinnacle_fx2ram_image_t *nov = pinnacle_fx2ram_image_new();
+    marvin_hw_fx2ram_image_t *nov = marvin_hw_fx2ram_image_new();
     nov->used[0x10] = 1;
     nov->mem[0x10] = 0x22;
     fake_reset(&f);
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_load(&s, nov, -1, &rep) == PINNACLE_FX2RAM_ERR_PARSE && f.out_calls == 0);
+    CHECK(marvin_hw_fx2ram_load(&s, nov, -1, &rep) == MARVIN_HW_FX2RAM_ERR_PARSE && f.out_calls == 0);
     /* load: an image byte outside the RAM (built by hand, the parsers refuse it) -> refused, untouched */
     nov->used[0] = 1;
     nov->mem[0] = 0x02;
     nov->used[0xE600] = 1;
-    CHECK(pinnacle_fx2ram_load(&s, nov, -1, &rep) == PINNACLE_FX2RAM_ERR_RANGE && f.out_calls == 0);
+    CHECK(marvin_hw_fx2ram_load(&s, nov, -1, &rep) == MARVIN_HW_FX2RAM_ERR_RANGE && f.out_calls == 0);
     free(nov);
 
     /* load of the vendor image itself into an 8 KB part, larger chunk */
     fake_reset(&f);
     session(&s, &f);
-    s.code_end = PINNACLE_FX2RAM_CODE_END_FX2;
+    s.code_end = MARVIN_HW_FX2RAM_CODE_END_FX2;
     s.chunk = 4096;
-    CHECK(pinnacle_fx2ram_load(&s, vendor, 0x65, &rep) == 0);
+    CHECK(marvin_hw_fx2ram_load(&s, vendor, 0x65, &rep) == 0);
     CHECK(f.violations == 0 && f.max_len == 4096 && !memcmp(f.ram, vendor->mem, 0x15CD));
 
     /* dump */
@@ -477,10 +477,10 @@ static void test_session(const pinnacle_fx2ram_image_t *vendor, const pinnacle_f
     memcpy(f.ram, vendor->mem, 0x4000);
     session(&s, &f);
     static uint8_t d[0x4000];
-    CHECK(pinnacle_fx2ram_dump(&s, 0, d, sizeof(d)) == 0 && !memcmp(d, vendor->mem, 0x15CD));
+    CHECK(marvin_hw_fx2ram_dump(&s, 0, d, sizeof(d)) == 0 && !memcmp(d, vendor->mem, 0x15CD));
     CHECK(f.cpucs == 0 && f.violations == 0 && f.in_calls == 32);
-    CHECK(pinnacle_fx2ram_dump(&s, 0, d, 0x4001) == PINNACLE_FX2RAM_ERR_RANGE);
-    CHECK(pinnacle_fx2ram_dump(&s, 1, d, 2) == PINNACLE_FX2RAM_ERR_ALIGN);
+    CHECK(marvin_hw_fx2ram_dump(&s, 0, d, 0x4001) == MARVIN_HW_FX2RAM_ERR_RANGE);
+    CHECK(marvin_hw_fx2ram_dump(&s, 1, d, 2) == MARVIN_HW_FX2RAM_ERR_ALIGN);
 }
 
 /* ------------------------------------------------------------------ after the release */
@@ -539,76 +539,76 @@ static int u_version(void *user, uint8_t *v)
 
 static void u_sleep(void *user, unsigned ms) { ((unit_t *)user)->now += ms; }
 
-static void test_wait_back(const pinnacle_fx2ram_image_t *vendor)
+static void test_wait_back(const marvin_hw_fx2ram_image_t *vendor)
 {
-    pinnacle_fx2ram_back_t b;
+    marvin_hw_fx2ram_back_t b;
     unit_t u;
-    pinnacle_fx2ram_back_io_t io = { u_present, u_old_alive, u_reopen, u_version, u_sleep, &u };
+    marvin_hw_fx2ram_back_io_t io = { u_present, u_old_alive, u_reopen, u_version, u_sleep, &u };
 
     /* as measured: gone ~0.3 s after the release, back after ~3 s under a new address */
     memset(&u, 0, sizeof(u));
     u.t_leave = 300; u.t_back = 3000; u.t_fw = 3100; u.old_addr = 5; u.new_addr = 6;
-    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_OK);
+    CHECK(marvin_hw_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == MARVIN_HW_FX2RAM_OK);
     CHECK(b.back && b.reenumerated && b.seen_gone && b.reopened && b.version_ok && b.version == 0x65);
     CHECK(b.waited_ms >= 3100 && b.waited_ms <= 3500);
 
     /* back under the same address, never seen gone (the poll missed it): the dead old handle tells */
     memset(&u, 0, sizeof(u));
     u.t_leave = 100; u.t_back = 200; u.t_fw = 1000; u.old_addr = u.new_addr = 5;
-    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_OK);
+    CHECK(marvin_hw_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == MARVIN_HW_FX2RAM_OK);
     CHECK(b.back && b.reenumerated && !b.seen_gone && b.waited_ms < 4000);
 
     /* the re-open fails at first (the OS has not finished): retried */
     memset(&u, 0, sizeof(u));
     u.t_leave = 300; u.t_back = 2000; u.t_fw = 2000; u.old_addr = 5; u.new_addr = 7; u.reopen_fail_until = 2600;
-    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_OK);
+    CHECK(marvin_hw_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == MARVIN_HW_FX2RAM_OK);
     CHECK(b.back && b.reenumerated && u.reopens >= 2 && b.waited_ms >= 2600);
 
     /* no re-enumeration: the old handle answers, probed only after the grace time */
     memset(&u, 0, sizeof(u));
     u.t_leave = -1; u.t_fw = 0; u.old_addr = u.new_addr = 5;
-    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_OK);
+    CHECK(marvin_hw_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == MARVIN_HW_FX2RAM_OK);
     CHECK(b.back && !b.reenumerated && !b.reopened && u.reopens == 0 && b.waited_ms == 4000);
 
     /* never comes back: bounded */
     memset(&u, 0, sizeof(u));
     u.t_leave = 300; u.t_back = 1000000; u.t_fw = 0; u.old_addr = 5; u.new_addr = 6;
-    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_ERR_NO_ANSWER);
+    CHECK(marvin_hw_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == MARVIN_HW_FX2RAM_ERR_NO_ANSWER);
     CHECK(!b.back && b.seen_gone && b.waited_ms == 10000);
 
     /* back on the bus but the firmware never answers: bounded, re-opened each round */
     memset(&u, 0, sizeof(u));
     u.t_leave = 300; u.t_back = 2000; u.t_fw = 1000000; u.old_addr = 5; u.new_addr = 6;
-    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_ERR_NO_ANSWER);
+    CHECK(marvin_hw_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == MARVIN_HW_FX2RAM_ERR_NO_ANSWER);
     CHECK(!b.back && b.reenumerated && u.reopens > 10);
-    CHECK(pinnacle_fx2ram_wait_back(NULL, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_ERR_ARG);
+    CHECK(marvin_hw_fx2ram_wait_back(NULL, 5, 10000, 4000, 250, &b) == MARVIN_HW_FX2RAM_ERR_ARG);
 
     /* fx2-verify's split: the compare runs with no f8 probe on the old handle (io.version NULL),
      * so a matching RAM is OK on its own; the re-enumeration is followed separately */
     static fake_t f;
-    pinnacle_fx2ram_t s;
-    pinnacle_fx2ram_report_t rep;
+    marvin_hw_fx2ram_t s;
+    marvin_hw_fx2ram_report_t rep;
     fake_reset(&f);
     memcpy(f.ram, vendor->mem, 0x4000);
     f.ram[0x0121] = 0x07;
     f.version_answers = 0;                 /* the old handle is dead after the release */
-    pinnacle_fx2ram_io_t fio = { fake_out, fake_in, NULL, fake_sleep, &f };
-    pinnacle_fx2ram_init(&s, &fio, PINNACLE_FX2RAM_CODE_END_LP);
-    CHECK(pinnacle_fx2ram_verify(&s, vendor, pinnacle_fx2ram_vendor_volatile, pinnacle_fx2ram_vendor_volatile_count,
-                                 -1, &rep) == PINNACLE_FX2RAM_OK);
+    marvin_hw_fx2ram_io_t fio = { fake_out, fake_in, NULL, fake_sleep, &f };
+    marvin_hw_fx2ram_init(&s, &fio, MARVIN_HW_FX2RAM_CODE_END_LP);
+    CHECK(marvin_hw_fx2ram_verify(&s, vendor, marvin_hw_fx2ram_vendor_volatile, marvin_hw_fx2ram_vendor_volatile_count,
+                                  -1, &rep) == MARVIN_HW_FX2RAM_OK);
     CHECK(rep.released && !rep.version_ok && f.version_calls == 0 && rep.cmp.unexpected == 0);
     /* with the probe on the old handle (the old behaviour) the same unit is a false failure */
     session(&s, &f);
-    CHECK(pinnacle_fx2ram_verify(&s, vendor, pinnacle_fx2ram_vendor_volatile, pinnacle_fx2ram_vendor_volatile_count,
-                                 -1, &rep) == PINNACLE_FX2RAM_ERR_NO_ANSWER);
+    CHECK(marvin_hw_fx2ram_verify(&s, vendor, marvin_hw_fx2ram_vendor_volatile, marvin_hw_fx2ram_vendor_volatile_count,
+                                  -1, &rep) == MARVIN_HW_FX2RAM_ERR_NO_ANSWER);
 }
 
 int main(void)
 {
     if (eeprom_dumps_missing())
         return 77;
-    pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new(), *img5 = pinnacle_fx2ram_image_new(),
-                            *ihx = pinnacle_fx2ram_image_new();
+    marvin_hw_fx2ram_image_t *img = marvin_hw_fx2ram_image_new(), *img5 = marvin_hw_fx2ram_image_new(),
+                            *ihx = marvin_hw_fx2ram_image_new();
     if (!img || !img5 || !ihx)
         return 2;
     test_rules();

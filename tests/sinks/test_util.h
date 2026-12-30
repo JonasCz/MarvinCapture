@@ -16,8 +16,8 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-#ifndef PIN_TEST_UTIL_H
-#define PIN_TEST_UTIL_H
+#ifndef MARVIN_TEST_UTIL_H
+#define MARVIN_TEST_UTIL_H
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +40,6 @@
         } \
     } while (0)
 
-#include "../test_fixture.h" /* pin_test_have_fixture() */
+#include "../test_fixture.h" /* marvin_test_have_fixture() */
 
 #endif

@@ -56,9 +56,9 @@ public sealed partial class MainWindow : Window
     private bool _keepingAwake;
 
     // command line
-    private PinScriptHandle? _script;
+    private MarvinScriptHandle? _script;
     private string _scriptDevice = "";
-    private PinScriptSettings _scriptSettings;
+    private MarvinScriptSettings _scriptSettings;
     private bool _pendingScript;
     private bool _scriptRunning;
     private string? _launchError;
@@ -339,7 +339,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>No decoding or rendering while minimised or hidden (pin_preview_enable(false) + parked thread).</summary>
+    /// <summary>No decoding or rendering while minimised or hidden (marvin_preview_enable(false) + parked thread).</summary>
     private void UpdatePreviewPause()
     {
         bool minimized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
@@ -496,7 +496,7 @@ public sealed partial class MainWindow : Window
         }
 
         var st = Native.ScriptParse(args, out var script, out var err);
-        if (st != PinStatus.Ok || script is null)
+        if (st != MarvinStatus.Ok || script is null)
         {
             _launchError = string.IsNullOrEmpty(err) ? Native.StrError(st) : err;
             return;
@@ -525,10 +525,10 @@ public sealed partial class MainWindow : Window
 
     private void RunPendingScriptIfReady()
     {
-        if (_pendingScript && _script is not null && VM.Session is { IsInvalid: false } && VM.SessionState == PinState.Ready)
+        if (_pendingScript && _script is not null && VM.Session is { IsInvalid: false } && VM.SessionState == MarvinState.Ready)
         {
             _pendingScript = false;
-            _scriptRunning = VM.RunScript(_script) == PinStatus.Ok;
+            _scriptRunning = VM.RunScript(_script) == MarvinStatus.Ok;
         }
     }
 
@@ -552,7 +552,7 @@ public sealed partial class MainWindow : Window
         UpdateKeepAwake();
         _sessionEnd.SetBusy(VM.IsCapturing);
 
-        if (_finalizingForClose && VM.SessionState is PinState.Ready or PinState.Error or PinState.Closed)
+        if (_finalizingForClose && VM.SessionState is MarvinState.Ready or MarvinState.Error or MarvinState.Closed)
         {
             if (_quitEndError is not null)
             {
@@ -583,7 +583,7 @@ public sealed partial class MainWindow : Window
     /// <summary>
     /// Sizes PreviewFrame (swap chain panel + no-video overlay) to the largest
     /// rectangle of the picture's display aspect that fits the preview area
-    /// (pin_fit_rect, in DIPs), centred. The swap chain then fills its panel,
+    /// (marvin_fit_rect, in DIPs), centred. The swap chain then fills its panel,
     /// so there are no drawn black bars; the window background shows around it.
     /// </summary>
     private void UpdatePreviewFrame()
@@ -607,7 +607,7 @@ public sealed partial class MainWindow : Window
             num = _preview.FrameDarNum;
             den = _preview.FrameDarDen;
         }
-        else if (VM.ActiveAspect == PinAspect.Aspect16x9)
+        else if (VM.ActiveAspect == MarvinAspect.Aspect16x9)
         {
             num = 16; den = 9;
         }
@@ -621,7 +621,7 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// Device list updates without polling: a background thread blocks in
-    /// pin_devices_wait (plug/unplug, or another window taking or releasing a
+    /// marvin_devices_wait (plug/unplug, or another window taking or releasing a
     /// device) and hands each change to the UI thread.
     /// </summary>
     private void StartDeviceWatch()
@@ -674,7 +674,7 @@ public sealed partial class MainWindow : Window
         // this too, else a replug of the same device would keep the dead session).
         // After a device-list change a session in ERROR is dropped even if its device is
         // still listed (replugged), so the device is opened afresh.
-        bool dead = !sessionFailed && VM.SessionState == PinState.Error;
+        bool dead = !sessionFailed && VM.SessionState == MarvinState.Error;
         if (_openedDeviceId is not null && !VM.IsCapturing &&
             (dead || VM.Devices.All(d => d.Id != _openedDeviceId)))
         {
@@ -711,7 +711,7 @@ public sealed partial class MainWindow : Window
         // capture ended normally (user stop, no-signal timeout, time limit, end of tape).
         if (VM.InfoOpen && VM.InfoSeverity == 3 && VM.InfoMessage != _normalEndInfoMessage)
         {
-            _taskbar.SetProgress(PinProgressMode.Error, 1);
+            _taskbar.SetProgress(MarvinProgressMode.Error, 1);
         }
         else
         {
@@ -1043,7 +1043,7 @@ public sealed partial class MainWindow : Window
                 }
                 break;
             case nameof(MainViewModel.SessionState):
-                if (VM.SessionState == PinState.Error)
+                if (VM.SessionState == MarvinState.Error)
                 {
                     // e.g. the device was unplugged during a capture (the core finalised the
                     // files and reported the stop): release the dead session if its device is gone.
@@ -1055,7 +1055,7 @@ public sealed partial class MainWindow : Window
                 break;
             case nameof(MainViewModel.IsCapturing):
                 _dvView.IsEditable = _hdvView.IsEditable = VM.IsIdle;
-                if (!VM.IsCapturing && VM.SessionState == PinState.Error)
+                if (!VM.IsCapturing && VM.SessionState == MarvinState.Error)
                 {
                     // The ERROR state came by event while the capture still counted as running, which
                     // skipped the release of the dead session: do it now that the capture is over.
@@ -1070,7 +1070,7 @@ public sealed partial class MainWindow : Window
 
     private void VM_EngineEvent(object? sender, EngineEventArgs e)
     {
-        if (e.Kind == PinEventKind.Done)
+        if (e.Kind == MarvinEventKind.Done)
         {
             _scriptRunning = false;
             if (_script is not null && Native.ScriptExitWhenDone(_script) && !_closing)
@@ -1088,17 +1088,17 @@ public sealed partial class MainWindow : Window
         // a dialog, with how much was captured. A normal end (limit, end of tape) only goes to
         // the status bar (MainViewModel.ApplyStatus). Not while closing or running unattended
         // command-line actions.
-        if (e.Kind == PinEventKind.CaptureEnded)
+        if (e.Kind == MarvinEventKind.CaptureEnded)
         {
             NotifyCaptureEnded();
-            _normalEndInfoMessage = !Native.StopReasonAbnormal((PinStopReason)e.A) && VM.InfoOpen ? VM.InfoMessage : null;
+            _normalEndInfoMessage = !Native.StopReasonAbnormal((MarvinStopReason)e.A) && VM.InfoOpen ? VM.InfoMessage : null;
         }
-        if (e.Kind == PinEventKind.CaptureEnded && Native.StopReasonAbnormal((PinStopReason)e.A) &&
+        if (e.Kind == MarvinEventKind.CaptureEnded && Native.StopReasonAbnormal((MarvinStopReason)e.A) &&
             !_closing && !_finalizingForClose && !_scriptRunning)
         {
             _ = ShowCaptureStoppedAsync(e.Text, LastSavedFile());
         }
-        else if (e.Kind == PinEventKind.CaptureEnded && Native.StopReasonAbnormal((PinStopReason)e.A) &&
+        else if (e.Kind == MarvinEventKind.CaptureEnded && Native.StopReasonAbnormal((MarvinStopReason)e.A) &&
                  _finalizingForClose && !_closing)
         {
             _quitEndError = e.Text; // shown instead of quitting (OnStatusTick)
@@ -1106,7 +1106,7 @@ public sealed partial class MainWindow : Window
         }
         // A capture that received no video at all (an empty tape): no file was written. A
         // warning bar; a command-line script reports it itself through its exit code (Done).
-        if (e.Kind == PinEventKind.NoVideo && !_closing && !_finalizingForClose && !_scriptRunning)
+        if (e.Kind == MarvinEventKind.NoVideo && !_closing && !_finalizingForClose && !_scriptRunning)
         {
             VM.ShowInfo("No video received", e.Text, 2);
         }
@@ -1126,10 +1126,10 @@ public sealed partial class MainWindow : Window
         }
         var cmd = (string)b.Tag switch
         {
-            "Rew" => PinDeckCmd.Rew,
-            "Play" => PinDeckCmd.Play,
-            "Ff" => PinDeckCmd.Ff,
-            _ => PinDeckCmd.Stop,
+            "Rew" => MarvinDeckCmd.Rew,
+            "Play" => MarvinDeckCmd.Play,
+            "Ff" => MarvinDeckCmd.Ff,
+            _ => MarvinDeckCmd.Stop,
         };
         VM.UserRequestedDeck(cmd);
 
@@ -1138,9 +1138,9 @@ public sealed partial class MainWindow : Window
         // move it when the deck actually changes mode.
         b.IsChecked = cmd switch
         {
-            PinDeckCmd.Rew => VM.IsRewChecked,
-            PinDeckCmd.Play => VM.IsPlayChecked,
-            PinDeckCmd.Ff => VM.IsFfChecked,
+            MarvinDeckCmd.Rew => VM.IsRewChecked,
+            MarvinDeckCmd.Play => VM.IsPlayChecked,
+            MarvinDeckCmd.Ff => VM.IsFfChecked,
             _ => VM.IsStopChecked,
         };
     }
@@ -1195,7 +1195,7 @@ public sealed partial class MainWindow : Window
                 SafeSettingsSet("gui.confirm_eject", "0");
             }
         }
-        VM.UserRequestedDeck(PinDeckCmd.Eject);
+        VM.UserRequestedDeck(MarvinDeckCmd.Eject);
     }
 
     private void KindSelector_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
@@ -1239,7 +1239,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // pin_check_output sees only the combined path: a name with a folder or drive in it is caught here
+        // marvin_check_output sees only the combined path: a name with a folder or drive in it is caught here
         var nameError = Native.ValidateOutputName(VM.IsDvInput ? VM.DvName : VM.AnalogName);
         if (nameError != null)
         {
@@ -1258,14 +1258,14 @@ public sealed partial class MainWindow : Window
         // "Play and capture" = rewind to the start of the tape, play, record.
         var opts = VM.BuildCaptureOpts(startDeck: playFirst, rewindFirst: playFirst);
         var st = VM.CheckOutput(in opts, out var check);
-        if (st == PinStatus.ErrArg && !string.IsNullOrEmpty(check.Message))
+        if (st == MarvinStatus.ErrArg && !string.IsNullOrEmpty(check.Message))
         {
             VM.ShowInfo("Invalid file name", check.Message, 3);
             return;
         }
-        if (st != PinStatus.Ok)
+        if (st != MarvinStatus.Ok)
         {
-            VM.ShowInfo(st == PinStatus.ErrCodec ? "Can't capture in this format" : "Can't capture to this location", string.IsNullOrEmpty(check.Message) ? Native.ErrorText(st) : check.Message, 3);
+            VM.ShowInfo(st == MarvinStatus.ErrCodec ? "Can't capture in this format" : "Can't capture to this location", string.IsNullOrEmpty(check.Message) ? Native.ErrorText(st) : check.Message, 3);
             return;
         }
 
@@ -1328,7 +1328,7 @@ public sealed partial class MainWindow : Window
     // ================================================================== menu
 
     /// <summary>"Relabel device": a name for the selected unit, shown in the list in place of its serial
-    /// (stored in this computer's settings by the core, pin_device_label_set).</summary>
+    /// (stored in this computer's settings by the core, marvin_device_label_set).</summary>
     private async void RelabelDevice_Click(object sender, RoutedEventArgs e)
     {
         var dev = VM.SelectedDevice;
@@ -1390,7 +1390,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         var status = Native.DeviceLabelSet(dev.Serial, dev.Id, box.Text);
-        if (status != PinStatus.Ok)
+        if (status != MarvinStatus.Ok)
         {
             VM.ShowInfo("Could not save the label", Native.ErrorText(status), 3);
             return;
@@ -1657,7 +1657,7 @@ public sealed partial class MainWindow : Window
         _preview?.Dispose();
         _preview = null;
         VM.Dispose();
-        // The session is closed on a core thread (pin_close_async): wait for it, so files are
+        // The session is closed on a core thread (marvin_close_async): wait for it, so files are
         // finalised and the device let go before the process ends.
         if (Native.CloseWait(60_000) > 0)
         {
@@ -1675,7 +1675,7 @@ public sealed partial class MainWindow : Window
             Win32.SetThreadExecutionState(Win32.ES_CONTINUOUS);
             _keepingAwake = false;
         }
-        _taskbar.SetProgress(PinProgressMode.None, 0);
+        _taskbar.SetProgress(MarvinProgressMode.None, 0);
         _taskbar.SetCapturing(false);
         _taskbar.Dispose();
     }

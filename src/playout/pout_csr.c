@@ -18,7 +18,7 @@
 
 #include "pout_csr.h"
 
-#include "pinnacle_1394.h"   /* the ROM builder; no libusb call is made from here */
+#include "marvin_hw_1394.h"  /* the ROM builder; no libusb call is made from here */
 
 #include <string.h>
 

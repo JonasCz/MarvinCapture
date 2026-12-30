@@ -19,7 +19,7 @@ import Observation
 import CMarvinCore
 
 /// The format settings the user chose: deinterlace and quality per input kind (analog, DV; HDV shares the
-/// DV ones). -1 = the format's own default (pin_format_options). Stored per device by WindowModel under the
+/// DV ones). -1 = the format's own default (marvin_format_options). Stored per device by WindowModel under the
 /// Android app's keys: gui.deinterlace_analog / _dv, gui.quality_analog / _dv, and gui.pcm_audio (HDV MOV),
 /// gui.pcm_audio_mkv, gui.timecode_track (0 / 1). Port of FormatChoices (Windows).
 @MainActor @Observable
@@ -40,10 +40,10 @@ final class FormatChoices {
     func deinterlace(analog: Bool) -> Int { analog ? deinterlaceAnalog : deinterlaceDv }
     func quality(analog: Bool) -> Int { analog ? qualityAnalog : qualityDv }
 
-    func pcmAudio(for f: pin_format_t?) -> Int { f == PIN_FMT_HDV_MKV ? pcmAudioMkv : pcmAudio }
+    func pcmAudio(for f: marvin_format_t?) -> Int { f == MARVIN_FMT_HDV_MKV ? pcmAudioMkv : pcmAudio }
 
-    func setPcmAudio(for f: pin_format_t?, _ value: Int) {
-        if f == PIN_FMT_HDV_MKV { pcmAudioMkv = value } else { pcmAudio = value }
+    func setPcmAudio(for f: marvin_format_t?, _ value: Int) {
+        if f == MARVIN_FMT_HDV_MKV { pcmAudioMkv = value } else { pcmAudio = value }
     }
 
     func setDeinterlace(analog: Bool, _ value: Int) {
@@ -55,7 +55,7 @@ final class FormatChoices {
     }
 }
 
-/// pin_format_options_t with Swift strings: which settings apply to a format, their labels, range,
+/// marvin_format_options_t with Swift strings: which settings apply to a format, their labels, range,
 /// defaults and help texts.
 struct FormatOptions {
     var hasQuality = false
@@ -92,7 +92,7 @@ struct FormatOptions {
 
     init() {}
 
-    init(_ o: pin_format_options_t) {
+    init(_ o: marvin_format_options_t) {
         hasQuality = o.has_quality != 0
         hasDeinterlace = o.has_deinterlace != 0
         qualityMin = Int(o.quality_min)
@@ -121,8 +121,8 @@ struct FormatOptions {
 }
 
 /// The settings of one output format, behind the gear next to its picker (FormatOptionsView in a popover):
-/// everything comes from pin_format_options() for the selected format, the warning next to the picker from
-/// pin_format_warning(), the data-rate line from pin_format_quality_hint(). The values live in
+/// everything comes from marvin_format_options() for the selected format, the warning next to the picker from
+/// marvin_format_warning(), the data-rate line from marvin_format_quality_hint(). The values live in
 /// `FormatChoices`; this presents them for one picker. Port of FormatOptionsViewModel (Windows).
 @MainActor @Observable
 final class FormatOptionsModel {
@@ -131,7 +131,7 @@ final class FormatOptionsModel {
     let analog: Bool
 
     /// The format whose settings are shown (the picker's selection), or nil.
-    var format: pin_format_t? = nil {
+    var format: marvin_format_t? = nil {
         didSet { if format != oldValue { load() } }
     }
     /// The signal's video standard (status is_60hz), for the data-rate line.
@@ -140,7 +140,7 @@ final class FormatOptionsModel {
     var isEditable = true
 
     private(set) var options = FormatOptions()
-    /// pin_format_warning(): shown next to the picker while the format is selected.
+    /// marvin_format_warning(): shown next to the picker while the format is selected.
     private(set) var warning = ""
 
     init(choices: FormatChoices, analog: Bool) {
@@ -149,19 +149,19 @@ final class FormatOptionsModel {
     }
 
     private func load() {
-        if let f = format, let o = Pin.formatOptions(f) {
+        if let f = format, let o = Marvin.formatOptions(f) {
             options = FormatOptions(o)
-            warning = Pin.formatWarning(f)
+            warning = Marvin.formatWarning(f)
         } else {
             options = FormatOptions()
-            warning = format.map { Pin.formatWarning($0) } ?? ""
+            warning = format.map { Marvin.formatWarning($0) } ?? ""
         }
     }
 
-    private static let keepFields = Int(PIN_DEINTERLACE_KEEP_FIELDS.rawValue)
-    private static let doubleRate = Int(PIN_DEINTERLACE_DOUBLE_RATE.rawValue)
+    private static let keepFields = Int(MARVIN_DEINTERLACE_KEEP_FIELDS.rawValue)
+    private static let doubleRate = Int(MARVIN_DEINTERLACE_DOUBLE_RATE.rawValue)
 
-    /// The deinterlace choice shown (pin_deinterlace_t): the stored one, else the format's default.
+    /// The deinterlace choice shown (marvin_deinterlace_t): the stored one, else the format's default.
     var deinterlace: Int {
         get {
             let d = choices.deinterlace(analog: analog)
@@ -200,6 +200,6 @@ final class FormatOptionsModel {
     /// The data rate the quality comes to ("About 2.9 GB per hour (6.4 Mbit/s)"), "" for a format without it.
     var qualityHint: String {
         guard options.hasQuality, let f = format else { return "" }
-        return Pin.formatQualityHint(f, quality: quality, deinterlace: deinterlace, is60Hz: is60Hz)
+        return Marvin.formatQualityHint(f, quality: quality, deinterlace: deinterlace, is60Hz: is60Hz)
     }
 }

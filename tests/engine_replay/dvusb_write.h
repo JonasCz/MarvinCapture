@@ -16,14 +16,14 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* A dv image USB dump written by a replay test (pin_dvsynth.h: magic, then endpoint + 512-byte
- * packet units), so a test can lose 1394 packets where it wants (pin_dvsynth_drop_iso /
+/* A dv image USB dump written by a replay test (marvin_dvsynth.h: magic, then endpoint + 512-byte
+ * packet units), so a test can lose 1394 packets where it wants (marvin_dvsynth_drop_iso /
  * cfg.drop_iso_at): the replacement of the old ep88_synth.h. */
 
-#ifndef PIN_TEST_DVUSB_WRITE_H
-#define PIN_TEST_DVUSB_WRITE_H
+#ifndef MARVIN_TEST_DVUSB_WRITE_H
+#define MARVIN_TEST_DVUSB_WRITE_H
 
-#include "pin_dvsynth.h"
+#include "marvin_dvsynth.h"
 
 #include <stdio.h>
 
@@ -37,23 +37,23 @@ static void dvusb_write_out(void *user, unsigned ep, const uint8_t *pkt)
 
 /* Opens path, writes the magic and makes a synthesizer that writes into it (cfg may set faults;
  * its out / user are set here). */
-static pin_dvsynth_t *dvusb_open(const char *path, pin_dvsynth_config_t *cfg, FILE **fp)
+static marvin_dvsynth_t *dvusb_open(const char *path, marvin_dvsynth_config_t *cfg, FILE **fp)
 {
     FILE *f = fopen(path, "wb");
     if (!f)
         return NULL;
-    fwrite(PIN_DVUSB_MAGIC, 1, PIN_DVUSB_MAGIC_LEN, f);
+    fwrite(MARVIN_DVUSB_MAGIC, 1, MARVIN_DVUSB_MAGIC_LEN, f);
     cfg->out = dvusb_write_out;
     cfg->user = f;
     *fp = f;
-    return pin_dvsynth_new(cfg);
+    return marvin_dvsynth_new(cfg);
 }
 
-static int dvusb_close(pin_dvsynth_t *s, FILE *f)
+static int dvusb_close(marvin_dvsynth_t *s, FILE *f)
 {
-    pin_dvsynth_flush(s);
-    pin_dvsynth_free(s);
+    marvin_dvsynth_flush(s);
+    marvin_dvsynth_free(s);
     return fclose(f);
 }
 
-#endif /* PIN_TEST_DVUSB_WRITE_H */
+#endif /* MARVIN_TEST_DVUSB_WRITE_H */

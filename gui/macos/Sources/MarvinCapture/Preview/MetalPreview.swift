@@ -112,7 +112,7 @@ final class MetalPreview: PreviewSink {
     let view = PreviewLayerView(frame: NSRect(x: 0, y: 0, width: 64, height: 48))
     private(set) var unavailableReason: String?
     private var renderer: PreviewRenderer?
-    private var session: Pin.Session?
+    private var session: Marvin.Session?
     private var visible = false
     private var observers: [NSObjectProtocol] = []
 
@@ -137,7 +137,7 @@ final class MetalPreview: PreviewSink {
 
     // MARK: PreviewSink
 
-    func attach(session s: Pin.Session) {
+    func attach(session s: Marvin.Session) {
         session = s
         updateVisibility()   // (sets `visible` first so a hidden window attaches paused)
         renderer?.attach(s, enabled: visible)
@@ -181,7 +181,7 @@ final class MetalPreview: PreviewSink {
 }
 
 /// Hosts the model's preview view in SwiftUI. It fills whatever frame PreviewArea gives it, which
-/// already has the picture's aspect (pin_fit_rect), so nothing is letterboxed here.
+/// already has the picture's aspect (marvin_fit_rect), so nothing is letterboxed here.
 struct PreviewLayerRepresentable: NSViewRepresentable {
     let preview: MetalPreview
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs the usbtest benches (fpga/sim/tb_usbtest.v) with iverilog and checks each packet file with the host
-# verifier (tests/engine/usbtest_packets.c over src/engine/pin_usbtest.c).
+# verifier (tests/engine/usbtest_packets.c over src/engine/marvin_usbtest.c).
 #
 #   fpga/sim/run_usbtest.sh [-j N] [NAME...]        single benches (default: all); list: their names
 #
@@ -61,7 +61,7 @@ mkdir -p "$here/out"
 HOST="${USBTEST_HOST:-$here/out/usbtest_packets}"
 if [ -z "${USBTEST_HOST:-}" ]; then
     "${CC:-cc}" -O2 -Wall -I "$root/src/engine" -I "$root/src/core" -o "$HOST" "$root/tests/engine/usbtest_packets.c" \
-        "$root/src/engine/pin_usbtest.c" "$root/src/engine/pin_fpkt.c" "$root/src/engine/pin_ajoin.c" "$root/src/core/pin_fs.c" -lm || exit 1
+        "$root/src/engine/marvin_usbtest.c" "$root/src/engine/marvin_fpkt.c" "$root/src/engine/marvin_ajoin.c" "$root/src/core/marvin_fs.c" -lm || exit 1
 fi
 "$IV" -g2005 -Wall -Wno-timescale -I "$here" -o "$here/out/tb_usbtest.vvp" -s tb_usbtest "$here/tb_usbtest.v" \
     "$u/usbtest.v" "$u/usbtest_gen.v" "$a/acap_pkt.v" "$a/acap_aud.v" "$a/acap_fifo.v" "$c/crc32_8.v" \

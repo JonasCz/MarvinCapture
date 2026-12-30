@@ -100,7 +100,7 @@ build needs: JDK 17 (the default `java`), the SDK in `ANDROID_HOME` with
 job installs nothing (no `sdkmanager`, no `setup-java`, no emulator) and only runs
 `scripts/build-android.sh`. It clears the runner's `ANDROID_NDK_HOME`, which points at the
 image's default NDK, so only the pinned NDK can be used (the build fails if the image
-ever drops it: then update `PIN_NDK_VERSION` in `scripts/android-ndk.sh`). Only
+ever drops it: then update `MARVIN_NDK_VERSION` in `scripts/android-ndk.sh`). Only
 `arm64-v8a`, the phones; Gradle and the Android Gradle plugin come from the wrapper and
 Google's Maven repository (cached, below).
 

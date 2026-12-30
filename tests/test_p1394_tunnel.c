@@ -31,12 +31,12 @@
  * control: dvout registers 60-63, the exact OHCI register sequence of p1394_tunnel_it_start / _stop
  * (cycleMatch, late start, a dead context) and p1394_tunnel_it_status. The IT and drain tests use a
  * small mock (K): OHCI registers behind the tunnel entries, a 256-byte I2C register file and a drain
- * FIFO with a pop count. Also pinnacle_1394's AV/C response matching and pinnacle_cfg's reply matching. */
+ * FIFO with a pop count. Also marvin_hw_1394's AV/C response matching and marvin_hw_cfg's reply matching. */
 
 #include "p1394_ohci_model.h"
 #include "p1394_transport_tunnel.h"
-#include "pinnacle_1394.h"
-#include "pinnacle_cfg.h"
+#include "marvin_hw_1394.h"
+#include "marvin_hw_cfg.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,9 +56,9 @@
 
 static p1394_ohci_model_t M;
 static p1394_tunnel_t T;
-static pinnacle_device_t DEV;
+static marvin_hw_device_t DEV;
 
-static void setup(pinnacle_1394_t *l, const p1394_tunnel_config_t *cfg)
+static void setup(marvin_hw_1394_t *l, const p1394_tunnel_config_t *cfg)
 {
     p1394_ohci_model_init(&M, cfg);
     memset(&DEV, 0, sizeof(DEV));
@@ -133,12 +133,12 @@ static void test_ar_len(void)
 
 static void test_link_up(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     setup(&l, NULL);
     CHECK(p1394_link_init(&l) == 0, "link init");
     CHECK(M.command == 6 && M.bar0 == T.cfg.bar0, "PCI: memory + bus master, BAR0");
     CHECK(M.latency_timer == 0, "FW3226 latency timer 0");
-    CHECK((M.ctl & (PIN_PCI_CTL_ENABLE | PIN_PCI_CTL_PARK | PIN_PCI_CTL_TARGET)) == 7, "layer, GNT# parked, target");
+    CHECK((M.ctl & (MARVIN_PCI_CTL_ENABLE | MARVIN_PCI_CTL_PARK | MARVIN_PCI_CTL_TARGET)) == 7, "layer, GNT# parked, target");
     CHECK(M.int_mask == (T.cfg.int_mask | P1394_INT_MASTER_ENABLE) && T.int_armed,
           "IntMask: the events without a DMA write of their own, masterIntEnable");
     CHECK(!(M.int_mask & (P1394_INT_BUS_RESET | P1394_INT_SELF_ID_COMPLETE)), "bus reset / self-IDs never masked in");
@@ -187,7 +187,7 @@ static void test_link_up(void)
 
 static void test_transactions(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     uint32_t v = 0;
     setup(&l, NULL);
     CHECK(p1394_link_init(&l) == 0, "link init");
@@ -263,7 +263,7 @@ static void test_transactions(void)
 }
 
 /* One async AV/C command, driven as the read loop does; its p1394_avc_poll() result. */
-static int async_avc(pinnacle_1394_t *l, const uint8_t *cmd, unsigned len, uint8_t *r, unsigned cap)
+static int async_avc(marvin_hw_1394_t *l, const uint8_t *cmd, unsigned len, uint8_t *r, unsigned cap)
 {
     if (p1394_avc_begin(l, CAMERA, cmd, len) != 0)
         return -1;
@@ -280,7 +280,7 @@ static int async_avc(pinnacle_1394_t *l, const uint8_t *cmd, unsigned len, uint8
  * "Busy camcorders"): nothing may get lost, and what does fail must say why. */
 static void test_busy_camera(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     const uint8_t st[4] = { 0x01, 0x20, 0xd0, 0x7f }, play[4] = { 0x00, 0x20, 0xc3, 0x75 };
     uint8_t r[64];
     uint32_t v = 0, old = 0;
@@ -374,7 +374,7 @@ static void test_busy_camera(void)
 
 static void test_bus_reset_mid_transaction(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     uint32_t v = 0;
     setup(&l, NULL);
     CHECK(p1394_link_init(&l) == 0, "link init");
@@ -407,7 +407,7 @@ static void test_bus_reset_mid_transaction(void)
 
 static void test_ar_wrap(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     p1394_tunnel_config_t cfg;
     p1394_tunnel_config_default(&cfg);
     cfg.ar_buf_size = 64;       /* 3 responses per buffer: packets cross buffers, buffers come back */
@@ -424,7 +424,7 @@ static void test_ar_wrap(void)
 
 static void test_event_loss(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     uint32_t v = 0;
     setup(&l, NULL);
     CHECK(p1394_link_init(&l) == 0, "link init");
@@ -458,7 +458,7 @@ static void test_event_loss(void)
  * stays with the host for good (the resCounts are read back from the target RAM) */
 static void test_event_loss_rearm(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     p1394_tunnel_config_t cfg;
     p1394_tunnel_config_default(&cfg);
     cfg.ar_buf_size = 64;       /* 3 responses per buffer: a full-buffer writeback every few reads */
@@ -500,7 +500,7 @@ static void test_event_loss_rearm(void)
 
 static void test_header_last(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     setup(&l, NULL);
     M.header_last = 1;
     CHECK(p1394_link_init(&l) == 0 && l.node_count == 2 && l.bus_resets == 1, "self-ID header after the packets");
@@ -546,10 +546,10 @@ static int i2c_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n)
         return -1;
     for (unsigned k = 0; k < n / 12 * (I2C.double_start ? 2u : 1u); k++) {
         const uint8_t *b = buf + 12 * (k % (n / 12));
-        pin_pci_entry_t e = { .op = b[0], .be = b[1] >> 4, .cmd = b[1] & 0xf, .tag = b[2], .flags = b[3] };
+        marvin_pci_entry_t e = { .op = b[0], .be = b[1] >> 4, .cmd = b[1] & 0xf, .tag = b[2], .flags = b[3] };
         e.addr = (uint32_t)b[4] | (uint32_t)b[5] << 8 | (uint32_t)b[6] << 16 | (uint32_t)b[7] << 24;
         e.data = (uint32_t)b[8] | (uint32_t)b[9] << 8 | (uint32_t)b[10] << 16 | (uint32_t)b[11] << 24;
-        pin_pci_reply_t r;
+        marvin_pci_reply_t r;
         p1394_ohci_entry(&M, &e, &r);
         I2C.starts++;
         I2C.reg[P1394_I2C_R_GO]++;
@@ -600,7 +600,7 @@ static int i2c_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
 
 static void test_i2c(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     static p1394_tunnel_i2c_io_t s;
     p1394_ohci_model_init(&M, NULL);
     memset(&I2C, 0, sizeof(I2C));
@@ -615,7 +615,7 @@ static void test_i2c(void)
     p1394_tunnel_io_i2c(&io, &s, &bus);
     p1394_tunnel_attach(&l, &T, &io, NULL);
     uint32_t v = 0;
-    CHECK(p1394_tunnel_ctl(&T, PIN_PCI_CTL_ENABLE) == 0 && s.drain_skipped == 10, "control over I2C, old records skipped");
+    CHECK(p1394_tunnel_ctl(&T, MARVIN_PCI_CTL_ENABLE) == 0 && s.drain_skipped == 10, "control over I2C, old records skipped");
     CHECK(p1394_tunnel_cfg_read(&T, 0, &v) == 0 && v == 0x581111c1u, "a configuration read over I2C");
     CHECK(p1394_tunnel_cfg_write(&T, 0x10, T.cfg.bar0) == 0 && p1394_tunnel_cfg_write(&T, 0x04, 2) == 0, "BAR0");
     CHECK(p1394_reg_write(&l, P1394_OHCI_HC_CONTROL_SET, P1394_HC_LPS) == 0, "LPS");
@@ -674,7 +674,7 @@ static void test_i2c(void)
  * the bus info block's CRC matches what remote nodes read */
 static void test_guid_locked(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     setup(&l, NULL);
     uint32_t gh, gl;
     p1394_tunnel_guid(&DEV, &gh, &gl);
@@ -702,11 +702,11 @@ static void test_guid_locked(void)
     printf("ok: GUID through PCI config 70/74, write-once detected\n");
 }
 
-/* The open's GUID check (pinnacle_bringup_load after a FireWire image, owner 2026-12-19): no link, the
+/* The open's GUID check (marvin_hw_bringup_load after a FireWire image, owner 2026-12-19): no link, the
  * layer switched on, 70/74 written and read back, the layer off again; a held value is reported */
 static void test_guid_check(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     setup(&l, NULL);
     p1394_tunnel_io_t io = { .entry = p1394_ohci_entry, .user = &M };
     uint32_t gh, gl, hh = 1, hl = 1;
@@ -714,7 +714,7 @@ static void test_guid_check(void)
     M.ctl = 0;
     CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 0 && hh == gh && hl == gl, "fresh chip: ours held");
     CHECK(M.cfg_guid_set[0] && M.cfg_guid[0] == gh && M.cfg_guid[1] == gl, "70/74 written");
-    CHECK(!(M.ctl & PIN_PCI_CTL_ENABLE), "the layer is off again");
+    CHECK(!(M.ctl & MARVIN_PCI_CTL_ENABLE), "the layer is off again");
     CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 0, "again (same value, write-once): still ours");
     CHECK(p1394_link_init(&l) == 0 && !T.guid_locked && T.guid_hi == gh, "link init after the check: ours");
 
@@ -731,7 +731,7 @@ static void test_guid_check(void)
     M.cfg_guid_set[0] = M.cfg_guid_set[1] = 1;
     CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 1 && hh == 0xffff0101u && hl == 0x0909a4a4u,
           "held foreign value");
-    CHECK(!(M.ctl & PIN_PCI_CTL_ENABLE), "the layer is off after a mismatch too");
+    CHECK(!(M.ctl & MARVIN_PCI_CTL_ENABLE), "the layer is off after a mismatch too");
     /* a power cycle frees 70/74 (the model's power-up) */
     setup(&l, NULL);
     CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 0, "after a power cycle: ours");
@@ -764,7 +764,7 @@ static void test_guid_check(void)
     hh = hl = 1;
     CHECK(p1394_tunnel_guid_check(&io, &c, gh, gl, &hh, &hl) == -1 && hh == 0 && hl == 0, "never answers: -1");
     CHECK(!M.cfg_guid_set[0] && !M.cfg_guid_set[1], "nothing written into 70/74");
-    CHECK(!(M.ctl & PIN_PCI_CTL_ENABLE), "the layer is off again");
+    CHECK(!(M.ctl & MARVIN_PCI_CTL_ENABLE), "the layer is off again");
     /* another chip at config 00: an error at once, nothing written */
     setup(&l, NULL);
     M.cfg00 = 0x8020104cu;
@@ -776,7 +776,7 @@ static void test_guid_check(void)
  * drops one whose time has passed (evt_timeout), as the FW3226 did with timeStamp 0 */
 static void test_rsp_timestamp(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     uint8_t r[64];
     const uint8_t st[4] = { 0x01, 0x20, 0xd0, 0x7f };
     setup(&l, NULL);
@@ -803,7 +803,7 @@ static void test_rsp_timestamp(void)
  * quadlet and resCount writeback must not become the new reassembly's sync point */
 static void test_stale_dma(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     setup(&l, NULL);
     uint32_t r1 = T.cfg.tgt_base + 0x10000u, r2 = T.cfg.tgt_base + 0x20000u;
     M.stale[0].addr = r2 + T.cfg.arreq_buf_off + 0x2ec;
@@ -823,7 +823,7 @@ static void test_stale_dma(void)
 /* The dv layer switches itself off after 2.2 s without I2C; a host that only pumps keeps it on */
 static void test_keepalive(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     p1394_tunnel_config_t cfg;
     p1394_tunnel_config_default(&cfg);
     cfg.keepalive_ms = 20;                    /* scaled: the model's limit is 80 ms instead of 2.2 s */
@@ -867,7 +867,7 @@ static void test_keepalive(void)
 /* INTA# (docs/reference/fpga-dv.md#inta-interrupts): a notice with level 0 makes the next pump read IntEvent, handle and clear the
  * masked bits until INTA# is high again; the keep-alive's 41 read catches a missed notice; IntMask 0
  * (int_mask 0) keeps the old behaviour (no IntEvent read at all). */
-static void notice_inta(pinnacle_1394_t *l, unsigned level)
+static void notice_inta(marvin_hw_1394_t *l, unsigned level)
 {
     uint8_t n[6] = { 1, (uint8_t)level, 0, 0, 0, 0 };
     p1394_tunnel_record(l, 4, n, 6);
@@ -875,7 +875,7 @@ static void notice_inta(pinnacle_1394_t *l, unsigned level)
 
 static void test_inta(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     p1394_tunnel_config_t cfg;
     p1394_tunnel_config_default(&cfg);
     setup(&l, &cfg);
@@ -937,14 +937,14 @@ static void test_inta(void)
 
 static void test_dv_image(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     p1394_tunnel_config_t cfg;
     p1394_tunnel_config_default(&cfg);
     uint32_t v = 0;
 
     /* status 7: retried, then fine */
     setup(&l, &cfg);
-    M.ctl = PIN_PCI_CTL_ENABLE;
+    M.ctl = MARVIN_PCI_CTL_ENABLE;
     M.gnt_timeouts = 3;
     CHECK(p1394_tunnel_cfg_read(&T, 0, &v) == 0 && v == 0x581111c1u, "status 7 x3 is retried");
     CHECK(T.gnt_timeouts == 3 && T.cycle_errors == 0 && M.gnt_timeouts == 0, "three grant timeouts counted, no error");
@@ -952,7 +952,7 @@ static void test_dv_image(void)
     /* more than the bound: a clear error with status 7 */
     M.gnt_timeouts = 100;
     CHECK(p1394_tunnel_cfg_read(&T, 0, &v) != 0, "unbounded status 7 fails");
-    CHECK(T.last_status == PIN_PCI_ST_NOGRANT && T.cycle_errors == 1, "last_status 7");
+    CHECK(T.last_status == MARVIN_PCI_ST_NOGRANT && T.cycle_errors == 1, "last_status 7");
     CHECK(M.gnt_timeouts == 100u - 1u - cfg.gnt_retries, "bounded: exactly gnt_retries repeats");
     
     /* a full bring-up with a few timeouts on the way */
@@ -970,7 +970,7 @@ static void test_dv_image(void)
           "BAR0 outside the window now");
 
     /* identity: only the design is checked ('D', 'V'); the HDL revision byte is not (no revisions
-     * are tracked: the bitstream's hash is checked before it is loaded, pin_images.h) */
+     * are tracked: the bitstream's hash is checked before it is loaded, marvin_images.h) */
     p1394_tunnel_config_default(&cfg);
     setup(&l, &cfg);
     M.ident_rev = 7;
@@ -999,7 +999,7 @@ static void raw_cb(void *u, uint32_t o, uint32_t d)
  * context is stopped and before run; stop clears run and the parser; failures reported. */
 static void test_ir(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     setup(&l, NULL);
     CHECK(p1394_link_init(&l) == 0, "link init");
     CHECK(p1394_ir_start(&l, 63) == 0, "IR start");
@@ -1054,7 +1054,7 @@ static void test_ir(void)
 
 static int link_up_with(const char *model_id, const uint8_t *cfg_ident)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     static p1394_tunnel_t t;
     p1394_tunnel_config_t cfg;
     p1394_tunnel_config_default(&cfg);
@@ -1138,19 +1138,19 @@ static void log_op(int wr, unsigned off, uint32_t val)
         K.ops[K.nops++] = (op_t){ wr, off, val };
 }
 
-static int mock_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
+static int mock_entry(void *user, marvin_pci_entry_t *e, marvin_pci_reply_t *r)
 {
     (void)user;
     memset(r, 0, sizeof(*r));
     r->tag = e->tag;
-    r->status = PIN_PCI_ST_OK;
-    if (e->op != PIN_PCI_OP_CYCLE || (e->cmd != PIN_PCI_CMD_MEM_RD && e->cmd != PIN_PCI_CMD_MEM_WR) ||
+    r->status = MARVIN_PCI_ST_OK;
+    if (e->op != MARVIN_PCI_OP_CYCLE || (e->cmd != MARVIN_PCI_CMD_MEM_RD && e->cmd != MARVIN_PCI_CMD_MEM_WR) ||
         e->addr < K.bar0 || e->addr >= K.bar0 + 0x1000u) {
-        r->status = PIN_PCI_ST_MABORT;
+        r->status = MARVIN_PCI_ST_MABORT;
         return 0;
     }
     unsigned off = e->addr - K.bar0;
-    int wr = e->cmd == PIN_PCI_CMD_MEM_WR;
+    int wr = e->cmd == MARVIN_PCI_CMD_MEM_WR;
     log_op(wr, off, wr ? e->data : 0);
     if (off >= 0x200 && off < 0x280 && (off & 0xc) != 0xc) {
         unsigned n = (off - 0x200) / 16;
@@ -1242,7 +1242,7 @@ static int mock_reg_write(void *user, uint8_t reg, const uint8_t *buf, unsigned 
 static int bus_read(void *user, uint8_t reg, uint8_t *buf, unsigned n) { return mock_reg_read(user, reg, buf, n); }
 static int bus_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n) { return mock_reg_write(user, reg, buf, n); }
 
-static pinnacle_1394_t L;
+static marvin_hw_1394_t L;
 static p1394_tunnel_t TI;
 
 static void mock_attach(const p1394_tunnel_config_t *cfg)
@@ -1479,31 +1479,31 @@ static void test_it_start_stop(void)
 
 static void test_batch(void)
 {
-    static pinnacle_1394_t l;
+    static marvin_hw_1394_t l;
     static p1394_tunnel_i2c_io_t s;
     p1394_tunnel_io_t io;
     p1394_tunnel_i2c_t bus = { .write = i2c_write, .read = i2c_read, .user = NULL };
-    pin_pci_entry_t e[12];
+    marvin_pci_entry_t e[12];
     p1394_ohci_model_init(&M, NULL);
     memset(&I2C, 0, sizeof(I2C));
     p1394_init(&l, &DEV);
     p1394_tunnel_io_i2c(&io, &s, &bus);
     p1394_tunnel_attach(&l, &T, &io, NULL);
     for (unsigned i = 0; i < 12; i++)
-        e[i] = (pin_pci_entry_t){ .op = PIN_PCI_OP_RAM_WR, .be = 0xf, .addr = 4 * i, .data = 0x1000u + i };
+        e[i] = (marvin_pci_entry_t){ .op = MARVIN_PCI_OP_RAM_WR, .be = 0xf, .addr = 4 * i, .data = 0x1000u + i };
     CHECK(io.entry_batch && s.batch_max == 0, "batching present, off by default");
     CHECK(io.entry_batch(io.user, e, 12) == 0 && I2C.writes == 0, "off: nothing written (the caller goes one by one)");
     s.batch_max = 8;                  /* clamped to 5 (61-byte I2C writes) */
     CHECK(io.entry_batch(io.user, e, 12) == 12, "12 entries");
     CHECK(I2C.writes == 3 && s.batch_writes == 3 && s.batch_entries == 12 && I2C.starts == 12, "5 + 5 + 2 per write, each once");
-    pin_pci_entry_t rd[5];
-    pin_pci_reply_t r[5];
+    marvin_pci_entry_t rd[5];
+    marvin_pci_reply_t r[5];
     for (unsigned i = 0; i < 5; i++)
-        rd[i] = (pin_pci_entry_t){ .op = PIN_PCI_OP_RAM_RD, .be = 0xf, .addr = 4 * (i + 7) };
+        rd[i] = (marvin_pci_entry_t){ .op = MARVIN_PCI_OP_RAM_RD, .be = 0xf, .addr = 4 * (i + 7) };
     CHECK(p1394_tunnel_i2c_run(&s, rd, 5, r) == 0, "five reads in one write");
     int ok = 1;
     for (unsigned i = 0; i < 5; i++)
-        ok &= r[i].status == PIN_PCI_ST_OK && r[i].data == 0x1007u + i && r[i].tag == rd[i].tag;
+        ok &= r[i].status == MARVIN_PCI_ST_OK && r[i].data == 0x1007u + i && r[i].tag == rd[i].tag;
     CHECK(ok, "each entry's own reply, in order");
     CHECK(p1394_tunnel_i2c_run(&s, rd, 6, r) < 0 && p1394_tunnel_i2c_run(&s, rd, 0, r) < 0, "1 to 5 entries");
     I2C.lose_reply = 1;
@@ -1546,22 +1546,22 @@ static void test_cfg_matches(void)
     const uint8_t op05[2] = { 0x05, 0x00 };
     const uint8_t r05[2] = { 0x05, 0x01 };
     const uint8_t r06[2] = { 0x06, 0x01 };
-    CHECK(pinnacle_cfg_reply_matches(op05, 2, r05, 2), "05 answers 05");
-    CHECK(!pinnacle_cfg_reply_matches(op05, 2, r06, 2), "a late 06 reply does not answer 05");
-    CHECK(!pinnacle_cfg_reply_matches(op05, 2, r05, 0), "an empty reply answers nothing");
+    CHECK(marvin_hw_cfg_reply_matches(op05, 2, r05, 2), "05 answers 05");
+    CHECK(!marvin_hw_cfg_reply_matches(op05, 2, r06, 2), "a late 06 reply does not answer 05");
+    CHECK(!marvin_hw_cfg_reply_matches(op05, 2, r05, 0), "an empty reply answers nothing");
     const uint8_t op08[2] = { 0x08, 0x00 };
     const uint8_t r08[1] = { 0x08 };
-    CHECK(pinnacle_cfg_reply_matches(op08, 2, r08, 1), "08's one-byte reply");
+    CHECK(marvin_hw_cfg_reply_matches(op08, 2, r08, 1), "08's one-byte reply");
 
     const uint8_t guid[10] = { 0x80, 0x03, 0x08 };
     uint8_t r[20] = { 0x80, 0x03, 0x08, 0x00 };
-    CHECK(pinnacle_cfg_reply_matches(guid, 10, r, 20), "80 03 08 answered");
+    CHECK(marvin_hw_cfg_reply_matches(guid, 10, r, 20), "80 03 08 answered");
     /* what the 500-USB and 510-USB really send (2026-11-19): 80 03 01 00, then the GUID */
     const uint8_t real[20] = { 0x80, 0x03, 0x01, 0x00, 0x0e, 0x73, 0x35, 0x00, 0x12, 0x8d, 0x30, 0x00 };
-    CHECK(pinnacle_cfg_reply_matches(guid, 10, real, 20), "the real GUID reply answers 80 03 08");
-    CHECK(!pinnacle_cfg_reply_matches(guid, 10, r, 8), "too short for the 8 bytes");
+    CHECK(marvin_hw_cfg_reply_matches(guid, 10, real, 20), "the real GUID reply answers 80 03 08");
+    CHECK(!marvin_hw_cfg_reply_matches(guid, 10, r, 8), "too short for the 8 bytes");
     r[1] = 0x00;
-    CHECK(!pinnacle_cfg_reply_matches(guid, 10, r, 20), "the reply for index 0 is not index 3's");
+    CHECK(!marvin_hw_cfg_reply_matches(guid, 10, r, 20), "the reply for index 0 is not index 3's");
     printf("ok: config reply matching\n");
 }
 

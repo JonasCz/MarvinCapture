@@ -118,39 +118,39 @@ static void make_tape(const char *src, const char *out)
     free(d);
 }
 
-static void capture(const char *tape, const char *base, pin_format_t fmt, int split, pin_status_snapshot_t *snap)
+static void capture(const char *tape, const char *base, marvin_format_t fmt, int split, marvin_status_snapshot_t *snap)
 {
-    pin_session_t *s = pin_test_open_replay(tape);
-    pin_test_prepare_dv(s);
+    marvin_session_t *s = marvin_test_open_replay(tape);
+    marvin_test_prepare_dv(s);
     memset(snap, 0, sizeof(*snap));
     snap->size = sizeof(*snap);
     int is_hdv = 0;
     for (int i = 0; i < 100 && !is_hdv; i++) {
-        pin_get_status(s, snap);
-        is_hdv = snap->stream_kind == PIN_KIND_HDV;
+        marvin_get_status(s, snap);
+        is_hdv = snap->stream_kind == MARVIN_KIND_HDV;
         if (!is_hdv)
-            pin_test_sleep_ms(50);
+            marvin_test_sleep_ms(50);
     }
     CHECK(is_hdv);
-    CHECK(pin_deck(s, PIN_DECK_CMD_REW) == PIN_OK);
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_REW) == MARVIN_OK);
     int stopped = 0;
     for (int i = 0; i < 300 && !stopped; i++) {
-        pin_test_sleep_ms(20);
-        pin_get_status(s, snap);
-        stopped = snap->deck == PIN_DECK_STOPPED;
+        marvin_test_sleep_ms(20);
+        marvin_get_status(s, snap);
+        stopped = snap->deck == MARVIN_DECK_STOPPED;
     }
     CHECK(stopped);
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     snprintf(opts.path, sizeof(opts.path), "%s", base);
     opts.format_hdv = fmt;
     opts.scene_split = split;
-    CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
-    pin_test_wait_capture_end(s, 30000, snap);
-    CHECK(snap->state == PIN_STATE_READY);
+    CHECK(marvin_deck(s, MARVIN_DECK_CMD_PLAY) == MARVIN_OK);
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
+    marvin_test_wait_capture_end(s, 30000, snap);
+    CHECK(snap->state == MARVIN_STATE_READY);
     CHECK(snap->frames_error == 0);
-    pin_close(s);
+    marvin_close(s);
 }
 
 /* A file's timecode and recording date tags. */
@@ -182,9 +182,9 @@ static void same(const char *a, const char *b)
 
 int main(int argc, char **argv)
 {
-    pin_test_setenv("PIN_REPLAY_FAST", "1");
+    marvin_test_setenv("MARVIN_REPLAY_FAST", "1");
     CHECK(argc == 2);
-    pin_test_require_fixture(argv[1]);
+    marvin_test_require_fixture(argv[1]);
     static const char *const old[] = { "auxv.m2t", "auxv_r.m2t", "auxv_s-0001.m2t", "auxv_s-0002.m2t", "auxv_s-0003.m2t",
         "auxv_rs-0001.m2t", "auxv_rs-0002.m2t", "auxv_rs-0003.m2t", "auxv_m-0001.mov", "auxv_m-0002.mov", "auxv_m-0003.mov",
         "auxv_k-0001.mkv", "auxv_k-0002.mkv", "auxv_k-0003.mkv" };
@@ -192,13 +192,13 @@ int main(int argc, char **argv)
         remove(old[i]);
     const char *tape = "auxv_tape.ts";
     make_tape(argv[1], tape);
-    pin_status_snapshot_t st;
+    marvin_status_snapshot_t st;
 
-    capture(tape, "auxv_s", PIN_FMT_HDV_TS, 1, &st);
+    capture(tape, "auxv_s", MARVIN_FMT_HDV_TS, 1, &st);
     printf("status at the end: timecode %s, recorded %s\n", st.timecode, st.rec_datetime);
     CHECK(strncmp(st.timecode, "00:10:05:", 9) == 0);
     CHECK(strncmp(st.rec_datetime, "2008-02-16 16:10:4", 18) == 0);
-    CHECK(pin_test_file_exists("auxv_s-0002.m2t") && !pin_test_file_exists("auxv_s-0003.m2t"));
+    CHECK(marvin_test_file_exists("auxv_s-0002.m2t") && !marvin_test_file_exists("auxv_s-0003.m2t"));
     {
         size_t n;
         uint8_t *d = read_file("auxv_s-0002.m2t", &n);
@@ -223,23 +223,23 @@ int main(int argc, char **argv)
     }
 
     char tc[32], date[32];
-    capture(tape, "auxv_m", PIN_FMT_HDV_MOV, 0, &st);
-    CHECK(pin_test_file_exists("auxv_m-0002.mov") && !pin_test_file_exists("auxv_m-0003.mov"));
+    capture(tape, "auxv_m", MARVIN_FMT_HDV_MOV, 0, &st);
+    CHECK(marvin_test_file_exists("auxv_m-0002.mov") && !marvin_test_file_exists("auxv_m-0003.mov"));
     tags("auxv_m-0001.mov", "date", tc, date);
     CHECK(strncmp(tc, "00:10:0", 7) == 0 && strncmp(date, "2008-02-16 16:07:0", 18) == 0);
     tags("auxv_m-0002.mov", "date", tc, date);
     CHECK(strncmp(tc, "00:10:0", 7) == 0 && strncmp(date, "2008-02-16 16:10:4", 18) == 0);
-    capture(tape, "auxv_k", PIN_FMT_HDV_MKV, 0, &st);
+    capture(tape, "auxv_k", MARVIN_FMT_HDV_MKV, 0, &st);
     tags("auxv_k-0001.mkv", "DATE_RECORDED", tc, date);
     CHECK(strncmp(tc, "00:10:0", 7) == 0 && strncmp(date, "2008-02-16 16:07:0", 18) == 0);
 
-    capture(tape, "auxv_rs", PIN_FMT_HDV_TS_REPAIR, 1, &st);
-    CHECK(!pin_test_file_exists("auxv_rs-0003.m2t"));
+    capture(tape, "auxv_rs", MARVIN_FMT_HDV_TS_REPAIR, 1, &st);
+    CHECK(!marvin_test_file_exists("auxv_rs-0003.m2t"));
     same("auxv_s-0001.m2t", "auxv_rs-0001.m2t");
     same("auxv_s-0002.m2t", "auxv_rs-0002.m2t");
-    capture(tape, "auxv", PIN_FMT_HDV_TS, 0, &st);
-    capture(tape, "auxv_r", PIN_FMT_HDV_TS_REPAIR, 0, &st);
-    CHECK(!pin_test_file_exists("auxv_r-0001.m2t"));
+    capture(tape, "auxv", MARVIN_FMT_HDV_TS, 0, &st);
+    capture(tape, "auxv_r", MARVIN_FMT_HDV_TS_REPAIR, 0, &st);
+    CHECK(!marvin_test_file_exists("auxv_r-0001.m2t"));
     same("auxv.m2t", "auxv_r.m2t");
     printf("OK\n");
     return 0;

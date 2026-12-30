@@ -16,7 +16,7 @@
  */
 
 /* usbtest_packets: reads a packet file of the usbtest HDL bench (fpga/sim/tb_usbtest.v) and feeds it through
- * pin_fpkt and pin_usbtest. Not a ctest: the bench's checker (fpga/sim/run_usbtest.sh).
+ * marvin_fpkt and marvin_usbtest. Not a ctest: the bench's checker (fpga/sim/run_usbtest.sh).
  *
  * Lines: "P <ep 2|6> <cycle> <1024 hex>" per USB packet, "A <cycle> <128 hex>" per audio packet of EP 0x81,
  * "C <pattern> <data len> <rate a> <rate b> <na> <nb> <burst> <flat> <audio period>" before a run,
@@ -33,9 +33,9 @@
  * --any-loss (runs with and without cuts / drops in one file).
  * Exit 1 if a check fails. */
 
-#include "pin_ajoin.h"
-#include "pin_fpkt.h"
-#include "pin_usbtest.h"
+#include "marvin_ajoin.h"
+#include "marvin_fpkt.h"
+#include "marvin_usbtest.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,7 +60,7 @@ typedef struct {
 } run_t;
 
 typedef struct {
-    pin_usbtest_t t;
+    marvin_usbtest_t t;
     run_t r;
     uint32_t records, samples, cut, dropped;   /* the unit's, at the run's end */
 } ctx_t;
@@ -68,7 +68,7 @@ typedef struct {
 /* the current run, and after "F" the one before it while its data still arrives */
 static ctx_t g_cur, g_old;
 static int g_old_video, g_old_audio, g_have_old;
-static pin_fpkt_t *g_f;
+static marvin_fpkt_t *g_f;
 static int g_fail, g_expect_crc, g_expect_data, g_expect_cut, g_expect_drop, g_expect_aloss, g_any_loss;
 static uint64_t g_now;
 
@@ -76,10 +76,10 @@ static void on_record(void *user, unsigned stream, unsigned rtype, const uint8_t
 {
     (void)user;
     ctx_t *x = &g_cur;
-    if (len >= PIN_USBTEST_RECORD_HEADER) {
+    if (len >= MARVIN_USBTEST_RECORD_HEADER) {
         uint32_t c = (uint32_t)p[1] | (uint32_t)p[2] << 8 | (uint32_t)p[3] << 16 | (uint32_t)p[4] << 24;
         uint32_t t = (uint32_t)p[7] | (uint32_t)p[8] << 8 | (uint32_t)p[9] << 16;
-        unsigned index = p[5] | (unsigned)p[6] << 8, ph = !!(p[0] & PIN_USBTEST_REC_PHASE_B);
+        unsigned index = p[5] | (unsigned)p[6] << 8, ph = !!(p[0] & MARVIN_USBTEST_REC_PHASE_B);
         if (!c)
             g_old_video = 0;
         if (g_old_video)
@@ -90,7 +90,7 @@ static void on_record(void *user, unsigned stream, unsigned rtype, const uint8_t
             r->phase_bad++;
         /* the time from a record's start to the next one's is the first one's length in credits */
         if (r->have && c == r->last_counter + 1) {
-            r->bytes[r->last_phase] += PIN_USBTEST_OVERHEAD + r->len;
+            r->bytes[r->last_phase] += MARVIN_USBTEST_OVERHEAD + r->len;
             r->ticks[r->last_phase] += (t - r->last_time) & 0xffffffu;
         }
         r->have = 1;
@@ -104,26 +104,26 @@ static void on_record(void *user, unsigned stream, unsigned rtype, const uint8_t
         else
             r->index_bad++;
     }
-    pin_usbtest_on_record(&x->t, stream, rtype, p, len, g_now);
+    marvin_usbtest_on_record(&x->t, stream, rtype, p, len, g_now);
 }
 
 static void on_audio(const uint8_t *p, unsigned len)
 {
-    for (unsigned o = 0; o + PIN_AJOIN_PACKET <= len; o += PIN_AJOIN_PACKET) {
+    for (unsigned o = 0; o + MARVIN_AJOIN_PACKET <= len; o += MARVIN_AJOIN_PACKET) {
         if (!p[o + 2] && !p[o + 3])
             g_old_audio = 0;
-        pin_usbtest_on_audio(g_old_audio ? &g_old.t : &g_cur.t, p + o, PIN_AJOIN_PACKET, g_now);
+        marvin_usbtest_on_audio(g_old_audio ? &g_old.t : &g_cur.t, p + o, MARVIN_AJOIN_PACKET, g_now);
     }
 }
 
 static void new_stream(void)
 {
-    pin_fpkt_config_t fc;
+    marvin_fpkt_config_t fc;
     memset(&fc, 0, sizeof(fc));
     fc.expect_design = 6;
     fc.on_record = on_record;
-    pin_fpkt_free(g_f);
-    g_f = pin_fpkt_new(&fc);
+    marvin_fpkt_free(g_f);
+    g_f = marvin_fpkt_new(&fc);
     if (!g_f)
         exit(2);
 }
@@ -140,10 +140,10 @@ static void finish_run(unsigned n, ctx_t *x)
 {
     uint32_t records = x->records, samples = x->samples, cut = x->cut, dropped = x->dropped;
     run_t *r = &x->r;
-    pin_usbtest_finish(&x->t, records, samples, g_now);
-    const pin_usbtest_counts_t *v = &x->t.stats.video, *a = &x->t.stats.audio;
-    const pin_fpkt_stats_t *fs = pin_fpkt_stats(g_f);
-    const pin_fpkt_stream_stats_t *s = &fs->stream[PIN_FPKT_ST_VIDEO];
+    marvin_usbtest_finish(&x->t, records, samples, g_now);
+    const marvin_usbtest_counts_t *v = &x->t.stats.video, *a = &x->t.stats.audio;
+    const marvin_fpkt_stats_t *fs = marvin_fpkt_stats(g_f);
+    const marvin_fpkt_stream_stats_t *s = &fs->stream[MARVIN_FPKT_ST_VIDEO];
     uint64_t crc = fs->crc_errors[0] + fs->crc_errors[1];
     printf("run %u: unit: records %u (cut %u, dropped %u), samples %u\n", n, records, cut, dropped, samples);
     printf("  video: good %llu cut %llu missing %llu (tail %llu) corrupt %llu (%llu bytes) dup %llu malformed %llu;"
@@ -160,7 +160,7 @@ static void finish_run(unsigned n, ctx_t *x)
         double got = 65536.0 * (double)r->bytes[ph] / (256.0 * (double)r->ticks[ph]);
         unsigned set = ph ? r->rate_b : r->rate_a;
         printf("  rate %c: word %.1f, set %u (%.2f MB/s on the wire)\n", 'A' + ph, got, set,
-               pin_usbtest_wire_mbs((uint16_t)set));
+               marvin_usbtest_wire_mbs((uint16_t)set));
         /* 1 % covers the 256-clock steps of the record time over the short bench runs */
         check(got > set * 0.99 && got < set * 1.01, "record rate");
     }
@@ -242,7 +242,7 @@ int main(int argc, char **argv)
         unsigned ep = 0, a, b, c, d, pat, len, ra, rb, na, nb, burst, flat, period;
         unsigned long long cycle;
         int pos = 0;
-        uint8_t pkt[PIN_FPKT_SIZE];
+        uint8_t pkt[MARVIN_FPKT_SIZE];
         if (line[0] == 'N') {
             new_stream();
         } else if (sscanf(line, "C %u %u %u %u %u %u %u %u %u", &pat, &len, &ra, &rb, &na, &nb, &burst, &flat,
@@ -258,8 +258,8 @@ int main(int argc, char **argv)
             r->burst = burst;
             r->flat = flat;
             r->period = period;
-            pin_usbtest_init(&g_cur.t, pat, len);
-            pin_usbtest_expect(&g_cur.t, (int)burst, period);
+            marvin_usbtest_init(&g_cur.t, pat, len);
+            marvin_usbtest_expect(&g_cur.t, (int)burst, period);
             g_have_old = g_old_video = g_old_audio = 0;
         } else if (sscanf(line, "S %u %u", &a, &b) == 2) {
             g_cur.r.start_rec[a % NSTART] = a;
@@ -272,7 +272,7 @@ int main(int argc, char **argv)
             g_old.cut = c;
             g_old.dropped = d;
             g_have_old = g_old_video = g_old_audio = 1;
-            pin_usbtest_reset(&g_cur.t);
+            marvin_usbtest_reset(&g_cur.t);
             memset(g_cur.r.start_have, 0, sizeof(g_cur.r.start_have));
             memset(g_cur.r.bytes, 0, sizeof(g_cur.r.bytes));
             memset(g_cur.r.ticks, 0, sizeof(g_cur.r.ticks));
@@ -283,30 +283,30 @@ int main(int argc, char **argv)
             g_cur.samples = b;
             g_cur.cut = c;
             g_cur.dropped = d;
-            pin_fpkt_flush(g_f);
+            marvin_fpkt_flush(g_f);
             if (g_have_old)
                 finish_run(runs++, &g_old);
             g_old_video = g_old_audio = 0;
             finish_run(runs++, &g_cur);
         } else if (sscanf(line, "A %llu %n", &cycle, &pos) == 1 && pos) {
             g_now = cycle / 48000;
-            if (hexbytes(line + pos, pkt, PIN_AJOIN_PACKET))
-                on_audio(pkt, PIN_AJOIN_PACKET);
+            if (hexbytes(line + pos, pkt, MARVIN_AJOIN_PACKET))
+                on_audio(pkt, MARVIN_AJOIN_PACKET);
             else
                 errors++;
         } else if (sscanf(line, "P %u %llu %n", &ep, &cycle, &pos) == 2 && pos) {
             g_now = cycle / 48000;
-            if (!hexbytes(line + pos, pkt, PIN_FPKT_SIZE))
+            if (!hexbytes(line + pos, pkt, MARVIN_FPKT_SIZE))
                 errors++;
-            else if (ep == 6 && pin_ajoin_is_audio(pkt)) {
-                pin_fpkt_one_endpoint(g_f);
-                on_audio(pkt, PIN_FPKT_SIZE);
+            else if (ep == 6 && marvin_ajoin_is_audio(pkt)) {
+                marvin_fpkt_one_endpoint(g_f);
+                on_audio(pkt, MARVIN_FPKT_SIZE);
             } else
-                pin_fpkt_feed(g_f, ep == 6, pkt, PIN_FPKT_SIZE, g_now);
+                marvin_fpkt_feed(g_f, ep == 6, pkt, MARVIN_FPKT_SIZE, g_now);
         }
     }
     fclose(fp);
-    pin_fpkt_free(g_f);
+    marvin_fpkt_free(g_f);
     if (!runs || errors)
         g_fail = 1;
     printf("runs %u, parse errors %u: %s\n", runs, errors, g_fail ? "FAIL" : "PASS");

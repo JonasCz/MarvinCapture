@@ -18,24 +18,24 @@
 
 /*
  * The preview renderer: a SurfaceView's ANativeWindow, EGL + OpenGL ES 3.0, the Y / Cb / Cr
- * planes as three R8 textures and the core's 3x4 matrix (pin_yuv_to_rgb_matrix) in the
- * fragment shader; the picture is letterboxed with pin_fit_rect. Port of the macOS
+ * planes as three R8 textures and the core's 3x4 matrix (marvin_yuv_to_rgb_matrix) in the
+ * fragment shader; the picture is letterboxed with marvin_fit_rect. Port of the macOS
  * PreviewRenderer (Metal) and PreviewShaders.
  *
  * Threads and pacing
  * - One render thread per renderer owns EGL, GL and an ALooper with the AChoreographer.
- *   While nothing arrives it blocks in pin_preview_wait (50 ms slices), so an idle or
+ *   While nothing arrives it blocks in marvin_preview_wait (50 ms slices), so an idle or
  *   signal-less preview costs nothing. Once a frame is queued it asks the choreographer for
- *   frame callbacks and, per display refresh, calls pin_preview_lock_due with the time that
+ *   frame callbacks and, per display refresh, calls marvin_preview_lock_due with the time that
  *   refresh's picture reaches the screen (the callback's frame time, CLOCK_MONOTONIC like
- *   pin_clock_now(), plus one refresh period), uploads, unlocks, draws and swaps. When the
+ *   marvin_clock_now(), plus one refresh period), uploads, unlocks, draws and swaps. When the
  *   core has nothing queued any more it goes back to waiting.
  * - Session lifetime (as on macOS): the render thread only enters the core through
  *   enter_core(), which hands out the session while it is attached, and marks in_core.
  *   mr_detach() is synchronous: when it returns the thread is out of the core.
  * - The source is a capture session's preview (previewAttach) or a file player
  *   (previewAttachPlayer, the library's player): both hand out frames the same way
- *   (pin_preview_* / pin_player_*), so the rest of the renderer does not tell them apart.
+ *   (marvin_preview_* / marvin_player_*), so the rest of the renderer does not tell them apart.
  * - Surface lifetime: mr_set_window() (SurfaceHolder callbacks, main thread) is synchronous
  *   too: it hands the window over and waits until the render thread has dropped the old EGL
  *   surface, so surfaceDestroyed can return safely.
@@ -54,7 +54,7 @@
 #include <unistd.h>
 
 #include "jni_util.h"
-#include "pin_api.h"
+#include "marvin_api.h"
 
 typedef struct {
     pthread_mutex_t mu;
@@ -63,15 +63,15 @@ typedef struct {
     int running;
 
     /* guarded by mu */
-    pin_session_t *session;
-    pin_player_t *player;            /* instead of a session */
+    marvin_session_t *session;
+    marvin_player_t *player;         /* instead of a session */
     int in_core;
     int visible;
     ANativeWindow *pending_window;   /* handed over by the main thread (its own reference) */
     int window_seq, window_applied;
     int clear_requested;
     uint64_t last_seq;
-    double last_frame_clock;         /* pin_clock_now() of the last presented frame, 0 = none */
+    double last_frame_clock;         /* marvin_clock_now() of the last presented frame, 0 = none */
     int frame_dar_num, frame_dar_den;
     ALooper *looper;
 
@@ -96,29 +96,29 @@ typedef struct {
 
 /* The frame source: a session's preview or a file player. */
 typedef struct {
-    pin_session_t *s;
-    pin_player_t *p;
+    marvin_session_t *s;
+    marvin_player_t *p;
 } source_t;
 
 static int src_wait(source_t x, uint64_t seq, int ms)
 {
-    return x.p ? pin_player_wait(x.p, seq, ms) : pin_preview_wait(x.s, seq, ms);
+    return x.p ? marvin_player_wait(x.p, seq, ms) : marvin_preview_wait(x.s, seq, ms);
 }
 
-static pin_status_t src_lock_due(source_t x, double now, pin_frame_t *f)
+static marvin_status_t src_lock_due(source_t x, double now, marvin_frame_t *f)
 {
-    return x.p ? pin_player_lock_due(x.p, now, f) : pin_preview_lock_due(x.s, now, f);
+    return x.p ? marvin_player_lock_due(x.p, now, f) : marvin_preview_lock_due(x.s, now, f);
 }
 
 static void src_unlock(source_t x)
 {
-    if (x.p) pin_player_unlock(x.p);
-    else pin_preview_unlock(x.s);
+    if (x.p) marvin_player_unlock(x.p);
+    else marvin_preview_unlock(x.s);
 }
 
 static int src_next_time(source_t x, double *t)
 {
-    return x.p ? pin_player_next_time(x.p, t) : pin_preview_next_time(x.s, t);
+    return x.p ? marvin_player_next_time(x.p, t) : marvin_preview_next_time(x.s, t);
 }
 
 static void sleep_ms(int ms)
@@ -139,7 +139,7 @@ static const char *VS =
     "}\n";
 
 /* Bilinear + clamped sampling does the DAR scaling and the chroma upsample (4:2:2 / 4:1:1 /
- * 4:2:0); the three rows are pin_yuv_to_rgb_matrix's 12 floats in order. */
+ * 4:2:0); the three rows are marvin_yuv_to_rgb_matrix's 12 floats in order. */
 static const char *FS =
     "#version 300 es\n"
     "precision highp float;\n"
@@ -259,7 +259,7 @@ static void draw(renderer_t *r, int with_frame)
     glClear(GL_COLOR_BUFFER_BIT);
     if (with_frame && r->have_frame && r->prog) {
         int x = 0, y = 0, rw = w, rh = h;
-        pin_fit_rect(r->dar_num, r->dar_den, w, h, &x, &y, &rw, &rh);
+        marvin_fit_rect(r->dar_num, r->dar_den, w, h, &x, &y, &rw, &rh);
         glViewport(x, h - y - rh, rw > 0 ? rw : 1, rh > 0 ? rh : 1);   /* GL's origin is bottom left */
         glUseProgram(r->prog);
         for (int i = 0; i < 3; i++) {
@@ -282,7 +282,7 @@ static void upload_plane(int w, int h, int stride, const uint8_t *p)
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
 
-static int upload(renderer_t *r, const pin_frame_t *f)
+static int upload(renderer_t *r, const marvin_frame_t *f)
 {
     int w = f->width, h = f->height;
     if (w <= 0 || h <= 0 || !f->plane[0] || !f->plane[1] || !f->plane[2] || !r->prog)
@@ -304,7 +304,7 @@ static int upload(renderer_t *r, const pin_frame_t *f)
     upload_plane(cw, ch, f->stride[1], f->plane[1]);
     glBindTexture(GL_TEXTURE_2D, r->tex[2]);
     upload_plane(cw, ch, f->stride[2], f->plane[2]);
-    pin_yuv_to_rgb_matrix(f->matrix, f->full_range, r->matrix);
+    marvin_yuv_to_rgb_matrix(f->matrix, f->full_range, r->matrix);
     r->dar_num = f->dar_num > 0 ? f->dar_num : 4;
     r->dar_den = f->dar_den > 0 ? f->dar_den : 3;
     r->have_frame = 1;
@@ -402,21 +402,21 @@ static void present_loop(renderer_t *r)
         apply_window(r);
         pthread_mutex_unlock(&r->mu);
 
-        double now = r->tick_pending ? (double)(r->tick_ns + r->period_ns) / 1e9 : pin_clock_now();
+        double now = r->tick_pending ? (double)(r->tick_ns + r->period_ns) / 1e9 : marvin_clock_now();
         source_t s = enter_core(r);
         if (!s.s && !s.p)
             return;
-        pin_frame_t f;
+        marvin_frame_t f;
         memset(&f, 0, sizeof(f));
         f.size = sizeof(f);
-        if (src_lock_due(s, now, &f) == PIN_OK) {
+        if (src_lock_due(s, now, &f) == MARVIN_OK) {
             int ok = upload(r, &f);
             src_unlock(s);   /* right after the upload; drawing needs only the textures */
             if (ok) {
                 draw(r, 1);
                 pthread_mutex_lock(&r->mu);
                 r->last_seq = f.seq;
-                r->last_frame_clock = pin_clock_now();
+                r->last_frame_clock = marvin_clock_now();
                 r->frame_dar_num = r->dar_num;
                 r->frame_dar_den = r->dar_den;
                 pthread_mutex_unlock(&r->mu);
@@ -561,18 +561,18 @@ MJ_FN(void, previewAttach)(JNIEnv *env, jclass c, jlong h, jlong session)
     if (!r)
         return;
     pthread_mutex_lock(&r->mu);
-    r->session = (pin_session_t *)(intptr_t)session;
+    r->session = (marvin_session_t *)(intptr_t)session;
     r->player = NULL;
     r->last_seq = 0;
     r->last_frame_clock = 0;
     if (r->session)
-        pin_preview_enable(r->session, r->visible);
+        marvin_preview_enable(r->session, r->visible);
     wake(r);
     pthread_mutex_unlock(&r->mu);
 }
 
 /* Shows a file player's pictures instead of a session's (the library's player). Detach before
- * pin_player_close(). */
+ * marvin_player_close(). */
 MJ_FN(void, previewAttachPlayer)(JNIEnv *env, jclass c, jlong h, jlong player)
 {
     (void)env; (void)c;
@@ -581,7 +581,7 @@ MJ_FN(void, previewAttachPlayer)(JNIEnv *env, jclass c, jlong h, jlong player)
         return;
     pthread_mutex_lock(&r->mu);
     r->session = NULL;
-    r->player = (pin_player_t *)(intptr_t)player;
+    r->player = (marvin_player_t *)(intptr_t)player;
     r->last_seq = 0;
     r->last_frame_clock = 0;
     wake(r);
@@ -620,7 +620,7 @@ MJ_FN(void, previewSetVisible)(JNIEnv *env, jclass c, jlong h, jboolean visible)
     pthread_mutex_lock(&r->mu);
     r->visible = visible ? 1 : 0;
     if (r->session)
-        pin_preview_enable(r->session, r->visible);
+        marvin_preview_enable(r->session, r->visible);
     wake(r);
     pthread_mutex_unlock(&r->mu);
 }
@@ -634,7 +634,7 @@ MJ_FN(jint, previewInfo)(JNIEnv *env, jclass c, jlong h, jintArray dar)
     if (!r)
         return 0;
     pthread_mutex_lock(&r->mu);
-    int recent = r->last_frame_clock > 0 && pin_clock_now() - r->last_frame_clock < 1.0;
+    int recent = r->last_frame_clock > 0 && marvin_clock_now() - r->last_frame_clock < 1.0;
     jint d[2] = { r->frame_dar_num, r->frame_dar_den };
     pthread_mutex_unlock(&r->mu);
     if (dar && (*env)->GetArrayLength(env, dar) >= 2)

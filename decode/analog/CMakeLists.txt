@@ -3,12 +3,12 @@
 #   cmake -S decode/analog -B build/wip-analog -DCMAKE_BUILD_TYPE=Release && cmake --build build/wip-analog
 # Android arm64 (anabench): decode/analog/build-android.sh
 cmake_minimum_required(VERSION 3.16)
-project(pin_analog_tools C)
+project(marvin_analog_tools C)
 set(CMAKE_C_STANDARD 11)
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 set(ENG ${ROOT}/src/engine)
-add_library(analog_engine STATIC ${ENG}/pin_anacap.c ${ENG}/pin_afit.c ${ENG}/pin_rawdec.c ${ENG}/pin_anaplay.c ${ENG}/pin_acap.c ${ENG}/pin_acapline.c ${ENG}/pin_ajoin.c ${ENG}/pin_acapout.c
-    ${ENG}/pin_aplay.c ${ENG}/pin_aplay_vcode.c ${ENG}/pin_codec.c ${ENG}/pin_fpkt.c ${ROOT}/src/core/pin_fs.c)
+add_library(analog_engine STATIC ${ENG}/marvin_anacap.c ${ENG}/marvin_afit.c ${ENG}/marvin_rawdec.c ${ENG}/marvin_anaplay.c ${ENG}/marvin_acap.c ${ENG}/marvin_acapline.c ${ENG}/marvin_ajoin.c ${ENG}/marvin_acapout.c
+    ${ENG}/marvin_aplay.c ${ENG}/marvin_aplay_vcode.c ${ENG}/marvin_codec.c ${ENG}/marvin_fpkt.c ${ROOT}/src/core/marvin_fs.c)
 target_include_directories(analog_engine PUBLIC ${ENG} ${ROOT}/src/core)
 find_package(Threads REQUIRED)
 target_link_libraries(analog_engine PUBLIC Threads::Threads)

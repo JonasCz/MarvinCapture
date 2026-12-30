@@ -17,9 +17,9 @@
  */
 
 /*
- * ctest: a capture with retry (pin_capture_opts_t.retry) goes through the retry engine
- * (pin_retry.h) without changing what reaches the file: the replay device has no deck to wind,
- * so with the test seam PIN_TEST_RETRY_REPLAY the engine holds frames back, holds a damaged
+ * ctest: a capture with retry (marvin_capture_opts_t.retry) goes through the retry engine
+ * (marvin_retry.h) without changing what reaches the file: the replay device has no deck to wind,
+ * so with the test seam MARVIN_TEST_RETRY_REPLAY the engine holds frames back, holds a damaged
  * section until it is let go (the window, or the end of the capture) and releases everything in
  * order. The file and the frame counts must be the same as without retry, for
  *   - a dv image USB dump with losses (error frames, a held section),
@@ -64,47 +64,47 @@ static int same_files(const char *a, const char *b)
 
 /* One capture of the whole replay, from its start to its end (END_OF_TAPE). */
 static void capture(const char *src, int kind_hdv, int retry, const char *base,
-                    pin_status_snapshot_t *end, int *saw_retry_on)
+                    marvin_status_snapshot_t *end, int *saw_retry_on)
 {
-    pin_test_setenv("PIN_TEST_RETRY_REPLAY", retry ? "1" : "");
+    marvin_test_setenv("MARVIN_TEST_RETRY_REPLAY", retry ? "1" : "");
     /* unpaced replay (and a 0.1 s rewind) for the run without retry, and for every run's rewind;
      * the retry run is paced again before PLAY: the capture would be over before the poll saw retry_on */
-    pin_test_setenv("PIN_REPLAY_FAST", "1");
-    pin_session_t *s = pin_test_open_replay(src);
-    pin_test_prepare_dv(s);
-    pin_status_snapshot_t snap = { .size = sizeof(snap) };
-    CHECK_EQ_I(pin_deck(s, PIN_DECK_CMD_REW), PIN_OK);
+    marvin_test_setenv("MARVIN_REPLAY_FAST", "1");
+    marvin_session_t *s = marvin_test_open_replay(src);
+    marvin_test_prepare_dv(s);
+    marvin_status_snapshot_t snap = { .size = sizeof(snap) };
+    CHECK_EQ_I(marvin_deck(s, MARVIN_DECK_CMD_REW), MARVIN_OK);
     int stopped = 0;
     for (int i = 0; i < 300 && !stopped; i++) {
-        pin_test_sleep_ms(20);
-        pin_get_status(s, &snap);
-        stopped = snap.deck == PIN_DECK_STOPPED;
+        marvin_test_sleep_ms(20);
+        marvin_get_status(s, &snap);
+        stopped = snap.deck == MARVIN_DECK_STOPPED;
     }
     CHECK(stopped);
     if (retry)
-        pin_test_setenv("PIN_REPLAY_FAST", "");
-    CHECK_EQ_I(pin_deck(s, PIN_DECK_CMD_PLAY), PIN_OK);
-    pin_capture_opts_t o;
-    pin_capture_opts_defaults(&o);
+        marvin_test_setenv("MARVIN_REPLAY_FAST", "");
+    CHECK_EQ_I(marvin_deck(s, MARVIN_DECK_CMD_PLAY), MARVIN_OK);
+    marvin_capture_opts_t o;
+    marvin_capture_opts_defaults(&o);
     snprintf(o.path, sizeof(o.path), "%s", base);
-    o.format_dv = PIN_FMT_DV_RAW;
-    o.format_hdv = PIN_FMT_HDV_TS;
+    o.format_dv = MARVIN_FMT_DV_RAW;
+    o.format_hdv = MARVIN_FMT_HDV_TS;
     o.retry = retry;
-    CHECK_EQ_I(pin_capture_start(s, &o, 1), PIN_OK);
+    CHECK_EQ_I(marvin_capture_start(s, &o, 1), MARVIN_OK);
     *saw_retry_on = 0;
     for (int i = 0; i < 3000; i++) {
-        pin_test_sleep_ms(20);
-        pin_get_status(s, &snap);
+        marvin_test_sleep_ms(20);
+        marvin_get_status(s, &snap);
         if (snap.retry_on)
             *saw_retry_on = 1;
-        if (snap.stop_reason != PIN_STOP_NONE && snap.state == PIN_STATE_READY)
+        if (snap.stop_reason != MARVIN_STOP_NONE && snap.state == MARVIN_STATE_READY)
             break;
     }
-    CHECK_EQ_I(snap.stop_reason, PIN_STOP_END_OF_TAPE);
+    CHECK_EQ_I(snap.stop_reason, MARVIN_STOP_END_OF_TAPE);
     memset(end, 0, sizeof(*end));
     end->size = sizeof(*end);
-    CHECK_EQ_I(pin_get_capture_end_status(s, end), PIN_OK);
-    pin_close(s);
+    CHECK_EQ_I(marvin_get_capture_end_status(s, end), MARVIN_OK);
+    marvin_close(s);
     (void)kind_hdv;
 }
 
@@ -115,7 +115,7 @@ static void compare(const char *src, int hdv, const char *ext)
     snprintf(b, sizeof(b), "rt_on.%s", ext);
     remove(a);
     remove(b);
-    pin_status_snapshot_t off, on;
+    marvin_status_snapshot_t off, on;
     int r_off = 0, r_on = 0;
     capture(src, hdv, 0, "rt_off", &off, &r_off);
     capture(src, hdv, 1, "rt_on", &on, &r_on);
@@ -149,37 +149,37 @@ static void rescue(const char *src)
 {
     remove("rt_bad-0001.mov");
     remove("rt_bad-0001-rest.m2t");
-    pin_test_setenv("PIN_TEST_RETRY_REPLAY", "1");
-    pin_test_setenv("PIN_TEST_RETRY_DAMAGE", "0.1-0.2");
-    pin_test_setenv("PIN_TEST_WRITE_FAIL_AFTER", "300000");
-    pin_test_setenv("PIN_TEST_WRITER_QUEUE", "2000000");   /* or all of it is queued before the file fails */
-    pin_test_setenv("PIN_REPLAY_FAST", "");
-    pin_session_t *s = pin_test_open_replay(src);
-    pin_test_prepare_dv(s);
-    CHECK_EQ_I(pin_deck(s, PIN_DECK_CMD_PLAY), PIN_OK);
-    pin_capture_opts_t o;
-    pin_capture_opts_defaults(&o);
+    marvin_test_setenv("MARVIN_TEST_RETRY_REPLAY", "1");
+    marvin_test_setenv("MARVIN_TEST_RETRY_DAMAGE", "0.1-0.2");
+    marvin_test_setenv("MARVIN_TEST_WRITE_FAIL_AFTER", "300000");
+    marvin_test_setenv("MARVIN_TEST_WRITER_QUEUE", "2000000");  /* or all of it is queued before the file fails */
+    marvin_test_setenv("MARVIN_REPLAY_FAST", "");
+    marvin_session_t *s = marvin_test_open_replay(src);
+    marvin_test_prepare_dv(s);
+    CHECK_EQ_I(marvin_deck(s, MARVIN_DECK_CMD_PLAY), MARVIN_OK);
+    marvin_capture_opts_t o;
+    marvin_capture_opts_defaults(&o);
     snprintf(o.path, sizeof(o.path), "rt_bad");
-    o.format_hdv = PIN_FMT_HDV_MOV;
+    o.format_hdv = MARVIN_FMT_HDV_MOV;
     o.retry = 1;
-    o.retry_mode = PIN_RETRY_WHOLE_TAPE;
+    o.retry_mode = MARVIN_RETRY_WHOLE_TAPE;
     o.retry_ignore_s = 0;
-    CHECK_EQ_I(pin_capture_start(s, &o, 1), PIN_OK);
-    pin_status_snapshot_t snap = { .size = sizeof(snap) };
+    CHECK_EQ_I(marvin_capture_start(s, &o, 1), MARVIN_OK);
+    marvin_status_snapshot_t snap = { .size = sizeof(snap) };
     for (int i = 0; i < 3000; i++) {
-        pin_test_sleep_ms(20);
-        pin_get_status(s, &snap);
-        if (snap.stop_reason != PIN_STOP_NONE && snap.state == PIN_STATE_READY)
+        marvin_test_sleep_ms(20);
+        marvin_get_status(s, &snap);
+        if (snap.stop_reason != MARVIN_STOP_NONE && snap.state == MARVIN_STATE_READY)
             break;
     }
     printf("rescue: %s\n", snap.stop_text);
-    CHECK_EQ_I(snap.stop_reason, PIN_STOP_WRITE_ERROR);
+    CHECK_EQ_I(snap.stop_reason, MARVIN_STOP_WRITE_ERROR);
     CHECK(strstr(snap.stop_text, "-rest.m2t") != NULL);
     CHECK(file_size("rt_bad-0001-rest.m2t") > 100000);
-    pin_close(s);
-    pin_test_setenv("PIN_TEST_RETRY_DAMAGE", "");
-    pin_test_setenv("PIN_TEST_WRITE_FAIL_AFTER", "");
-    pin_test_setenv("PIN_TEST_WRITER_QUEUE", "");
+    marvin_close(s);
+    marvin_test_setenv("MARVIN_TEST_RETRY_DAMAGE", "");
+    marvin_test_setenv("MARVIN_TEST_WRITE_FAIL_AFTER", "");
+    marvin_test_setenv("MARVIN_TEST_WRITER_QUEUE", "");
     remove("rt_bad-0001.mov");
     remove("rt_bad-0001-rest.m2t");
 }
@@ -187,12 +187,12 @@ static void rescue(const char *src)
 int main(int argc, char **argv)
 {
     CHECK(argc == 3);
-    pin_test_require_fixture(argv[1]);
-    pin_test_require_fixture(argv[2]);
+    marvin_test_require_fixture(argv[1]);
+    marvin_test_require_fixture(argv[2]);
     compare(argv[1], 0, "dv");
     compare(argv[2], 1, "m2t");
     rescue(argv[2]);
-    pin_test_setenv("PIN_TEST_RETRY_REPLAY", "");
-    pin_test_setenv("PIN_REPLAY_FAST", "");
+    marvin_test_setenv("MARVIN_TEST_RETRY_REPLAY", "");
+    marvin_test_setenv("MARVIN_REPLAY_FAST", "");
     return 0;
 }

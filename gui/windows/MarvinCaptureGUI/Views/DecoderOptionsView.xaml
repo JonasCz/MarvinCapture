@@ -6,8 +6,8 @@
 
     <!-- The analog panel's Additional options, in the Flyout of the gear under the sliders: the video
          standard (locked while capturing), the decoder choice (hardware / software) and that decoder's
-         options (live, like the sliders; the list is the core's, pin_decoder_option_list), each shown as
-         the core says (pin_control_kind) with the core's labels, value texts, group headers, notes and help. -->
+         options (live, like the sliders; the list is the core's, marvin_decoder_option_list), each shown as
+         the core says (marvin_control_kind) with the core's labels, value texts, group headers, notes and help. -->
     <StackPanel Spacing="12" Width="340">
         <!-- hardware or software decoder; the options below are that decoder's -->
         <StackPanel Spacing="4" Background="Transparent" ToolTipService.ToolTip="{x:Bind VM.DecoderChoice.Help}"

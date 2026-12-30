@@ -16,11 +16,11 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pout_avc: the AV/C target. The commands are the bytes src/engine/pin_deck.c
- * sends (pin_deck_build_cmd, CMD_STATE, CMD_TIMECODE); they are copied here as
- * constants because pin_deck.c lives in the libusb part of the engine, and so
+/* pout_avc: the AV/C target. The commands are the bytes src/engine/marvin_deck.c
+ * sends (marvin_deck_build_cmd, CMD_STATE, CMD_TIMECODE); they are copied here as
+ * constants because marvin_deck.c lives in the libusb part of the engine, and so
  * are the two parsers the capture side applies to the answers
- * (pin_deck_state_from_avc, pin_deck_parse_timecode). If either side changes,
+ * (marvin_deck_state_from_avc, marvin_deck_parse_timecode). If either side changes,
  * this test must follow. */
 
 #include "pout_avc.h"
@@ -41,7 +41,7 @@ static int g_failures = 0;
  * 00:59:59:24 is not on the tape). */
 #define REC_LEN 750
 #define REC_B_START_FRAMES (3600 * 25)
-static int fake_tc_of_frame(void *ctx, int64_t f, pin_tc_t *tc)
+static int fake_tc_of_frame(void *ctx, int64_t f, marvin_tc_t *tc)
 {
     (void)ctx;
     if (f < 0 || f >= 2 * REC_LEN)
@@ -54,7 +54,7 @@ static int fake_tc_of_frame(void *ctx, int64_t f, pin_tc_t *tc)
     tc->sep = ':';
     return 0;
 }
-static int64_t fake_frame_of_tc(void *ctx, const pin_tc_t *tc)
+static int64_t fake_frame_of_tc(void *ctx, const marvin_tc_t *tc)
 {
     (void)ctx;
     int64_t n = (((int64_t)tc->h * 60 + tc->m) * 60 + tc->s) * 25 + tc->f;
@@ -73,17 +73,17 @@ static void fake_ops(pout_tape_ops_t *ops)
     ops->frame_of_tc = fake_frame_of_tc;
 }
 
-/* pin_deck.c, pin_deck_build_cmd() */
+/* marvin_deck.c, marvin_deck_build_cmd() */
 static const uint8_t CMD_PLAY[4]  = { 0x00, 0x20, 0xc3, 0x75 };
 static const uint8_t CMD_PAUSE[4] = { 0x00, 0x20, 0xc3, 0x7d };
 static const uint8_t CMD_STOP[4]  = { 0x00, 0x20, 0xc4, 0x60 };
 static const uint8_t CMD_FF[4]    = { 0x00, 0x20, 0xc4, 0x75 };
 static const uint8_t CMD_REW[4]   = { 0x00, 0x20, 0xc4, 0x65 };
-/* pin_deck.c, CMD_STATE and CMD_TIMECODE */
+/* marvin_deck.c, CMD_STATE and CMD_TIMECODE */
 static const uint8_t CMD_STATE[4]    = { 0x01, 0x20, 0xd0, 0x7f };
 static const uint8_t CMD_TIMECODE[8] = { 0x01, 0x20, 0x51, 0x71, 0xff, 0xff, 0xff, 0xff };
 
-/* pin_deck.c, pin_deck_state_from_avc(), with the api's pin_deck_state_t spelled as letters */
+/* marvin_deck.c, marvin_deck_state_from_avc(), with the api's marvin_deck_state_t spelled as letters */
 enum { ST_UNKNOWN, ST_STOPPED, ST_PLAYING, ST_PAUSED, ST_FF, ST_REW, ST_REC };
 static int state_from_avc(uint8_t op, uint8_t mode)
 {
@@ -107,7 +107,7 @@ static int state_from_avc(uint8_t op, uint8_t mode)
     return ST_UNKNOWN;
 }
 
-/* pin_deck.c, pin_deck_parse_timecode(): frame, second, minute, hour, one BCD byte each */
+/* marvin_deck.c, marvin_deck_parse_timecode(): frame, second, minute, hour, one BCD byte each */
 static int parse_timecode(const uint8_t *resp, int rl, int out[5])
 {
     if (rl < 8 || resp[1] != 0x20 || resp[2] != 0x51 || (resp[0] != 0x0c && resp[0] != 0x0b))
@@ -225,7 +225,7 @@ static void test_transport(void)
     static const uint8_t st_play[] = { 0x0c, 0x20, 0xc3, 0x75 };
     EXPECT(11.5, CMD_STATE, st_play, "state: PLAY stable");
     n = tx(11.5, CMD_STATE, 4, r);
-    CHECK(state_from_avc(r[2], r[3]) == ST_PLAYING, "pin_deck_state_from_avc says playing");
+    CHECK(state_from_avc(r[2], r[3]) == ST_PLAYING, "marvin_deck_state_from_avc says playing");
 
     static const uint8_t ok_pause[] = { 0x09, 0x20, 0xc3, 0x7d };
     EXPECT(12.0, CMD_PAUSE, ok_pause, "PAUSE accepted");
@@ -293,7 +293,7 @@ static void test_timecode(void)
     n = tx(10.0, CMD_TIMECODE, 8, r);
     CHECK(n == 8 && r[0] == 0x0c && r[3] == 0x71, "TIME CODE status is stable");
     CHECK(parse_timecode(r, n, tc) == 0 && tc[0] == 3 && tc[1] == 12 && tc[2] == 0 && tc[3] == 0 && tc[4] == 0,
-          "pin_deck_parse_timecode reads 00:00:12:03");
+          "marvin_deck_parse_timecode reads 00:00:12:03");
     static const uint8_t bytes[] = { 0x0c, 0x20, 0x51, 0x71, 0x03, 0x12, 0x00, 0x00 };
     CHECK(is(r, n, bytes, sizeof(bytes)), "BCD, frame first and hour last, as the Canon sends it");
 

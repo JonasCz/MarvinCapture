@@ -2,8 +2,8 @@
 
 The contract between the common HDL (`fpga/common`: `pkt_in.v`, `rec_fifo.v`, `crc32_8.v`, `regs_common.v`,
 `rec_out.v`, `fx2_out_rd.v`; acap / araw: `fpga/acap/acap_fifo.v`, `acap_pkt.v`, `acap_aud.v`) and the host
-(`src/engine/pin_fpkt.*` parses, `src/engine/pin_ajoin.*` joins acap / araw audio and video,
-`src/core/pinnacle_fpkt.*` reads the USB). Format version 2 in acap / araw / usbtest, 1 in dv, dvout and aplay. It
+(`src/engine/marvin_fpkt.*` parses, `src/engine/marvin_ajoin.*` joins acap / araw audio and video,
+`src/core/marvin_hw_fpkt.*` reads the USB). Format version 2 in acap / araw / usbtest, 1 in dv, dvout and aplay. It
 applies to every image of ours: dv, dvout, acap, araw, aplay
 ([fpga-images.md](fpga-images.md)). Each image defines its own record types and image registers
 (0x20 and up): [fpga-dv.md](fpga-dv.md), [fpga-acap.md](fpga-acap.md), [fpga-aplay.md](fpga-aplay.md).
@@ -104,7 +104,7 @@ the FX2, the clock-domain FIFOs and the PCI path.
 **Stream types:** 0 status, 1 1394 isochronous, 2 1394 async / event, 3 video, 4 audio, 5 raw samples,
 6 monitor / trace, 7 test pattern; 8-15 reserved.
 
-**Design ids:** 1 dv, 2 acap, 3 aplay, 4 araw, 5 dvout, 6 usbtest ([fpga-usbtest.md](fpga-usbtest.md)) (`pin_fpkt.h`, `pin_images.h`). 0 and 0xF are never used.
+**Design ids:** 1 dv, 2 acap, 3 aplay, 4 araw, 5 dvout, 6 usbtest ([fpga-usbtest.md](fpga-usbtest.md)) (`marvin_fpkt.h`, `marvin_images.h`). 0 and 0xF are never used.
 0xD and 0xE belonged to test images that were removed on 2026-12-20; they are free but not reused.
 
 ## Records
@@ -198,12 +198,12 @@ when it starts streaming. So a crashed or re-opened host never leaves an image s
 
 ## Host side
 
-- `pinnacle_fpkt` keeps transfers queued on both endpoints (per-mode transfer size and count) and hands every
+- `marvin_hw_fpkt` keeps transfers queued on both endpoints (per-mode transfer size and count) and hands every
   completed transfer to the parser (acap / araw also take audio: from EP 0x81 or, direct route, the audio
-  packets on EP 0x86; `pin_ajoin_feed` sorts them, and `pin_fpkt_one_endpoint` then expects the video on EP
+  packets on EP 0x86; `marvin_ajoin_feed` sorts them, and `marvin_fpkt_one_endpoint` then expects the video on EP
   0x82 only); a zero-length completion is counted and the read resubmitted. The data of a
   read cancelled at the stop is delivered too.
-- `pin_fpkt` checks each packet (CRC first, then the design's format version, design id, offset, stream type;
+- `marvin_fpkt` checks each packet (CRC first, then the design's format version, design id, offset, stream type;
   so an acap / araw dump from before HDL revision 8, version 1, is refused), merges the two
   endpoints per stream and rebuilds the records. A packet ahead of the next expected sequence number is held
   until the missing one arrives on the other endpoint, until both endpoints have delivered a later packet of

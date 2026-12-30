@@ -23,7 +23,7 @@
 #include <libavutil/pixfmt.h>
 #include <string.h>
 
-void pin_hwenc_yuyv_to_422p(const uint8_t *yuyv, int width, int height, AVFrame *dst)
+void marvin_hwenc_yuyv_to_422p(const uint8_t *yuyv, int width, int height, AVFrame *dst)
 {
     for (int y = 0; y < height; y++) {
         const uint8_t *src = yuyv + (size_t)y * width * 2;
@@ -81,7 +81,7 @@ static void double_row(const uint8_t *in, int n, uint8_t *out)
     }
 }
 
-int pin_hwenc_to_420(const AVFrame *src, AVFrame *dst, int field_aware)
+int marvin_hwenc_to_420(const AVFrame *src, AVFrame *dst, int field_aware)
 {
     const int w = src->width, h = src->height;
     if (w <= 0 || h <= 0 || (w & 3) || (h & 3) || dst->width != w || dst->height != h)

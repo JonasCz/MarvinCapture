@@ -2,7 +2,7 @@
 
 # Retry: a model of the deck, and the fastest plan (design, not implemented)
 
-Proposal of 2026-12-28 for `src/engine/pin_retry.c`. Nothing here is in the code. What the code does today: [../retry.md](../retry.md).
+Proposal of 2026-12-28 for `src/engine/marvin_retry.c`. Nothing here is in the code. What the code does today: [../retry.md](../retry.md).
 
 Goals, in this order: no frame lost, doubled or out of order, whatever the deck does; nothing specific to one camera, also for quirks
 not seen yet; as little time as possible; as little wear of deck and tape as possible.
@@ -243,7 +243,7 @@ Until step 5: automatic could stop turning to the whole tape at all, a change of
 ## Review notes
 
 - Checked against the log: the times of the whole-tape pass, the damage in it, slow play sent about 5 s after PLAY whatever the
-  distance, "retry cycle 225.1 s" at the end, `pin_get_status` waiting 400 s (the build before `finish_file()` released the lock).
+  distance, "retry cycle 225.1 s" at the end, `marvin_get_status` waiting 400 s (the build before `finish_file()` released the lock).
 - Not checked: the time estimates,  and why slow play starts early (probably `LEAD_BLIND_S` with concealed frames).
 - The stopgaps of 2026-12-28 learn nothing: a deck that starts late costs an extra wind in every section.
 - New in the random decks since: a deck that plays on while it says that it winds. It lost tape on 332 of 4000 decks; fixed.

@@ -18,7 +18,7 @@
 
 /*
  * HDV (MPEG-2 transport stream) to MOV or MKV, written live, every GOP checked by decoding it,
- * damaged GOPs repaired (PIN_FMT_HDV_MOV, PIN_FMT_HDV_MKV). docs/reference/hdv.md ("MOV and MKV") has the
+ * damaged GOPs repaired (MARVIN_FMT_HDV_MOV, MARVIN_FMT_HDV_MKV). docs/reference/hdv.md ("MOV and MKV") has the
  * whole story; hdv_demux.h the three stages of the HDV pipeline, of which this file is the
  * third, the MPEG-2 output:
  *
@@ -43,12 +43,12 @@
  * things: audio by its PTS through the GOP it belongs to (drain_audio()), silence (made once
  * with the MP2 encoder) where audio is missing or damaged, overlapping audio dropped.
  *
- * Counts (pin_sink_status_t): frames_out, frames_error (re-encoded, or played with silenced
+ * Counts (marvin_sink_status_t): frames_out, frames_error (re-encoded, or played with silenced
  * audio), frames_repeated; final_status gets them at close. Too much waiting in front of the
- * decoder, the encoders or the muxer: the sink fails (PIN_ERR_CODEC, reencode_behind) and the
+ * decoder, the encoders or the muxer: the sink fails (MARVIN_ERR_CODEC, reencode_behind) and the
  * capture ends.
  *
- * The third output, PIN_FMT_HDV_TS_REPAIR (m->fix), keeps the transport stream itself: the same check
+ * The third output, MARVIN_FMT_HDV_TS_REPAIR (m->fix), keeps the transport stream itself: the same check
  * and the same repairs, but no muxer and no timeline of its own. hdv_tsfix.h holds the packets as they
  * came; a GOP that is whole goes out as it came, a repair (and the GOP after it, where its leading B
  * pictures went into the repair) replaces the video packets, on the camera's clock, and the audio is
@@ -60,16 +60,16 @@
  * What stays here: the passthrough / repair decision, the MPEG-2 encoder and the muxing.
  */
 
-#include "pin_sink.h"
-#include "pin_thread_boost.h"
+#include "marvin_sink.h"
+#include "marvin_thread_boost.h"
 #include "sinks_internal.h"
 #include "hdv_demux.h"
 #include "hdv_decode.h"
 #include "hdv_tsfix.h"
-#include "../core/pin_log.h"
-#include "../core/pin_fs.h"
-#include "../engine/pin_stop.h"
-#include "../engine/pin_format_opts.h"
+#include "../core/marvin_log.h"
+#include "../core/marvin_fs.h"
+#include "../engine/marvin_stop.h"
+#include "../engine/marvin_format_opts.h"
 
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
@@ -87,8 +87,8 @@
 
 #define NOPTS AV_NOPTS_VALUE
 #define SPAN_MAX_SECONDS 2.0         /* a longer span is handed to a worker in parts */
-#define PEND_LIMIT PIN_HDVMUX_PEND_LIMIT  /* bytes waiting in front of the muxer: the repair is behind */
-#define GQ_LIMIT PIN_HDVMUX_GQ_LIMIT      /* bytes waiting for the decode thread: the check is behind */
+#define PEND_LIMIT MARVIN_HDVMUX_PEND_LIMIT /* bytes waiting in front of the muxer: the repair is behind */
+#define GQ_LIMIT MARVIN_HDVMUX_GQ_LIMIT     /* bytes waiting for the decode thread: the check is behind */
 #define MAX_HELD_SECONDS 6.0         /* decoded frames waiting for an encoder: the repair is behind */
 #define MAX_WORKERS 3
 
@@ -150,8 +150,8 @@ typedef struct item {
 } item_t;
 
 typedef struct {
-    pin_format_t format;
-    pin_sink_params_t params;
+    marvin_format_t format;
+    marvin_sink_params_t params;
     char path[1200];
 
     /* ---- the writer thread (write_unit) */
@@ -176,7 +176,7 @@ typedef struct {
     int a_sr, a_ch, a_kbps;    /* the first audio frame's */
     int pmt_audio;             /* hdv_demux_pmt_audio(): does the stream say it has audio */
     uint64_t pend_shared;      /* pend_bytes, for get_status() */
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
 
     /* ---- the decode thread: decode, decide, mux */
     hdv_decoder_t *dec;        /* stage 2: every picture decoded (hdv_decode.h) */
@@ -227,19 +227,19 @@ typedef struct {
     int test_delay_ms;    /* tests: each repair takes this much longer */
 } hdvmux_t;
 
-static void set_error(hdvmux_t *m, pin_status_t err)
+static void set_error(hdvmux_t *m, marvin_status_t err)
 {
     pthread_mutex_lock(&m->lock);
-    if (m->st.last_error == PIN_OK)
+    if (m->st.last_error == MARVIN_OK)
         m->st.last_error = err;
     pthread_cond_broadcast(&m->dec_wake);
     pthread_mutex_unlock(&m->lock);
 }
 
-static pin_status_t get_error(hdvmux_t *m)
+static marvin_status_t get_error(hdvmux_t *m)
 {
     pthread_mutex_lock(&m->lock);
-    pin_status_t e = m->st.last_error;
+    marvin_status_t e = m->st.last_error;
     pthread_mutex_unlock(&m->lock);
     return e;
 }
@@ -248,31 +248,31 @@ static pin_status_t get_error(hdvmux_t *m)
 static void behind(hdvmux_t *m, const char *what)
 {
     pthread_mutex_lock(&m->lock);
-    int first = m->st.last_error == PIN_OK;
+    int first = m->st.last_error == MARVIN_OK;
     if (first) {
         m->st.reencode_behind = 1;
-        m->st.last_error = PIN_ERR_CODEC;
+        m->st.last_error = MARVIN_ERR_CODEC;
     }
     pthread_cond_broadcast(&m->dec_wake);
     pthread_mutex_unlock(&m->lock);
     if (first)
-        pin_logf(PIN_LOG_ERROR, "sink_hdvmux: %s cannot keep up with the capture\n", what);
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hdvmux: %s cannot keep up with the capture\n", what);
 }
 
-/* Something the file must have is missing: the sink fails on purpose (pin_stop.h), the capture
+/* Something the file must have is missing: the sink fails on purpose (marvin_stop.h), the capture
  * ends with an error that says what. */
 static void fail_on_purpose(hdvmux_t *m, int reason, const char *what)
 {
     pthread_mutex_lock(&m->lock);
-    int first = m->st.last_error == PIN_OK;
+    int first = m->st.last_error == MARVIN_OK;
     if (first) {
         m->st.fail_reason = reason;
-        m->st.last_error = PIN_ERR_CODEC;
+        m->st.last_error = MARVIN_ERR_CODEC;
     }
     pthread_cond_broadcast(&m->dec_wake);
     pthread_mutex_unlock(&m->lock);
     if (first)
-        pin_logf(PIN_LOG_ERROR, "sink_hdvmux: capture failed: %s\n", what);
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hdvmux: capture failed: %s\n", what);
 }
 
 /* ------------------------------------------------------------- workers -- */
@@ -353,11 +353,11 @@ static AVCodecContext *open_encoder(const hdvmux_t *m, const job_t *j)
     int rc = avcodec_open2(e, c, &o);
     av_dict_free(&o);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_hdvmux: opening the MPEG-2 encoder failed (%s): %dx%d, %d/%d fps, "
-                 "%lld bit/s, buffer %d, GOP %d, profile/level %02x, q scale %d, intra VLC %d, "
-                 "alternate scan %d, DC precision %d\n", av_err2str(rc), e->width, e->height,
-                 si->fps_num, si->fps_den, (long long)br, e->rc_buffer_size, e->gop_size,
-                 (unsigned)si->profile_level, si->q_scale_type, si->intra_vlc, si->alt_scan, si->intra_dc);
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hdvmux: opening the MPEG-2 encoder failed (%s): %dx%d, %d/%d fps, "
+                    "%lld bit/s, buffer %d, GOP %d, profile/level %02x, q scale %d, intra VLC %d, "
+                    "alternate scan %d, DC precision %d\n", av_err2str(rc), e->width, e->height,
+                    si->fps_num, si->fps_den, (long long)br, e->rc_buffer_size, e->gop_size,
+                    (unsigned)si->profile_level, si->q_scale_type, si->intra_vlc, si->alt_scan, si->intra_dc);
         avcodec_free_context(&e);
     }
     return e;
@@ -503,7 +503,7 @@ static int make_silence(hdvmux_t *m, int sr, int ch, int kbps)
     }
 out:
     if (!ok)
-        pin_logf(PIN_LOG_WARN, "sink_hdvmux: no MP2 silence (encoder), gaps stay gaps\n");
+        marvin_logf(MARVIN_LOG_WARN, "sink_hdvmux: no MP2 silence (encoder), gaps stay gaps\n");
     avcodec_free_context(&e);
     av_frame_free(&f);
     av_packet_free(&pkt);
@@ -518,7 +518,7 @@ static int open_audio_decoder(hdvmux_t *m)
     m->aframe = av_frame_alloc();
     if (m->adec && m->aframe && avcodec_open2(m->adec, c, NULL) >= 0)
         return 0;
-    pin_logf(PIN_LOG_ERROR, "sink_hdvmux: the MP2 decoder does not open\n");
+    marvin_logf(MARVIN_LOG_ERROR, "sink_hdvmux: the MP2 decoder does not open\n");
     return -1;
 }
 
@@ -548,13 +548,13 @@ static int write_header(hdvmux_t *m, const hdv_seq_t *si)
     cp->color_space = AVCOL_SPC_BT709;
     cp->color_range = AVCOL_RANGE_MPEG;
     int sn, sd;
-    pin_sink_sar_for(PIN_KIND_HDV, 1, m->params.aspect, si->width, si->height, &sn, &sd);
+    marvin_sink_sar_for(MARVIN_KIND_HDV, 1, m->params.aspect, si->width, si->height, &sn, &sd);
     cp->sample_aspect_ratio = (AVRational){ sn, sd };
     v->sample_aspect_ratio = (AVRational){ sn, sd };
     v->time_base = (AVRational){ si->fps_den, si->fps_num };
     v->avg_frame_rate = (AVRational){ si->fps_num, si->fps_den };
     v->r_frame_rate = v->avg_frame_rate;
-    if (m->format == PIN_FMT_HDV_MOV) {
+    if (m->format == MARVIN_FMT_HDV_MOV) {
         cp->codec_tag = hdv_tag(si);
         /* else the muxer takes the XDCAM tag of the raster (xdv3 for 1440x1080i50) */
         m->fmt->strict_std_compliance = FF_COMPLIANCE_UNOFFICIAL;
@@ -598,12 +598,12 @@ static int write_header(hdvmux_t *m, const hdv_seq_t *si)
     if (m->params.title[0])
         av_dict_set(&m->fmt->metadata, "title", m->params.title, 0);
     if (m->params.timecode_track &&
-        (!m->tc_known || pin_sink_set_timecode(v, m->tc_h, m->tc_m, m->tc_s, m->tc_f, m->tc_drop, m->tc_back) != 0))
-        pin_logf(PIN_LOG_INFO, "sink_hdvmux: no timecode at the start, the file gets none\n");
+        (!m->tc_known || marvin_sink_set_timecode(v, m->tc_h, m->tc_m, m->tc_s, m->tc_f, m->tc_drop, m->tc_back) != 0))
+        marvin_logf(MARVIN_LOG_INFO, "sink_hdvmux: no timecode at the start, the file gets none\n");
     /* the camera's local time, no zone known: not as creation_time, which is UTC. MOV: the "day" text,
      * Matroska: its tag for when something was recorded */
     if (m->rec_date[0])
-        av_dict_set(&m->fmt->metadata, m->format == PIN_FMT_HDV_MOV ? "date" : "DATE_RECORDED", m->rec_date, 0);
+        av_dict_set(&m->fmt->metadata, m->format == MARVIN_FMT_HDV_MOV ? "date" : "DATE_RECORDED", m->rec_date, 0);
     if (avformat_write_header(m->fmt, NULL) < 0)
         return -1;
     m->header_written = 1;
@@ -615,7 +615,7 @@ static void mux(hdvmux_t *m, AVPacket *pkt, AVStream *s, AVRational from)
     pkt->stream_index = s->index;
     av_packet_rescale_ts(pkt, from, s->time_base);
     if (av_interleaved_write_frame(m->fmt, pkt) < 0)
-        set_error(m, PIN_ERR_IO);
+        set_error(m, MARVIN_ERR_IO);
     if (m->fmt->pb) {
         uint64_t b = (uint64_t)avio_tell(m->fmt->pb);
         pthread_mutex_lock(&m->lock);
@@ -639,7 +639,7 @@ static void mark_error(hdvmux_t *m, int64_t a, int64_t b, int kind)
             cap *= 2;
         uint8_t *e = realloc(m->eflag, cap);
         if (!e) {
-            set_error(m, PIN_ERR_NOMEM);   /* the count would be wrong from here on */
+            set_error(m, MARVIN_ERR_NOMEM);  /* the count would be wrong from here on */
             return;
         }
         memset(e + m->eflag_cap, 0, cap - m->eflag_cap);
@@ -699,7 +699,7 @@ static int put_audio_frame(hdvmux_t *m, const uint8_t *d, int len, int sr)
     if (silenced < 0) {
         /* a frame left out would make all later audio play early */
         av_packet_free(&pkt);
-        set_error(m, PIN_ERR_NOMEM);
+        set_error(m, MARVIN_ERR_NOMEM);
         return 0;
     }
     pkt->pts = pkt->dts = m->a_pos;
@@ -855,7 +855,7 @@ static void fix_item(hdvmux_t *m, item_t *it)
         int sr = m->a_sr, ch = m->a_ch, kbps = m->a_kbps;
         pthread_mutex_unlock(&m->lock);
         if (sr > 0 && make_silence(m, sr, ch, kbps) && hdv_tsfix_silence(m->fix, m->silence, (size_t)m->silence_len) < 0)
-            set_error(m, PIN_ERR_NOMEM);
+            set_error(m, MARVIN_ERR_NOMEM);
     }
     if (it->jump)
         hdv_tsfix_jump(m->fix);
@@ -896,7 +896,7 @@ static void fix_item(hdvmux_t *m, item_t *it)
         free(au);
     }
     if (rc < 0)
-        set_error(m, PIN_ERR_IO);
+        set_error(m, MARVIN_ERR_IO);
 }
 
 /* hdv_tsfix_cb_t: packets for the file. */
@@ -933,7 +933,7 @@ static void fix_silenced(void *user, int64_t pts, int n, int sr)
 /* Writes the items at the head of the queue that are ready (final: waits for the repairs). */
 static void drain(hdvmux_t *m, int final, const hdv_seq_t *si)
 {
-    while (m->head && get_error(m) == PIN_OK) {
+    while (m->head && get_error(m) == MARVIN_OK) {
         item_t *it = m->head;
         if (it->kind == ITEM_SPAN) {
             pthread_mutex_lock(&m->lock);
@@ -964,21 +964,21 @@ static void drain(hdvmux_t *m, int final, const hdv_seq_t *si)
              * short capture that ends inside the 2 s keeps its pictures). */
             if (!have_audio && !final && pmt_audio != 0) {
                 m->header_failed = 1;
-                fail_on_purpose(m, PIN_SINK_FAIL_NO_AUDIO, "the HDV stream carries no audio "
+                fail_on_purpose(m, MARVIN_SINK_FAIL_NO_AUDIO, "the HDV stream carries no audio "
                                 "(none in the first 2 seconds)");
                 return;
             }
             int hrc = write_header(m, si);
             if (hrc == -2) {
                 m->header_failed = 1;
-                fail_on_purpose(m, PIN_SINK_FAIL_AUDIO_ENCODER, "no MP2 encoder for the silence "
+                fail_on_purpose(m, MARVIN_SINK_FAIL_AUDIO_ENCODER, "no MP2 encoder for the silence "
                                 "that fills gaps in the audio");
                 return;
             }
             if (hrc < 0) {
                 m->header_failed = 1;
-                set_error(m, PIN_ERR_IO);
-                pin_logf(PIN_LOG_ERROR, "sink_hdvmux: writing the file header failed\n");
+                set_error(m, MARVIN_ERR_IO);
+                marvin_logf(MARVIN_LOG_ERROR, "sink_hdvmux: writing the file header failed\n");
                 return;
             }
         }
@@ -1009,10 +1009,10 @@ static void drain(hdvmux_t *m, int final, const hdv_seq_t *si)
                 mux(m, q, m->vst, vtb);
             }
         } else {
-            set_error(m, PIN_ERR_CODEC);
-            pin_logf(PIN_LOG_ERROR, "sink_hdvmux: %s: re-encoding damaged HDV pictures failed: the file ends "
-                     "at frame %lld, %d frame(s) of the repair and everything after them are missing\n",
-                     m->path, (long long)it->out_start, it->frames);
+            set_error(m, MARVIN_ERR_CODEC);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_hdvmux: %s: re-encoding damaged HDV pictures failed: the file ends "
+                        "at frame %lld, %d frame(s) of the repair and everything after them are missing\n",
+                        m->path, (long long)it->out_start, it->frames);
         }
         m->any_written = 1;
         m->video_end = it->out_start + it->frames;
@@ -1200,9 +1200,9 @@ static void span_close(hdvmux_t *m, int64_t next_cam, const hdv_seq_t *si)
     m->last_cam_end = origin != NOPTS ? origin + (int64_t)llround(total * m->dur) : NOPTS;
     m->spans++;
     m->pics_reencoded += (uint64_t)npics + (uint64_t)lead;
-    pin_logf(PIN_LOG_INFO, "sink_hdvmux: re-encoding %d picture(s) as %d frame(s) at frame %lld "
-             "(%d repeated for lost pictures)\n", npics + lead, total, (long long)it->out_start,
-             repeated);
+    marvin_logf(MARVIN_LOG_INFO, "sink_hdvmux: re-encoding %d picture(s) as %d frame(s) at frame %lld "
+                "(%d repeated for lost pictures)\n", npics + lead, total, (long long)it->out_start,
+                repeated);
     enqueue(m, it);
     pthread_mutex_lock(&m->lock);
     m->frames_held -= collected;  /* they are the job's slots now (or gone) */
@@ -1407,7 +1407,7 @@ static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
      * its last picture, so they are a repair of their own. */
     if (valid && !no_ref && !gap && !dec_bad && !m->prev_pass_ok && !m->span && lead > 0 && !closed) {
         if (!(m->span = span_new(m))) {
-            set_error(m, PIN_ERR_NOMEM);
+            set_error(m, MARVIN_ERR_NOMEM);
             return;
         }
         item_packets(m->span, g);
@@ -1424,17 +1424,17 @@ static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
                                    gp->p[i].tr, gp->p[i].damaged ? "!" : "",
                                    gp->p[i].pts == NOPTS ? "?" : "", g->frames[i] ? "" : "-");
         t[tl] = 0;
-        pin_logf(PIN_LOG_DEBUG, "sink_hdvmux: GOP %d at frame %lld:%s%s%s%s%s%s\n", m->gops_seen,
-                 (long long)m->frame_pos, t, valid ? "" : " (damaged)", dec_bad ? " (decoder)" : "",
-                 gap ? " (pictures missing before)" : "", jump ? " (clock jump)" : "",
-                 closed ? " (closed)" : "");
+        marvin_logf(MARVIN_LOG_DEBUG, "sink_hdvmux: GOP %d at frame %lld:%s%s%s%s%s%s\n", m->gops_seen,
+                    (long long)m->frame_pos, t, valid ? "" : " (damaged)", dec_bad ? " (decoder)" : "",
+                    gap ? " (pictures missing before)" : "", jump ? " (clock jump)" : "",
+                    closed ? " (closed)" : "");
     }
 
     if (!valid || gap || dec_bad) {
         if (!m->span) {
             m->span = span_new(m);
             if (!m->span) {
-                set_error(m, PIN_ERR_NOMEM);
+                set_error(m, MARVIN_ERR_NOMEM);
                 return;
             }
         }
@@ -1480,7 +1480,7 @@ static void gop_decide(hdvmux_t *m, hdv_gop_t *g)
 
     item_t *it = calloc(1, sizeof(*it));
     if (!it) {
-        set_error(m, PIN_ERR_NOMEM);
+        set_error(m, MARVIN_ERR_NOMEM);
         return;
     }
     it->kind = ITEM_PASS;
@@ -1528,7 +1528,7 @@ static void *dec_main(void *arg)
     item_t *blocked = NULL;
     while (!ended) {
         pthread_mutex_lock(&m->lock);
-        while (!m->gq_head && !m->abort_ && m->st.last_error == PIN_OK) {
+        while (!m->gq_head && !m->abort_ && m->st.last_error == MARVIN_OK) {
             /* a repair done (the item at the head may be ready now) also wakes it */
             int ready = m->head && m->head != blocked && m->head->kind == ITEM_SPAN && m->head->job.done;
             if (ready)
@@ -1542,7 +1542,7 @@ static void *dec_main(void *arg)
                 m->gq_tail = NULL;
             m->gq_bytes -= g->bytes;
         }
-        int stop = m->abort_ || m->st.last_error != PIN_OK;
+        int stop = m->abort_ || m->st.last_error != MARVIN_OK;
         pthread_mutex_unlock(&m->lock);
         if (stop) {
             hdv_gop_free(g);
@@ -1568,10 +1568,10 @@ static void *dec_main(void *arg)
                 pthread_cond_broadcast(&m->enc_wake);
                 pthread_mutex_unlock(&m->lock);
                 drain(m, 1, &last_seq);
-                if (get_error(m) == PIN_OK && !m->fix)
+                if (get_error(m) == MARVIN_OK && !m->fix)
                     drain_audio(m, NOPTS, 1, &last_seq);
-                if (get_error(m) == PIN_OK && m->fix && hdv_tsfix_finish(m->fix) < 0)
-                    set_error(m, PIN_ERR_IO);
+                if (get_error(m) == MARVIN_OK && m->fix && hdv_tsfix_finish(m->fix) < 0)
+                    set_error(m, MARVIN_ERR_IO);
             }
             hdv_gop_free(g);
             ended = 1;
@@ -1579,8 +1579,8 @@ static void *dec_main(void *arg)
         }
         last_seq = g->seq;
         if (!m->dec && !(m->dec = hdv_decoder_create(2))) {
-            pin_logf(PIN_LOG_ERROR, "sink_hdvmux: the MPEG-2 decoder does not open\n");
-            set_error(m, PIN_ERR_CODEC);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_hdvmux: the MPEG-2 decoder does not open\n");
+            set_error(m, MARVIN_ERR_CODEC);
             hdv_gop_free(g);
             break;
         }
@@ -1652,79 +1652,79 @@ static void on_audio(void *user, const uint8_t *d, int len, int64_t cam, int sr,
     free(c);
 }
 
-static void on_error(void *user, pin_status_t err)
+static void on_error(void *user, marvin_status_t err)
 {
     set_error(user, err);
 }
 
 /* --------------------------------------------------------------- sink --- */
 
-static pin_status_t hdvmux_open(pin_sink_t *s, const char *path, const pin_sink_params_t *params)
+static marvin_status_t hdvmux_open(marvin_sink_t *s, const char *path, const marvin_sink_params_t *params)
 {
     hdvmux_t *m = s->priv;
     m->params = *params;
     if (strlen(path) >= sizeof(m->path))
-        return PIN_ERR_ARG;
+        return MARVIN_ERR_ARG;
     snprintf(m->path, sizeof(m->path), "%s", path);
     /* MOV: no movflags (fragmenting), so the moov index is written only at close (about 11 GB
      * an hour of HDV). A capture that ends uncleanly (kill, power loss, pulled drive, ENOSPC at
      * the trailer) leaves an mdat that no player can open; MKV stays readable. */
-    const char *muxer = m->format == PIN_FMT_HDV_MOV ? "mov" : "matroska";
-    if (m->format == PIN_FMT_HDV_TS_REPAIR)
+    const char *muxer = m->format == MARVIN_FMT_HDV_MOV ? "mov" : "matroska";
+    if (m->format == MARVIN_FMT_HDV_TS_REPAIR)
         m->fmt = avformat_alloc_context();      /* no muxer: only its file is used */
     else
         avformat_alloc_output_context2(&m->fmt, NULL, muxer, path);
     if (!m->fmt)
-        return PIN_ERR_CODEC;
+        return MARVIN_ERR_CODEC;
     int rc;
-    uint64_t budget = pin_sink_fault_budget();
+    uint64_t budget = marvin_sink_fault_budget();
     if (budget != UINT64_MAX) {
-        rc = pin_sink_fault_avio_open(&m->fmt->pb, path, budget);
+        rc = marvin_sink_fault_avio_open(&m->fmt->pb, path, budget);
         m->fault_io = rc >= 0;
     } else {
         rc = avio_open(&m->fmt->pb, path, AVIO_FLAG_WRITE);
     }
     if (rc < 0)
-        return PIN_ERR_IO;
+        return MARVIN_ERR_IO;
     m->file_created = 1;
-    if (m->format == PIN_FMT_HDV_TS_REPAIR) {
+    if (m->format == MARVIN_FMT_HDV_TS_REPAIR) {
         hdv_tsfix_cb_t fcb = { fix_write, fix_silenced, m };
         if (!(m->fix = hdv_tsfix_create(&fcb)))
-            return PIN_ERR_NOMEM;
+            return MARVIN_ERR_NOMEM;
     }
     hdv_demux_cb_t cb = { on_gop, on_audio, on_error, m };
     m->dmx = hdv_demux_create(&cb, params->interlaced ? params->top_field_first != 0 : -1);
     if (!m->dmx)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
 
     /* the decode thread (it decodes every GOP with 2 slice threads), and the encoders: about
      * one per two further cores, each with slice threads of its own */
     int cpus = av_cpu_count();
     m->nthr = cpus >= 8 ? 3 : cpus >= 4 ? 2 : 1;
     m->enc_threads = cpus / m->nthr > 1 ? cpus / m->nthr : 1;
-    if (pin_thread_create_normal(&m->dec_thr, dec_main, m) != 0)
-        return PIN_ERR_NOMEM;
+    if (marvin_thread_create_normal(&m->dec_thr, dec_main, m) != 0)
+        return MARVIN_ERR_NOMEM;
     m->dec_started = 1;
     for (int i = 0; i < m->nthr; i++) {
-        if (pin_thread_create_normal(&m->thr[i], worker_main, m) != 0) {
+        if (marvin_thread_create_normal(&m->thr[i], worker_main, m) != 0) {
             m->nthr = i;
             break;
         }
     }
     if (m->nthr == 0)
-        return PIN_ERR_NOMEM;
-    return PIN_OK;
+        return MARVIN_ERR_NOMEM;
+    return MARVIN_OK;
 }
 
-static pin_status_t hdvmux_write_unit(pin_sink_t *s, const uint8_t *data, size_t len)
+static marvin_status_t hdvmux_write_unit(marvin_sink_t *s, const uint8_t *data, size_t len)
 {
     hdvmux_t *m = s->priv;
-    pin_status_t e = get_error(m);
-    if (e != PIN_OK)
+    marvin_status_t e = get_error(m);
+    if (e != MARVIN_OK)
         return e;
     if (m->fix && hdv_tsfix_push(m->fix, data, len) < 0) {
-        set_error(m, PIN_ERR_NOMEM);
-        return PIN_ERR_NOMEM;
+        set_error(m, MARVIN_ERR_NOMEM);
+        return MARVIN_ERR_NOMEM;
     }
     hdv_demux_feed(m->dmx, data, len);
     int pmt_audio = hdv_demux_pmt_audio(m->dmx);
@@ -1749,7 +1749,7 @@ static void stop_threads(hdvmux_t *m, int abort_now)
     m->dec_started = 0;
     pthread_mutex_lock(&m->lock);
     m->dec_done = 1;
-    if (abort_now || m->st.last_error != PIN_OK)
+    if (abort_now || m->st.last_error != MARVIN_OK)
         m->abort_ = 1;
     pthread_cond_broadcast(&m->enc_wake);
     pthread_mutex_unlock(&m->lock);
@@ -1758,10 +1758,10 @@ static void stop_threads(hdvmux_t *m, int abort_now)
     m->nthr = 0;
 }
 
-static pin_status_t hdvmux_close(pin_sink_t *s)
+static marvin_status_t hdvmux_close(marvin_sink_t *s)
 {
     hdvmux_t *m = s->priv;
-    if (m->fmt && get_error(m) == PIN_OK && m->dec_started) {
+    if (m->fmt && get_error(m) == MARVIN_OK && m->dec_started) {
         /* the end of the stream: the last PES, picture and GOP, then the decode thread writes
          * everything out and ends */
         hdv_demux_flush(m->dmx);
@@ -1771,7 +1771,7 @@ static pin_status_t hdvmux_close(pin_sink_t *s)
             queue_gop(m, eof);
             stop_threads(m, 0);
         } else {
-            set_error(m, PIN_ERR_NOMEM);
+            set_error(m, MARVIN_ERR_NOMEM);
             stop_threads(m, 1);
         }
     } else {
@@ -1781,7 +1781,7 @@ static pin_status_t hdvmux_close(pin_sink_t *s)
     if (m->fmt) {
         int whole = m->header_written && av_write_trailer(m->fmt) >= 0;
         if (m->header_written && !whole)
-            set_error(m, PIN_ERR_IO);
+            set_error(m, MARVIN_ERR_IO);
         /* the size with the trailer (the MOV moov, the MKV cues) and the tail still buffered */
         if (m->fmt->pb) {
             avio_flush(m->fmt->pb);
@@ -1792,38 +1792,38 @@ static pin_status_t hdvmux_close(pin_sink_t *s)
             pthread_mutex_unlock(&m->lock);
         }
         if (m->fault_io) {
-            if (pin_sink_fault_avio_close(&m->fmt->pb) < 0) {
-                set_error(m, PIN_ERR_IO);
+            if (marvin_sink_fault_avio_close(&m->fmt->pb) < 0) {
+                set_error(m, MARVIN_ERR_IO);
                 whole = 0;
             }
         } else if (m->fmt->pb && avio_closep(&m->fmt->pb) < 0) {
-            set_error(m, PIN_ERR_IO);
+            set_error(m, MARVIN_ERR_IO);
             whole = 0;
         }
         avformat_free_context(m->fmt);
-        if (m->format == PIN_FMT_HDV_MOV && m->any_written && whole) {
+        if (m->format == MARVIN_FMT_HDV_MOV && m->any_written && whole) {
             /* so that VLC can seek in it; without it the file is still whole. Also after an error that
              * ended the capture early (a repair that failed): the file is good up to there. */
             long long added = mov_add_rap_group(m->path);
             if (added > 0)
                 m->st.bytes_written += (uint64_t)added;
             else if (added < 0)
-                pin_logf(PIN_LOG_WARN, "sink_hdvmux: %s: could not add the random access points, "
+                marvin_logf(MARVIN_LOG_WARN, "sink_hdvmux: %s: could not add the random access points, "
                                        "seeking may be slow in some players\n", m->path);
         }
         if (!m->any_written && m->file_created) {
-            pin_logf(PIN_LOG_WARN, "sink_hdvmux: no HDV pictures captured, leaving no output file\n");
-            pin_fs_remove(m->path);
+            marvin_logf(MARVIN_LOG_WARN, "sink_hdvmux: no HDV pictures captured, leaving no output file\n");
+            marvin_fs_remove(m->path);
         }
     }
     if (m->spans || m->frames_silenced)
-        pin_logf(PIN_LOG_INFO, "sink_hdvmux: %s: %llu repair(s), %llu picture(s) re-encoded, "
+        marvin_logf(MARVIN_LOG_INFO, "sink_hdvmux: %s: %llu repair(s), %llu picture(s) re-encoded, "
                                "%llu frame(s) repeated for lost pictures, %llu frame(s) with audio "
                                "silenced, %llu leading B picture(s) without their reference dropped\n",
-                 m->path, (unsigned long long)m->spans, (unsigned long long)m->pics_reencoded,
-                 (unsigned long long)m->st.frames_repeated, (unsigned long long)m->frames_silenced,
-                 (unsigned long long)m->pics_dropped);
-    pin_status_t rc = m->st.last_error;
+                    m->path, (unsigned long long)m->spans, (unsigned long long)m->pics_reencoded,
+                    (unsigned long long)m->st.frames_repeated, (unsigned long long)m->frames_silenced,
+                    (unsigned long long)m->pics_dropped);
+    marvin_status_t rc = m->st.last_error;
     if (s->final_status)
         *s->final_status = m->st;
     while (m->head) {
@@ -1856,7 +1856,7 @@ static pin_status_t hdvmux_close(pin_sink_t *s)
     return rc;
 }
 
-static void hdvmux_get_status(pin_sink_t *s, pin_sink_status_t *out)
+static void hdvmux_get_status(marvin_sink_t *s, marvin_sink_status_t *out)
 {
     hdvmux_t *m = s->priv;
     pthread_mutex_lock(&m->lock);
@@ -1866,11 +1866,11 @@ static void hdvmux_get_status(pin_sink_t *s, pin_sink_status_t *out)
     pthread_mutex_unlock(&m->lock);
 }
 
-pin_sink_t *sink_hdvmux_create(pin_format_t format)
+marvin_sink_t *sink_hdvmux_create(marvin_format_t format)
 {
-    if (!pin_fmt_hdv_repairs(format))
+    if (!marvin_fmt_hdv_repairs(format))
         return NULL;
-    pin_sink_t *s = calloc(1, sizeof(*s));
+    marvin_sink_t *s = calloc(1, sizeof(*s));
     hdvmux_t *m = calloc(1, sizeof(*m));
     if (!s || !m) {
         free(s);
@@ -1890,11 +1890,11 @@ pin_sink_t *sink_hdvmux_create(pin_format_t format)
     s->write_unit = hdvmux_write_unit;
     s->close = hdvmux_close;
     s->get_status = hdvmux_get_status;
-    s->supports_title = format != PIN_FMT_HDV_TS_REPAIR;    /* (there the session puts it into the stream) */
+    s->supports_title = format != MARVIN_FMT_HDV_TS_REPAIR;  /* (there the session puts it into the stream) */
     return s;
 }
 
-void sink_hdvmux_test_set(pin_sink_t *s, uint64_t pend_limit, int worker_delay_ms)
+void sink_hdvmux_test_set(marvin_sink_t *s, uint64_t pend_limit, int worker_delay_ms)
 {
     hdvmux_t *m = s->priv;
     m->pend_limit = pend_limit;

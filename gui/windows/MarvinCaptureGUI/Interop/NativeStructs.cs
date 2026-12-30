@@ -2,108 +2,108 @@ using System.Runtime.InteropServices;
 
 namespace PinnacleCapture.Interop;
 
-// Blittable, sequential-layout mirrors of every struct in pin_api.h.
+// Blittable, sequential-layout mirrors of every struct in marvin_api.h.
 //
 // Convention from the header: structs the caller fills or receives start
 // with a `size` field the caller must set to sizeof() as it compiled the
-// struct; the library rejects an unrecognised size (PIN_ERR_ABI) instead of
+// struct; the library rejects an unrecognised size (MARVIN_ERR_ABI) instead of
 // reading past the end. Every constructor below sets `size` accordingly.
 //
 // Fixed-size embedded C strings (char[N], not char*) are declared as
 // `fixed byte` buffers and accessed through the Utf8Fixed helper via the
 // string-typed properties below, never marshalled directly.
 
-public static class PinLimits
+public static class MarvinLimits
 {
     public const int PathMax = 1024;
     public const int NameMax = 64;
     public const int TextMax = 256;
-    public const int OptHelpMax = 512;  // PIN_OPT_HELP_MAX: the help texts of pin_format_options_t
+    public const int OptHelpMax = 512;  // MARVIN_OPT_HELP_MAX: the help texts of marvin_format_options_t
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PinDeviceInfo
+public unsafe struct MarvinDeviceInfo
 {
     public uint Size;
-    public fixed byte IdBuf[PinLimits.NameMax];
-    public fixed byte NameBuf[PinLimits.NameMax];
-    public fixed byte SerialBuf[PinLimits.NameMax];
+    public fixed byte IdBuf[MarvinLimits.NameMax];
+    public fixed byte NameBuf[MarvinLimits.NameMax];
+    public fixed byte SerialBuf[MarvinLimits.NameMax];
     public ushort Vid;
     public ushort Pid;
-    public PinDevState State;
+    public MarvinDevState State;
     public uint OwnerPid;
     public uint Reserved0;
     public int HubDepth; // hubs between the computer and the device: 0 direct, >0 behind a hub, -1 unknown
 
-    public string Id { get { fixed (byte* p = IdBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string Name { get { fixed (byte* p = NameBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string Serial { get { fixed (byte* p = SerialBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
+    public string Id { get { fixed (byte* p = IdBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string Name { get { fixed (byte* p = NameBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string Serial { get { fixed (byte* p = SerialBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
 
-    public static PinDeviceInfo Create()
+    public static MarvinDeviceInfo Create()
     {
-        var d = new PinDeviceInfo();
-        d.Size = (uint)sizeof(PinDeviceInfo);
+        var d = new MarvinDeviceInfo();
+        d.Size = (uint)sizeof(MarvinDeviceInfo);
         return d;
     }
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PinControlInfo
+public unsafe struct MarvinControlInfo
 {
     public uint Size;
-    public fixed byte LabelBuf[PinLimits.NameMax];
+    public fixed byte LabelBuf[MarvinLimits.NameMax];
     public int Min, Max, Step, Def;
     public int Value;
     public int Enabled;
 
-    public string Label { get { fixed (byte* p = LabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
+    public string Label { get { fixed (byte* p = LabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
 
-    public static PinControlInfo Create()
+    public static MarvinControlInfo Create()
     {
-        var c = new PinControlInfo();
-        c.Size = (uint)sizeof(PinControlInfo);
+        var c = new MarvinControlInfo();
+        c.Size = (uint)sizeof(MarvinControlInfo);
         return c;
     }
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PinFormatInfo
+public unsafe struct MarvinFormatInfo
 {
     public uint Size;
-    public PinFormat Format;
-    public PinKind Kind;
-    public fixed byte LabelBuf[PinLimits.NameMax];
+    public MarvinFormat Format;
+    public MarvinKind Kind;
+    public fixed byte LabelBuf[MarvinLimits.NameMax];
     public fixed byte ExtensionBuf[16];
     public int SupportsTitle;
     public int SupportsSceneSplit;
-    public int SupportsRetry;       // DV / HDV: PinCaptureOpts.Retry applies
+    public int SupportsRetry;       // DV / HDV: MarvinCaptureOpts.Retry applies
     public int IsDefault;
     // Appended (the core takes the old size too): the file stores a display aspect (raw .dv / .m2t do not).
     public int SupportsAspect;
     // Appended: the format always splits into scenes (HDV MOV / MKV); the option shows checked and disabled.
     public int SceneSplitForced;
 
-    public string Label { get { fixed (byte* p = LabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
+    public string Label { get { fixed (byte* p = LabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
     public string Extension { get { fixed (byte* p = ExtensionBuf) return Utf8Fixed.Get(p, 16); } }
 
-    public static PinFormatInfo Create()
+    public static MarvinFormatInfo Create()
     {
-        var f = new PinFormatInfo();
-        f.Size = (uint)sizeof(PinFormatInfo);
+        var f = new MarvinFormatInfo();
+        f.Size = (uint)sizeof(MarvinFormatInfo);
         return f;
     }
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PinCaptureOpts
+public unsafe struct MarvinCaptureOpts
 {
     public uint Size;
-    public fixed byte PathBuf[PinLimits.PathMax];
-    public PinFormat FormatAnalog;
-    public PinFormat FormatDv;
-    public PinFormat FormatHdv;
-    public fixed byte TitleBuf[PinLimits.TextMax];
-    public PinAspect Aspect;
+    public fixed byte PathBuf[MarvinLimits.PathMax];
+    public MarvinFormat FormatAnalog;
+    public MarvinFormat FormatDv;
+    public MarvinFormat FormatHdv;
+    public fixed byte TitleBuf[MarvinLimits.TextMax];
+    public MarvinAspect Aspect;
     public int SceneSplit;
     public int IdleStopMinutes;
     public int Retry;           // DV/HDV with StartDeck: re-read bad sections (was the pass count)
@@ -114,22 +114,22 @@ public unsafe struct PinCaptureOpts
     public uint FirstNumber;    // >= 1: every file is "base-NNNN.ext", counting up per scene from here
     public int MaxDurationMinutes; // stop after this long of capture time, signal/data or not; 0 = never
     public fixed byte TsExtensionBuf[8]; // raw HDV file extension: empty = "m2t" (the GUI leaves it empty)
-    // Appended later (the core takes the old size too): the format settings, see pin_format_options().
-    public int Deinterlace;     // H.264 / HEVC: a PinDeinterlace (default DoubleRate)
+    // Appended later (the core takes the old size too): the format settings, see marvin_format_options().
+    public int Deinterlace;     // H.264 / HEVC: a MarvinDeinterlace (default DoubleRate)
     public int VideoQuality;    // H.264 / HEVC: 0 (best) .. 51 (smallest), like a CRF (default 18)
-    public int Ffv1Compression; // FFV1: a PinFfv1Compression (default Fast)
+    public int Ffv1Compression; // FFV1: a MarvinFfv1Compression (default Fast)
     // Appended later: the display aspect of HDV files (Aspect is that of analog and DV files).
-    public PinAspect AspectHdv;
-    // Appended later: how Retry works (0 = the core's default; pin_retry_setting_range()).
+    public MarvinAspect AspectHdv;
+    // Appended later: how Retry works (0 = the core's default; marvin_retry_setting_range()).
     public int RetryAttempts;   // re-reads of one bad section, 1..10
     public int RetryWindowS;    // longest stretch of tape held in memory, 10..600 s
-    public int RetryTrigger;    // a PinRetryOn
+    public int RetryTrigger;    // a MarvinRetryOn
     public int RetryPrerollS;   // PLAY starts this long before a section, 1..30 s
-    public int RetryMode;       // a PinRetryMode
-    public int RetryStorage;    // a PinRetryStorage
+    public int RetryMode;       // a MarvinRetryMode
+    public int RetryStorage;    // a MarvinRetryStorage
     // Appended later: damage in the first this many seconds of a capture is not re-read, 0..600 (0 = off).
     public int RetryIgnoreS;
-    // Appended later: how a retry winds back, a PinRetryBack (0 = automatic).
+    // Appended later: how a retry winds back, a MarvinRetryBack (0 = automatic).
     public int RetryWind;
     // Appended later: DV played in slow motion, written at normal speed.
     public int SlowPlay;
@@ -142,31 +142,31 @@ public unsafe struct PinCaptureOpts
 
     public string Path
     {
-        get { fixed (byte* p = PathBuf) return Utf8Fixed.Get(p, PinLimits.PathMax); }
-        set { fixed (byte* p = PathBuf) Utf8Fixed.Set(p, PinLimits.PathMax, value); }
+        get { fixed (byte* p = PathBuf) return Utf8Fixed.Get(p, MarvinLimits.PathMax); }
+        set { fixed (byte* p = PathBuf) Utf8Fixed.Set(p, MarvinLimits.PathMax, value); }
     }
 
     public string Title
     {
-        get { fixed (byte* p = TitleBuf) return Utf8Fixed.Get(p, PinLimits.TextMax); }
-        set { fixed (byte* p = TitleBuf) Utf8Fixed.Set(p, PinLimits.TextMax, value); }
+        get { fixed (byte* p = TitleBuf) return Utf8Fixed.Get(p, MarvinLimits.TextMax); }
+        set { fixed (byte* p = TitleBuf) Utf8Fixed.Set(p, MarvinLimits.TextMax, value); }
     }
 
-    public static PinCaptureOpts Create()
+    public static MarvinCaptureOpts Create()
     {
-        var o = new PinCaptureOpts();
-        o.Size = (uint)sizeof(PinCaptureOpts);
+        var o = new MarvinCaptureOpts();
+        o.Size = (uint)sizeof(MarvinCaptureOpts);
         return o;
     }
 }
 
 /// <summary>
-/// pin_format_options_t: which of the format settings (deinterlace, quality, FFV1 compression)
+/// marvin_format_options_t: which of the format settings (deinterlace, quality, FFV1 compression)
 /// apply to a format, with the core's labels, ranges, defaults and help texts. A GUI shows one
 /// control per Has* flag and nothing else.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PinFormatOptions
+public unsafe struct MarvinFormatOptions
 {
     public uint Size;
     public int HasQuality;
@@ -175,129 +175,129 @@ public unsafe struct PinFormatOptions
 
     public int QualityMin, QualityMax, QualityDefault;
     public int QualityLowerIsBetter;
-    public fixed byte QualityLabelBuf[PinLimits.NameMax];
-    public fixed byte QualityLowLabelBuf[PinLimits.NameMax];
-    public fixed byte QualityHighLabelBuf[PinLimits.NameMax];
-    public fixed byte QualityHelpBuf[PinLimits.OptHelpMax];
+    public fixed byte QualityLabelBuf[MarvinLimits.NameMax];
+    public fixed byte QualityLowLabelBuf[MarvinLimits.NameMax];
+    public fixed byte QualityHighLabelBuf[MarvinLimits.NameMax];
+    public fixed byte QualityHelpBuf[MarvinLimits.OptHelpMax];
 
     public int DeinterlaceDefault;
-    public fixed byte DeinterlaceLabelBuf[PinLimits.NameMax];
-    public fixed byte DeinterlaceKeepLabelBuf[PinLimits.NameMax];
-    public fixed byte DeinterlaceDoubleLabelBuf[PinLimits.NameMax];
-    public fixed byte DeinterlaceKeepHelpBuf[PinLimits.OptHelpMax];
-    public fixed byte DeinterlaceDoubleHelpBuf[PinLimits.OptHelpMax];
+    public fixed byte DeinterlaceLabelBuf[MarvinLimits.NameMax];
+    public fixed byte DeinterlaceKeepLabelBuf[MarvinLimits.NameMax];
+    public fixed byte DeinterlaceDoubleLabelBuf[MarvinLimits.NameMax];
+    public fixed byte DeinterlaceKeepHelpBuf[MarvinLimits.OptHelpMax];
+    public fixed byte DeinterlaceDoubleHelpBuf[MarvinLimits.OptHelpMax];
 
     public int Ffv1Default;
-    public fixed byte Ffv1LabelBuf[PinLimits.NameMax];
-    public fixed byte Ffv1FastLabelBuf[PinLimits.NameMax];
-    public fixed byte Ffv1SmallerLabelBuf[PinLimits.NameMax];
-    public fixed byte Ffv1SmallestLabelBuf[PinLimits.NameMax];
-    public fixed byte Ffv1HelpBuf[PinLimits.OptHelpMax];
+    public fixed byte Ffv1LabelBuf[MarvinLimits.NameMax];
+    public fixed byte Ffv1FastLabelBuf[MarvinLimits.NameMax];
+    public fixed byte Ffv1SmallerLabelBuf[MarvinLimits.NameMax];
+    public fixed byte Ffv1SmallestLabelBuf[MarvinLimits.NameMax];
+    public fixed byte Ffv1HelpBuf[MarvinLimits.OptHelpMax];
 
-    public fixed byte NoteBuf[PinLimits.OptHelpMax];
+    public fixed byte NoteBuf[MarvinLimits.OptHelpMax];
 
     public int HasPcmAudio;
     public int PcmAudioDefault;
-    public fixed byte PcmAudioLabelBuf[PinLimits.NameMax];
-    public fixed byte PcmAudioHelpBuf[PinLimits.OptHelpMax];
+    public fixed byte PcmAudioLabelBuf[MarvinLimits.NameMax];
+    public fixed byte PcmAudioHelpBuf[MarvinLimits.OptHelpMax];
     public int HasTimecodeTrack;
     public int TimecodeTrackDefault;
-    public fixed byte TimecodeTrackLabelBuf[PinLimits.NameMax];
-    public fixed byte TimecodeTrackHelpBuf[PinLimits.OptHelpMax];
+    public fixed byte TimecodeTrackLabelBuf[MarvinLimits.NameMax];
+    public fixed byte TimecodeTrackHelpBuf[MarvinLimits.OptHelpMax];
 
-    public string QualityLabel { get { fixed (byte* p = QualityLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string QualityLowLabel { get { fixed (byte* p = QualityLowLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string QualityHighLabel { get { fixed (byte* p = QualityHighLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string QualityHelp { get { fixed (byte* p = QualityHelpBuf) return Utf8Fixed.Get(p, PinLimits.OptHelpMax); } }
-    public string DeinterlaceLabel { get { fixed (byte* p = DeinterlaceLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string DeinterlaceKeepLabel { get { fixed (byte* p = DeinterlaceKeepLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string DeinterlaceDoubleLabel { get { fixed (byte* p = DeinterlaceDoubleLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string DeinterlaceKeepHelp { get { fixed (byte* p = DeinterlaceKeepHelpBuf) return Utf8Fixed.Get(p, PinLimits.OptHelpMax); } }
-    public string DeinterlaceDoubleHelp { get { fixed (byte* p = DeinterlaceDoubleHelpBuf) return Utf8Fixed.Get(p, PinLimits.OptHelpMax); } }
-    public string Ffv1Label { get { fixed (byte* p = Ffv1LabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string Ffv1FastLabel { get { fixed (byte* p = Ffv1FastLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string Ffv1SmallerLabel { get { fixed (byte* p = Ffv1SmallerLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string Ffv1SmallestLabel { get { fixed (byte* p = Ffv1SmallestLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string Ffv1Help { get { fixed (byte* p = Ffv1HelpBuf) return Utf8Fixed.Get(p, PinLimits.OptHelpMax); } }
-    public string Note { get { fixed (byte* p = NoteBuf) return Utf8Fixed.Get(p, PinLimits.OptHelpMax); } }
-    public string PcmAudioLabel { get { fixed (byte* p = PcmAudioLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string PcmAudioHelp { get { fixed (byte* p = PcmAudioHelpBuf) return Utf8Fixed.Get(p, PinLimits.OptHelpMax); } }
-    public string TimecodeTrackLabel { get { fixed (byte* p = TimecodeTrackLabelBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string TimecodeTrackHelp { get { fixed (byte* p = TimecodeTrackHelpBuf) return Utf8Fixed.Get(p, PinLimits.OptHelpMax); } }
+    public string QualityLabel { get { fixed (byte* p = QualityLabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string QualityLowLabel { get { fixed (byte* p = QualityLowLabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string QualityHighLabel { get { fixed (byte* p = QualityHighLabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string QualityHelp { get { fixed (byte* p = QualityHelpBuf) return Utf8Fixed.Get(p, MarvinLimits.OptHelpMax); } }
+    public string DeinterlaceLabel { get { fixed (byte* p = DeinterlaceLabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string DeinterlaceKeepLabel { get { fixed (byte* p = DeinterlaceKeepLabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string DeinterlaceDoubleLabel { get { fixed (byte* p = DeinterlaceDoubleLabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string DeinterlaceKeepHelp { get { fixed (byte* p = DeinterlaceKeepHelpBuf) return Utf8Fixed.Get(p, MarvinLimits.OptHelpMax); } }
+    public string DeinterlaceDoubleHelp { get { fixed (byte* p = DeinterlaceDoubleHelpBuf) return Utf8Fixed.Get(p, MarvinLimits.OptHelpMax); } }
+    public string Ffv1Label { get { fixed (byte* p = Ffv1LabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string Ffv1FastLabel { get { fixed (byte* p = Ffv1FastLabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string Ffv1SmallerLabel { get { fixed (byte* p = Ffv1SmallerLabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string Ffv1SmallestLabel { get { fixed (byte* p = Ffv1SmallestLabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string Ffv1Help { get { fixed (byte* p = Ffv1HelpBuf) return Utf8Fixed.Get(p, MarvinLimits.OptHelpMax); } }
+    public string Note { get { fixed (byte* p = NoteBuf) return Utf8Fixed.Get(p, MarvinLimits.OptHelpMax); } }
+    public string PcmAudioLabel { get { fixed (byte* p = PcmAudioLabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string PcmAudioHelp { get { fixed (byte* p = PcmAudioHelpBuf) return Utf8Fixed.Get(p, MarvinLimits.OptHelpMax); } }
+    public string TimecodeTrackLabel { get { fixed (byte* p = TimecodeTrackLabelBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string TimecodeTrackHelp { get { fixed (byte* p = TimecodeTrackHelpBuf) return Utf8Fixed.Get(p, MarvinLimits.OptHelpMax); } }
 
-    public static PinFormatOptions Create()
+    public static MarvinFormatOptions Create()
     {
-        var o = new PinFormatOptions();
-        o.Size = (uint)sizeof(PinFormatOptions);
+        var o = new MarvinFormatOptions();
+        o.Size = (uint)sizeof(MarvinFormatOptions);
         return o;
     }
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PinUpdateInfo
+public unsafe struct MarvinUpdateInfo
 {
     public const int NotesMax = 2048;
 
     public uint Size;
     public int Available;               // 1: latest is newer than current
-    public fixed byte CurrentBuf[PinLimits.NameMax];
-    public fixed byte LatestBuf[PinLimits.NameMax];
-    public fixed byte DownloadUrlBuf[PinLimits.PathMax];
+    public fixed byte CurrentBuf[MarvinLimits.NameMax];
+    public fixed byte LatestBuf[MarvinLimits.NameMax];
+    public fixed byte DownloadUrlBuf[MarvinLimits.PathMax];
     public fixed byte NotesBuf[NotesMax];
 
-    public string Current { get { fixed (byte* p = CurrentBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string Latest { get { fixed (byte* p = LatestBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
-    public string DownloadUrl { get { fixed (byte* p = DownloadUrlBuf) return Utf8Fixed.Get(p, PinLimits.PathMax); } }
+    public string Current { get { fixed (byte* p = CurrentBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string Latest { get { fixed (byte* p = LatestBuf) return Utf8Fixed.Get(p, MarvinLimits.NameMax); } }
+    public string DownloadUrl { get { fixed (byte* p = DownloadUrlBuf) return Utf8Fixed.Get(p, MarvinLimits.PathMax); } }
     public string Notes { get { fixed (byte* p = NotesBuf) return Utf8Fixed.Get(p, NotesMax); } }
 
-    public static PinUpdateInfo Create()
+    public static MarvinUpdateInfo Create()
     {
-        var u = new PinUpdateInfo();
-        u.Size = (uint)sizeof(PinUpdateInfo);
+        var u = new MarvinUpdateInfo();
+        u.Size = (uint)sizeof(MarvinUpdateInfo);
         return u;
     }
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PinOutputCheck
+public unsafe struct MarvinOutputCheck
 {
     public uint Size;
     public ulong FreeBytes;
     public ulong MinutesLeft;
     public int Fat32;
     public int Collision;
-    public fixed byte FirstPathBuf[PinLimits.PathMax];
-    public fixed byte MessageBuf[PinLimits.TextMax];
+    public fixed byte FirstPathBuf[MarvinLimits.PathMax];
+    public fixed byte MessageBuf[MarvinLimits.TextMax];
     public int LowSpace;           // free space known and below the core's 25 GiB threshold
 
-    public string FirstPath { get { fixed (byte* p = FirstPathBuf) return Utf8Fixed.Get(p, PinLimits.PathMax); } }
-    public string Message { get { fixed (byte* p = MessageBuf) return Utf8Fixed.Get(p, PinLimits.TextMax); } }
+    public string FirstPath { get { fixed (byte* p = FirstPathBuf) return Utf8Fixed.Get(p, MarvinLimits.PathMax); } }
+    public string Message { get { fixed (byte* p = MessageBuf) return Utf8Fixed.Get(p, MarvinLimits.TextMax); } }
 
-    public static PinOutputCheck Create()
+    public static MarvinOutputCheck Create()
     {
-        var c = new PinOutputCheck();
-        c.Size = (uint)sizeof(PinOutputCheck);
+        var c = new MarvinOutputCheck();
+        c.Size = (uint)sizeof(MarvinOutputCheck);
         return c;
     }
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PinStatusSnapshot
+public unsafe struct MarvinStatusSnapshot
 {
     public uint Size;
-    public PinState State;
-    public PinStatus LastError;
-    public fixed byte ErrorTextBuf[PinLimits.TextMax];
+    public MarvinState State;
+    public MarvinStatus LastError;
+    public fixed byte ErrorTextBuf[MarvinLimits.TextMax];
 
-    public PinInput Input;
-    public PinKind StreamKind;
+    public MarvinInput Input;
+    public MarvinKind StreamKind;
     public int Signal;
     public int Is60Hz;
     public int Width, Height;
     public int DarNum, DarDen;
-    public PinStd DetectedStd;
+    public MarvinStd DetectedStd;
 
-    public PinDeckState Deck;
+    public MarvinDeckState Deck;
     public int DeckBusy;
     public fixed byte TimecodeBuf[16];
     public fixed byte RecDatetimeBuf[32];
@@ -306,7 +306,7 @@ public unsafe struct PinStatusSnapshot
     public int RetryAttempt;        // the attempt on the current section (1-based), 0 = none
     public int RetryAttempts;       // the configured maximum, 0 = the capture does not retry
     public int Scene;
-    public fixed byte CurrentFileBuf[PinLimits.PathMax];
+    public fixed byte CurrentFileBuf[MarvinLimits.PathMax];
     public double ElapsedS;
     public ulong Frames;
     public ulong FramesDropped;
@@ -327,7 +327,7 @@ public unsafe struct PinStatusSnapshot
     public int DiskLow;             // < 1 h or < 50 GB left
 
     // Appended later (still ABI-compatible): what the core is doing / waiting for.
-    public fixed byte DetailBuf[PinLimits.TextMax];
+    public fixed byte DetailBuf[MarvinLimits.TextMax];
     public int ProgressPercent;     // of the current PREPARING step, or -1
     public int CameraPresent;       // DV/HDV: 1 a camera answered, 0 none, -1 n/a or not known yet
 
@@ -338,7 +338,7 @@ public unsafe struct PinStatusSnapshot
     public double IdleStopRemainingS;   // the no-signal timeout (counts down while there is no signal)
     public double DurationRemainingS;   // the capture time limit of the current pass (restarts with each pass)
 
-    // Appended later: frame error statistics (see pin_api.h for what counts as an error).
+    // Appended later: frame error statistics (see marvin_api.h for what counts as an error).
     // Frames / FramesDropped / FramesError are the totals (since capture start, or session start
     // while not capturing); the Clip* ones restart with every output file.
     public ulong FramesError;
@@ -349,7 +349,7 @@ public unsafe struct PinStatusSnapshot
     public ulong ErrAudioBlocks;
     public ulong ErrMissingBlocks;
 
-    // Appended later: sizes and the time-left estimate (see pin_api.h for the rate sources).
+    // Appended later: sizes and the time-left estimate (see marvin_api.h for the rate sources).
     public ulong ClipBytesWritten;
     public ulong TotalBytesWritten;
     public double EstBytesPerHour;
@@ -361,10 +361,10 @@ public unsafe struct PinStatusSnapshot
     public int VideoInterlaced;
     public fixed byte VideoLabelBuf[16];
 
-    // Appended later: how the last capture ended (see pin_stop_reason_t).
-    public PinStopReason StopReason;
+    // Appended later: how the last capture ended (see marvin_stop_reason_t).
+    public MarvinStopReason StopReason;
     public double StopCapturedS;
-    public fixed byte StopTextBuf[PinLimits.TextMax];
+    public fixed byte StopTextBuf[MarvinLimits.TextMax];
     public int StopNoVideoValue;    // 1: the capture ended without any video; no file was left
 
     // Appended later: the running capture's own limits (0 = off / no capture), whoever started it,
@@ -374,9 +374,9 @@ public unsafe struct PinStatusSnapshot
     public double CaptureIdleStopS;   // the no-signal timeout in seconds
     public double CaptureDurationS;   // the capture time limit in seconds
 
-    // Appended later: the retry of bad sections (see pin_api.h), and the camera's name.
+    // Appended later: the retry of bad sections (see marvin_api.h), and the camera's name.
     public int RetryOn;
-    public PinRetryPhase RetryPhase;
+    public MarvinRetryPhase RetryPhase;
     public double RetryHeldS;
     public double RetrySectionS;
     public uint RetryBad;
@@ -405,12 +405,12 @@ public unsafe struct PinStatusSnapshot
     // Appended later: StreamKind is meaningful (the first frame of this input was seen).
     public int StreamKindKnown;
     // Appended later: analog frames written while the decoder was unlocked (no signal, tape snow),
-    // total and current file, and whether the latest frame was one. pin_format_frames() shows them.
+    // total and current file, and whether the latest frame was one. marvin_format_frames() shows them.
     public ulong FramesUnlocked;
     public ulong ClipFramesUnlocked;
     public int VideoUnlocked;
     // Appended later: frame counters by cause, the 5-minute error window, the frozen totals after a
-    // capture (pin_api.h "Frame counters by cause"). pin_format_frames_detail() shows them.
+    // capture (marvin_api.h "Frame counters by cause"). marvin_format_frames_detail() shows them.
     public ulong FramesUnlockedRepeated;
     public ulong FramesLostTransfer;
     public ulong AudioFillSamples;
@@ -423,15 +423,15 @@ public unsafe struct PinStatusSnapshot
     public int CountersFrozen;
     public double CountersAgeS;
     public long CaptureEndTime;
-    // the device buffer over the last 5 minutes (pin_api.h): peak / average percent, -1 not known
+    // the device buffer over the last 5 minutes (marvin_api.h): peak / average percent, -1 not known
     public int DeviceBufferPeak;
     public int DeviceBufferAvg;
     // Appended later: the deck has slow motion: 1 yes, 0 no, -1 not known yet.
     public int DeckSlowPlay;
-    // Appended later: the playback speeds the deck does not have, bit i = pin_deck_speed_label(i).
+    // Appended later: the playback speeds the deck does not have, bit i = marvin_deck_speed_label(i).
     public uint DeckSpeedMissing;
     // Appended later, DV / HDV: the frames with video errors and with audio errors (a frame with both is in
-    // both): capture, current file, last 5 minutes. pin_format_frames_detail() shows them.
+    // both): capture, current file, last 5 minutes. marvin_format_frames_detail() shows them.
     public ulong FramesErrorVideo;
     public ulong FramesErrorAudio;
     public ulong ClipFramesErrorVideo;
@@ -439,26 +439,26 @@ public unsafe struct PinStatusSnapshot
     public ulong WindowFramesErrorVideo;
     public ulong WindowFramesErrorAudio;
     // Appended later: the running or last capture's title, else its file name (FormatCaptureNotification).
-    public fixed byte CaptureTitleBuf[PinLimits.TextMax];
+    public fixed byte CaptureTitleBuf[MarvinLimits.TextMax];
     // Appended later: the totals count since ResetCounters.
     public int CountersReset;
-    // Appended later: the slow play a capture plays in (pin_slow_state_t, number, measured speed); in the status texts.
+    // Appended later: the slow play a capture plays in (marvin_slow_state_t, number, measured speed); in the status texts.
     public int DeckSlowState;
     public int DeckSlowMode;
     public double DeckSlowSpeed;
     // Appended later, DV: blocks and bad blocks per drum head, [video A, video B, audio A, audio B] (uint64_t [2][2]
-    // in C): totals, then the current file. pin_format_frames_detail() shows them.
+    // in C): totals, then the current file. marvin_format_frames_detail() shows them.
     public fixed ulong HeadBlocks[4];
     public fixed ulong HeadBad[4];
     public fixed ulong ClipHeadBlocks[4];
     public fixed ulong ClipHeadBad[4];
     // Appended later: bytes per second over USB (last 5 minutes), -1 not known; the open unit's name.
     public double UsbBytesPerS;
-    public fixed byte DeviceNameBuf[PinLimits.NameMax];
+    public fixed byte DeviceNameBuf[MarvinLimits.NameMax];
     // Appended later: the last file the last capture saved (whole path), "" for none; Native.FormatSavedFile is its text.
-    public fixed byte SavedFileBuf[PinLimits.PathMax];
+    public fixed byte SavedFileBuf[MarvinLimits.PathMax];
     // Appended later: DV / HDV frames lost on the way that a retry recovered, whether one ran, frames repeated for a
-    // lost picture. pin_format_frames_detail() shows them.
+    // lost picture. marvin_format_frames_detail() shows them.
     public ulong FramesLostMended;
     public int FramesLostRetry;
     public ulong FramesRepeatedLost;
@@ -466,53 +466,53 @@ public unsafe struct PinStatusSnapshot
     public ulong RetryMissing;
     public int RetryPaused;
 
-    public string SavedFile { get { fixed (byte* p = SavedFileBuf) return Utf8Fixed.Get(p, PinLimits.PathMax); } }
+    public string SavedFile { get { fixed (byte* p = SavedFileBuf) return Utf8Fixed.Get(p, MarvinLimits.PathMax); } }
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 
-    public string ErrorText { get { fixed (byte* p = ErrorTextBuf) return Utf8Fixed.Get(p, PinLimits.TextMax); } }
+    public string ErrorText { get { fixed (byte* p = ErrorTextBuf) return Utf8Fixed.Get(p, MarvinLimits.TextMax); } }
     public string VideoLabel { get { fixed (byte* p = VideoLabelBuf) return Utf8Fixed.Get(p, 16); } }
     public bool StopNoVideo => StopNoVideoValue != 0;
-    public string StopText { get { fixed (byte* p = StopTextBuf) return Utf8Fixed.Get(p, PinLimits.TextMax); } }
-    public string Detail { get { fixed (byte* p = DetailBuf) return Utf8Fixed.Get(p, PinLimits.TextMax); } }
+    public string StopText { get { fixed (byte* p = StopTextBuf) return Utf8Fixed.Get(p, MarvinLimits.TextMax); } }
+    public string Detail { get { fixed (byte* p = DetailBuf) return Utf8Fixed.Get(p, MarvinLimits.TextMax); } }
     public string Timecode { get { fixed (byte* p = TimecodeBuf) return Utf8Fixed.Get(p, 16); } }
     public string RecDatetime { get { fixed (byte* p = RecDatetimeBuf) return Utf8Fixed.Get(p, 32); } }
-    public string CurrentFile { get { fixed (byte* p = CurrentFileBuf) return Utf8Fixed.Get(p, PinLimits.PathMax); } }
+    public string CurrentFile { get { fixed (byte* p = CurrentFileBuf) return Utf8Fixed.Get(p, MarvinLimits.PathMax); } }
 
-    public static PinStatusSnapshot Create()
+    public static MarvinStatusSnapshot Create()
     {
-        var s = new PinStatusSnapshot();
-        s.Size = (uint)sizeof(PinStatusSnapshot);
+        var s = new MarvinStatusSnapshot();
+        s.Size = (uint)sizeof(MarvinStatusSnapshot);
         return s;
     }
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PinEvent
+public unsafe struct MarvinEvent
 {
     public uint Size;
-    public PinEventKind Kind;
+    public MarvinEventKind Kind;
     public int A;
-    public fixed byte TextBuf[PinLimits.PathMax];
+    public fixed byte TextBuf[MarvinLimits.PathMax];
 
-    public string Text { get { fixed (byte* p = TextBuf) return Utf8Fixed.Get(p, PinLimits.PathMax); } }
+    public string Text { get { fixed (byte* p = TextBuf) return Utf8Fixed.Get(p, MarvinLimits.PathMax); } }
 
-    public static PinEvent Create()
+    public static MarvinEvent Create()
     {
-        var e = new PinEvent();
-        e.Size = (uint)sizeof(PinEvent);
+        var e = new MarvinEvent();
+        e.Size = (uint)sizeof(MarvinEvent);
         return e;
     }
 }
 
 /// <summary>
-/// Mirrors pin_frame_t. `plane[3]` is `const uint8_t*[3]` in C -- real
+/// Mirrors marvin_frame_t. `plane[3]` is `const uint8_t*[3]` in C -- real
 /// pointers, not embedded fixed-size data -- so these are plain IntPtr
 /// fields (sequential layout gives the same in-memory shape as a C array of
 /// 3 pointers) rather than a `fixed` buffer.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PinFrame
+public unsafe struct MarvinFrame
 {
     public uint Size;
     public ulong Seq;
@@ -521,7 +521,7 @@ public unsafe struct PinFrame
     public int ChromaShiftY;
     public nint Plane0, Plane1, Plane2;
     public int Stride0, Stride1, Stride2;
-    public PinMatrix Matrix;
+    public MarvinMatrix Matrix;
     public int FullRange;
     public int DarNum, DarDen;
     public int Interlaced;
@@ -531,38 +531,38 @@ public unsafe struct PinFrame
     public nint PlaneAt(int i) => i switch { 0 => Plane0, 1 => Plane1, 2 => Plane2, _ => 0 };
     public int StrideAt(int i) => i switch { 0 => Stride0, 1 => Stride1, 2 => Stride2, _ => 0 };
 
-    public static PinFrame Create()
+    public static MarvinFrame Create()
     {
-        var f = new PinFrame();
-        f.Size = (uint)sizeof(PinFrame);
+        var f = new MarvinFrame();
+        f.Size = (uint)sizeof(MarvinFrame);
         return f;
     }
 }
 
-/// <summary>pin_script_settings_t: the settings a command line gave before its first action.</summary>
+/// <summary>marvin_script_settings_t: the settings a command line gave before its first action.</summary>
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PinScriptSettings
+public unsafe struct MarvinScriptSettings
 {
     public uint Size;
     public int HasInput;
-    public PinInput Input;
+    public MarvinInput Input;
     public int HasStd;
-    public PinStd Std;
+    public MarvinStd Std;
     public int HasFormatAnalog;
-    public PinFormat FormatAnalog;
+    public MarvinFormat FormatAnalog;
     public int HasFormatDv;
-    public PinFormat FormatDv;
+    public MarvinFormat FormatDv;
     public int HasFormatHdv;
-    public PinFormat FormatHdv;
+    public MarvinFormat FormatHdv;
     public int HasAspect;
-    public PinAspect Aspect;
+    public MarvinAspect Aspect;
     public int HasSplit;
     public int Split;
     public int HasTitle;
-    public fixed byte TitleBuf[PinLimits.TextMax];
+    public fixed byte TitleBuf[MarvinLimits.TextMax];
     public int HasKeepRaw;
     public int KeepRaw;
-    public uint ControlsSet;    // bit (1 << PinControl) per control given
+    public uint ControlsSet;    // bit (1 << MarvinControl) per control given
     public int ControlBrightness;
     public int ControlContrast;
     public int ControlSaturation;
@@ -576,7 +576,7 @@ public unsafe struct PinScriptSettings
     public int VideoQuality;
     public int HasFfv1Compression;
     public int Ffv1Compression;
-    // Appended: every control by PinControl (those whose ControlsSet bit is set).
+    // Appended: every control by MarvinControl (those whose ControlsSet bit is set).
     public fixed int Controls[32];
     // Appended: --pcm-audio, --timecode-track.
     public int HasPcmAudio;
@@ -586,10 +586,10 @@ public unsafe struct PinScriptSettings
 
     public string Title
     {
-        get { fixed (byte* p = TitleBuf) return Utf8Fixed.Get(p, PinLimits.TextMax); }
+        get { fixed (byte* p = TitleBuf) return Utf8Fixed.Get(p, MarvinLimits.TextMax); }
     }
 
-    public int? Control(PinControl c)
+    public int? Control(MarvinControl c)
     {
         if ((ControlsSet & (1u << (int)c)) == 0)
         {
@@ -601,20 +601,20 @@ public unsafe struct PinScriptSettings
         }
         return c switch
         {
-            PinControl.Brightness => ControlBrightness,
-            PinControl.Contrast => ControlContrast,
-            PinControl.Saturation => ControlSaturation,
-            PinControl.Hue => ControlHue,
-            PinControl.Sharpness => ControlSharpness,
-            PinControl.AudioGain => ControlAudioGain,
+            MarvinControl.Brightness => ControlBrightness,
+            MarvinControl.Contrast => ControlContrast,
+            MarvinControl.Saturation => ControlSaturation,
+            MarvinControl.Hue => ControlHue,
+            MarvinControl.Sharpness => ControlSharpness,
+            MarvinControl.AudioGain => ControlAudioGain,
             _ => null,
         };
     }
 
-    public static PinScriptSettings Create()
+    public static MarvinScriptSettings Create()
     {
-        var l = new PinScriptSettings();
-        l.Size = (uint)sizeof(PinScriptSettings);
+        var l = new MarvinScriptSettings();
+        l.Size = (uint)sizeof(MarvinScriptSettings);
         return l;
     }
 }

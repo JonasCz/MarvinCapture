@@ -44,7 +44,7 @@
  */
 
 #include "test_util.h"
-#include "../../src/sinks/pin_sink.h"
+#include "../../src/sinks/marvin_sink.h"
 #include "../../src/sinks/sinks_internal.h"
 
 #include <libavformat/avformat.h>
@@ -452,30 +452,30 @@ typedef struct {
     int min_silent;          /* audio blocks of silence at least */
 } expect_t;
 
-static pin_sink_params_t params_for(int w, int h, int fps_num, int fps_den, int interlaced)
+static marvin_sink_params_t params_for(int w, int h, int fps_num, int fps_den, int interlaced)
 {
-    pin_sink_params_t p;
+    marvin_sink_params_t p;
     memset(&p, 0, sizeof(p));
-    p.kind = PIN_KIND_HDV;
+    p.kind = MARVIN_KIND_HDV;
     p.width = w;
     p.height = h;
     p.fps_num = fps_num;
     p.fps_den = fps_den;
     p.interlaced = interlaced;
     p.top_field_first = interlaced;
-    p.aspect = PIN_ASPECT_16_9;
-    p.colour_matrix = PIN_MATRIX_BT709;
+    p.aspect = MARVIN_ASPECT_16_9;
+    p.colour_matrix = MARVIN_MATRIX_BT709;
     snprintf(p.title, sizeof(p.title), "HDV repair test");
     return p;
 }
 
 /* Feeds ts to a sink in the units a capture would (here: runs of 1 to 400 packets); the sink's
  * status after close (its frame counts). */
-static pin_sink_status_t feed(blob_t ts, pin_format_t fmt, const char *out, const pin_sink_params_t *p)
+static marvin_sink_status_t feed(blob_t ts, marvin_format_t fmt, const char *out, const marvin_sink_params_t *p)
 {
-    pin_sink_t *s = pin_sink_create(fmt);
+    marvin_sink_t *s = marvin_sink_create(fmt);
     CHECK(s);
-    CHECK(s->open(s, out, p) == PIN_OK);
+    CHECK(s->open(s, out, p) == MARVIN_OK);
     size_t i = 0;
     unsigned seed = 12345;
     while (i < npk(ts)) {
@@ -483,30 +483,30 @@ static pin_sink_status_t feed(blob_t ts, pin_format_t fmt, const char *out, cons
         size_t n = 1 + (seed >> 16) % 400;
         if (i + n > npk(ts))
             n = npk(ts) - i;
-        pin_status_t rc = s->write_unit(s, ts.d + i * TSP, n * TSP);
-        if (rc != PIN_OK) {
+        marvin_status_t rc = s->write_unit(s, ts.d + i * TSP, n * TSP);
+        if (rc != MARVIN_OK) {
             fprintf(stderr, "write_unit failed (%d) at packet %zu\n", rc, i);
             exit(1);
         }
         i += n;
     }
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
     memset(&st, 0, sizeof(st));
     s->final_status = &st;
-    CHECK_EQ_I(s->close(s), PIN_OK);
+    CHECK_EQ_I(s->close(s), MARVIN_OK);
     free(ts.d);
     return st;
 }
 
 static blob_t g_last;            /* a transport stream scenario's output */
 
-static void scenario(const char *name, blob_t ts, pin_format_t fmt, const pin_sink_params_t *p,
+static void scenario(const char *name, blob_t ts, marvin_format_t fmt, const marvin_sink_params_t *p,
                      const media_t *ref, const char *dir, expect_t e)
 {
     char out[1024];
-    snprintf(out, sizeof(out), "%s/repair-%s.%s", dir, name, fmt == PIN_FMT_HDV_MOV ? "mov" : fmt == PIN_FMT_HDV_MKV ? "mkv" : "m2t");
+    snprintf(out, sizeof(out), "%s/repair-%s.%s", dir, name, fmt == MARVIN_FMT_HDV_MOV ? "mov" : fmt == MARVIN_FMT_HDV_MKV ? "mkv" : "m2t");
     printf("== %s\n", name);
-    pin_sink_status_t fst = feed(ts, fmt, out, p);
+    marvin_sink_status_t fst = feed(ts, fmt, out, p);
     media_t m;
     decode(out, &m, 1);
 
@@ -600,14 +600,14 @@ static void scenario(const char *name, blob_t ts, pin_format_t fmt, const pin_si
     CHECK(fst.frames_repeated <= fst.frames_error);
     CHECK(m.sr == 48000);
     /* MOV / MKV: the sound as long as the video; a transport stream: as long as the tape's */
-    CHECK(fabs(adur - (fmt == PIN_FMT_HDV_TS_REPAIR ? (double)ref->an / ref->sr : vdur)) <= 2 * 1152.0 / m.sr);
+    CHECK(fabs(adur - (fmt == MARVIN_FMT_HDV_TS_REPAIR ? (double)ref->an / ref->sr : vdur)) <= 2 * 1152.0 / m.sr);
     CHECK(abad <= e.max_abad);
     CHECK(match >= e.min_amatch * blocks);
     CHECK(silent >= e.min_silent);
-    if (fmt == PIN_FMT_HDV_MOV) {
+    if (fmt == MARVIN_FMT_HDV_MOV) {
         if (m.fw == 1440)
             CHECK_EQ_I(m.tag, MKTAG('h', 'd', 'v', '3'));
-    } else if (fmt == PIN_FMT_HDV_MKV) {
+    } else if (fmt == MARVIN_FMT_HDV_MKV) {
         CHECK(m.extradata >= 12);
     } else {
         free(g_last.d);
@@ -643,11 +643,11 @@ static void check_others(blob_t in, blob_t out, int lost)
     CHECK(missing <= lost);
 }
 
-/* PIN_FMT_HDV_TS_REPAIR: a stream without damage comes out byte for byte, a damaged one as a
+/* MARVIN_FMT_HDV_TS_REPAIR: a stream without damage comes out byte for byte, a damaged one as a
  * stream without a flaw, with everything that was whole still in it. */
 /* 2.3 s of damage, then a good GOP right behind a part of the repair that is handed over at 2 s: its
  * leading B pictures are a repair of their own. */
-static void long_damage(blob_t src, pin_format_t f, const char *name, const pin_sink_params_t *p1080,
+static void long_damage(blob_t src, marvin_format_t f, const char *name, const marvin_sink_params_t *p1080,
                         const media_t *ref, const char *dir)
 {
     blob_t b = copy(src);
@@ -660,13 +660,13 @@ static void long_damage(blob_t src, pin_format_t f, const char *name, const pin_
     scenario(name, b, f, p1080, ref, dir, e);
 }
 
-static void transport_streams(blob_t src, blob_t closed, blob_t p720, const pin_sink_params_t *p1080,
-                              const pin_sink_params_t *q720, const media_t *ref, const media_t *refc,
+static void transport_streams(blob_t src, blob_t closed, blob_t p720, const marvin_sink_params_t *p1080,
+                              const marvin_sink_params_t *q720, const media_t *ref, const media_t *refc,
                               const media_t *ref720, const char *dir)
 {
-    const pin_format_t F = PIN_FMT_HDV_TS_REPAIR;
+    const marvin_format_t F = MARVIN_FMT_HDV_TS_REPAIR;
     size_t N = npk(src);
-    struct { const char *name; blob_t b; const pin_sink_params_t *p; const media_t *ref; } same[] = {
+    struct { const char *name; blob_t b; const marvin_sink_params_t *p; const media_t *ref; } same[] = {
         { "ts-clean", src, p1080, ref }, { "ts-clean-closed", closed, p1080, refc }, { "ts-clean-720p", p720, q720, ref720 },
     };
     for (int i = 0; i < 3; i++) {
@@ -701,7 +701,7 @@ static void transport_streams(blob_t src, blob_t closed, blob_t p720, const pin_
         char out[1024];
         snprintf(out, sizeof(out), "%s/repair-ts-cut-%d.m2t", dir, back);
         printf("== ts-cut-%d\n", back);
-        pin_sink_status_t st = feed(b, F, out, p1080);
+        marvin_sink_status_t st = feed(b, F, out, p1080);
         blob_t o = load(out);
         CHECK_EQ_I(st.frames_error, 0);
         CHECK(o.n == keep.n && memcmp(o.d, keep.d, o.n) == 0);
@@ -764,7 +764,7 @@ static void transport_streams(blob_t src, blob_t closed, blob_t p720, const pin_
         scenario("ts-720p-dropout", drop(copy(p720), npk(p720) / 2, 30, -1), F, q720, ref720, dir, e);
     }
     long_damage(src, F, "ts-long-damage", p1080, ref, dir);
-    long_damage(src, PIN_FMT_HDV_MOV, "long-damage", p1080, ref, dir);
+    long_damage(src, MARVIN_FMT_HDV_MOV, "long-damage", p1080, ref, dir);
     free(g_last.d);
 }
 
@@ -776,7 +776,7 @@ int main(int argc, char **argv)
         return 2;
     }
     for (int i = 1; i <= 6; i++)
-        if (i != 5 && !pin_test_have_fixture(argv[i]))
+        if (i != 5 && !marvin_test_have_fixture(argv[i]))
             return 0;
     setvbuf(stdout, NULL, _IONBF, 0);
     av_log_set_callback(log_cb);
@@ -791,24 +791,24 @@ int main(int argc, char **argv)
     decode(argv[4], &ref720, 0);
     printf("source: %d frames, %.3f s of audio; %zu packets\n", ref.n, (double)ref.an / ref.sr, npk(src));
     CHECK(ref.n == 150);
-    pin_sink_params_t p1080 = params_for(1440, 1080, 25, 1, 1);
-    pin_sink_params_t q720 = params_for(1280, 720, 60000, 1001, 0);
+    marvin_sink_params_t p1080 = params_for(1440, 1080, 25, 1, 1);
+    marvin_sink_params_t q720 = params_for(1280, 720, 60000, 1001, 0);
     size_t N = npk(src);
 
     /* nothing wrong: passed through bit for bit, in both containers (random push sizes of 1 to
      * 400 packets: where the units are cut does not matter) */
-    scenario("clean-mov", copy(src), PIN_FMT_HDV_MOV, &p1080, &ref, dir, k_clean);
-    scenario("clean-mkv", copy(src), PIN_FMT_HDV_MKV, &p1080, &ref, dir, k_clean);
+    scenario("clean-mov", copy(src), MARVIN_FMT_HDV_MOV, &p1080, &ref, dir, k_clean);
+    scenario("clean-mkv", copy(src), MARVIN_FMT_HDV_MKV, &p1080, &ref, dir, k_clean);
     {
         expect_t e = k_clean;
-        scenario("720p-clean", copy(p720), PIN_FMT_HDV_MKV, &q720, &ref720, dir, e);
+        scenario("720p-clean", copy(p720), MARVIN_FMT_HDV_MKV, &q720, &ref720, dir, e);
     }
 
     /* a short dropout inside a picture: 40 packets (video and audio) gone */
     {
         expect_t e = { .full_length = 1, .max_bad = 6, .reencoded = 1, .max_abad = 3,
                        .min_amatch = 0.9 };
-        scenario("dropout-short", drop(copy(src), N / 4, 40, -1), PIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
+        scenario("dropout-short", drop(copy(src), N / 4, 40, -1), MARVIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
     }
     /* the same on a stream coded as a Sony camera does (non-linear quantiser scale): the repair's
      * encoder has to take those settings */
@@ -818,7 +818,7 @@ int main(int argc, char **argv)
         blob_t sony = load(argv[6]);
         media_t refs;
         decode(argv[6], &refs, 0);
-        scenario("sony-dropout", drop(copy(sony), npk(sony) / 2, 40, -1), PIN_FMT_HDV_MOV, &p1080, &refs, dir, e);
+        scenario("sony-dropout", drop(copy(sony), npk(sony) / 2, 40, -1), MARVIN_FMT_HDV_MOV, &p1080, &refs, dir, e);
         media_free(&refs);
         free(sony.d);
     }
@@ -828,7 +828,7 @@ int main(int argc, char **argv)
         expect_t e = { .full_length = 1, .max_bad = 30, .reencoded = 1, .max_abad = 4,
                        .min_amatch = 0.75, .min_silent = 15 };
         size_t n = (size_t)(0.6 * N / 6.0);
-        scenario("dropout-long", drop(copy(src), N / 2, n, -1), PIN_FMT_HDV_MKV, &p1080, &ref, dir, e);
+        scenario("dropout-long", drop(copy(src), N / 2, n, -1), MARVIN_FMT_HDV_MKV, &p1080, &ref, dir, e);
     }
     /* a garbled run: 500 packets without a sync byte */
     {
@@ -836,7 +836,7 @@ int main(int argc, char **argv)
         zero(b, N / 3, 500);
         expect_t e = { .full_length = 1, .max_bad = 12, .reencoded = 1, .max_abad = 4,
                        .min_amatch = 0.85 };
-        scenario("garbled", b, PIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
+        scenario("garbled", b, MARVIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
     }
     /* the deck flags packets it could not read (transport error bit) */
     {
@@ -844,7 +844,7 @@ int main(int argc, char **argv)
         tei(b, (N * 2) / 3, 30);
         expect_t e = { .full_length = 1, .max_bad = 6, .reencoded = 1, .max_abad = 1,
                        .min_amatch = 0.95 };
-        scenario("tei", b, PIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
+        scenario("tei", b, MARVIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
     }
     /* silent damage: bytes flipped inside the pictures of 20 video packets, with no lost packet
      * and no error bit (nothing the transport stream shows): the decoder sees it, the GOP is
@@ -862,14 +862,14 @@ int main(int argc, char **argv)
         }
         expect_t e = { .full_length = 1, .max_bad = 6, .reencoded = 1, .max_abad = 1,
                        .min_amatch = 0.95 };
-        scenario("silent", b, PIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
+        scenario("silent", b, MARVIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
     }
     /* audio packets lost alone: the video passes through untouched, silence fills the gap
      * and the audio is back right after it */
     {
         expect_t e = { .exact = 1, .full_length = 1, .reencoded = 0, .max_abad = 2,
                        .min_amatch = 0.85, .min_silent = 1 };
-        scenario("audio-loss", drop(copy(src), N / 5, 12, APID), PIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
+        scenario("audio-loss", drop(copy(src), N / 5, 12, APID), MARVIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
     }
     /* several dropouts close together, one in each of three GOPs in a row */
     {
@@ -879,7 +879,7 @@ int main(int argc, char **argv)
             b = drop(b, at + (size_t)i * 1600, 25, -1);
         expect_t e = { .full_length = 1, .max_bad = 20, .reencoded = 1, .max_abad = 6,
                        .min_amatch = 0.85 };
-        scenario("dropouts-close", b, PIN_FMT_HDV_MKV, &p1080, &ref, dir, e);
+        scenario("dropouts-close", b, MARVIN_FMT_HDV_MKV, &p1080, &ref, dir, e);
     }
     /* a recording that starts mid-GOP and ends mid-picture (a capture joining a running tape) */
     {
@@ -887,14 +887,14 @@ int main(int argc, char **argv)
         b.n -= 333 * TSP;
         expect_t e = { .max_off = 30, .max_bad = 4, .reencoded = -1, .max_abad = 3,
                        .min_amatch = 0.9 };
-        scenario("cut-start-end", b, PIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
+        scenario("cut-start-end", b, MARVIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
     }
     /* a dropout right at the start of the first GOP */
     {
         size_t at = next_pes(src, 0);
         expect_t e = { .max_off = 30, .max_bad = 4, .reencoded = -1, .max_abad = 3,
                        .min_amatch = 0.85 };
-        scenario("dropout-first-gop", drop(copy(src), at + 3, 30, -1), PIN_FMT_HDV_MOV, &p1080,
+        scenario("dropout-first-gop", drop(copy(src), at + 3, 30, -1), MARVIN_FMT_HDV_MOV, &p1080,
                  &ref, dir, e);
     }
     /* closed GOPs with a dropout */
@@ -902,7 +902,7 @@ int main(int argc, char **argv)
         size_t Nc = npk(closed);
         expect_t e = { .full_length = 1, .max_bad = 8, .reencoded = 1, .max_abad = 3,
                        .min_amatch = 0.85 };
-        scenario("closed-dropout", drop(copy(closed), Nc / 2, 60, -1), PIN_FMT_HDV_MOV, &p1080,
+        scenario("closed-dropout", drop(copy(closed), Nc / 2, 60, -1), MARVIN_FMT_HDV_MOV, &p1080,
                  &refc, dir, e);
     }
     /* the camera clock jumps (another recording, no file split): the output just goes on,
@@ -920,7 +920,7 @@ int main(int argc, char **argv)
         blob_t j = copy(jump);
         cc_repeat_last(closed, j, VPID);
         cc_repeat_last(closed, j, APID);
-        scenario("clock-jump", cat(copy(closed), j), PIN_FMT_HDV_MOV, &p1080, &refjoin, dir, e);
+        scenario("clock-jump", cat(copy(closed), j), MARVIN_FMT_HDV_MOV, &p1080, &refjoin, dir, e);
         free(j.d);
         media_free(&refjoin);
     }
@@ -933,7 +933,7 @@ int main(int argc, char **argv)
         expect_t e = { .full_length = 1, .max_off = 0, .max_bad = 16, .reencoded = 1,
                        .max_abad = 60, .min_amatch = 0.5 };
         clock_t t0 = clock();
-        scenario("all-damaged", b, PIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
+        scenario("all-damaged", b, MARVIN_FMT_HDV_MOV, &p1080, &ref, dir, e);
         printf("   (%.1f s of CPU for 6 s of video, the checks included)\n",
                (double)(clock() - t0) / CLOCKS_PER_SEC);
     }
@@ -941,7 +941,7 @@ int main(int argc, char **argv)
     {
         expect_t e = { .full_length = 1, .max_bad = 8, .reencoded = 1, .max_abad = 3,
                        .min_amatch = 0.6 };
-        scenario("720p-dropout", drop(copy(p720), npk(p720) / 2, 30, -1), PIN_FMT_HDV_MKV, &q720,
+        scenario("720p-dropout", drop(copy(p720), npk(p720) / 2, 30, -1), MARVIN_FMT_HDV_MKV, &q720,
                  &ref720, dir, e);
     }
 
@@ -953,20 +953,20 @@ int main(int argc, char **argv)
             zero(b, (N * (size_t)i) / 6, 50);
         char out[1024];
         snprintf(out, sizeof(out), "%s/repair-behind.mov", dir);
-        pin_sink_t *s = pin_sink_create(PIN_FMT_HDV_MOV);
+        marvin_sink_t *s = marvin_sink_create(MARVIN_FMT_HDV_MOV);
         sink_hdvmux_test_set(s, 4u << 20, 1500);
-        CHECK(s->open(s, out, &p1080) == PIN_OK);
-        pin_status_t rc = PIN_OK;
-        for (size_t i = 0; i < npk(b) && rc == PIN_OK; i += 200)
+        CHECK(s->open(s, out, &p1080) == MARVIN_OK);
+        marvin_status_t rc = MARVIN_OK;
+        for (size_t i = 0; i < npk(b) && rc == MARVIN_OK; i += 200)
             rc = s->write_unit(s, b.d + i * TSP, (i + 200 <= npk(b) ? 200 : npk(b) - i) * TSP);
         /* the decode thread finds it while the writes go on, or at close at the latest */
-        pin_sink_status_t st;
+        marvin_sink_status_t st;
         memset(&st, 0, sizeof(st));
         s->final_status = &st;
-        pin_status_t crc = s->close(s);
+        marvin_status_t crc = s->close(s);
         printf("   write_unit: %d, close: %d, reencode_behind %d\n", rc, crc, st.reencode_behind);
-        CHECK(rc == PIN_OK || rc == PIN_ERR_CODEC);
-        CHECK_EQ_I(crc, PIN_ERR_CODEC);
+        CHECK(rc == MARVIN_OK || rc == MARVIN_ERR_CODEC);
+        CHECK_EQ_I(crc, MARVIN_ERR_CODEC);
         CHECK_EQ_I(st.reencode_behind, 1);
         free(b.d);
     }

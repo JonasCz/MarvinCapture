@@ -2,7 +2,7 @@
 ## Help text
 
 The text printed by `--help` (followed by the device list). It is defined once,
-in `src/engine/pin_script.c`; the build (`scripts/build.sh`, `scripts/build.ps1`)
+in `src/engine/marvin_script.c`; the build (`scripts/build.sh`, `scripts/build.ps1`)
 fills it in here, so edit the C source, not this block. On a
 terminal the CLI wraps it to the window width; piped, it is left unwrapped.
 
@@ -235,7 +235,7 @@ program, `MarvinPlayoutDV FILE` (`--help` for its options), installed next to `M
 ## FPGA images
 
 `MarvinCaptureCLI` loads MarvinCapture's own FX2 firmware and FPGA images. The images are
-looked for in this order: the folder set with `pin_set_firmware_dir()`, the settings key
+looked for in this order: the folder set with `marvin_set_firmware_dir()`, the settings key
 `Paths/firmware_dir`, `firmware/` next to the core library, `firmware/` next to the executable,
 then, in a development build, the source tree (`fpga/<image>/out/<name>.rbf`). See [usage.md](usage.md#fpga-images-and-firmware).
 

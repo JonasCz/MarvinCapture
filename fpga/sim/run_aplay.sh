@@ -4,7 +4,7 @@
 #   fpga/sim/run_aplay.sh          all runs (host playout scenario PAL with the status-IN path and chunks of
 #                                  2 packets, the same without status IN and 1-packet chunks, the same with every
 #                                  line raw (video coding off), NTSC bars, PAL luma ramp). The host runs code the
-#                                  video lines (1-D / 2-D / raw fallback, pin_aplay_vcode) unless named _raw;
+#                                  video lines (1-D / 2-D / raw fallback, marvin_aplay_vcode) unless named _raw;
 #                                  host_ntsc: the host scenario on the NTSC raster.
 #   fpga/sim/run_aplay.sh quick    the host playout scenario only
 set -u
@@ -26,7 +26,7 @@ FAIL  $1"; fail=1; fi; }
 
 # stream generator built from the host writer
 if ! cc -std=c11 -O2 -Wall -Wextra -I"$repo/src/engine" -o "$out/aplay_gen" "$here/aplay_gen.c" \
-        "$repo/src/engine/pin_aplay.c" "$repo/src/engine/pin_aplay_vcode.c" > "$out/gen.build.txt" 2>&1; then
+        "$repo/src/engine/marvin_aplay.c" "$repo/src/engine/marvin_aplay_vcode.c" > "$out/gen.build.txt" 2>&1; then
     cat "$out/gen.build.txt"; echo "SIM FAIL"; exit 1
 fi
 
@@ -65,7 +65,7 @@ dec_run() {   # name, lines, seed, gap %
     sed 's/^/      /' "$d/gen.txt"; grep "^records" "$d/tb.log" | sed 's/^/      /'
 }
 if ! cc -std=c11 -O2 -Wall -Wextra -I"$repo/src/engine" -o "$out/aplay_dec_gen" "$here/aplay_dec_gen.c" \
-        "$repo/src/engine/pin_aplay_vcode.c" > "$out/decgen.build.txt" 2>&1; then
+        "$repo/src/engine/marvin_aplay_vcode.c" > "$out/decgen.build.txt" 2>&1; then
     cat "$out/decgen.build.txt"; echo "SIM FAIL"; exit 1
 fi
 dec_run dec_gap30 600 1 30

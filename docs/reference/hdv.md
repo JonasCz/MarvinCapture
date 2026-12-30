@@ -106,20 +106,20 @@ or, where the stream has no timecode there, the one of the GOP header; and the c
 once **three GOPs** in a row agree on what is new (about 1 s at 1080i). One or two GOPs with a wrong timecode,
 or lost in a dropout, never split: the next good GOP is compared with where the timecode should be by then.
 Timecodes from the two places are never compared with each other. Until a break is settled, the pictures since
-its first GOP are held in memory (`src/engine/pin_holdback.h`), so the cut is back-dated exactly: the new file
+its first GOP are held in memory (`src/engine/marvin_holdback.h`), so the cut is back-dated exactly: the new file
 starts with the PAT, the PMT (and the title's SDT, see above), then the picture that opens the GOP where the new
 recording begins (with its sequence header), and decodes from its first packet; the previous file ends with the
 picture before it. The 1 s / 1 MB minimum for a new file ([usage.md](../usage.md)) counts pictures at the
 stream's frame rate.
 
 The camera's clock is a break too: the DTS of the video PES that opens each GOP
-(`hdv_error.c`, `pin_scene.c`) must be where the pictures fed since put it, within 1 s
+(`hdv_error.c`, `marvin_scene.c`) must be where the pictures fed since put it, within 1 s
 either way, with the same three-GOP debounce. That catches a camera that paused and
 resumed with the timecode running on. A dropout that lost pictures moves the clock and
 the pictures on together, so it is no break; the 33-bit wrap is no break either.
 
-MOV and MKV always split (`pin_format_info_t.scene_split_forced`; the GUIs show the
-option checked and disabled, `pin_format_scene_split_help()` says why): their timing is
+MOV and MKV always split (`marvin_format_info_t.scene_split_forced`; the GUIs show the
+option checked and disabled, `marvin_format_scene_split_help()` says why): their timing is
 made new from 0 and must not run across another recording.
 
 Tested with ffmpeg-made tapes (`test_replay_hdv_split`: a timecode jump, and a stray GOP that must not split;
@@ -152,14 +152,14 @@ recordings, both with a jump of the recording time and REC ST, while the timecod
 
 ## MOV and MKV: written live, damaged GOPs repaired
 
-`PIN_FMT_HDV_MOV` / `PIN_FMT_HDV_MKV` (`--format hdv-mov`, `hdv-mkv`, or a `.mov` /
+`MARVIN_FMT_HDV_MOV` / `MARVIN_FMT_HDV_MKV` (`--format hdv-mov`, `hdv-mkv`, or a `.mov` /
 `.mkv` name) are written by `src/sinks/sink_hdvmux.c` while the tape plays: nothing is
 remuxed when the capture stops, and there is no temporary file. The aim is a file an
 editor such as DaVinci Resolve takes without complaint even from a tape with dropouts:
 before this, the way to get one was to re-encode the whole capture (to ProRes, say);
 this re-encodes only the damaged parts. So these files are not truly lossless: an editor takes
 them better, but can no longer tell where the damage and its concealment were. The GUIs say so
-under the format drop-down (`pin_format_options_t.note`); for a truly lossless copy, use the raw
+under the format drop-down (`marvin_format_options_t.note`); for a truly lossless copy, use the raw
 `.m2t`. Offered everywhere, Android too: a machine that cannot
 keep up ends the capture with an error (below).
 
@@ -230,7 +230,7 @@ its audio replaced by silence. Not counted, as a camera's audio just begins or e
 little after or before its video: up to 2 audio frames of silence at the start of a file, and up
 to half a second at its end.
 `frames_dropped` counts the repeated frames. They come from the sink
-(`pin_sink_status_t.frames_error`, of these `_video` re-encoded and `_audio` silenced, `frames_repeated`; a closed file's last counts through
+(`marvin_sink_status_t.frames_error`, of these `_video` re-encoded and `_audio` silenced, `frames_repeated`; a closed file's last counts through
 `final_status` and the closer), so they lag the picture count by a GOP or a repair.
 
 **Containers.** MOV gets the HDV sample description Final Cut writes (`hdv3` 1080i50,
@@ -273,7 +273,7 @@ picture. Pulldown (`repeat_first_field`, 720p24 in 60p) is timed as one frame pe
 
 ## Repaired transport stream
 
-`PIN_FMT_HDV_TS_REPAIR` (`--format hdv-ts-repair`, "Repaired transport stream", `.m2t` / `.ts`) is the tape's own
+`MARVIN_FMT_HDV_TS_REPAIR` (`--format hdv-ts-repair`, "Repaired transport stream", `.m2t` / `.ts`) is the tape's own
 transport stream with only its damaged parts replaced. The check, the verdict per GOP, the repair and the error counts are those
 of MOV and MKV (`sink_hdvmux.c`); the output is `hdv_tsfix.c`, which holds the packets as they came until their
 GOP is decided:

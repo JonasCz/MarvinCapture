@@ -4,7 +4,7 @@ namespace PinnacleCapture.Preview;
 /// Embedded HLSL for the preview: a fullscreen-triangle vertex shader (no
 /// vertex buffer needed -- SV_VertexID drives it) and a pixel shader that
 /// samples the Y/Cb/Cr planes and applies the 3x4 YUV->RGB matrix the core
-/// hands back from pin_yuv_to_rgb_matrix (row-major, 4th column is the
+/// hands back from marvin_yuv_to_rgb_matrix (row-major, 4th column is the
 /// offset, expects 0..1 normalised samples -- which is exactly what an
 /// R8_UNorm SRV already gives us).
 /// </summary>
@@ -20,7 +20,7 @@ struct VsOut
 VsOut VSMain(uint id : SV_VertexID)
 {
     // Fullscreen triangle covering the viewport; the viewport itself is set
-    // to the letterboxed rect computed via pin_fit_rect, so this triangle
+    // to the letterboxed rect computed via marvin_fit_rect, so this triangle
     // only ever needs to cover that viewport, not the whole render target.
     VsOut o;
     float2 uv = float2((id << 1) & 2, id & 2);

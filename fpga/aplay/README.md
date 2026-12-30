@@ -26,7 +26,7 @@ IFCLK 48 MHz). The lint reads the fit report and the build log (not seed-sensiti
 reproducible builds.
 
 Simulation: `fpga/sim/run_aplay.sh` (about 15 minutes; `quick` = the host scenario only, ~5 min).
-`fpga/sim/aplay_gen.c` builds the OUT stream with the real host writer (`src/engine/pin_aplay.c`),
+`fpga/sim/aplay_gen.c` builds the OUT stream with the real host writer (`src/engine/marvin_aplay.c`),
 `fpga/sim/aplay_fx2_model.v` is the FX2 (OUT EP2/EP6 quad, IN EP8), `tb_aplay.v` has the AC'97 codec
 model, a BT.656 checker, an SAA7113 VPO driver (contention check) and the pad-release tests (LLC /
 BIT_CLK stopped, PA3), `check_aplay.py` checks timing rules, A/V lock and counters.

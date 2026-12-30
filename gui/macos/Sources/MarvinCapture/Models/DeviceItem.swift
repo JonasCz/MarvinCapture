@@ -25,7 +25,7 @@ struct DeviceItem: Identifiable, Hashable {
 
     let id: String
     let name: String
-    let state: pin_dev_state_t
+    let state: marvin_dev_state_t
     let ownerPid: UInt32
     /// Hubs between the computer and the device: 0 direct, > 0 behind a hub, -1 unknown.
     let hubDepth: Int
@@ -38,17 +38,17 @@ struct DeviceItem: Identifiable, Hashable {
     /// The core's sentence for a failed attempt to open this entry, nil when it can be opened.
     let openProblem: String?
 
-    init(_ info: pin_device_info_t, capturingHere: Bool = false) {
+    init(_ info: marvin_device_info_t, capturingHere: Bool = false) {
         id = info.idString
-        name = Pin.deviceDisplayName(info)
-        statusText = Pin.deviceStatusText(info, capturingHere: capturingHere)
-        unavailableReason = Pin.deviceUnavailableReason(info)
-        openProblem = Pin.deviceOpenProblem(info)
+        name = Marvin.deviceDisplayName(info)
+        statusText = Marvin.deviceStatusText(info, capturingHere: capturingHere)
+        unavailableReason = Marvin.deviceUnavailableReason(info)
+        openProblem = Marvin.deviceOpenProblem(info)
         state = info.state
         ownerPid = info.owner_pid
         serial = info.serialString
         hubDepth = Int(info.hub_depth)
-        shortId = Pin.deviceLabel(serial: serial, id: id)
+        shortId = Marvin.deviceLabel(serial: serial, id: id)
         isCapturingHere = capturingHere
     }
 
@@ -57,13 +57,13 @@ struct DeviceItem: Identifiable, Hashable {
     var hubLine: String { "⚠ connected via USB hub" }
     /// The core's advice for a device behind a hub, else nil: the entry's tooltip.
     var hubHint: String? { isBehindHub ? Self.hubHintText : nil }
-    private static let hubHintText: String? = { let t = Pin.usbHubHint(); return t.isEmpty ? nil : t }()
+    private static let hubHintText: String? = { let t = Marvin.usbHubHint(); return t.isEmpty ? nil : t }()
 
     /// Whether this process can open it (free, or already open here; the core's rule).
     var isUsable: Bool { unavailableReason == nil }
 
-    /// Shown in the list after the name: the user's label (pin_device_label), else the serial as on
-    /// the box label ("61702907", pin_format_serial) once known, else the USB port id.
+    /// Shown in the list after the name: the user's label (marvin_device_label), else the serial as on
+    /// the box label ("61702907", marvin_format_serial) once known, else the USB port id.
     let shortId: String
     var displayName: String { "\(name) (\(shortId))" }
 
@@ -75,8 +75,8 @@ struct DeviceItem: Identifiable, Hashable {
     var badge: Badge {
         if isCapturingHere { return .capturing }
         switch state {
-        case PIN_DEV_PREPARING: return .caution
-        case PIN_DEV_NO_DRIVER, PIN_DEV_UNSUPPORTED: return .critical
+        case MARVIN_DEV_PREPARING: return .caution
+        case MARVIN_DEV_NO_DRIVER, MARVIN_DEV_UNSUPPORTED: return .critical
         default: return .neutral
         }
     }

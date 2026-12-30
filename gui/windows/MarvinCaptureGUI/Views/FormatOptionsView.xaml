@@ -4,11 +4,11 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <!-- The settings of one output format, in the Flyout of the gear next to its drop-down: the display
-         aspect ratio (for a format that stores one), then what the core's pin_format_options() gives for
+         aspect ratio (for a format that stores one), then what the core's marvin_format_options() gives for
          the selected format: only the parts whose has_* flag is set, with the core's labels, range and help
          texts. Locked while capturing. -->
     <StackPanel Spacing="12" Width="340">
-        <!-- display aspect ratio (PinAspect order) -->
+        <!-- display aspect ratio (MarvinAspect order) -->
         <StackPanel Spacing="6" Visibility="{x:Bind Options.AspectEnabled, Mode=OneWay}">
             <ComboBox Header="Display aspect ratio" HorizontalAlignment="Stretch"
                       SelectedIndex="{x:Bind Options.AspectIndex, Mode=TwoWay}"
@@ -54,7 +54,7 @@
                    Style="{StaticResource CaptionTextBlockStyle}"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
-        <!-- deinterlace: two choices in pin_deinterlace_t order -->
+        <!-- deinterlace: two choices in marvin_deinterlace_t order -->
         <StackPanel Spacing="6" Visibility="{x:Bind Options.HasDeinterlace, Mode=OneWay}">
             <RadioButtons Header="{x:Bind Options.DeinterlaceLabel, Mode=OneWay}"
                           SelectedIndex="{x:Bind Options.DeinterlaceIndex, Mode=TwoWay}"

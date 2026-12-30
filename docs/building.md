@@ -144,7 +144,7 @@ quarantined by Gatekeeper; see [../gui/macos/README.md](../gui/macos/README.md#d
 The app uses our own FPGA images and FX2 firmware only; no vendor file is shipped or loaded.
 The FX2 firmware is compiled into the core (`fx2fw/`, `src/core/fx2fw_images`). The FPGA
 images are Quartus outputs (`fpga/<design>/build.sh` writes `fpga/<design>/out/<name>.rbf` and its
-lint `<name>.rbf.lint`); the hash manifest `src/core/pin_images_manifest.c` identifies them, and
+lint `<name>.rbf.lint`); the hash manifest `src/core/marvin_images_manifest.c` identifies them, and
 the core refuses any other file.
 
 **The shipped images are in git**, at their build path (`fpga/dv/out/dv.rbf`,
@@ -158,7 +158,7 @@ shipped. A rebuild from unchanged sources is byte-identical. Development images
 
 `scripts/app-images.sh` names the images the app ships: `APP_IMAGES` (`dv dvout acap araw
 aplay`) and, for Android, `APP_IMAGES_PHONE` (the same without `araw`: phones do not offer the
-software decoder). The two lists must match the core's mode table (`src/core/pinnacle_mode.c`,
+software decoder). The two lists must match the core's mode table (`src/core/marvin_hw_mode.c`,
 the image of every mode; the phone column), and every shipped image must be present with its
 lint and match the manifest: ctest `app_images_shipped` checks all of that.
 `cmake/app_images.cmake` is the one implementation (no bash, so Windows uses it too):
@@ -194,9 +194,9 @@ e.g. `libusb-1.0-0`).
    minimal LGPL static slice into `third_party/ffmpeg-<os>-<arch>/`. See
    [../third_party/README.md](../third_party/README.md).
 2. **Core**: `cmake -G Ninja -B build/<os>-<arch>/core` then `cmake --build`.
-   Targets: `pinnacle_core` (hardware layer), `pinnacle_engine` /
-   `pinnacle_engine_pure` (session engine), `pinnacle_sinks` (file writers),
-   `marvin-core` (the shared library, `src/api/pin_api.h`) and `MarvinCaptureCLI`.
+   Targets: `marvin_hw_core` (hardware layer), `marvin_engine` /
+   `marvin_engine_pure` (session engine), `marvin_sinks` (file writers),
+   `marvin-core` (the shared library, `src/api/marvin_api.h`) and `MarvinCaptureCLI`.
 3. **Tests**: `ctest --test-dir build/<os>-<arch>/core --output-on-failure`.
 4. **dist**: copies the CLI, the core library, libusb (Windows `libusb-1.0.dll`,
    macOS `libusb-1.0.0.dylib`; Windows also
@@ -254,15 +254,15 @@ What `build-android-native.sh` does, per ABI:
    `android-ndk.sh` changes. x86_64 keeps its assembly.
 2. libusb 1.0.30 from its release tarball (sha256 pinned in the script), static,
    without udev, into `third_party/libusb-android-<arch>/`.
-3. The core with the NDK's CMake toolchain file and `-DPIN_BUILD_TESTS=OFF` (the
+3. The core with the NDK's CMake toolchain file and `-DMARVIN_BUILD_TESTS=OFF` (the
    ctest suite cannot run on the build machine) into `build/android-<abi>/core`.
 4. The app's JNI layer (`gui/android/app/src/main/cpp`, its own small CMake project:
-   the `pin_api.h` wrappers, the OpenGL ES preview, the AAudio monitor) with the same
+   the `marvin_api.h` wrappers, the OpenGL ES preview, the AAudio monitor) with the same
    toolchain, linked against that core, into `build/android-<abi>/jni`.
 5. `build/android-<abi>/dist`, stripped:
 
 ```
-libmarvin-core.so      the core with FFmpeg and libusb linked in; exports pin_api.h only
+libmarvin-core.so      the core with FFmpeg and libusb linked in; exports marvin_api.h only
 libmarvin-jni.so       the app's JNI layer (needs libmarvin-core.so)
 MarvinCaptureCLI       the command line, for Termux (RUNPATH $ORIGIN: the .so next to it)
 firmware/              the FPGA images phones use (app-images.sh --phone; verified)
@@ -279,14 +279,14 @@ Google Play require). `<arch>` is `arm64` or `x86_64` (the `third_party/` naming
 `build-android.sh` then runs `gui/android/gradlew assembleRelease` (or
 `assembleDebug`) with `-PmarvinAbis=<the ABIs>`: Gradle only packages the prebuilt
 `.so` files (no CMake or NDK inside Gradle), our FPGA images as assets (the app
-copies them to its files directory on first start and calls `pin_set_firmware_dir()`)
+copies them to its files directory on first start and calls `marvin_set_firmware_dir()`)
 and the Java code (R8 and resource shrinking for release). The APK goes to
 `build/android/MarvinCapture-<version>-android.apk` (`-debug.apk` for `--debug`); the
 script verifies its signature and the 16 KB alignment and prints its size per part. A
 release APK is signed from `MARVIN_ANDROID_KEYSTORE`, `MARVIN_ANDROID_KEYSTORE_PASSWORD`,
 `MARVIN_ANDROID_KEY_ALIAS` and `MARVIN_ANDROID_KEY_PASSWORD`, else with the debug key
 (with a warning). The device comes from `UsbManager` as a file descriptor
-(`pin_open("fd:N")`), and the app passes its own directories with `pin_set_app_dirs()`.
+(`marvin_open("fd:N")`), and the app passes its own directories with `marvin_set_app_dirs()`.
 For Termux, see [cli.md](cli.md#android-termux).
 
 For CI: the script is non-interactive and needs no `local.properties`. The GitHub
@@ -303,7 +303,7 @@ Each builds the platform first (pass `--skip-build` / `-SkipBuild` to reuse
 section for what users see).
 
 `VERSION` is JSON: `"version"` (dotted number, compiled into the core as
-`pin_app_version()`), `"release_notes"` (plain text) and `"download_url"` (the
+`marvin_app_version()`), `"release_notes"` (plain text) and `"download_url"` (the
 download page). The CLI (`--help`, before the device list) and both GUIs (a
 banner at startup) fetch the copy on the `main` branch from
 raw.githubusercontent.com at most once a week (the time of the last successful check is the
@@ -313,7 +313,7 @@ the installers, then push `VERSION` to `main`. `MARVIN_UPDATE_URL` replaces the
 address (an http(s) URL or a local file, for testing; empty turns the check off).
 On macOS and Linux the core loads libcurl at run time for the check (the `.deb`
 only recommends it); Windows uses WinHTTP.
-On Android the app downloads the file itself and hands it to the core (`pin_update_check_json`),
+On Android the app downloads the file itself and hands it to the core (`marvin_update_check_json`),
 and the result is shown in the options panel until the app is updated.
 
 | Script | Output | Notes |
@@ -336,7 +336,7 @@ workflow `.github/workflows/build.yml` runs these scripts for all six desktop pl
 - `tests/engine/`, `tests/test_lock.c`, `tests/sinks/test_analog_sinks.c`: plain
   unit tests.
 - `tests/engine_replay/` and the rest of `tests/sinks/`: drive the whole session
-  engine through `pin_api.h` against the **replay device** (`PIN_REPLAY=<file>`,
+  engine through `marvin_api.h` against the **replay device** (`MARVIN_REPLAY=<file>`,
   a virtual device that plays a recording back), covering DV/HDV formats, scene
   splitting, multi-pass, preview frames and output checks.
 
@@ -372,9 +372,9 @@ src/core/      hardware layer: USB device, 1394 link, streams, DV/HDV reassembly
                analog, config channel, device lock, AVI writer
 src/engine/    session engine: state machine, deck, preview, scene split, settings
 src/sinks/     file writers (raw, AVI, MOV/MKV rewrap, FFV1)
-src/api/       pin_api.h / pin_api.c, the flat C API the GUI links
-src/cli/       MarvinCaptureCLI (and MarvinFpgaTool, marvin_fpga.c; MarvinUSBtest, marvin_usbtest.c)
-src/devtools/  developer-only hardware code (pinnacle_devtools: the boot-EEPROM dump, the vendor's C2
+src/api/       marvin_api.h / marvin_api.c, the flat C API the GUI links
+src/cli/       MarvinCaptureCLI (and MarvinFpgaTool, marvin_fpga.c; MarvinUSBtest, marvin_usbtest_cli.c)
+src/devtools/  developer-only hardware code (marvin_devtools: the boot-EEPROM dump, the vendor's C2
                EEPROM and Intel HEX files); linked by MarvinFpgaTool
                and the tests, not by the shipped core library
 src/playout/   hardware-free playout modules: virtual tape/deck, IEC 61883 packetizer, AV/C target,

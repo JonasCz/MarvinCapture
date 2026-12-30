@@ -18,21 +18,21 @@
 
 /*
  * ctest: the `--capture -` path of the sinks layer, through the same code the
- * capture uses with fd 1 (pin_stdout_set_fd() points it at a temp file or a
+ * capture uses with fd 1 (marvin_stdout_set_fd() points it at a temp file or a
  * pipe instead):
  *   - sink_raw to "-": malformed units dropped and counted (the byte stream itself, and the
- *     closed pipe, are tests/engine_replay/test_pin_script_run.c's);
+ *     closed pipe, are tests/engine_replay/test_marvin_script_run.c's);
  *   - a reader that stops reading: abort does not wait for it;
- *   - pin_writer in OVERFLOW_FATAL mode: a full queue refuses everything after
+ *   - marvin_writer in OVERFLOW_FATAL mode: a full queue refuses everything after
  *     it instead of silently dropping one unit and carrying on;
  *   - sink_nut: analog frames + audio as NUT, read back with libavformat.
  */
 
 #include "test_util.h"
-#include "../../src/sinks/pin_sink.h"
-#include "../../src/sinks/pin_stdout.h"
+#include "../../src/sinks/marvin_sink.h"
+#include "../../src/sinks/marvin_stdout.h"
 #include "../../src/sinks/sinks_internal.h"
-#include "../../src/sinks/pin_writer.h"
+#include "../../src/sinks/marvin_writer.h"
 #include "../../src/engine/dv_subcode.h"
 
 #include <libavformat/avformat.h>
@@ -78,9 +78,9 @@ static uint8_t *read_file(const char *path, size_t *len)
     return b;
 }
 
-static pin_sink_params_t params(pin_kind_t kind, int w, int h, int fn, int fd, pin_aspect_t aspect)
+static marvin_sink_params_t params(marvin_kind_t kind, int w, int h, int fn, int fd, marvin_aspect_t aspect)
 {
-    pin_sink_params_t p;
+    marvin_sink_params_t p;
     memset(&p, 0, sizeof(p));
     p.kind = kind;
     p.width = w;
@@ -92,7 +92,7 @@ static pin_sink_params_t params(pin_kind_t kind, int w, int h, int fn, int fd, p
     p.aspect = aspect;
     p.audio_rate = 48000;
     p.audio_channels = 2;
-    p.colour_matrix = PIN_MATRIX_BT601;
+    p.colour_matrix = MARVIN_MATRIX_BT601;
     return p;
 }
 
@@ -108,22 +108,22 @@ static void test_raw_to_fd(const char *tmp)
 
     int fd = OPEN_NEW(tmp);
     CHECK(fd >= 0);
-    pin_stdout_set_fd(fd);
-    pin_sink_t *s = pin_sink_create_stdout(PIN_KIND_DV);
+    marvin_stdout_set_fd(fd);
+    marvin_sink_t *s = marvin_sink_create_stdout(MARVIN_KIND_DV);
     CHECK(s);
-    pin_sink_params_t p = params(PIN_KIND_DV, 720, 576, 25, 1, PIN_ASPECT_4_3);
-    CHECK_EQ_I(s->open(s, "-", &p), PIN_OK);
-    CHECK_EQ_I(s->write_unit(s, fr, frame), PIN_OK);
-    CHECK_EQ_I(s->write_unit(s, fr, frame - 5), PIN_OK);   /* malformed: dropped and counted */
-    CHECK_EQ_I(s->write_unit(s, fr, frame), PIN_OK);
-    pin_sink_status_t st;
+    marvin_sink_params_t p = params(MARVIN_KIND_DV, 720, 576, 25, 1, MARVIN_ASPECT_4_3);
+    CHECK_EQ_I(s->open(s, "-", &p), MARVIN_OK);
+    CHECK_EQ_I(s->write_unit(s, fr, frame), MARVIN_OK);
+    CHECK_EQ_I(s->write_unit(s, fr, frame - 5), MARVIN_OK);  /* malformed: dropped and counted */
+    CHECK_EQ_I(s->write_unit(s, fr, frame), MARVIN_OK);
+    marvin_sink_status_t st;
     s->get_status(s, &st);
     CHECK_EQ_I(st.units_written, 2);
     CHECK_EQ_I(st.units_damaged, 1);
     CHECK_EQ_I(st.bytes_written, 2 * frame);
-    CHECK_EQ_I(s->close(s), PIN_OK);
+    CHECK_EQ_I(s->close(s), MARVIN_OK);
     CLOSE(fd);
-    pin_stdout_set_fd(-1);
+    marvin_stdout_set_fd(-1);
 
     size_t n;
     uint8_t *got = read_file(tmp, &n);
@@ -134,15 +134,15 @@ static void test_raw_to_fd(const char *tmp)
 
     /* HDV goes through the same raw sink: arbitrary sizes pass */
     fd = OPEN_NEW(tmp);
-    pin_stdout_set_fd(fd);
-    s = pin_sink_create_stdout(PIN_KIND_HDV);
+    marvin_stdout_set_fd(fd);
+    s = marvin_sink_create_stdout(MARVIN_KIND_HDV);
     CHECK(s);
-    p = params(PIN_KIND_HDV, 1440, 1080, 25, 1, PIN_ASPECT_16_9);
-    CHECK_EQ_I(s->open(s, "-", &p), PIN_OK);
-    CHECK_EQ_I(s->write_unit(s, (const uint8_t *)"Gabc", 4), PIN_OK);
-    CHECK_EQ_I(s->close(s), PIN_OK);
+    p = params(MARVIN_KIND_HDV, 1440, 1080, 25, 1, MARVIN_ASPECT_16_9);
+    CHECK_EQ_I(s->open(s, "-", &p), MARVIN_OK);
+    CHECK_EQ_I(s->write_unit(s, (const uint8_t *)"Gabc", 4), MARVIN_OK);
+    CHECK_EQ_I(s->close(s), MARVIN_OK);
     CLOSE(fd);
-    pin_stdout_set_fd(-1);
+    marvin_stdout_set_fd(-1);
     got = read_file(tmp, &n);
     CHECK_EQ_I(n, 4);
     CHECK(memcmp(got, "Gabc", 4) == 0);
@@ -152,10 +152,10 @@ static void test_raw_to_fd(const char *tmp)
 
 /* ---- a reader that stops reading: abort does not wait for it ---------- */
 
-static int pipe_consume(pin_unit_kind_t kind, uint64_t index, const uint8_t *data, size_t len, void *user)
+static int pipe_consume(marvin_unit_kind_t kind, uint64_t index, const uint8_t *data, size_t len, void *user)
 {
     (void)kind; (void)index;
-    *(int *)user = pin_stdout_write(data, len);
+    *(int *)user = marvin_stdout_write(data, len);
     return 0;
 }
 
@@ -163,37 +163,37 @@ static void test_stalled_reader(void)
 {
     int fds[2];
     CHECK(PIPE(fds) == 0);
-    pin_stdout_set_fd(fds[1]);
-    pin_stdout_prepare();
+    marvin_stdout_set_fd(fds[1]);
+    marvin_stdout_prepare();
     int wrc = 1;
     static uint8_t big[4 << 20];   /* far more than a pipe holds: the write blocks */
-    pin_writer_t *w = pin_writer_start_ex(sizeof(big) * 2, pipe_consume, &wrc, 0);
+    marvin_writer_t *w = marvin_writer_start_ex(sizeof(big) * 2, pipe_consume, &wrc, 0);
     CHECK(w);
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_RAW, 0, big, sizeof(big)), 1);
-    nap_ms(200);                   /* the writer is inside pin_stdout_write, waiting for room */
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_RAW, 0, big, sizeof(big)), 1);
+    nap_ms(200);                   /* the writer is inside marvin_stdout_write, waiting for room */
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    pin_writer_abort(w);
-    pin_writer_stop(w);
+    marvin_writer_abort(w);
+    marvin_writer_stop(w);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double took = (double)(t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
     printf("abort with a stalled reader: the write gave up after %.2f s\n", took);
     CHECK(took < 2.0);
-    CHECK_EQ_I(wrc, PIN_STDOUT_ERROR);
+    CHECK_EQ_I(wrc, MARVIN_STDOUT_ERROR);
     CLOSE(fds[0]);
     CLOSE(fds[1]);
-    pin_stdout_set_fd(-1);
-    pin_stdout_prepare();          /* clears the cancel for the tests that follow */
+    marvin_stdout_set_fd(-1);
+    marvin_stdout_prepare();       /* clears the cancel for the tests that follow */
 }
 
-/* ---- pin_writer: a full queue is fatal, not a drop --------------------- */
+/* ---- marvin_writer: a full queue is fatal, not a drop --------------------- */
 
 typedef struct {
     volatile int release;
     volatile int consumed;
 } slow_t;
 
-static int slow_consume(pin_unit_kind_t kind, uint64_t index, const uint8_t *data, size_t len, void *user)
+static int slow_consume(marvin_unit_kind_t kind, uint64_t index, const uint8_t *data, size_t len, void *user)
 {
     slow_t *sl = user;
     (void)kind; (void)index; (void)data; (void)len;
@@ -207,55 +207,55 @@ static void test_writer_overflow_fatal(void)
 {
     slow_t sl = { 0, 0 };
     uint8_t unit[400] = { 0 };
-    pin_writer_t *w = pin_writer_start_ex(1000, slow_consume, &sl, PIN_WRITER_OVERFLOW_FATAL);
+    marvin_writer_t *w = marvin_writer_start_ex(1000, slow_consume, &sl, MARVIN_WRITER_OVERFLOW_FATAL);
     CHECK(w);
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_RAW, 0, unit, sizeof(unit)), 1);
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_RAW, 1, unit, sizeof(unit)), 1);
-    pin_writer_stats_t st;
-    pin_writer_get_stats(w, &st);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_RAW, 0, unit, sizeof(unit)), 1);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_RAW, 1, unit, sizeof(unit)), 1);
+    marvin_writer_stats_t st;
+    marvin_writer_get_stats(w, &st);
     CHECK_EQ_I(st.overflowed, 0);
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_RAW, 2, unit, sizeof(unit)), 0);   /* does not fit */
-    pin_writer_get_stats(w, &st);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_RAW, 2, unit, sizeof(unit)), 0);  /* does not fit */
+    marvin_writer_get_stats(w, &st);
     CHECK_EQ_I(st.overflowed, 1);
     CHECK_EQ_I(st.overflow_count, 1);
     sl.release = 1;
     nap_ms(20);
     /* room again, but the hole is already there: nothing more is queued */
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_RAW, 3, unit, 10), 0);
-    CHECK_EQ_I(pin_writer_stop(w), 0);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_RAW, 3, unit, 10), 0);
+    CHECK_EQ_I(marvin_writer_stop(w), 0);
     CHECK_EQ_I(sl.consumed, 2);   /* the two before the overflow were delivered */
 
     /* the normal mode keeps counting drops and carries on */
     sl.release = 0;
     sl.consumed = 0;
-    w = pin_writer_start_ex(1000, slow_consume, &sl, 0);
+    w = marvin_writer_start_ex(1000, slow_consume, &sl, 0);
     CHECK(w);
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_RAW, 0, unit, sizeof(unit)), 1);
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_RAW, 1, unit, sizeof(unit)), 1);
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_RAW, 2, unit, sizeof(unit)), 0);
-    pin_writer_get_stats(w, &st);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_RAW, 0, unit, sizeof(unit)), 1);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_RAW, 1, unit, sizeof(unit)), 1);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_RAW, 2, unit, sizeof(unit)), 0);
+    marvin_writer_get_stats(w, &st);
     CHECK_EQ_I(st.overflowed, 0);
     sl.release = 1;
     nap_ms(20);
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_RAW, 3, unit, sizeof(unit)), 1);
-    CHECK_EQ_I(pin_writer_stop(w), 0);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_RAW, 3, unit, sizeof(unit)), 1);
+    CHECK_EQ_I(marvin_writer_stop(w), 0);
     CHECK_EQ_I(sl.consumed, 3);
 
     /* abort: what is queued is discarded, later pushes refused */
     sl.release = 0;
     sl.consumed = 0;
-    w = pin_writer_start_ex(1000, slow_consume, &sl, 0);
-    CHECK(pin_writer_push(w, PIN_UNIT_RAW, 0, unit, sizeof(unit)) == 1);
-    CHECK(pin_writer_push(w, PIN_UNIT_RAW, 1, unit, sizeof(unit)) == 1);
+    w = marvin_writer_start_ex(1000, slow_consume, &sl, 0);
+    CHECK(marvin_writer_push(w, MARVIN_UNIT_RAW, 0, unit, sizeof(unit)) == 1);
+    CHECK(marvin_writer_push(w, MARVIN_UNIT_RAW, 1, unit, sizeof(unit)) == 1);
     nap_ms(20);                    /* unit 0 is in the consumer, blocked */
-    pin_writer_abort(w);
+    marvin_writer_abort(w);
     sl.release = 1;
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_RAW, 2, unit, 10), 0);
-    CHECK_EQ_I(pin_writer_stop(w), 0);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_RAW, 2, unit, 10), 0);
+    CHECK_EQ_I(marvin_writer_stop(w), 0);
     CHECK_EQ_I(sl.consumed, 1);    /* only the unit already being written */
 }
 
-/* ---- pin_writer: repeats of the last frame take no room in the queue ------ */
+/* ---- marvin_writer: repeats of the last frame take no room in the queue ------ */
 
 typedef struct {
     slow_t sl;
@@ -263,12 +263,12 @@ typedef struct {
     uint64_t last_index;
 } rep_t;
 
-static int rep_consume(pin_unit_kind_t kind, uint64_t index, const uint8_t *data, size_t len, void *user)
+static int rep_consume(marvin_unit_kind_t kind, uint64_t index, const uint8_t *data, size_t len, void *user)
 {
     rep_t *r = user;
     while (!r->sl.release)
         nap_ms(1);
-    if (kind == PIN_UNIT_VIDEO) {
+    if (kind == MARVIN_UNIT_VIDEO) {
         if (len != 400 || (r->video && index != r->last_index + 1))
             r->bad++;
         r->last_first = data[0];
@@ -285,44 +285,44 @@ static void test_writer_repeats(void)
     rep_t r;
     memset(&r, 0, sizeof(r));
     uint8_t unit[400];
-    pin_writer_t *w = pin_writer_start_ex(1000, rep_consume, &r,
-                                          PIN_WRITER_OVERFLOW_FATAL | PIN_WRITER_REPEATS);
+    marvin_writer_t *w = marvin_writer_start_ex(1000, rep_consume, &r,
+                                                MARVIN_WRITER_OVERFLOW_FATAL | MARVIN_WRITER_REPEATS);
     CHECK(w);
-    CHECK_EQ_I(pin_writer_push_repeat(w, 0, 1), 0);     /* nothing to repeat yet */
+    CHECK_EQ_I(marvin_writer_push_repeat(w, 0, 1), 0);  /* nothing to repeat yet */
     memset(unit, 7, sizeof(unit));
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_VIDEO, 0, unit, sizeof(unit)), 1);
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_AUDIO, 0, unit, 100), 1);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_VIDEO, 0, unit, sizeof(unit)), 1);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_AUDIO, 0, unit, 100), 1);
     /* a long gap's stand-ins, one at a time, far more than the queue's units or bytes hold */
     for (uint64_t i = 1; i <= 20000; i++)
-        CHECK_EQ_I(pin_writer_push_repeat(w, i, 1), 1);
+        CHECK_EQ_I(marvin_writer_push_repeat(w, i, 1), 1);
     memset(unit, 9, sizeof(unit));
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_VIDEO, 20001, unit, sizeof(unit)), 1);
-    pin_writer_stats_t st;
-    pin_writer_get_stats(w, &st);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_VIDEO, 20001, unit, sizeof(unit)), 1);
+    marvin_writer_stats_t st;
+    marvin_writer_get_stats(w, &st);
     CHECK_EQ_I(st.overflowed, 0);
     /* the repeats count in the backlog the size checks read (the first unit may be taken) */
     CHECK(st.backlog_bytes >= 20000ull * 400 + 400 + 100);
     r.sl.release = 1;
     for (int i = 0; i < 2000; i++) {
-        pin_writer_get_stats(w, &st);
+        marvin_writer_get_stats(w, &st);
         if (!st.backlog_bytes)
             break;
         nap_ms(1);
     }
     CHECK_EQ_I(st.backlog_bytes, 0);
-    CHECK_EQ_I(pin_writer_stop(w), 0);
+    CHECK_EQ_I(marvin_writer_stop(w), 0);
     CHECK_EQ_I(r.video, 20002);
     CHECK_EQ_I(r.audio, 1);
     CHECK_EQ_I(r.bad, 0);
     CHECK_EQ_I(r.last_first, 9);
 
-    /* without PIN_WRITER_REPEATS: refused */
+    /* without MARVIN_WRITER_REPEATS: refused */
     memset(&r, 0, sizeof(r));
     r.sl.release = 1;
-    w = pin_writer_start_ex(1000, rep_consume, &r, PIN_WRITER_OVERFLOW_FATAL);
-    CHECK_EQ_I(pin_writer_push(w, PIN_UNIT_VIDEO, 0, unit, sizeof(unit)), 1);
-    CHECK_EQ_I(pin_writer_push_repeat(w, 1, 1), 0);
-    CHECK_EQ_I(pin_writer_stop(w), 0);
+    w = marvin_writer_start_ex(1000, rep_consume, &r, MARVIN_WRITER_OVERFLOW_FATAL);
+    CHECK_EQ_I(marvin_writer_push(w, MARVIN_UNIT_VIDEO, 0, unit, sizeof(unit)), 1);
+    CHECK_EQ_I(marvin_writer_push_repeat(w, 1, 1), 0);
+    CHECK_EQ_I(marvin_writer_stop(w), 0);
 }
 
 /* ---- sink_nut ------------------------------------------------------------ */
@@ -330,10 +330,10 @@ static void test_writer_repeats(void)
 #define NW 64
 #define NH 48
 
-static void nut_case(const char *tmp, int fn, int fd, pin_aspect_t aspect)
+static void nut_case(const char *tmp, int fn, int fd, marvin_aspect_t aspect)
 {
     int sar_n, sar_d;
-    pin_sink_sar_for(PIN_KIND_ANALOG, fn == 25, aspect, NW, NH, &sar_n, &sar_d);
+    marvin_sink_sar_for(MARVIN_KIND_ANALOG, fn == 25, aspect, NW, NH, &sar_n, &sar_d);
     const int frames = 12;
     const int spf = (int)(48000LL * fd / fn);   /* audio samples per frame, 1601.6 for NTSC: use the rounded block */
     uint8_t vid[NW * NH * 2];
@@ -341,28 +341,28 @@ static void nut_case(const char *tmp, int fn, int fd, pin_aspect_t aspect)
 
     int ofd = OPEN_NEW(tmp);
     CHECK(ofd >= 0);
-    pin_stdout_set_fd(ofd);
-    pin_sink_t *s = pin_sink_create_stdout(PIN_KIND_ANALOG);
+    marvin_stdout_set_fd(ofd);
+    marvin_sink_t *s = marvin_sink_create_stdout(MARVIN_KIND_ANALOG);
     CHECK(s);
-    pin_sink_params_t p = params(PIN_KIND_ANALOG, NW, NH, fn, fd, aspect);
+    marvin_sink_params_t p = params(MARVIN_KIND_ANALOG, NW, NH, fn, fd, aspect);
     strcpy(p.title, "nut test");
-    CHECK_EQ_I(s->open(s, "-", &p), PIN_OK);
+    CHECK_EQ_I(s->open(s, "-", &p), MARVIN_OK);
     for (int i = 0; i < frames; i++) {
         for (int k = 0; k < (int)sizeof(vid); k++)
             vid[k] = (uint8_t)(i * 13 + k);
-        CHECK_EQ_I(s->write_video(s, vid, sizeof(vid)), PIN_OK);
+        CHECK_EQ_I(s->write_video(s, vid, sizeof(vid)), MARVIN_OK);
         for (int k = 0; k < 2 * spf; k++)
             pcm[k] = (int16_t)(i * 100 + k);
-        CHECK_EQ_I(s->write_audio(s, pcm, (size_t)spf), PIN_OK);
+        CHECK_EQ_I(s->write_audio(s, pcm, (size_t)spf), MARVIN_OK);
     }
-    CHECK_EQ_I(s->write_video(s, vid, 10), PIN_OK);   /* short frame: skipped and counted */
-    pin_sink_status_t st;
+    CHECK_EQ_I(s->write_video(s, vid, 10), MARVIN_OK);  /* short frame: skipped and counted */
+    marvin_sink_status_t st;
     s->get_status(s, &st);
     CHECK_EQ_I(st.units_written, frames);
     CHECK_EQ_I(st.units_damaged, 1);
-    CHECK_EQ_I(s->close(s), PIN_OK);
+    CHECK_EQ_I(s->close(s), MARVIN_OK);
     CLOSE(ofd);
-    pin_stdout_set_fd(-1);
+    marvin_stdout_set_fd(-1);
 
     /* read it back */
     AVFormatContext *ic = NULL;
@@ -423,7 +423,7 @@ static void nut_case(const char *tmp, int fn, int fd, pin_aspect_t aspect)
     CHECK_EQ_I(nv, frames);
     CHECK_EQ_I(na, frames);
     avformat_close_input(&ic);
-    if (!getenv("PIN_KEEP_NUT"))      /* PIN_KEEP_NUT=1: leave the file for ffprobe */
+    if (!getenv("MARVIN_KEEP_NUT"))   /* MARVIN_KEEP_NUT=1: leave the file for ffprobe */
         remove(tmp);
 }
 
@@ -442,8 +442,8 @@ int main(void)
     const char *dir = getenv("TEMP");
     if (!dir) dir = getenv("TMPDIR");
     if (!dir) dir = ".";
-    snprintf(t1, sizeof(t1), "%s/pin_test_stdout_%d.bin", dir, pid_for_names());
-    snprintf(t2, sizeof(t2), "%s/pin_test_stdout_%d.nut", dir, pid_for_names());
+    snprintf(t1, sizeof(t1), "%s/marvin_test_stdout_%d.bin", dir, pid_for_names());
+    snprintf(t2, sizeof(t2), "%s/marvin_test_stdout_%d.nut", dir, pid_for_names());
 
 #if !defined(_WIN32)
     signal(SIGPIPE, SIG_IGN);       /* the stalled reader's pipe is closed on the writer */
@@ -452,8 +452,8 @@ int main(void)
     test_stalled_reader();
     test_writer_overflow_fatal();
     test_writer_repeats();
-    nut_case(t2, 25, 1, PIN_ASPECT_4_3);
-    nut_case(t2, 30000, 1001, PIN_ASPECT_16_9);
+    nut_case(t2, 25, 1, MARVIN_ASPECT_4_3);
+    nut_case(t2, 30000, 1001, MARVIN_ASPECT_16_9);
     printf("test_stdout_sinks: ok\n");
     return 0;
 }

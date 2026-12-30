@@ -17,7 +17,7 @@
  */
 
 /*
- * ctest for pinnacle_lock.[ch]. Hardware-free: everything here works on a
+ * ctest for marvin_hw_lock.[ch]. Hardware-free: everything here works on a
  * box with no Pinnacle device attached (the lock only ever cares about a
  * device *id* string, never USB).
  *
@@ -30,7 +30,7 @@
  *   3. "crash": the holder is killed without ever releasing, and a query
  *      afterwards reports not-held again with no stale state left behind
  *      (POSIX: the lock file itself is gone; Windows: OpenEventW/
- *      OpenFileMappingW simply stop finding anything, per pinnacle_lock.c).
+ *      OpenFileMappingW simply stop finding anything, per marvin_hw_lock.c).
  *   4. threads: a lock taken on one thread is BUSY for a second acquire in
  *      the same process (any thread) and is released from another thread,
  *      after which it can be taken again (a session opened on one thread
@@ -42,7 +42,7 @@
  * a live one.
  */
 
-#include "pinnacle_lock.h"
+#include "marvin_hw_lock.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -81,38 +81,38 @@ static void test_basic_roundtrip(void)
     char id[96];
     make_device_id(id, sizeof(id), "basic");
 
-    pinnacle_lock_info_t info;
-    CHECK(pinnacle_lock_query(id, &info) == PINNACLE_OK, "query (never locked) should succeed");
+    marvin_hw_lock_info_t info;
+    CHECK(marvin_hw_lock_query(id, &info) == MARVIN_HW_OK, "query (never locked) should succeed");
     CHECK(!info.held, "a fresh id must start out not held");
 
-    pinnacle_lock_t *lock = NULL;
-    CHECK(pinnacle_lock_acquire(id, &lock) == PINNACLE_OK, "acquire should succeed");
+    marvin_hw_lock_t *lock = NULL;
+    CHECK(marvin_hw_lock_acquire(id, &lock) == MARVIN_HW_OK, "acquire should succeed");
     CHECK(lock != NULL, "acquire must set *out on success");
 
-    CHECK(pinnacle_lock_query(id, &info) == PINNACLE_OK, "query (held by us) should succeed");
+    CHECK(marvin_hw_lock_query(id, &info) == MARVIN_HW_OK, "query (held by us) should succeed");
     CHECK(info.held, "must report held right after acquire");
-    CHECK(info.state == PINNACLE_LOCK_PREPARING, "acquire starts in PREPARING");
+    CHECK(info.state == MARVIN_HW_LOCK_PREPARING, "acquire starts in PREPARING");
     CHECK(!info.guid_known, "no GUID recorded yet");
 
-    CHECK(pinnacle_lock_update(lock, PINNACLE_LOCK_CAPTURING, 0x11223344u, 0x55667788u) == PINNACLE_OK,
+    CHECK(marvin_hw_lock_update(lock, MARVIN_HW_LOCK_CAPTURING, 0x11223344u, 0x55667788u) == MARVIN_HW_OK,
           "update should succeed");
 
-    CHECK(pinnacle_lock_query(id, &info) == PINNACLE_OK, "query after update should succeed");
+    CHECK(marvin_hw_lock_query(id, &info) == MARVIN_HW_OK, "query after update should succeed");
     CHECK(info.held, "still held");
-    CHECK(info.state == PINNACLE_LOCK_CAPTURING, "state must reflect the update");
+    CHECK(info.state == MARVIN_HW_LOCK_CAPTURING, "state must reflect the update");
     CHECK(info.guid_known, "GUID must be known after an update that provided one");
     CHECK(info.guid_hi == 0x11223344u && info.guid_lo == 0x55667788u, "GUID must round-trip exactly");
 
     /* Updating the state again with guid_hi=guid_lo=0 must NOT clear a
-     * previously recorded GUID -- see pinnacle_lock_update()'s doc comment. */
-    CHECK(pinnacle_lock_update(lock, PINNACLE_LOCK_READY, 0, 0) == PINNACLE_OK, "state-only update");
-    CHECK(pinnacle_lock_query(id, &info) == PINNACLE_OK, "query after state-only update");
-    CHECK(info.state == PINNACLE_LOCK_READY, "state-only update must still change the state");
+     * previously recorded GUID -- see marvin_hw_lock_update()'s doc comment. */
+    CHECK(marvin_hw_lock_update(lock, MARVIN_HW_LOCK_READY, 0, 0) == MARVIN_HW_OK, "state-only update");
+    CHECK(marvin_hw_lock_query(id, &info) == MARVIN_HW_OK, "query after state-only update");
+    CHECK(info.state == MARVIN_HW_LOCK_READY, "state-only update must still change the state");
     CHECK(info.guid_known && info.guid_hi == 0x11223344u, "a state-only update must not erase the GUID");
 
-    pinnacle_lock_release(lock);
+    marvin_hw_lock_release(lock);
 
-    CHECK(pinnacle_lock_query(id, &info) == PINNACLE_OK, "query after release should succeed");
+    CHECK(marvin_hw_lock_query(id, &info) == MARVIN_HW_OK, "query after release should succeed");
     CHECK(!info.held, "must report not held right after release");
 
     printf("ok: basic acquire/update/query/release round-trip\n");
@@ -163,23 +163,23 @@ static void test_busy_and_crash(void)
     CHECK(ready, "child should signal readiness within 5s");
     DeleteFileA(ready_path);
 
-    pinnacle_lock_t *lock = NULL;
-    CHECK(pinnacle_lock_acquire(id, &lock) == PINNACLE_ERR_BUSY,
+    marvin_hw_lock_t *lock = NULL;
+    CHECK(marvin_hw_lock_acquire(id, &lock) == MARVIN_HW_ERR_BUSY,
           "acquiring an id held by another (live) process must fail BUSY");
 
-    pinnacle_lock_info_t info;
-    CHECK(pinnacle_lock_query(id, &info) == PINNACLE_OK, "query while held (by the child)");
+    marvin_hw_lock_info_t info;
+    CHECK(marvin_hw_lock_query(id, &info) == MARVIN_HW_OK, "query while held (by the child)");
     CHECK(info.held, "must report held while the child is alive");
     CHECK(info.owner_pid == pi.dwProcessId, "owner_pid must be the child's pid");
-    CHECK(info.state == PINNACLE_LOCK_CAPTURING, "child reports CAPTURING before blocking");
+    CHECK(info.state == MARVIN_HW_LOCK_CAPTURING, "child reports CAPTURING before blocking");
 
-    /* Simulate a crash: kill it without ever calling pinnacle_lock_release(). */
+    /* Simulate a crash: kill it without ever calling marvin_hw_lock_release(). */
     TerminateProcess(pi.hProcess, 1);
     WaitForSingleObject(pi.hProcess, 5000);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
 
-    CHECK(pinnacle_lock_query(id, &info) == PINNACLE_OK, "query after the crash");
+    CHECK(marvin_hw_lock_query(id, &info) == MARVIN_HW_OK, "query after the crash");
     CHECK(!info.held, "a crashed holder's lock must not look held afterwards");
 
 #else
@@ -188,10 +188,10 @@ static void test_busy_and_crash(void)
 
     if (child == 0) {
         /* Child: acquire, report CAPTURING, then block until killed. */
-        pinnacle_lock_t *lock = NULL;
-        if (pinnacle_lock_acquire(id, &lock) != PINNACLE_OK)
+        marvin_hw_lock_t *lock = NULL;
+        if (marvin_hw_lock_acquire(id, &lock) != MARVIN_HW_OK)
             _exit(2);
-        if (pinnacle_lock_update(lock, PINNACLE_LOCK_CAPTURING, 0, 0) != PINNACLE_OK)
+        if (marvin_hw_lock_update(lock, MARVIN_HW_LOCK_CAPTURING, 0, 0) != MARVIN_HW_OK)
             _exit(3);
         /* Bounded "forever" -- the parent kills us well before this
          * elapses; if the kill step in the parent has a bug, we still exit
@@ -203,11 +203,11 @@ static void test_busy_and_crash(void)
 
     /* Parent: wait (bounded) for the child to actually hold the lock,
      * since fork() returning gives no guarantee the child has run yet. */
-    pinnacle_lock_info_t info;
+    marvin_hw_lock_info_t info;
     int ready = 0;
     for (int i = 0; i < 100; i++) {
-        if (pinnacle_lock_query(id, &info) == PINNACLE_OK && info.held &&
-            info.state == PINNACLE_LOCK_CAPTURING) {
+        if (marvin_hw_lock_query(id, &info) == MARVIN_HW_OK && info.held &&
+            info.state == MARVIN_HW_LOCK_CAPTURING) {
             ready = 1;
             break;
         }
@@ -216,14 +216,14 @@ static void test_busy_and_crash(void)
     }
     CHECK(ready, "child should hold the lock within 5s");
 
-    pinnacle_lock_t *lock = NULL;
-    CHECK(pinnacle_lock_acquire(id, &lock) == PINNACLE_ERR_BUSY,
+    marvin_hw_lock_t *lock = NULL;
+    CHECK(marvin_hw_lock_acquire(id, &lock) == MARVIN_HW_ERR_BUSY,
           "acquiring an id held by another (live) process must fail BUSY");
 
-    CHECK(pinnacle_lock_query(id, &info) == PINNACLE_OK, "query while held (by the child)");
+    CHECK(marvin_hw_lock_query(id, &info) == MARVIN_HW_OK, "query while held (by the child)");
     CHECK(info.held, "must report held while the child is alive");
     CHECK((pid_t)info.owner_pid == child, "owner_pid must be the child's pid");
-    CHECK(info.state == PINNACLE_LOCK_CAPTURING, "child reports CAPTURING before blocking");
+    CHECK(info.state == MARVIN_HW_LOCK_CAPTURING, "child reports CAPTURING before blocking");
 
     /* Simulate a crash: SIGKILL, which the child cannot catch or clean up
      * after -- exactly what flock()'s kernel-released-on-exit guarantee is
@@ -232,7 +232,7 @@ static void test_busy_and_crash(void)
     int status = 0;
     CHECK(waitpid(child, &status, 0) == child, "waitpid for the killed child");
 
-    CHECK(pinnacle_lock_query(id, &info) == PINNACLE_OK, "query after the crash");
+    CHECK(marvin_hw_lock_query(id, &info) == MARVIN_HW_OK, "query after the crash");
     CHECK(!info.held, "a crashed holder's lock must not look held afterwards");
 
     /* POSIX-specific extra guarantee from the plan: the stale lock file
@@ -244,28 +244,28 @@ static void test_busy_and_crash(void)
      * over, which the query above already performed the cleanup for. */
 #endif
 
-    pinnacle_lock_release(lock);
+    marvin_hw_lock_release(lock);
     printf("ok: BUSY across processes, query reports the holder, crash leaves nothing stale\n");
 }
 
 
 struct thread_ctx {
     const char *id;
-    pinnacle_lock_t *lock;
-    pinnacle_status_t st;
+    marvin_hw_lock_t *lock;
+    marvin_hw_status_t st;
 };
 
 static void *acquire_thread(void *arg)
 {
     struct thread_ctx *c = arg;
-    c->st = pinnacle_lock_acquire(c->id, &c->lock);
+    c->st = marvin_hw_lock_acquire(c->id, &c->lock);
     return NULL;
 }
 
 static void *release_thread(void *arg)
 {
     struct thread_ctx *c = arg;
-    pinnacle_lock_release(c->lock);
+    marvin_hw_lock_release(c->lock);
     c->lock = NULL;
     return NULL;
 }
@@ -276,29 +276,29 @@ static void test_threads(void)
     make_device_id(id, sizeof(id), "threads");
 
     /* taken on thread A, which then exits */
-    struct thread_ctx a = { id, NULL, PINNACLE_ERR_LOCK };
+    struct thread_ctx a = { id, NULL, MARVIN_HW_ERR_LOCK };
     pthread_t t;
     CHECK(pthread_create(&t, NULL, acquire_thread, &a) == 0, "start the acquiring thread");
     pthread_join(t, NULL);
-    CHECK(a.st == PINNACLE_OK && a.lock, "acquire on thread A");
+    CHECK(a.st == MARVIN_HW_OK && a.lock, "acquire on thread A");
 
     /* the same process, another thread: BUSY */
-    pinnacle_lock_t *again = NULL;
-    CHECK(pinnacle_lock_acquire(id, &again) == PINNACLE_ERR_BUSY,
+    marvin_hw_lock_t *again = NULL;
+    CHECK(marvin_hw_lock_acquire(id, &again) == MARVIN_HW_ERR_BUSY,
           "a second acquire in the same process must be BUSY");
-    pinnacle_lock_info_t info;
-    CHECK(pinnacle_lock_query(id, &info) == PINNACLE_OK && info.held,
+    marvin_hw_lock_info_t info;
+    CHECK(marvin_hw_lock_query(id, &info) == MARVIN_HW_OK && info.held,
           "held after the acquiring thread has exited");
 
     /* released on thread B */
     CHECK(pthread_create(&t, NULL, release_thread, &a) == 0, "start the releasing thread");
     pthread_join(t, NULL);
-    CHECK(pinnacle_lock_query(id, &info) == PINNACLE_OK && !info.held,
+    CHECK(marvin_hw_lock_query(id, &info) == MARVIN_HW_OK && !info.held,
           "not held after a release on another thread");
 
     /* and free for the next session, on yet another thread */
-    CHECK(pinnacle_lock_acquire(id, &again) == PINNACLE_OK, "acquire again after the release");
-    pinnacle_lock_release(again);
+    CHECK(marvin_hw_lock_acquire(id, &again) == MARVIN_HW_OK, "acquire again after the release");
+    marvin_hw_lock_release(again);
     printf("ok: acquired on one thread, BUSY in the same process, released on another\n");
 }
 
@@ -314,10 +314,10 @@ static int run_as_lock_child(int argc, char **argv)
     const char *id = argv[2];
     const char *ready_path = argv[3];
 
-    pinnacle_lock_t *lock = NULL;
-    if (pinnacle_lock_acquire(id, &lock) != PINNACLE_OK)
+    marvin_hw_lock_t *lock = NULL;
+    if (marvin_hw_lock_acquire(id, &lock) != MARVIN_HW_OK)
         return 3;
-    if (pinnacle_lock_update(lock, PINNACLE_LOCK_CAPTURING, 0, 0) != PINNACLE_OK)
+    if (marvin_hw_lock_update(lock, MARVIN_HW_LOCK_CAPTURING, 0, 0) != MARVIN_HW_OK)
         return 4;
 
     HANDLE f = CreateFileA(ready_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -342,6 +342,6 @@ int main(int argc, char **argv)
     test_basic_roundtrip();
     test_busy_and_crash();
     test_threads();
-    printf("all pinnacle_lock tests passed\n");
+    printf("all marvin_hw_lock tests passed\n");
     return 0;
 }

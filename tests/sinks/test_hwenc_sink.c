@@ -17,13 +17,13 @@
  */
 
 /*
- * ctest: sink_hwenc (PIN_FMT_ANALOG_ / DV_ H264_MKV, HEVC_MKV) end to end, files read back
+ * ctest: sink_hwenc (MARVIN_FMT_ANALOG_ / DV_ H264_MKV, HEVC_MKV) end to end, files read back
  * with libavformat: frame count (doubled when deinterlacing), frame rate, duration, audio
  * samples against the video's length, SAR, progressive flag, title, and the FFV1 compression
  * levels of sink_ffv1.
  *
  * Linux has no H.264 encoder, so where the encoder probe finds none this sets
- * PIN_HWENC_ENCODER=ffv1 (pin_hwenc.h: tests only) and the whole path runs with FFV1 standing
+ * MARVIN_HWENC_ENCODER=ffv1 (marvin_hwenc.h: tests only) and the whole path runs with FFV1 standing
  * in: everything but the codec is the same, and since FFV1 is lossless the converted pictures
  * are checked pixel for pixel (chroma subsampled per field when the fields are kept). Where a
  * real encoder answers (macOS, Windows, Android) it is used, and the pixel check is skipped.
@@ -34,10 +34,10 @@
  */
 
 #include "test_util.h"
-#include "../../src/sinks/pin_sink.h"
+#include "../../src/sinks/marvin_sink.h"
 #include "../../src/sinks/sinks_internal.h"
-#include "../../src/sinks/pin_hwenc.h"
-#include "../../src/core/pin_log.h"
+#include "../../src/sinks/marvin_hwenc.h"
+#include "../../src/core/marvin_log.h"
 
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
@@ -168,13 +168,13 @@ static void readback(const char *path, readback_t *r)
 }
 
 /* The common checks: count, spacing (1 / fps_out), audio length against the video's. */
-static void check_file(const readback_t *r, int64_t frames, int mult, double fps, pin_format_t fmt)
+static void check_file(const readback_t *r, int64_t frames, int mult, double fps, marvin_format_t fmt)
 {
     CHECK(r->nvideo == 1);
     if (g_standin)
         CHECK(r->vcodec == AV_CODEC_ID_FFV1);
     else
-        CHECK(r->vcodec == (fmt == PIN_FMT_ANALOG_HEVC_MKV || fmt == PIN_FMT_DV_HEVC_MKV ? AV_CODEC_ID_HEVC
+        CHECK(r->vcodec == (fmt == MARVIN_FMT_ANALOG_HEVC_MKV || fmt == MARVIN_FMT_DV_HEVC_MKV ? AV_CODEC_ID_HEVC
                                                                                         : AV_CODEC_ID_H264));
     CHECK_EQ_I(r->vpackets, frames * mult);
     double step = 1.0 / (fps * mult);
@@ -226,52 +226,52 @@ static void check_pixels(const AVFrame *f, int w, int h)
     }
 }
 
-static void analog_params(pin_sink_params_t *p, int pal, int deint)
+static void analog_params(marvin_sink_params_t *p, int pal, int deint)
 {
     memset(p, 0, sizeof(*p));
-    p->kind = PIN_KIND_ANALOG;
+    p->kind = MARVIN_KIND_ANALOG;
     p->width = 720;
     p->height = pal ? 576 : 480;
     p->fps_num = pal ? 25 : 30000;
     p->fps_den = pal ? 1 : 1001;
     p->interlaced = 1;
     p->top_field_first = 1;
-    p->aspect = PIN_ASPECT_4_3;
-    p->colour_matrix = PIN_MATRIX_BT601;
+    p->aspect = MARVIN_ASPECT_4_3;
+    p->colour_matrix = MARVIN_MATRIX_BT601;
     p->audio_rate = 48000;
     p->audio_channels = 2;
-    p->deinterlace = deint ? PIN_DEINTERLACE_DOUBLE_RATE : PIN_DEINTERLACE_KEEP_FIELDS;
+    p->deinterlace = deint ? MARVIN_DEINTERLACE_DOUBLE_RATE : MARVIN_DEINTERLACE_KEEP_FIELDS;
     p->video_quality = 18;
     snprintf(p->title, sizeof(p->title), "analog %s %s", pal ? "PAL" : "NTSC", deint ? "50p" : "fields");
 }
 
-static void analog(pin_format_t fmt, int pal, int deint, const char *path)
+static void analog(marvin_format_t fmt, int pal, int deint, const char *path)
 {
-    pin_sink_params_t prm;
+    marvin_sink_params_t prm;
     analog_params(&prm, pal, deint);
     const int frames = 15;      /* enough for the counts, audio and spacing; the pixel check is frame 0 */
-    pin_sink_t *s = pin_sink_create(fmt);
+    marvin_sink_t *s = marvin_sink_create(fmt);
     CHECK(s);
-    CHECK(s->open(s, path, &prm) == PIN_OK);
+    CHECK(s->open(s, path, &prm) == MARVIN_OK);
     size_t vlen = (size_t)prm.width * prm.height * 2;
     uint8_t *yuyv = malloc(vlen);
     int16_t pcm[2 * 2000];
     int64_t fed = 0;
     for (int i = 0; i < frames; i++) {
         fill_frame(yuyv, prm.width, prm.height, i);
-        CHECK(s->write_video(s, yuyv, vlen) == PIN_OK);
+        CHECK(s->write_video(s, yuyv, vlen) == MARVIN_OK);
         /* the exact share of 48 kHz per frame, 1601 / 1602 at 29.97 */
         int64_t upto = av_rescale(i + 1, 48000LL * prm.fps_den, prm.fps_num);
         int n = (int)(upto - fed);
         for (int k = 0; k < n; k++)
             pcm[2 * k] = pcm[2 * k + 1] = (int16_t)(8000.0 * sin((double)(fed + k) * 0.05));
-        CHECK(s->write_audio(s, pcm, (size_t)n) == PIN_OK);
+        CHECK(s->write_audio(s, pcm, (size_t)n) == MARVIN_OK);
         fed += n;
     }
     free(yuyv);
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
     s->get_status(s, &st);
-    CHECK(s->close(s) == PIN_OK);
+    CHECK(s->close(s) == MARVIN_OK);
 
     readback_t r;
     readback(path, &r);
@@ -281,7 +281,7 @@ static void analog(pin_format_t fmt, int pal, int deint, const char *path)
     CHECK(r.naudio == 1 && r.arate[0] == 48000);
     CHECK_EQ_I(r.asamples[0], fed);                                 /* FLAC is lossless */
     int sn, sd;
-    pin_sink_sar_for(PIN_KIND_ANALOG, pal, PIN_ASPECT_4_3, 720, pal ? 576 : 480, &sn, &sd);
+    marvin_sink_sar_for(MARVIN_KIND_ANALOG, pal, MARVIN_ASPECT_4_3, 720, pal ? 576 : 480, &sn, &sd);
     CHECK(av_cmp_q(r.sar, (AVRational){ sn, sd }) == 0);
     CHECK(strcmp(r.title, prm.title) == 0);
     if (g_standin && !deint)
@@ -298,48 +298,48 @@ static void analog(pin_format_t fmt, int pal, int deint, const char *path)
 
 static void unavailable(const char *keep)
 {
-    set_env("PIN_HWENC_ENCODER", "no-such-encoder");
-    CHECK(pin_hwenc_probe() == 0);
-    pin_sink_params_t prm;
+    set_env("MARVIN_HWENC_ENCODER", "no-such-encoder");
+    CHECK(marvin_hwenc_probe() == 0);
+    marvin_sink_params_t prm;
     analog_params(&prm, 1, 1);
     remove("hwenc_missing.mkv");
-    pin_sink_t *s = pin_sink_create(PIN_FMT_ANALOG_H264_MKV);
+    marvin_sink_t *s = marvin_sink_create(MARVIN_FMT_ANALOG_H264_MKV);
     CHECK(s);
-    CHECK(s->open(s, "hwenc_missing.mkv", &prm) == PIN_ERR_CODEC);
+    CHECK(s->open(s, "hwenc_missing.mkv", &prm) == MARVIN_ERR_CODEC);
     s->close(s);                    /* after a failed open, as the session does */
     FILE *f = fopen("hwenc_missing.mkv", "rb");
     CHECK(f == NULL);               /* nothing created */
-    s = pin_sink_create(PIN_FMT_DV_HEVC_MKV);
-    prm.kind = PIN_KIND_DV;
-    CHECK(s->open(s, "hwenc_missing.mkv", &prm) == PIN_ERR_CODEC);
+    s = marvin_sink_create(MARVIN_FMT_DV_HEVC_MKV);
+    prm.kind = MARVIN_KIND_DV;
+    CHECK(s->open(s, "hwenc_missing.mkv", &prm) == MARVIN_ERR_CODEC);
     s->close(s);
-    set_env("PIN_HWENC_ENCODER", keep);
-    pin_hwenc_probe();
-    printf("  a missing encoder: open() fails with PIN_ERR_CODEC\n");
+    set_env("MARVIN_HWENC_ENCODER", keep);
+    marvin_hwenc_probe();
+    printf("  a missing encoder: open() fails with MARVIN_ERR_CODEC\n");
 }
 
 /* ---- the encoder fails mid-capture --------------------------------------------------- */
 
 static void fails_midway(void)
 {
-    set_env("PIN_HWENC_FAIL_AFTER", "5");
-    pin_sink_params_t prm;
+    set_env("MARVIN_HWENC_FAIL_AFTER", "5");
+    marvin_sink_params_t prm;
     analog_params(&prm, 1, 0);
-    pin_sink_t *s = pin_sink_create(PIN_FMT_ANALOG_H264_MKV);
-    CHECK(s->open(s, "hwenc_fails.mkv", &prm) == PIN_OK);
-    set_env("PIN_HWENC_FAIL_AFTER", NULL);
+    marvin_sink_t *s = marvin_sink_create(MARVIN_FMT_ANALOG_H264_MKV);
+    CHECK(s->open(s, "hwenc_fails.mkv", &prm) == MARVIN_OK);
+    set_env("MARVIN_HWENC_FAIL_AFTER", NULL);
     size_t vlen = (size_t)prm.width * prm.height * 2;
     uint8_t *yuyv = calloc(1, vlen);
-    pin_status_t st = PIN_OK;
+    marvin_status_t st = MARVIN_OK;
     int i;
-    for (i = 0; i < 200 && st == PIN_OK; i++)
+    for (i = 0; i < 200 && st == MARVIN_OK; i++)
         st = s->write_video(s, yuyv, vlen);     /* the writer learns of it on a later call */
     free(yuyv);
-    CHECK(st == PIN_ERR_CODEC);
-    pin_sink_status_t ss;
+    CHECK(st == MARVIN_ERR_CODEC);
+    marvin_sink_status_t ss;
     s->get_status(s, &ss);
-    CHECK(ss.last_error == PIN_ERR_CODEC);
-    CHECK(s->close(s) == PIN_ERR_CODEC);
+    CHECK(ss.last_error == MARVIN_ERR_CODEC);
+    CHECK(s->close(s) == MARVIN_ERR_CODEC);
     readback_t r;
     readback("hwenc_fails.mkv", &r);       /* what was written before is a valid file */
     CHECK_EQ_I(r.vpackets, 5);
@@ -365,15 +365,15 @@ static long file_size(const char *path)
 
 static void ffv1_levels(void)
 {
-    long size[PIN_FFV1_LEVEL_COUNT];
-    for (int level = 0; level < PIN_FFV1_LEVEL_COUNT; level++) {
+    long size[MARVIN_FFV1_LEVEL_COUNT];
+    for (int level = 0; level < MARVIN_FFV1_LEVEL_COUNT; level++) {
         char path[64];
         snprintf(path, sizeof(path), "ffv1_level%d.mkv", level);
-        pin_sink_params_t prm;
+        marvin_sink_params_t prm;
         analog_params(&prm, 1, 0);
         prm.ffv1_compression = level;
-        pin_sink_t *s = pin_sink_create(PIN_FMT_ANALOG_FFV1_MKV);
-        CHECK(s->open(s, path, &prm) == PIN_OK);
+        marvin_sink_t *s = marvin_sink_create(MARVIN_FMT_ANALOG_FFV1_MKV);
+        CHECK(s->open(s, path, &prm) == MARVIN_OK);
         size_t vlen = (size_t)prm.width * prm.height * 2;
         uint8_t *yuyv = malloc(vlen);
         unsigned seed = 1;
@@ -385,10 +385,10 @@ static void ffv1_levels(void)
                 seed = seed * 1103515245u + 12345u;
                 yuyv[k] = (uint8_t)(yuyv[k] + ((seed >> 16) & 7));
             }
-            CHECK(s->write_video(s, yuyv, vlen) == PIN_OK);
-            CHECK(s->write_audio(s, pcm, 1920) == PIN_OK);
+            CHECK(s->write_video(s, yuyv, vlen) == MARVIN_OK);
+            CHECK(s->write_audio(s, pcm, 1920) == MARVIN_OK);
         }
-        CHECK(s->close(s) == PIN_OK);
+        CHECK(s->close(s) == MARVIN_OK);
 
         /* lossless whatever the level: the last frame decodes to exactly what went in */
         AVFormatContext *in = NULL;
@@ -435,8 +435,8 @@ static void ffv1_levels(void)
     printf("  FFV1 fast %ld, smaller %ld, smallest %ld bytes\n", size[0], size[1], size[2]);
     /* the range coder wins on these pictures; the large context model's gain depends on the
      * material (see sink_ffv1.c), so only its validity is checked */
-    CHECK(size[PIN_FFV1_SMALLER] < size[PIN_FFV1_FAST]);
-    CHECK(size[PIN_FFV1_SMALLEST] < size[PIN_FFV1_FAST]);
+    CHECK(size[MARVIN_FFV1_SMALLER] < size[MARVIN_FFV1_FAST]);
+    CHECK(size[MARVIN_FFV1_SMALLEST] < size[MARVIN_FFV1_FAST]);
 }
 
 /* ---- DV ------------------------------------------------------------------------------ */
@@ -480,36 +480,36 @@ static void load_dv(const char *path, frames_t *out, size_t max_frames)
     fclose(in);
 }
 
-static void dv(const char *src, const frames_t *fr, pin_format_t fmt, int deint, const char *path)
+static void dv(const char *src, const frames_t *fr, marvin_format_t fmt, int deint, const char *path)
 {
     int pal = fr->lens[0] == 144000;
-    pin_sink_params_t prm;
+    marvin_sink_params_t prm;
     memset(&prm, 0, sizeof(prm));
-    prm.kind = PIN_KIND_DV;
+    prm.kind = MARVIN_KIND_DV;
     prm.width = 720;
     prm.height = pal ? 576 : 480;
     prm.fps_num = pal ? 25 : 30000;
     prm.fps_den = pal ? 1 : 1001;
     prm.interlaced = 1;
     prm.top_field_first = 0;
-    prm.aspect = PIN_ASPECT_4_3;
-    prm.colour_matrix = PIN_MATRIX_BT601;
+    prm.aspect = MARVIN_ASPECT_4_3;
+    prm.colour_matrix = MARVIN_MATRIX_BT601;
     prm.audio_rate = 48000;     /* what the session guesses; the sink takes the stream's */
     prm.audio_channels = 2;
-    prm.deinterlace = deint ? PIN_DEINTERLACE_DOUBLE_RATE : PIN_DEINTERLACE_KEEP_FIELDS;
+    prm.deinterlace = deint ? MARVIN_DEINTERLACE_DOUBLE_RATE : MARVIN_DEINTERLACE_KEEP_FIELDS;
     prm.video_quality = 18;
     snprintf(prm.title, sizeof(prm.title), "DV %s", pal ? "PAL" : "NTSC");
 
-    pin_sink_t *s = pin_sink_create(fmt);
+    marvin_sink_t *s = marvin_sink_create(fmt);
     CHECK(s);
-    CHECK(s->open(s, path, &prm) == PIN_OK);
+    CHECK(s->open(s, path, &prm) == MARVIN_OK);
     for (size_t i = 0; i < fr->n; i++)
-        CHECK(s->write_unit(s, fr->frames[i], fr->lens[i]) == PIN_OK);
+        CHECK(s->write_unit(s, fr->frames[i], fr->lens[i]) == MARVIN_OK);
     /* after close: frames that do not decode are counted on the encoder thread, as repeats */
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
     memset(&st, 0, sizeof(st));
     s->final_status = &st;
-    CHECK(s->close(s) == PIN_OK);
+    CHECK(s->close(s) == MARVIN_OK);
 
     readback_t r;
     readback(path, &r);
@@ -519,7 +519,7 @@ static void dv(const char *src, const frames_t *fr, pin_format_t fmt, int deint,
     check_file(&r, good, deint ? 2 : 1, fps, fmt);
     CHECK(r.width == 720 && r.height == prm.height);
     int sn, sd;
-    pin_sink_sar_for(PIN_KIND_DV, pal, PIN_ASPECT_4_3, 720, pal ? 576 : 480, &sn, &sd);
+    marvin_sink_sar_for(MARVIN_KIND_DV, pal, MARVIN_ASPECT_4_3, 720, pal ? 576 : 480, &sn, &sd);
     CHECK(av_cmp_q(r.sar, (AVRational){ sn, sd }) == 0);
     CHECK(strcmp(r.title, prm.title) == 0);
     /* every track as long as the video, give or take a frame (padded where a frame had none) */
@@ -543,35 +543,35 @@ static void dv(const char *src, const frames_t *fr, pin_format_t fmt, int deint,
 }
 
 /* the core's debug lines (every encoder attempt) would drown the output */
-static void log_sink(pin_log_level_t level, const char *msg, void *user)
+static void log_sink(marvin_log_level_t level, const char *msg, void *user)
 {
     (void)user;
-    if (level >= PIN_LOG_WARN)
+    if (level >= MARVIN_LOG_WARN)
         fputs(msg, stderr);
 }
 
 int main(int argc, char **argv)
 {
-    pin_log_set_sink(log_sink, NULL);
-    int real = pin_hwenc_probe() & (1 << PIN_HWENC_H264);
+    marvin_log_set_sink(log_sink, NULL);
+    int real = marvin_hwenc_probe() & (1 << MARVIN_HWENC_H264);
     if (!real) {
-        set_env("PIN_HWENC_ENCODER", "ffv1");
-        CHECK(pin_hwenc_probe() == 3);
+        set_env("MARVIN_HWENC_ENCODER", "ffv1");
+        CHECK(marvin_hwenc_probe() == 3);
         g_standin = 1;
     }
-    printf("encoder: %s\n", g_standin ? "FFV1 standing in (PIN_HWENC_ENCODER=ffv1)"
-                                      : pin_hwenc_encoder_name(PIN_HWENC_H264));
+    printf("encoder: %s\n", g_standin ? "FFV1 standing in (MARVIN_HWENC_ENCODER=ffv1)"
+                                      : marvin_hwenc_encoder_name(MARVIN_HWENC_H264));
 
     /* PAL keeping the fields (with the pixel check); NTSC and deinterlacing are the DV runs below */
-    analog(PIN_FMT_ANALOG_H264_MKV, 1, 0, "hwenc_pal_fields.mkv");
-    if (pin_hwenc_probe() & (1 << PIN_HWENC_HEVC))
-        analog(PIN_FMT_ANALOG_HEVC_MKV, 1, 1, "hwenc_pal_50p_hevc.mkv");
+    analog(MARVIN_FMT_ANALOG_H264_MKV, 1, 0, "hwenc_pal_fields.mkv");
+    if (marvin_hwenc_probe() & (1 << MARVIN_HWENC_HEVC))
+        analog(MARVIN_FMT_ANALOG_HEVC_MKV, 1, 1, "hwenc_pal_50p_hevc.mkv");
     unavailable(g_standin ? "ffv1" : NULL);
     fails_midway();
     ffv1_levels();
 
     for (int i = 1; i < argc; i++) {
-        if (!pin_test_have_fixture(argv[i]))
+        if (!marvin_test_have_fixture(argv[i]))
             continue;
         frames_t fr;
         load_dv(argv[i], &fr, 40);
@@ -579,7 +579,7 @@ int main(int argc, char **argv)
         char path[64];
         /* the first file (PAL, 4:2:0) keeps the fields, the second (NTSC, 4:1:1) is deinterlaced */
         snprintf(path, sizeof(path), "hwenc_dv%d_%s.mkv", i, i == 1 ? "fields" : "double");
-        dv(argv[i], &fr, PIN_FMT_DV_H264_MKV, i != 1, path);
+        dv(argv[i], &fr, MARVIN_FMT_DV_H264_MKV, i != 1, path);
         for (size_t k = 0; k < fr.n; k++)
             free(fr.frames[k]);
         free(fr.frames);

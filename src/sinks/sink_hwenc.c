@@ -17,13 +17,13 @@
  */
 
 /*
- * PIN_FMT_ANALOG_H264_MKV / _HEVC_MKV and PIN_FMT_DV_H264_MKV / _HEVC_MKV:
+ * MARVIN_FMT_ANALOG_H264_MKV / _HEVC_MKV and MARVIN_FMT_DV_H264_MKV / _HEVC_MKV:
  * analog or DV to H.264 / HEVC with the operating system's own encoder
- * (pin_hwenc.h says which one and how it is set up) + FLAC, muxed live as
+ * (marvin_hwenc.h says which one and how it is set up) + FLAC, muxed live as
  * Matroska, so a crash or a flat battery leaves a playable file and nothing
  * is remuxed at stop.
  *
- * Threads, as in sink_ffv1.c: the pin_writer consumer thread calls
+ * Threads, as in sink_ffv1.c: the marvin_writer consumer thread calls
  * write_video / write_audio (analog) or write_unit (DV). It only does the
  * cheap part (YUY2 -> planar 4:2:2; DV: a copy of the frame, and its audio
  * pulled out with the per-frame dv demux) and hands the picture to a bounded
@@ -32,12 +32,12 @@
  * layout (hwenc_convert.h) and encodes. Each audio track has its own FLAC
  * thread behind a ring. mux_lock serialises the threads' writes into the one
  * AVFormatContext. A full queue makes the writer wait, as in sink_ffv1.c
- * (pin_writer's much larger ring is in front of it); a wait that sees no
+ * (marvin_writer's much larger ring is in front of it); a wait that sees no
  * progress for STALL_TIMEOUT_S, a hung hardware encoder, fails the sink
  * instead of blocking the writer for good, and the capture ends with an
  * error.
  *
- * HDV (not done yet; PIN_FMT_HDV_H264_MKV / _HEVC_MKV would be the formats): the shared
+ * HDV (not done yet; MARVIN_FMT_HDV_H264_MKV / _HEVC_MKV would be the formats): the shared
  * HDV stages do the input side (hdv_demux.h has the plan). write_unit feeds an hdv_demux_t;
  * its GOPs go to an hdv_decoder_t on the encoder thread, in place of the DV decode here, whose
  * frames (4:2:0 already, 1440x1080 or 1280x720, interlaced or not) go through the same
@@ -48,16 +48,16 @@
  * The encoder is opened, used and freed on the encoder thread only: Media
  * Foundation ties COM to the thread that opens it. open() waits for that
  * thread to report whether the encoder opened, so a missing encoder fails
- * open() (PIN_ERR_CODEC), not the first frame.
+ * open() (MARVIN_ERR_CODEC), not the first frame.
  *
- * Interlacing (pin_sink_params_t.deinterlace):
+ * Interlacing (marvin_sink_params_t.deinterlace):
  *   keep fields  each frame is encoded as one progressive picture and flagged
  *                progressive (none of the encoders can code fields: MediaCodec
  *                has no field mode, h264_mf forces progressive). Chroma is
  *                subsampled per field so the fields do not bleed into each
  *                other; the encoder still compresses the two fields as one
  *                picture, which costs quality on motion (the GUIs show
- *                pin_format_options()'s warning).
+ *                marvin_format_options()'s warning).
  *   double rate  bwdif (libavfilter, LGPL) in send_field mode on the frame as
  *                it is (4:2:2 analog, 4:2:0 / 4:1:1 DV), field order from the
  *                source (analog TFF, DV BFF): 25i -> 50p, 29.97i -> 59.94p.
@@ -65,7 +65,7 @@
  *
  * Timestamps: int64 frame counts (video, at the encoder's rate) and sample
  * counts (audio), rescaled by libavformat, as in sink_ffv1.c. DV audio goes
- * through sink_rewrap.c's rule (pin_dv_audio_fit): every sample a frame
+ * through sink_rewrap.c's rule (marvin_dv_audio_fit): every sample a frame
  * carries is kept while the track is within half a frame of the video, and
  * a frame whose audio did not demux is padded with silence.
  *
@@ -78,14 +78,14 @@
  * picture's packet. Until the header is out, packets wait in a short list.
  */
 
-#include "pin_sink.h"
-#include "pin_thread_boost.h"
+#include "marvin_sink.h"
+#include "marvin_thread_boost.h"
 #include "sinks_internal.h"
-#include "pin_hwenc.h"
+#include "marvin_hwenc.h"
 #include "hwenc_convert.h"
-#include "../core/pin_log.h"
+#include "../core/marvin_log.h"
 #include "../engine/dv_subcode.h"
-#include "../engine/pin_stop.h"
+#include "../engine/marvin_stop.h"
 
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
@@ -146,10 +146,10 @@ typedef struct {
 } pending_t;
 
 struct hwenc_priv {
-    pin_format_t format;
-    pin_hwenc_codec_t codec;
+    marvin_format_t format;
+    marvin_hwenc_codec_t codec;
     int dv;                 /* input is DV (write_unit) */
-    pin_sink_params_t params;
+    marvin_sink_params_t params;
     int deint;              /* bwdif, double rate */
     int is_625;
     int sar_num, sar_den;
@@ -161,7 +161,7 @@ struct hwenc_priv {
     int declared;           /* every stream exists (DV: after the first frame with audio) */
     int vparams_ready;      /* the video stream has its parameter sets (or needs none) */
     int header_written, header_failed;
-    int fault_io;           /* fmt->pb is pin_sink_fault_avio_open()'s (PIN_TEST_WRITE_FAIL_AFTER) */
+    int fault_io;           /* fmt->pb is marvin_sink_fault_avio_open()'s (MARVIN_TEST_WRITE_FAIL_AFTER) */
     pending_t *pending;
     int npending;
     int warned_no_extradata;
@@ -191,43 +191,43 @@ struct hwenc_priv {
     int enc_failed;
     int warned_size;
     int64_t pictures_sent;
-    int64_t fail_after;     /* PIN_HWENC_FAIL_AFTER (tests): the encoder "fails" after this many */
+    int64_t fail_after;     /* MARVIN_HWENC_FAIL_AFTER (tests): the encoder "fails" after this many */
 
     /* DV frames held until their audio is known (writer thread) */
     uint8_t *hold[DV_HOLD_MAX];
     size_t hold_len[DV_HOLD_MAX];
     int nhold;
 
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
     pthread_mutex_t st_lock;
 
-    pin_sink_watch_t watch; /* file writes in progress, threads ended (sinks_internal.h) */
+    marvin_sink_watch_t watch; /* file writes in progress, threads ended (sinks_internal.h) */
     long stall_ms;          /* STALL_TIMEOUT_S, or a test's */
     int warned_slow_drive;
 };
 
-static int is_hevc_format(pin_format_t f)
+static int is_hevc_format(marvin_format_t f)
 {
-    return f == PIN_FMT_ANALOG_HEVC_MKV || f == PIN_FMT_DV_HEVC_MKV;
+    return f == MARVIN_FMT_ANALOG_HEVC_MKV || f == MARVIN_FMT_DV_HEVC_MKV;
 }
 
-static int is_dv_format(pin_format_t f)
+static int is_dv_format(marvin_format_t f)
 {
-    return f == PIN_FMT_DV_H264_MKV || f == PIN_FMT_DV_HEVC_MKV;
+    return f == MARVIN_FMT_DV_H264_MKV || f == MARVIN_FMT_DV_HEVC_MKV;
 }
 
-static void set_error(hwenc_priv_t *p, pin_status_t e)
+static void set_error(hwenc_priv_t *p, marvin_status_t e)
 {
     pthread_mutex_lock(&p->st_lock);
-    if (p->st.last_error == PIN_OK)
+    if (p->st.last_error == MARVIN_OK)
         p->st.last_error = e;
     pthread_mutex_unlock(&p->st_lock);
 }
 
-static pin_status_t get_error(hwenc_priv_t *p)
+static marvin_status_t get_error(hwenc_priv_t *p)
 {
     pthread_mutex_lock(&p->st_lock);
-    pin_status_t e = p->st.last_error;
+    marvin_status_t e = p->st.last_error;
     pthread_mutex_unlock(&p->st_lock);
     return e;
 }
@@ -252,15 +252,15 @@ static void count_lost_picture(hwenc_priv_t *p)
     pthread_mutex_unlock(&p->st_lock);
 }
 
-/* Something the file must have is missing: the sink fails on purpose (pin_stop.h). */
-static pin_status_t fail_on_purpose(hwenc_priv_t *p, int reason)
+/* Something the file must have is missing: the sink fails on purpose (marvin_stop.h). */
+static marvin_status_t fail_on_purpose(hwenc_priv_t *p, int reason)
 {
     pthread_mutex_lock(&p->st_lock);
-    if (p->st.last_error == PIN_OK) {
-        p->st.last_error = PIN_ERR_CODEC;
+    if (p->st.last_error == MARVIN_OK) {
+        p->st.last_error = MARVIN_ERR_CODEC;
         p->st.fail_reason = reason;
     }
-    pin_status_t e = p->st.last_error;
+    marvin_status_t e = p->st.last_error;
     pthread_mutex_unlock(&p->st_lock);
     return e;
 }
@@ -291,9 +291,9 @@ static void sleep_ms(int ms)
 
 /* ---- muxing ------------------------------------------------------------------------ */
 
-static int is_param_set(pin_hwenc_codec_t c, const uint8_t *nal)
+static int is_param_set(marvin_hwenc_codec_t c, const uint8_t *nal)
 {
-    if (c == PIN_HWENC_HEVC) {
+    if (c == MARVIN_HWENC_HEVC) {
         int t = (nal[0] >> 1) & 0x3f;
         return t == 32 || t == 33 || t == 34;   /* VPS, SPS, PPS */
     }
@@ -303,7 +303,7 @@ static int is_param_set(pin_hwenc_codec_t c, const uint8_t *nal)
 
 /* The parameter-set NAL units of an Annex B packet, with their start codes, for an encoder
  * that did not hand them out as extradata. Returns the size written to *out (0: none). */
-static int param_sets_from_packet(pin_hwenc_codec_t c, const uint8_t *d, int n, uint8_t **out)
+static int param_sets_from_packet(marvin_hwenc_codec_t c, const uint8_t *d, int n, uint8_t **out)
 {
     *out = NULL;
     uint8_t *buf = av_mallocz((size_t)n + AV_INPUT_BUFFER_PADDING_SIZE);
@@ -345,12 +345,12 @@ static void write_now_locked(hwenc_priv_t *p, AVPacket *pkt, AVRational tb)
     av_packet_rescale_ts(pkt, tb, st->time_base);
     size_t size = (size_t)pkt->size;
     int is_video = st == p->vst;
-    pin_sink_watch_write(&p->watch, 1);
+    marvin_sink_watch_write(&p->watch, 1);
     int rc = av_interleaved_write_frame(p->fmt, pkt);
-    pin_sink_watch_write(&p->watch, 0);
+    marvin_sink_watch_write(&p->watch, 0);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_hwenc: mux write failed (%d)\n", rc);
-        set_error(p, PIN_ERR_IO);
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: mux write failed (%d)\n", rc);
+        set_error(p, MARVIN_ERR_IO);
         return;
     }
     pthread_mutex_lock(&p->st_lock);
@@ -367,13 +367,13 @@ static void try_header_locked(hwenc_priv_t *p)
     /* no pb: open() failed before the file was created, and close() is tidying up */
     if (p->header_written || p->header_failed || !p->declared || !p->vparams_ready || !p->fmt->pb)
         return;
-    pin_sink_watch_write(&p->watch, 1);
+    marvin_sink_watch_write(&p->watch, 1);
     int rc = avformat_write_header(p->fmt, NULL);
-    pin_sink_watch_write(&p->watch, 0);
+    marvin_sink_watch_write(&p->watch, 0);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_hwenc: avformat_write_header failed (%d)\n", rc);
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: avformat_write_header failed (%d)\n", rc);
         p->header_failed = 1;
-        set_error(p, PIN_ERR_CODEC);
+        set_error(p, MARVIN_ERR_CODEC);
     } else {
         p->header_written = 1;
     }
@@ -394,8 +394,8 @@ static void mux_packet(hwenc_priv_t *p, AVPacket *pkt, AVRational tb)
         av_packet_free(&pkt);
     } else if (p->header_failed || p->npending >= MAX_PENDING) {
         if (!p->header_failed)
-            pin_logf(PIN_LOG_ERROR, "sink_hwenc: too many packets before the header could be written\n");
-        set_error(p, PIN_ERR_CODEC);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: too many packets before the header could be written\n");
+        set_error(p, MARVIN_ERR_CODEC);
         av_packet_free(&pkt);
     } else {
         if (!p->pending)
@@ -405,7 +405,7 @@ static void mux_packet(hwenc_priv_t *p, AVPacket *pkt, AVRational tb)
             p->pending[p->npending].tb = tb;
             p->npending++;
         } else {
-            set_error(p, PIN_ERR_NOMEM);
+            set_error(p, MARVIN_ERR_NOMEM);
             av_packet_free(&pkt);
         }
     }
@@ -425,9 +425,9 @@ static void video_params_from_packet(hwenc_priv_t *p, const AVPacket *pkt)
             av_freep(&p->vst->codecpar->extradata);
             p->vst->codecpar->extradata = ps;
             p->vst->codecpar->extradata_size = n;
-            pin_logf(PIN_LOG_DEBUG, "sink_hwenc: parameter sets (%d bytes) taken from the first packet\n", n);
+            marvin_logf(MARVIN_LOG_DEBUG, "sink_hwenc: parameter sets (%d bytes) taken from the first packet\n", n);
         } else {
-            pin_logf(PIN_LOG_WARN, "sink_hwenc: the encoder gave no parameter sets; players have to "
+            marvin_logf(MARVIN_LOG_WARN, "sink_hwenc: the encoder gave no parameter sets; players have to "
                                    "find them in the stream\n");
         }
         p->vparams_ready = 1;
@@ -451,8 +451,8 @@ static int drain_packets(hwenc_priv_t *p, int flushing)
         if (rc == AVERROR(EAGAIN) && flushing) {
             av_packet_free(&pkt);
             if (mono_now() - last > STALL_TIMEOUT_S) {
-                pin_logf(PIN_LOG_ERROR, "sink_hwenc: the encoder did not finish its last frames\n");
-                set_error(p, PIN_ERR_CODEC);    /* the pictures it still held are not in the file */
+                marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: the encoder did not finish its last frames\n");
+                set_error(p, MARVIN_ERR_CODEC);  /* the pictures it still held are not in the file */
                 return got;
             }
             sleep_ms(2);
@@ -464,7 +464,7 @@ static int drain_packets(hwenc_priv_t *p, int flushing)
         }
         if (rc < 0) {
             av_packet_free(&pkt);
-            pin_logf(PIN_LOG_ERROR, "sink_hwenc: avcodec_receive_packet failed (%d)\n", rc);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: avcodec_receive_packet failed (%d)\n", rc);
             return rc;
         }
         last = mono_now();
@@ -488,7 +488,7 @@ static int encode_frame(hwenc_priv_t *p, AVFrame *f)
         if (rc == 0 || (rc == AVERROR_EOF && !f))
             break;
         if (rc != AVERROR(EAGAIN)) {
-            pin_logf(PIN_LOG_ERROR, "sink_hwenc: avcodec_send_frame failed (%d)\n", rc);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: avcodec_send_frame failed (%d)\n", rc);
             return rc;
         }
         int got = drain_packets(p, 0);      /* full: take output first */
@@ -498,7 +498,7 @@ static int encode_frame(hwenc_priv_t *p, AVFrame *f)
             last = mono_now();
         } else {
             if (mono_now() - last > STALL_TIMEOUT_S) {
-                pin_logf(PIN_LOG_ERROR, "sink_hwenc: the encoder stopped taking pictures\n");
+                marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: the encoder stopped taking pictures\n");
                 return AVERROR(ETIMEDOUT);
             }
             sleep_ms(2);
@@ -519,7 +519,7 @@ static int encode_converted(hwenc_priv_t *p, const AVFrame *src, int field_aware
     f->width = p->venc->width;
     f->height = p->venc->height;
     int rc = av_frame_get_buffer(f, 0);
-    if (rc >= 0 && pin_hwenc_to_420(src, f, field_aware) < 0)
+    if (rc >= 0 && marvin_hwenc_to_420(src, f, field_aware) < 0)
         rc = AVERROR(EINVAL);
     if (rc < 0) {
         av_frame_free(&f);
@@ -535,7 +535,7 @@ static int encode_converted(hwenc_priv_t *p, const AVFrame *src, int field_aware
         /* It still hands out the pictures it has taken (a hardware encoder holds a few), so the
          * file keeps exactly fail_after of them on every encoder, then it "dies". */
         encode_frame(p, NULL);
-        pin_logf(PIN_LOG_ERROR, "sink_hwenc: PIN_HWENC_FAIL_AFTER: the encoder fails now\n");
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: MARVIN_HWENC_FAIL_AFTER: the encoder fails now\n");
         rc = AVERROR_EXTERNAL;
     } else {
         rc = encode_frame(p, f);
@@ -629,8 +629,8 @@ static int process_picture(hwenc_priv_t *p, AVFrame *src, int64_t pts)
 {
     if (src->width != p->venc->width || src->height != p->venc->height) {
         if (!p->warned_size) {
-            pin_logf(PIN_LOG_WARN, "sink_hwenc: a %dx%d picture in a %dx%d file, skipped\n",
-                     src->width, src->height, p->venc->width, p->venc->height);
+            marvin_logf(MARVIN_LOG_WARN, "sink_hwenc: a %dx%d picture in a %dx%d file, skipped\n",
+                        src->width, src->height, p->venc->width, p->venc->height);
             p->warned_size = 1;
         }
         count_lost_picture(p);
@@ -646,7 +646,7 @@ static int process_picture(hwenc_priv_t *p, AVFrame *src, int64_t pts)
     if (!p->graph && !p->graph_failed) {
         int rc = graph_init(p, src);
         if (rc < 0) {
-            pin_logf(PIN_LOG_ERROR, "sink_hwenc: the deinterlacer did not start (%d)\n", rc);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: the deinterlacer did not start (%d)\n", rc);
             p->graph_failed = 1;
             return rc;
         }
@@ -679,8 +679,8 @@ static int decode_dv(hwenc_priv_t *p, const item_t *it)
             rc = process_picture(p, frame, it->pts);
         } else {
             /* the frame stays out; its neighbours keep their timestamps, so audio stays in step */
-            pin_logf(PIN_LOG_DEBUG, "sink_hwenc: DV frame %lld did not decode (%d)\n",
-                     (long long)it->pts, rc);
+            marvin_logf(MARVIN_LOG_DEBUG, "sink_hwenc: DV frame %lld did not decode (%d)\n",
+                        (long long)it->pts, rc);
             count_lost_picture(p);
             rc = 0;
         }
@@ -699,7 +699,7 @@ static void item_free(item_t *it)
 
 static int encoder_open(hwenc_priv_t *p)
 {
-    pin_hwenc_config_t cfg = {
+    marvin_hwenc_config_t cfg = {
         .width = p->params.width,
         .height = p->params.height,
         .fps_num = p->deint ? p->fps_num * 2 : p->fps_num,
@@ -711,11 +711,11 @@ static int encoder_open(hwenc_priv_t *p)
         .is_625 = p->is_625,
         .global_header = (p->fmt->oformat->flags & AVFMT_GLOBALHEADER) != 0,
     };
-    p->venc = pin_hwenc_open(p->codec, &cfg);
+    p->venc = marvin_hwenc_open(p->codec, &cfg);
     if (!p->venc) {
-        pin_logf(PIN_LOG_ERROR, "sink_hwenc: the %s encoder (%s) did not open\n",
-                 p->codec == PIN_HWENC_HEVC ? "HEVC" : "H.264",
-                 pin_hwenc_encoder_name(p->codec) ? pin_hwenc_encoder_name(p->codec) : "none here");
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: the %s encoder (%s) did not open\n",
+                    p->codec == MARVIN_HWENC_HEVC ? "HEVC" : "H.264",
+                    marvin_hwenc_encoder_name(p->codec) ? marvin_hwenc_encoder_name(p->codec) : "none here");
         return -1;
     }
     if (p->dv) {
@@ -727,7 +727,7 @@ static int encoder_open(hwenc_priv_t *p)
         p->dvdec->thread_count = threads > 4 ? 4 : threads;
         p->dvdec->thread_type = FF_THREAD_SLICE;
         if (avcodec_open2(p->dvdec, dec, NULL) < 0) {
-            pin_logf(PIN_LOG_ERROR, "sink_hwenc: the DV decoder did not open\n");
+            marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: the DV decoder did not open\n");
             return -1;
         }
     }
@@ -745,7 +745,7 @@ static void *encoder_thread_fn(void *arg)
     if (!ok) {
         avcodec_free_context(&p->venc);
         avcodec_free_context(&p->dvdec);
-        pin_sink_watch_thread_done(&p->watch);
+        marvin_sink_watch_thread_done(&p->watch);
         return NULL;
     }
 
@@ -767,7 +767,7 @@ static void *encoder_thread_fn(void *arg)
                 /* the writer sees the error on its next call and ends the capture; the queue
                  * is still emptied so it never waits on a dead encoder */
                 p->enc_failed = 1;
-                set_error(p, PIN_ERR_CODEC);
+                set_error(p, MARVIN_ERR_CODEC);
             }
         }
         item_free(&it);
@@ -786,13 +786,13 @@ static void *encoder_thread_fn(void *arg)
         if (rc >= 0)
             rc = encode_frame(p, NULL);
         if (rc < 0)
-            set_error(p, PIN_ERR_CODEC);
+            set_error(p, MARVIN_ERR_CODEC);
     }
     avfilter_graph_free(&p->graph);
     avcodec_free_context(&p->dvdec);
     /* freed here, not in close(): Media Foundation's COM belongs to this thread */
     avcodec_free_context(&p->venc);
-    pin_sink_watch_thread_done(&p->watch);
+    marvin_sink_watch_thread_done(&p->watch);
     return NULL;
 }
 
@@ -803,10 +803,10 @@ static void *encoder_thread_fn(void *arg)
  * written is taken as hung. Returns 1 to keep waiting. */
 static int stall_is_drive(hwenc_priv_t *p)
 {
-    if (!pin_sink_watch_writing(&p->watch))
+    if (!marvin_sink_watch_writing(&p->watch))
         return 0;
     if (!p->warned_slow_drive) {
-        pin_logf(PIN_LOG_WARN, "sink_hwenc: the output drive has not finished a write for %ld ms; "
+        marvin_logf(MARVIN_LOG_WARN, "sink_hwenc: the output drive has not finished a write for %ld ms; "
                                "waiting for it\n", p->stall_ms);
         p->warned_slow_drive = 1;
     }
@@ -814,20 +814,20 @@ static int stall_is_drive(hwenc_priv_t *p)
 }
 
 /* Hands one picture to the encoder thread (taking over it); waits while the queue is full. */
-static pin_status_t queue_push(hwenc_priv_t *p, item_t *it)
+static marvin_status_t queue_push(hwenc_priv_t *p, item_t *it)
 {
     pthread_mutex_lock(&p->qlock);
     if (p->qcount == QUEUE_DEPTH) {
         set_behind(p);
         while (p->qcount == QUEUE_DEPTH) {
-            if (pin_cond_timedwait_ms(&p->qspace, &p->qlock, p->stall_ms) == ETIMEDOUT &&
+            if (marvin_cond_timedwait_ms(&p->qspace, &p->qlock, p->stall_ms) == ETIMEDOUT &&
                 p->qcount == QUEUE_DEPTH && !stall_is_drive(p)) {
                 pthread_mutex_unlock(&p->qlock);
-                pin_logf(PIN_LOG_ERROR, "sink_hwenc: the encoder took no picture for %ld ms\n",
-                         p->stall_ms);
-                set_error(p, PIN_ERR_CODEC);
+                marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: the encoder took no picture for %ld ms\n",
+                            p->stall_ms);
+                set_error(p, MARVIN_ERR_CODEC);
                 item_free(it);
-                return PIN_ERR_CODEC;
+                return MARVIN_ERR_CODEC;
             }
         }
     }
@@ -835,7 +835,7 @@ static pin_status_t queue_push(hwenc_priv_t *p, item_t *it)
     p->qcount++;
     pthread_cond_signal(&p->qwake);
     pthread_mutex_unlock(&p->qlock);
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
 /* ---- audio: one FLAC thread per track ---------------------------------------------- */
@@ -845,8 +845,8 @@ static void encode_audio(track_t *t, AVFrame *frame)
     hwenc_priv_t *p = t->p;
     int rc = avcodec_send_frame(t->enc, frame);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_hwenc: avcodec_send_frame(flac) failed (%d)\n", rc);
-        set_error(p, PIN_ERR_CODEC);
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: avcodec_send_frame(flac) failed (%d)\n", rc);
+        set_error(p, MARVIN_ERR_CODEC);
         return;
     }
     for (;;) {
@@ -860,8 +860,8 @@ static void encode_audio(track_t *t, AVFrame *frame)
         }
         if (rc < 0) {
             av_packet_free(&pkt);
-            pin_logf(PIN_LOG_ERROR, "sink_hwenc: avcodec_receive_packet(flac) failed (%d)\n", rc);
-            set_error(p, PIN_ERR_CODEC);
+            marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: avcodec_receive_packet(flac) failed (%d)\n", rc);
+            set_error(p, MARVIN_ERR_CODEC);
             break;
         }
         pkt->stream_index = t->st->index;
@@ -903,7 +903,7 @@ static void *audio_thread_fn(void *arg)
                    (n - first) * ch * sizeof(int16_t));
             f->pts = t->enc_pts;
         } else {
-            set_error(t->p, PIN_ERR_NOMEM);
+            set_error(t->p, MARVIN_ERR_NOMEM);
         }
         t->enc_pts += (int64_t)n;
 
@@ -921,12 +921,12 @@ static void *audio_thread_fn(void *arg)
     }
     pthread_mutex_unlock(&t->lock);
     encode_audio(t, NULL);   /* the last packet carries the final STREAMINFO */
-    pin_sink_watch_thread_done(&t->p->watch);
+    marvin_sink_watch_thread_done(&t->p->watch);
     return NULL;
 }
 
 /* Appends frames samples (NULL: silence) to the track's ring; waits while it is full. */
-static pin_status_t ring_push(track_t *t, const int16_t *pcm, size_t frames)
+static marvin_status_t ring_push(track_t *t, const int16_t *pcm, size_t frames)
 {
     const size_t ch = (size_t)t->channels;
     pthread_mutex_lock(&t->lock);
@@ -934,13 +934,13 @@ static pin_status_t ring_push(track_t *t, const int16_t *pcm, size_t frames)
         if (t->count == t->ring_frames) {
             set_behind(t->p);
             while (t->count == t->ring_frames) {
-                if (pin_cond_timedwait_ms(&t->space, &t->lock, t->p->stall_ms) == ETIMEDOUT &&
+                if (marvin_cond_timedwait_ms(&t->space, &t->lock, t->p->stall_ms) == ETIMEDOUT &&
                     t->count == t->ring_frames && !stall_is_drive(t->p)) {
                     pthread_mutex_unlock(&t->lock);
-                    pin_logf(PIN_LOG_ERROR, "sink_hwenc: the audio encoder took nothing for %ld ms\n",
-                             t->p->stall_ms);
-                    set_error(t->p, PIN_ERR_CODEC);
-                    return PIN_ERR_CODEC;
+                    marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: the audio encoder took nothing for %ld ms\n",
+                                t->p->stall_ms);
+                    set_error(t->p, MARVIN_ERR_CODEC);
+                    return MARVIN_ERR_CODEC;
                 }
             }
         }
@@ -961,11 +961,11 @@ static pin_status_t ring_push(track_t *t, const int16_t *pcm, size_t frames)
         pthread_cond_signal(&t->wake);
     }
     pthread_mutex_unlock(&t->lock);
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
 /* Creates track i's FLAC encoder, stream and ring and starts its thread. Before the header. */
-static pin_status_t track_start(hwenc_priv_t *p, int i, int rate, int channels)
+static marvin_status_t track_start(hwenc_priv_t *p, int i, int rate, int channels)
 {
     track_t *t = &p->trk[i];
     t->p = p;
@@ -973,11 +973,11 @@ static pin_status_t track_start(hwenc_priv_t *p, int i, int rate, int channels)
     t->channels = channels;
     const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_FLAC);
     if (!codec)
-        return PIN_ERR_CODEC;
+        return MARVIN_ERR_CODEC;
     t->st = avformat_new_stream(p->fmt, NULL);
     t->enc = avcodec_alloc_context3(codec);
     if (!t->st || !t->enc)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     t->enc->sample_fmt = AV_SAMPLE_FMT_S16;
     t->enc->sample_rate = rate;
     av_channel_layout_default(&t->enc->ch_layout, channels);
@@ -987,8 +987,8 @@ static pin_status_t track_start(hwenc_priv_t *p, int i, int rate, int channels)
         t->enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     int rc = avcodec_open2(t->enc, codec, NULL);
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_hwenc: avcodec_open2(flac) failed (%d)\n", rc);
-        return PIN_ERR_CODEC;
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: avcodec_open2(flac) failed (%d)\n", rc);
+        return MARVIN_ERR_CODEC;
     }
     avcodec_parameters_from_context(t->st->codecpar, t->enc);
     t->st->time_base = t->enc->time_base;
@@ -998,12 +998,12 @@ static pin_status_t track_start(hwenc_priv_t *p, int i, int rate, int channels)
         t->ring_frames = (size_t)t->enc->frame_size;
     t->ring = malloc(t->ring_frames * (size_t)channels * sizeof(int16_t));
     if (!t->ring)
-        return PIN_ERR_NOMEM;
-    if (pin_thread_create_normal(&t->thread, audio_thread_fn, t) != 0)
-        return PIN_ERR_INTERNAL;
+        return MARVIN_ERR_NOMEM;
+    if (marvin_thread_create_normal(&t->thread, audio_thread_fn, t) != 0)
+        return MARVIN_ERR_INTERNAL;
     t->started = 1;
     p->ntracks = i + 1;
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
 /* ---- DV audio: the per-frame dv demux of sink_rewrap.c ----------------------------- */
@@ -1127,12 +1127,12 @@ static void dv_demux_audio(const uint8_t *data, size_t len, dv_audio_t *out)
 }
 
 /* One DV frame's audio onto the tracks, fitted to the video timeline (frame p->vpts). */
-static pin_status_t dv_feed_audio(hwenc_priv_t *p, const dv_audio_t *a)
+static marvin_status_t dv_feed_audio(hwenc_priv_t *p, const dv_audio_t *a)
 {
     if (a->pairs > p->ntracks && !p->audio_late) {
         /* a track cannot be added after the header: dv_process() fails the capture rather than
          * leave that audio out without a word */
-        pin_logf(PIN_LOG_ERROR, "sink_hwenc: capture failed: DV audio pair %d appeared after the "
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: capture failed: DV audio pair %d appeared after the "
                                 "file's header\n", p->ntracks + 1);
         p->audio_late = 1;
     }
@@ -1143,34 +1143,34 @@ static pin_status_t dv_feed_audio(hwenc_priv_t *p, const dv_audio_t *a)
         int64_t target_after = av_rescale(p->vpts + 1, (int64_t)t->rate * p->fps_den, p->fps_num);
         int64_t frame = av_rescale(1, (int64_t)t->rate * p->fps_den, p->fps_num);
         int64_t take, pad;
-        pin_dv_audio_fit(t->apts, avail, target_after, frame, &take, &pad);
-        pin_status_t rc = PIN_OK;
+        marvin_dv_audio_fit(t->apts, avail, target_after, frame, &take, &pad);
+        marvin_status_t rc = MARVIN_OK;
         if (take > 0)
             rc = ring_push(t, a->pcm[k], (size_t)take);
-        if (rc == PIN_OK && pad > 0) {
+        if (rc == MARVIN_OK && pad > 0) {
             rc = ring_push(t, NULL, (size_t)pad);
             pthread_mutex_lock(&p->st_lock);
             p->st.audio_padded_samples += (uint64_t)pad;
             pthread_mutex_unlock(&p->st_lock);
         }
         t->apts += take + pad;
-        if (rc != PIN_OK)
+        if (rc != MARVIN_OK)
             return rc;
     }
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
 /* A DV frame whose streams are known: audio onto the tracks, the frame (taken over) to the
  * encoder. */
-static pin_status_t dv_process(hwenc_priv_t *p, uint8_t *dif, size_t len)
+static marvin_status_t dv_process(hwenc_priv_t *p, uint8_t *dif, size_t len)
 {
     dv_audio_t a;
     dv_demux_audio(dif, len, &a);
-    pin_status_t rc = dv_feed_audio(p, &a);
+    marvin_status_t rc = dv_feed_audio(p, &a);
     dv_audio_free(&a);
-    if (rc == PIN_OK && p->audio_late)
-        rc = fail_on_purpose(p, PIN_SINK_FAIL_AUDIO_LATE);   /* we prefer to fail fast */
-    if (rc != PIN_OK) {
+    if (rc == MARVIN_OK && p->audio_late)
+        rc = fail_on_purpose(p, MARVIN_SINK_FAIL_AUDIO_LATE);  /* we prefer to fail fast */
+    if (rc != MARVIN_OK) {
         free(dif);
         return rc;
     }
@@ -1180,25 +1180,25 @@ static pin_status_t dv_process(hwenc_priv_t *p, uint8_t *dif, size_t len)
 
 /* Declares the audio tracks (from a, or none), writes the header if the video is ready, and
  * sends the held frames through. */
-static pin_status_t dv_declare(hwenc_priv_t *p, const dv_audio_t *a)
+static marvin_status_t dv_declare(hwenc_priv_t *p, const dv_audio_t *a)
 {
-    pin_status_t rc = PIN_OK;
-    for (int k = 0; a && k < a->pairs && rc == PIN_OK; k++) {
+    marvin_status_t rc = MARVIN_OK;
+    for (int k = 0; a && k < a->pairs && rc == MARVIN_OK; k++) {
         rc = track_start(p, k, a->rate[k], a->channels[k]);
-        if (rc == PIN_OK)
-            pin_logf(PIN_LOG_INFO, "sink_hwenc: DV audio pair %d: %d Hz, %d channels\n", k + 1,
-                     a->rate[k], a->channels[k]);
+        if (rc == MARVIN_OK)
+            marvin_logf(MARVIN_LOG_INFO, "sink_hwenc: DV audio pair %d: %d Hz, %d channels\n", k + 1,
+                        a->rate[k], a->channels[k]);
     }
     pthread_mutex_lock(&p->mux_lock);
     p->declared = 1;
-    if (rc == PIN_OK)
+    if (rc == MARVIN_OK)
         try_header_locked(p);
     else
         p->header_failed = 1;
     pthread_mutex_unlock(&p->mux_lock);
 
     for (int i = 0; i < p->nhold; i++) {
-        if (rc == PIN_OK)
+        if (rc == MARVIN_OK)
             rc = dv_process(p, p->hold[i], p->hold_len[i]);
         else
             free(p->hold[i]);
@@ -1210,39 +1210,39 @@ static pin_status_t dv_declare(hwenc_priv_t *p, const dv_audio_t *a)
 
 /* ---- the sink ----------------------------------------------------------------------- */
 
-static pin_status_t hwenc_open(pin_sink_t *s, const char *path, const pin_sink_params_t *params)
+static marvin_status_t hwenc_open(marvin_sink_t *s, const char *path, const marvin_sink_params_t *params)
 {
     hwenc_priv_t *p = s->priv;
-    p->stall_ms = pin_sink_fault_stall_timeout_ms(STALL_TIMEOUT_S * 1000L);
-    if (params->kind != (p->dv ? PIN_KIND_DV : PIN_KIND_ANALOG))
-        return PIN_ERR_ARG;
+    p->stall_ms = marvin_sink_fault_stall_timeout_ms(STALL_TIMEOUT_S * 1000L);
+    if (params->kind != (p->dv ? MARVIN_KIND_DV : MARVIN_KIND_ANALOG))
+        return MARVIN_ERR_ARG;
     if (params->width <= 0 || params->height <= 0 || (params->width & 3) || (params->height & 3) ||
         params->fps_num <= 0 || params->fps_den <= 0)
-        return PIN_ERR_ARG;
+        return MARVIN_ERR_ARG;
     if (!p->dv && (params->audio_channels <= 0 || params->audio_rate <= 0))
-        return PIN_ERR_ARG;
+        return MARVIN_ERR_ARG;
     p->params = *params;
-    p->deint = params->deinterlace == PIN_DEINTERLACE_DOUBLE_RATE;
+    p->deint = params->deinterlace == MARVIN_DEINTERLACE_DOUBLE_RATE;
     p->fps_num = params->fps_num;
     p->fps_den = params->fps_den;
     /* as sink_ffv1.c / sink_rewrap.c: the SAR from the aspect and the geometry, PAL from the
      * frame rate (analog) or the line count (DV) */
     p->is_625 = p->dv ? params->height == 576 : params->fps_num == 25 * params->fps_den;
-    /* Test seam, like PIN_REPLAY_UNPLUG_AFTER: an encoder that fails during the capture. */
-    const char *fail = getenv("PIN_HWENC_FAIL_AFTER");
+    /* Test seam, like MARVIN_REPLAY_UNPLUG_AFTER: an encoder that fails during the capture. */
+    const char *fail = getenv("MARVIN_HWENC_FAIL_AFTER");
     p->fail_after = fail && fail[0] ? strtoll(fail, NULL, 10) : 0;
-    pin_sink_sar_for(params->kind, p->is_625, params->aspect, params->width, params->height,
-                     &p->sar_num, &p->sar_den);
+    marvin_sink_sar_for(params->kind, p->is_625, params->aspect, params->width, params->height,
+                        &p->sar_num, &p->sar_den);
 
     int rc = avformat_alloc_output_context2(&p->fmt, NULL, "matroska", path);
     if (rc < 0 || !p->fmt) {
-        pin_logf(PIN_LOG_ERROR, "sink_hwenc: avformat_alloc_output_context2 failed (%d)\n", rc);
-        return PIN_ERR_CODEC;
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: avformat_alloc_output_context2 failed (%d)\n", rc);
+        return MARVIN_ERR_CODEC;
     }
 
     /* the encoder opens on its own thread (see the top of the file); wait for the verdict */
-    if (pin_thread_create_normal(&p->enc_thread, encoder_thread_fn, p) != 0)
-        return PIN_ERR_INTERNAL;
+    if (marvin_thread_create_normal(&p->enc_thread, encoder_thread_fn, p) != 0)
+        return MARVIN_ERR_INTERNAL;
     p->enc_started = 1;
     pthread_mutex_lock(&p->qlock);
     while (p->enc_state == 0)
@@ -1250,13 +1250,13 @@ static pin_status_t hwenc_open(pin_sink_t *s, const char *path, const pin_sink_p
     int enc_ok = p->enc_state > 0;
     pthread_mutex_unlock(&p->qlock);
     if (!enc_ok)
-        return PIN_ERR_CODEC;
+        return MARVIN_ERR_CODEC;
 
     /* The encoder thread now waits for pictures and leaves venc alone, so its settings can
      * be read here. */
     p->vst = avformat_new_stream(p->fmt, NULL);
     if (!p->vst)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     avcodec_parameters_from_context(p->vst->codecpar, p->venc);
     p->vst->codecpar->field_order = AV_FIELD_PROGRESSIVE;
     p->vst->time_base = p->venc->time_base;
@@ -1269,21 +1269,21 @@ static pin_status_t hwenc_open(pin_sink_t *s, const char *path, const pin_sink_p
         av_dict_set(&p->fmt->metadata, "title", params->title, 0);
 
     if (!p->dv) {
-        pin_status_t st = track_start(p, 0, params->audio_rate, params->audio_channels);
-        if (st != PIN_OK)
+        marvin_status_t st = track_start(p, 0, params->audio_rate, params->audio_channels);
+        if (st != MARVIN_OK)
             return st;
     }
 
-    uint64_t budget = pin_sink_fault_budget();
+    uint64_t budget = marvin_sink_fault_budget();
     if (budget != UINT64_MAX) {
-        rc = pin_sink_fault_avio_open(&p->fmt->pb, path, budget);
+        rc = marvin_sink_fault_avio_open(&p->fmt->pb, path, budget);
         p->fault_io = rc >= 0;
     } else {
         rc = avio_open(&p->fmt->pb, path, AVIO_FLAG_WRITE);
     }
     if (rc < 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_hwenc: avio_open(%s) failed (%d)\n", path, rc);
-        return PIN_ERR_IO;
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: avio_open(%s) failed (%d)\n", path, rc);
+        return MARVIN_ERR_IO;
     }
     if (!p->dv) {
         pthread_mutex_lock(&p->mux_lock);
@@ -1291,73 +1291,73 @@ static pin_status_t hwenc_open(pin_sink_t *s, const char *path, const pin_sink_p
         try_header_locked(p);
         pthread_mutex_unlock(&p->mux_lock);
         if (p->header_failed)
-            return PIN_ERR_CODEC;
+            return MARVIN_ERR_CODEC;
     }
-    pin_logf(PIN_LOG_INFO, "sink_hwenc: %s %dx%d, %s, quality %d\n",
-             pin_hwenc_encoder_name(p->codec), params->width, params->height,
-             p->deint ? "deinterlaced to double rate" : "fields kept", params->video_quality);
-    return PIN_OK;
+    marvin_logf(MARVIN_LOG_INFO, "sink_hwenc: %s %dx%d, %s, quality %d\n",
+                marvin_hwenc_encoder_name(p->codec), params->width, params->height,
+                p->deint ? "deinterlaced to double rate" : "fields kept", params->video_quality);
+    return MARVIN_OK;
 }
 
-static pin_status_t hwenc_write_video(pin_sink_t *s, const uint8_t *yuyv, size_t len)
+static marvin_status_t hwenc_write_video(marvin_sink_t *s, const uint8_t *yuyv, size_t len)
 {
     hwenc_priv_t *p = s->priv;
     if (!p->enc_started || p->dv)
-        return PIN_ERR_STATE;
-    pin_status_t err = get_error(p);
-    if (err != PIN_OK)
+        return MARVIN_ERR_STATE;
+    marvin_status_t err = get_error(p);
+    if (err != MARVIN_OK)
         return err;
     size_t expect = (size_t)p->params.width * p->params.height * 2;
     if (len < expect) {
-        pin_logf(PIN_LOG_WARN, "sink_hwenc: short video frame (%zu of %zu bytes), skipping\n", len, expect);
+        marvin_logf(MARVIN_LOG_WARN, "sink_hwenc: short video frame (%zu of %zu bytes), skipping\n", len, expect);
         count_damaged(p);
         p->vpts++;      /* the slot stays empty so later video keeps its place against the audio */
-        return PIN_OK;
+        return MARVIN_OK;
     }
     AVFrame *f = av_frame_alloc();
     if (!f)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     f->format = AV_PIX_FMT_YUV422P;
     f->width = p->params.width;
     f->height = p->params.height;
     if (av_frame_get_buffer(f, 0) < 0) {
         av_frame_free(&f);
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     }
-    pin_hwenc_yuyv_to_422p(yuyv, p->params.width, p->params.height, f);
+    marvin_hwenc_yuyv_to_422p(yuyv, p->params.width, p->params.height, f);
     item_t it = { .frame = f, .dif = NULL, .pts = p->vpts++ };
     return queue_push(p, &it);
 }
 
-static pin_status_t hwenc_write_audio(pin_sink_t *s, const int16_t *pcm, size_t frames)
+static marvin_status_t hwenc_write_audio(marvin_sink_t *s, const int16_t *pcm, size_t frames)
 {
     hwenc_priv_t *p = s->priv;
     if (p->dv || p->ntracks < 1)
-        return PIN_ERR_STATE;
-    pin_status_t err = get_error(p);
-    if (err != PIN_OK)
+        return MARVIN_ERR_STATE;
+    marvin_status_t err = get_error(p);
+    if (err != MARVIN_OK)
         return err;
     return ring_push(&p->trk[0], pcm, frames);
 }
 
-static pin_status_t hwenc_write_unit(pin_sink_t *s, const uint8_t *data, size_t len)
+static marvin_status_t hwenc_write_unit(marvin_sink_t *s, const uint8_t *data, size_t len)
 {
     hwenc_priv_t *p = s->priv;
     if (!p->enc_started || !p->dv)
-        return PIN_ERR_ARG;
-    pin_status_t err = get_error(p);
-    if (err != PIN_OK)
+        return MARVIN_ERR_ARG;
+    marvin_status_t err = get_error(p);
+    if (err != MARVIN_OK)
         return err;
     size_t expect = (size_t)(p->params.height == 576 ? DV_SEQ_COUNT_PAL : DV_SEQ_COUNT_NTSC) * DV_SEQ_SIZE;
     if (len != expect) {
-        /* not 10 / 12 whole sequences (see pin_sink.h), or the other TV standard */
+        /* not 10 / 12 whole sequences (see marvin_sink.h), or the other TV standard */
         count_damaged(p);
-        pin_logf(PIN_LOG_WARN, "sink_hwenc: dropping a %zu-byte DV unit\n", len);
-        return PIN_OK;
+        marvin_logf(MARVIN_LOG_WARN, "sink_hwenc: dropping a %zu-byte DV unit\n", len);
+        return MARVIN_OK;
     }
     uint8_t *copy = malloc(len);
     if (!copy)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     memcpy(copy, data, len);
     if (p->declared)
         return dv_process(p, copy, len);
@@ -1368,7 +1368,7 @@ static pin_status_t hwenc_write_unit(pin_sink_t *s, const uint8_t *data, size_t 
     p->nhold++;
     dv_audio_t a;
     dv_demux_audio(copy, len, &a);
-    pin_status_t rc = PIN_OK;
+    marvin_status_t rc = MARVIN_OK;
     if (a.pairs > 0) {
         rc = dv_declare(p, &a);
     } else if (p->nhold == DV_HOLD_MAX) {
@@ -1376,23 +1376,23 @@ static pin_status_t hwenc_write_unit(pin_sink_t *s, const uint8_t *data, size_t 
          * make a proper file of. We prefer to fail fast: the capture ends with a clear error
          * instead of encoding a whole tape without sound. The frames held before this one go
          * into the file (video only), which is finished at close; this one is refused. */
-        pin_logf(PIN_LOG_ERROR, "sink_hwenc: capture failed: the DV stream carries no audio (none "
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: capture failed: the DV stream carries no audio (none "
                                 "in the first %d frames)\n", DV_HOLD_MAX);
         free(p->hold[--p->nhold]);
         p->hold[p->nhold] = NULL;
         rc = dv_declare(p, NULL);
-        pin_status_t frc = fail_on_purpose(p, PIN_SINK_FAIL_NO_AUDIO);
-        if (rc == PIN_OK)
+        marvin_status_t frc = fail_on_purpose(p, MARVIN_SINK_FAIL_NO_AUDIO);
+        if (rc == MARVIN_OK)
             rc = frc;
     }
     dv_audio_free(&a);
     return rc;
 }
 
-static pin_status_t hwenc_close(pin_sink_t *s)
+static marvin_status_t hwenc_close(marvin_sink_t *s)
 {
     hwenc_priv_t *p = s->priv;
-    pin_status_t rc = PIN_OK;
+    marvin_status_t rc = MARVIN_OK;
 
     /* a short DV capture whose frames all had no audio: they still go into the file */
     if (p->dv && p->enc_started && p->enc_state > 0 && !p->declared && p->fmt && p->fmt->pb)
@@ -1420,27 +1420,27 @@ static pin_status_t hwenc_close(pin_sink_t *s)
         threads++;
     }
     /* Threads stuck in a write that does not come back (a share that is gone, a pulled drive)
-     * would hold the session in STOPPING until the OS gives up: after PIN_SINK_CLOSE_STALL_S
+     * would hold the session in STOPPING until the OS gives up: after MARVIN_SINK_CLOSE_STALL_S
      * without any progress the file is given up as failed. The threads keep this sink's state,
      * so it is left allocated for them. */
-    long close_ms = pin_sink_fault_stall_timeout_ms(PIN_SINK_CLOSE_STALL_S * 1000L);
-    if (pin_sink_watch_wait_done(&p->watch, threads,
-                                 close_ms) != 0) {
-        pin_logf(PIN_LOG_ERROR, "sink_hwenc: writing the file has not moved for %ld ms; giving it up\n",
-                 close_ms);
+    long close_ms = marvin_sink_fault_stall_timeout_ms(MARVIN_SINK_CLOSE_STALL_S * 1000L);
+    if (marvin_sink_watch_wait_done(&p->watch, threads,
+                                    close_ms) != 0) {
+        marvin_logf(MARVIN_LOG_ERROR, "sink_hwenc: writing the file has not moved for %ld ms; giving it up\n",
+                    close_ms);
         if (p->enc_started)
             pthread_detach(p->enc_thread);
         for (int i = 0; i < 2; i++)
             if (p->trk[i].started)
                 pthread_detach(p->trk[i].thread);
         pthread_mutex_lock(&p->st_lock);
-        if (p->st.last_error == PIN_OK)
-            p->st.last_error = PIN_ERR_IO;
+        if (p->st.last_error == MARVIN_OK)
+            p->st.last_error = MARVIN_ERR_IO;
         if (s->final_status)
             *s->final_status = p->st;
         pthread_mutex_unlock(&p->st_lock);
         free(s);
-        return PIN_ERR_IO;
+        return MARVIN_ERR_IO;
     }
     if (p->enc_started)
         pthread_join(p->enc_thread, NULL);
@@ -1455,16 +1455,16 @@ static pin_status_t hwenc_close(pin_sink_t *s)
             p->vparams_ready = 1;
             try_header_locked(p);
             if (p->header_written && av_write_trailer(p->fmt) < 0)
-                rc = PIN_ERR_IO;
+                rc = MARVIN_ERR_IO;
         }
         for (int i = 0; i < p->npending; i++)
             av_packet_free(&p->pending[i].pkt);
         pthread_mutex_unlock(&p->mux_lock);
         if (p->fault_io) {
-            if (pin_sink_fault_avio_close(&p->fmt->pb) < 0)
-                rc = PIN_ERR_IO;
+            if (marvin_sink_fault_avio_close(&p->fmt->pb) < 0)
+                rc = MARVIN_ERR_IO;
         } else if (p->fmt->pb && avio_closep(&p->fmt->pb) < 0) {
-            rc = PIN_ERR_IO;
+            rc = MARVIN_ERR_IO;
         }
         avformat_free_context(p->fmt);
     }
@@ -1484,7 +1484,7 @@ static pin_status_t hwenc_close(pin_sink_t *s)
     /* the queue, the encoder's lookahead and the trailer reached the file only in this close */
     if (s->final_status)
         *s->final_status = p->st;
-    if (p->st.last_error != PIN_OK)
+    if (p->st.last_error != MARVIN_OK)
         rc = p->st.last_error;
 
     pthread_mutex_destroy(&p->mux_lock);
@@ -1493,13 +1493,13 @@ static pin_status_t hwenc_close(pin_sink_t *s)
     pthread_cond_destroy(&p->qspace);
     pthread_cond_destroy(&p->enc_cond);
     pthread_mutex_destroy(&p->st_lock);
-    pin_sink_watch_destroy(&p->watch);
+    marvin_sink_watch_destroy(&p->watch);
     free(p);
     free(s);
     return rc;
 }
 
-static void hwenc_get_status(pin_sink_t *s, pin_sink_status_t *out)
+static void hwenc_get_status(marvin_sink_t *s, marvin_sink_status_t *out)
 {
     hwenc_priv_t *p = s->priv;
     pthread_mutex_lock(&p->st_lock);
@@ -1507,12 +1507,12 @@ static void hwenc_get_status(pin_sink_t *s, pin_sink_status_t *out)
     pthread_mutex_unlock(&p->st_lock);
 }
 
-pin_sink_t *sink_hwenc_create(pin_format_t format)
+marvin_sink_t *sink_hwenc_create(marvin_format_t format)
 {
-    if (format != PIN_FMT_ANALOG_H264_MKV && format != PIN_FMT_ANALOG_HEVC_MKV &&
-        format != PIN_FMT_DV_H264_MKV && format != PIN_FMT_DV_HEVC_MKV)
+    if (format != MARVIN_FMT_ANALOG_H264_MKV && format != MARVIN_FMT_ANALOG_HEVC_MKV &&
+        format != MARVIN_FMT_DV_H264_MKV && format != MARVIN_FMT_DV_HEVC_MKV)
         return NULL;
-    pin_sink_t *s = calloc(1, sizeof(*s));
+    marvin_sink_t *s = calloc(1, sizeof(*s));
     hwenc_priv_t *p = calloc(1, sizeof(*p));
     if (!s || !p) {
         free(s);
@@ -1520,21 +1520,21 @@ pin_sink_t *sink_hwenc_create(pin_format_t format)
         return NULL;
     }
     p->format = format;
-    p->codec = is_hevc_format(format) ? PIN_HWENC_HEVC : PIN_HWENC_H264;
+    p->codec = is_hevc_format(format) ? MARVIN_HWENC_HEVC : MARVIN_HWENC_H264;
     p->dv = is_dv_format(format);
     /* initialised here, so close() after a failed open() never meets an uninitialised one */
     pthread_mutex_init(&p->mux_lock, NULL);
     pthread_mutex_init(&p->qlock, NULL);
     pthread_cond_init(&p->qwake, NULL);
-    pin_cond_init_timed(&p->qspace);
+    marvin_cond_init_timed(&p->qspace);
     pthread_cond_init(&p->enc_cond, NULL);
     pthread_mutex_init(&p->st_lock, NULL);
-    pin_sink_watch_init(&p->watch);
+    marvin_sink_watch_init(&p->watch);
     p->stall_ms = STALL_TIMEOUT_S * 1000L;
     for (int i = 0; i < 2; i++) {
         pthread_mutex_init(&p->trk[i].lock, NULL);
         pthread_cond_init(&p->trk[i].wake, NULL);
-        pin_cond_init_timed(&p->trk[i].space);
+        marvin_cond_init_timed(&p->trk[i].space);
     }
     s->priv = p;
     s->open = hwenc_open;

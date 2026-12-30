@@ -22,9 +22,9 @@
  * codec at LLC pair floor(k * 1125 / 4) + phase (281.25 pairs per sample, as measured). BT.656
  * mode: one record per line period (video where the SAA7113 has V = 0, saa7113_vwin.h, stubs elsewhere),
  * FSTART at each F change, line numbers counted from it, the 5-bit field counter; the video coded
- * (pin_acapline_encode). Raw mode: one
+ * (marvin_acapline_encode). Raw mode: one
  * record every raw_pairs pairs with an S-Video-like signal (Y with sync tips, C around 0x80),
- * optionally coded by the reference encoder (pin_acap_code_raw). Events: sync loss (synthetic
+ * optionally coded by the reference encoder (marvin_acap_code_raw). Events: sync loss (synthetic
  * lines every line_pairs + 32 pairs, RESYNC after), extra / missing lines in a field (VCR),
  * flagged lines (LONG, SHORT, ...), VDROP, records dropped by the FPGA, packets lost in
  * transport. Packets: the docs/reference/stream-format.md 512-byte packets, alternately on both endpoints.
@@ -42,20 +42,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "pin_acap.h"
-#include "pin_acapline.h"
-#include "pin_ajoin.h"
-#include "pin_codec.h"
-#include "pin_fpkt.h"
+#include "marvin_acap.h"
+#include "marvin_acapline.h"
+#include "marvin_ajoin.h"
+#include "marvin_codec.h"
+#include "marvin_fpkt.h"
 #include "saa7113_vwin.h"
 
 #define ASYN_MAXEV 32
 
 typedef struct asyn asyn_t;
 
-/* record out: the record's payload (as pin_fpkt delivers it) */
+/* record out: the record's payload (as marvin_fpkt delivers it) */
 typedef void (*asyn_record_fn)(void *user, const uint8_t *rec, unsigned len);
-/* USB packet out: ep 0 / 1 (0x82 / 0x86), 512 bytes; ep PIN_AJOIN_EP_AUDIO (0x81), a 64-byte audio packet;
+/* USB packet out: ep 0 / 1 (0x82 / 0x86), 512 bytes; ep MARVIN_AJOIN_EP_AUDIO (0x81), a 64-byte audio packet;
  * now_ms from the pair count */
 typedef void (*asyn_packet_fn)(void *user, unsigned ep, const uint8_t *pkt, unsigned len, uint64_t now_ms);
 /* without packets (on_record): the 64-byte audio packets */
@@ -82,13 +82,13 @@ struct asyn {
     struct { uint64_t pkt; unsigned n; } drop_aud[8]; unsigned ndrop_aud;   /* n samples dropped by the FPGA
                                 * just before audio packet pkt */
     unsigned lpf, ppl, fchg[2];
-    pin_acap_config_t g;       /* geometry (field_first, field_lines, top_f, first_f, line_len) */
+    marvin_acap_config_t g;    /* geometry (field_first, field_lines, top_f, first_f, line_len) */
     saa_vwin_t vwin;           /* the chip's V = 0 lines: the ones with video */
     unsigned raw_pairs;
-    int64_t phase;             /* LLC pair of sample 0 */
-    unsigned start_line;       /* frame line (1-based) the stream starts at (frame -1) */
-    double speed;              /* host time per pair (1.0 = 27 MHz nominal) */
-    pin_acap_code_cfg_t code;  /* coded raw */
+    int64_t phase;               /* LLC pair of sample 0 */
+    unsigned start_line;         /* frame line (1-based) the stream starts at (frame -1) */
+    double speed;                /* host time per pair (1.0 = 27 MHz nominal) */
+    marvin_acap_code_cfg_t code; /* coded raw */
     int64_t noise_from, noise_to; /* raw records with random content (escape blocks) */
     asyn_ev_t sl[ASYN_MAXEV];  unsigned nsl;   /* sync losses */
     asyn_ev_t xl[ASYN_MAXEV];  unsigned nxl;   /* extra (+) / missing (-) lines at the end of the field of this line */
@@ -124,7 +124,7 @@ struct asyn {
     uint8_t y0[8192];          /* lane-0 history by pair position (mod 8192) */
     uint8_t sent[64];          /* record r % 64 sent (not dropped by the FPGA) */
     /* packetizer */
-    uint8_t pbuf[PIN_FPKT_PAYLOAD];
+    uint8_t pbuf[MARVIN_FPKT_PAYLOAD];
     unsigned pn;
     int boundary;
     uint32_t seq;
@@ -134,9 +134,9 @@ struct asyn {
     uint64_t ak;
     uint64_t napk;
     int aud_lost_flag;
-    struct { uint8_t p[PIN_AJOIN_PACKET]; int64_t due; } aq[512];
+    struct { uint8_t p[MARVIN_AJOIN_PACKET]; int64_t due; } aq[512];
     unsigned aq0, aqn;
-    uint8_t a512[PIN_FPKT_SIZE];
+    uint8_t a512[MARVIN_FPKT_SIZE];
     unsigned a512n;
     /* results */
     uint64_t records, records_dropped, samples, lines_video, synth, packets, packets_lost;
@@ -183,13 +183,13 @@ static inline void asyn_init(asyn_t *s, int ntsc, int raw)
     s->ntsc = ntsc;
     s->raw = raw;
     if (ntsc) {
-        pin_acap_config_ntsc(&s->g);
+        marvin_acap_config_ntsc(&s->g);
         s->lpf = 525;
         s->ppl = 858;
         s->fchg[0] = 4;
         s->fchg[1] = 266;
     } else {
-        pin_acap_config_pal(&s->g);
+        marvin_acap_config_pal(&s->g);
         s->lpf = 625;
         s->ppl = 864;
         s->fchg[0] = 1;
@@ -245,7 +245,7 @@ static inline unsigned asyn_flags_of(const asyn_t *s, int64_t x)
         if (s->fl[i].line == x)
             f |= s->fl[i].flags;
     if (asyn_in(s->clk, s->nclk, x))
-        f |= PIN_ACAP_LINE_CLK;
+        f |= MARVIN_ACAP_LINE_CLK;
     return f;
 }
 
@@ -253,18 +253,18 @@ static inline unsigned asyn_flags_of(const asyn_t *s, int64_t x)
 
 static inline void asyn_packet(asyn_t *s)
 {
-    pin_fpkt_header_t h;
+    marvin_fpkt_header_t h;
     memset(&h, 0, sizeof(h));
-    h.stream = PIN_FPKT_ST_VIDEO;
-    h.design = s->raw ? PIN_FPKT_DESIGN_ARAW : PIN_FPKT_DESIGN_ACAP;
-    h.version = PIN_FPKT_VERSION_ANALOG;
+    h.stream = MARVIN_FPKT_ST_VIDEO;
+    h.design = s->raw ? MARVIN_FPKT_DESIGN_ARAW : MARVIN_FPKT_DESIGN_ACAP;
+    h.version = MARVIN_FPKT_VERSION_ANALOG;
     h.seq = s->seq++;
-    h.offset = s->boundary < 0 ? PIN_FPKT_NO_BOUNDARY : (unsigned)s->boundary;
+    h.offset = s->boundary < 0 ? MARVIN_FPKT_NO_BOUNDARY : (unsigned)s->boundary;
     h.dropped = s->dropped_pending > 63 ? 63 : s->dropped_pending;
-    h.flags = (h.dropped ? PIN_FPKT_FLAG_DROPPED : 0) | (s->npk == 0 ? PIN_FPKT_FLAG_START : 0);
+    h.flags = (h.dropped ? MARVIN_FPKT_FLAG_DROPPED : 0) | (s->npk == 0 ? MARVIN_FPKT_FLAG_START : 0);
     s->dropped_pending = 0;
-    uint8_t pkt[PIN_FPKT_SIZE];
-    pin_fpkt_build(pkt, &h, s->pbuf);
+    uint8_t pkt[MARVIN_FPKT_SIZE];
+    marvin_fpkt_build(pkt, &h, s->pbuf);
     uint64_t n = s->npk++;
     s->pn = 0;
     s->boundary = -1;
@@ -276,7 +276,7 @@ static inline void asyn_packet(asyn_t *s)
         }
     uint64_t now_ms = (uint64_t)((double)s->pair * s->speed / 13500.0);
     if (s->on_packet)
-        s->on_packet(s->user, s->direct ? 0 : (unsigned)(n & 1), pkt, PIN_FPKT_SIZE, now_ms);
+        s->on_packet(s->user, s->direct ? 0 : (unsigned)(n & 1), pkt, MARVIN_FPKT_SIZE, now_ms);
 }
 
 static inline void asyn_byte(asyn_t *s, uint8_t b, int boundary)
@@ -284,7 +284,7 @@ static inline void asyn_byte(asyn_t *s, uint8_t b, int boundary)
     if (boundary && s->boundary < 0)
         s->boundary = (int)s->pn;
     s->pbuf[s->pn++] = b;
-    if (s->pn == PIN_FPKT_PAYLOAD)
+    if (s->pn == MARVIN_FPKT_PAYLOAD)
         asyn_packet(s);
 }
 
@@ -321,18 +321,18 @@ static inline void asyn_audio_out(asyn_t *s, const uint8_t *p)
 {
     uint64_t now_ms = (uint64_t)((double)s->pair * s->speed / 13500.0);
     if (s->on_audio)
-        s->on_audio(s->user, p, PIN_AJOIN_PACKET);
+        s->on_audio(s->user, p, MARVIN_AJOIN_PACKET);
     if (!s->on_packet)
         return;
     if (!s->direct) {
-        s->on_packet(s->user, PIN_AJOIN_EP_AUDIO, p, PIN_AJOIN_PACKET, now_ms);
+        s->on_packet(s->user, MARVIN_AJOIN_EP_AUDIO, p, MARVIN_AJOIN_PACKET, now_ms);
         return;
     }
-    memcpy(s->a512 + s->a512n, p, PIN_AJOIN_PACKET);
-    s->a512n += PIN_AJOIN_PACKET;
-    if (s->a512n == PIN_FPKT_SIZE) {
+    memcpy(s->a512 + s->a512n, p, MARVIN_AJOIN_PACKET);
+    s->a512n += MARVIN_AJOIN_PACKET;
+    if (s->a512n == MARVIN_FPKT_SIZE) {
         s->a512n = 0;
-        s->on_packet(s->user, 1, s->a512, PIN_FPKT_SIZE, now_ms);
+        s->on_packet(s->user, 1, s->a512, MARVIN_FPKT_SIZE, now_ms);
     }
 }
 
@@ -340,7 +340,7 @@ static inline void asyn_audio_out(asyn_t *s, const uint8_t *p)
  * (Samples from before the first record are in them too: the FPGA's counter starts with the stream.) */
 static inline void asyn_audio(asyn_t *s, int all)
 {
-    while (!s->no_audio && s->k - s->ak >= PIN_AJOIN_PACKET_SAMPLES) {
+    while (!s->no_audio && s->k - s->ak >= MARVIN_AJOIN_PACKET_SAMPLES) {
         for (unsigned i = 0; i < s->ndrop_aud; i++)
             if (s->drop_aud[i].pkt == s->napk && s->drop_aud[i].n) {
                 s->ak += s->drop_aud[i].n;
@@ -348,19 +348,19 @@ static inline void asyn_audio(asyn_t *s, int all)
                 s->drop_aud[i].n = 0;
                 s->aud_lost_flag = 1;
             }
-        if (s->ak + PIN_AJOIN_PACKET_SAMPLES > s->k)
+        if (s->ak + MARVIN_AJOIN_PACKET_SAMPLES > s->k)
             break;
         if (s->aqn == 512) {
             fprintf(stderr, "asyn: aud_delay too long\n");
             exit(2);
         }
         uint8_t *p = s->aq[(s->aq0 + s->aqn) % 512].p;
-        p[0] = PIN_AJOIN_MARK;
-        p[1] = s->aud_lost_flag ? PIN_AJOIN_F_LOST : 0;
+        p[0] = MARVIN_AJOIN_MARK;
+        p[1] = s->aud_lost_flag ? MARVIN_AJOIN_F_LOST : 0;
         s->aud_lost_flag = 0;
         p[2] = (uint8_t)s->ak;
         p[3] = (uint8_t)(s->ak >> 8);
-        for (unsigned i = 0; i < PIN_AJOIN_PACKET_SAMPLES; i++) {
+        for (unsigned i = 0; i < MARVIN_AJOIN_PACKET_SAMPLES; i++) {
             int16_t lr[2];
             s->sample(s->cuser, s->ak + i, lr);
             p[4 + 4 * i] = (uint8_t)lr[0];
@@ -368,7 +368,7 @@ static inline void asyn_audio(asyn_t *s, int all)
             p[6 + 4 * i] = (uint8_t)lr[1];
             p[7 + 4 * i] = (uint8_t)((uint16_t)lr[1] >> 8);
         }
-        s->ak += PIN_AJOIN_PACKET_SAMPLES;
+        s->ak += MARVIN_AJOIN_PACKET_SAMPLES;
         uint64_t n = s->napk++;
         s->aud_packets++;
         int lost = 0;
@@ -376,7 +376,7 @@ static inline void asyn_audio(asyn_t *s, int all)
             lost |= s->lose_aud[i] == n;
         if (lost) {
             s->aud_packets_lost++;
-            s->aud_samples_lost += PIN_AJOIN_PACKET_SAMPLES;
+            s->aud_samples_lost += MARVIN_AJOIN_PACKET_SAMPLES;
             continue;
         }
         s->aq[(s->aq0 + s->aqn++) % 512].due = s->pair + s->aud_delay;
@@ -400,7 +400,7 @@ static inline void asyn_record(asyn_t *s, uint8_t *rec, unsigned plen, int64_t e
     rec[3] = (uint8_t)k0;
     rec[4] = (uint8_t)(k0 >> 8);
     s->pair = end;
-    asyn_emit(s, rec, PIN_ACAP_HEADER + plen, drop);
+    asyn_emit(s, rec, MARVIN_ACAP_HEADER + plen, drop);
     asyn_audio(s, 0);
 }
 
@@ -424,7 +424,7 @@ static inline int asyn_extra_for(const asyn_t *s, int64_t g)
 /* The next BT.656 line (or the synthetic lines of a sync loss) */
 static inline void asyn_line(asyn_t *s)
 {
-    static uint8_t rec[PIN_ACAP_HEADER + PIN_ACAPLINE_BOUND(2048)];
+    static uint8_t rec[MARVIN_ACAP_HEADER + MARVIN_ACAPLINE_BOUND(2048)];
     int64_t g = s->gline;
     if (asyn_in_sync_loss(s, g)) {
         /* no EAV until the first line after the loss: synthetic lines every ppl + 32 pairs */
@@ -439,8 +439,8 @@ static inline void asyn_line(asyn_t *s)
             int64_t e = s->pair + (int64_t)(s->ppl + 32);
             if (e > end_loss)
                 e = end_loss;   /* the EAV after the loss closes the last one */
-            memset(rec, 0, PIN_ACAP_HEADER);
-            rec[0] = (uint8_t)(s->F | PIN_ACAP_H_SYNTH);
+            memset(rec, 0, MARVIN_ACAP_HEADER);
+            rec[0] = (uint8_t)(s->F | MARVIN_ACAP_H_SYNTH);
             unsigned li = s->li_unknown ? 0x7ff : s->li + 1 + nsyn;
             rec[1] = (uint8_t)li;
             rec[2] = (uint8_t)((li >> 8) | ((s->fc & 31) << 3));
@@ -479,9 +479,9 @@ static inline void asyn_line(asyn_t *s)
     }
     unsigned flags = asyn_flags_of(s, g);
     int drop = asyn_in(s->rd, s->nrd, g);
-    if (flags & PIN_ACAP_LINE_CLK)
+    if (flags & MARVIN_ACAP_LINE_CLK)
         s->li_unknown = 1;   /* the LLC side restarted: numbering unknown until the next F change */
-    memset(rec, 0, PIN_ACAP_HEADER);
+    memset(rec, 0, MARVIN_ACAP_HEADER);
     if (fstart) {
         s->F = F;
         s->fc++;
@@ -508,39 +508,39 @@ static inline void asyn_line(asyn_t *s)
     unsigned fl = F == 0 ? s->g.field_first[0] : s->g.field_first[1];
     int v0 = !s->li_unknown && saa_vwin_active(&s->vwin, F, s->li) && L != 0;
     int in_rows = s->li >= fl && s->li < fl + s->g.field_lines[F];
-    rec[0] = (uint8_t)(F | (v0 ? 0 : PIN_ACAP_H_V) | (fstart ? PIN_ACAP_H_FSTART : 0) |
-                       (s->resync ? PIN_ACAP_H_RESYNC : 0));
+    rec[0] = (uint8_t)(F | (v0 ? 0 : MARVIN_ACAP_H_V) | (fstart ? MARVIN_ACAP_H_FSTART : 0) |
+                       (s->resync ? MARVIN_ACAP_H_RESYNC : 0));
     s->resync = 0;
     rec[1] = (uint8_t)li;
     rec[2] = (uint8_t)((li >> 8) | ((s->fc & 31) << 3));
     unsigned plen = 0;
     if (v0 && g >= s->vd_from && g < s->vd_to) {
-        rec[0] |= PIN_ACAP_H_VDROP;
+        rec[0] |= MARVIN_ACAP_H_VDROP;
     } else if (v0) {
         unsigned i = s->li - fl;   /* (in_rows) */
         unsigned row = F == s->g.top_f ? 2 * i : 2 * i + 1;
-        rec[0] |= PIN_ACAP_H_PAYLOAD;
+        rec[0] |= MARVIN_ACAP_H_PAYLOAD;
         if (in_rows)
-            s->row(s->cuser, s->frame, row, rec + PIN_ACAP_HEADER, s->g.line_len);
+            s->row(s->cuser, s->frame, row, rec + MARVIN_ACAP_HEADER, s->g.line_len);
         else
-            memset(rec + PIN_ACAP_HEADER, 0xee, s->g.line_len);   /* no row of the frame: must not show up */
+            memset(rec + MARVIN_ACAP_HEADER, 0xee, s->g.line_len);  /* no row of the frame: must not show up */
         plen = s->g.line_len;
         uint8_t line[2048];
         size_t cl = 0;
-        memcpy(line, rec + PIN_ACAP_HEADER, plen);
-        if (pin_acapline_encode(line, plen, rec + PIN_ACAP_HEADER, sizeof(rec) - PIN_ACAP_HEADER, &cl) != 0) {
+        memcpy(line, rec + MARVIN_ACAP_HEADER, plen);
+        if (marvin_acapline_encode(line, plen, rec + MARVIN_ACAP_HEADER, sizeof(rec) - MARVIN_ACAP_HEADER, &cl) != 0) {
             fprintf(stderr, "asyn: line encode failed\n");
             exit(2);
         }
         plen = (unsigned)cl;
-        rec[5] = PIN_ACAP_5_CODED;
+        rec[5] = MARVIN_ACAP_5_CODED;
         s->lines_video++;
         rec[6] = (uint8_t)(flags & 0xff);
     } else {
-        rec[6] = (uint8_t)(flags & ~(PIN_ACAP_LINE_SHORT | PIN_ACAP_LINE_LONG) & 0xff);
+        rec[6] = (uint8_t)(flags & ~(MARVIN_ACAP_LINE_SHORT | MARVIN_ACAP_LINE_LONG) & 0xff);
     }
     if (!plen)
-        rec[6] = (uint8_t)(flags & ~(PIN_ACAP_LINE_SHORT | PIN_ACAP_LINE_LONG) & 0xff);
+        rec[6] = (uint8_t)(flags & ~(MARVIN_ACAP_LINE_SHORT | MARVIN_ACAP_LINE_LONG) & 0xff);
     asyn_record(s, rec, plen, start + s->ppl, drop);
     s->gline++;
     if (L != 0) {
@@ -598,7 +598,7 @@ static inline int64_t asyn_raw_frame_no(const uint8_t *ybytes, unsigned stride_b
 
 static inline void asyn_raw_record(asyn_t *s)
 {
-    static uint8_t rec[PIN_ACAP_HEADER + 4096 + 64];
+    static uint8_t rec[MARVIN_ACAP_HEADER + 4096 + 64];
     static uint8_t raw[2 * 1024];
     int64_t r = (int64_t)s->rec_ctr;
     unsigned n = s->raw_pairs, plen;
@@ -619,15 +619,15 @@ static inline void asyn_raw_record(asyn_t *s)
             raw[2 * i + 1] = s->raw_c_first ? y : c;
         }
     }
-    memset(rec, 0, PIN_ACAP_HEADER);
-    rec[0] = (uint8_t)(PIN_ACAP_H_RAW | PIN_ACAP_H_PAYLOAD | (s->decimated ? 1 : 0));
+    memset(rec, 0, MARVIN_ACAP_HEADER);
+    rec[0] = (uint8_t)(MARVIN_ACAP_H_RAW | MARVIN_ACAP_H_PAYLOAD | (s->decimated ? 1 : 0));
     unsigned rl = s->decimated ? n : 2 * n;
     int drop = asyn_in(s->rd, s->nrd, r);
     if (s->coded) {
         size_t ol = 0;
         static uint8_t ref[1024];
         const uint8_t *prev = NULL;
-        pin_acap_code_cfg_t cc = s->code;
+        marvin_acap_code_cfg_t cc = s->code;
         unsigned lane0 = s->decimated ? 1 : 2;
         if (s->med) {
             int64_t st = r * (int64_t)n - (int64_t)s->ppl;
@@ -647,14 +647,14 @@ static inline void asyn_raw_record(asyn_t *s)
         for (unsigned i = 0; i < n; i++)
             s->y0[(s->pair + i) % 8192] = raw[lane0 * i];
         s->sent[r % 64] = (uint8_t)!drop;
-        if (pin_acap_code_raw(&cc, raw, rl, prev, rec + PIN_ACAP_HEADER, 4096, &ol) != 0) {
+        if (marvin_acap_code_raw(&cc, raw, rl, prev, rec + MARVIN_ACAP_HEADER, 4096, &ol) != 0) {
             fprintf(stderr, "asyn: encode failed\n");
             exit(2);
         }
-        rec[0] |= PIN_ACAP_H_CODED;
+        rec[0] |= MARVIN_ACAP_H_CODED;
         plen = (unsigned)ol;
     } else {
-        memcpy(rec + PIN_ACAP_HEADER, raw, rl);
+        memcpy(rec + MARVIN_ACAP_HEADER, raw, rl);
         plen = rl;
     }
     rec[1] = (uint8_t)s->rec_ctr;
@@ -668,7 +668,7 @@ static inline void asyn_raw_record(asyn_t *s)
  * (whole packets only) or not known (the last record's period). */
 static inline int asyn_total_ok(const asyn_t *s, uint64_t got)
 {
-    unsigned tail = (s->direct ? 8 : 1) * PIN_AJOIN_PACKET_SAMPLES + 4;
+    unsigned tail = (s->direct ? 8 : 1) * MARVIN_AJOIN_PACKET_SAMPLES + 4;
     if (got <= s->samples && got + tail >= s->samples)
         return 1;
     printf("  samples: %llu of %llu\n", (unsigned long long)got, (unsigned long long)s->samples);

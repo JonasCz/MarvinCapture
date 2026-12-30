@@ -20,7 +20,7 @@
 ///
 /// A fullscreen-triangle vertex shader (vertex_id drives it, no vertex buffer) and a fragment shader
 /// that samples the Y / Cb / Cr planes (r8Unorm textures, so samples are already 0..1) and applies the
-/// core's 3x4 matrix from pin_yuv_to_rgb_matrix (row-major, fourth column = offset). The viewport is
+/// core's 3x4 matrix from marvin_yuv_to_rgb_matrix (row-major, fourth column = offset). The viewport is
 /// set to the letterboxed rect, so the triangle only has to cover that.
 enum PreviewShaders {
     static let source = """
@@ -40,7 +40,7 @@ enum PreviewShaders {
         return o;
     }
 
-    // Three float4 rows = the 12 floats of pin_yuv_to_rgb_matrix, in order.
+    // Three float4 rows = the 12 floats of marvin_yuv_to_rgb_matrix, in order.
     struct YuvMatrix {
         float4 row0;
         float4 row1;

@@ -43,7 +43,7 @@ lint checks that Quartus applied exactly that and nothing else.
 On success it writes IMAGE.rbf.lint:
   line 1: CRC-32 of the image (lowercase hex), line 2: allow=..., line 3: od=..., line 4: pullup=...,
   line 5: drive=NAME (the drive-table entry checked), line 6: drive_table=SHA-256 of the table file (16 hex)
-  (the host ignores keys it does not know: pin_fpkt_lint_parse). With --table FILE (not the default
+  (the host ignores keys it does not know: marvin_fpkt_lint_parse). With --table FILE (not the default
   table) the gates run but no .lint is written (an image is loadable only against the real table).
 The host tool checks it before loading. Exit 0 = pass, 1 = fail, 2 = usage / tool error.
 """

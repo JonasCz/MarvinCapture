@@ -6,7 +6,7 @@ namespace PinnacleCapture.ViewModels;
 /// <summary>
 /// The format settings the user chose: deinterlace and quality per input kind (analog, DV; HDV
 /// shares the DV ones), PCM audio (0 / 1, HDV MOV and MKV each its own) and the timecode (0 / 1). -1 = the format's own default
-/// (pin_format_options).
+/// (marvin_format_options).
 /// Stored per device by MainViewModel under the Android app's keys: gui.deinterlace_analog / _dv,
 /// gui.quality_analog / _dv, gui.pcm_audio (MOV), gui.pcm_audio_mkv, gui.timecode_track.
 /// </summary>
@@ -20,11 +20,11 @@ public sealed partial class FormatChoices : ObservableObject
     [ObservableProperty] private int _pcmAudioMkv = -1;
     [ObservableProperty] private int _timecodeTrack = -1;
 
-    public int PcmAudioFor(PinFormat? f) => f == PinFormat.HdvMkv ? PcmAudioMkv : PcmAudio;
+    public int PcmAudioFor(MarvinFormat? f) => f == MarvinFormat.HdvMkv ? PcmAudioMkv : PcmAudio;
 
-    public void SetPcmAudio(PinFormat? f, int value)
+    public void SetPcmAudio(MarvinFormat? f, int value)
     {
-        if (f == PinFormat.HdvMkv)
+        if (f == MarvinFormat.HdvMkv)
         {
             PcmAudioMkv = value;
         }
@@ -64,16 +64,16 @@ public sealed partial class FormatChoices : ObservableObject
 
 /// <summary>
 /// The settings of one output format, behind the gear next to its drop-down (FormatOptionsView in
-/// a Flyout): everything comes from pin_format_options() for the selected format (which parts
+/// a Flyout): everything comes from marvin_format_options() for the selected format (which parts
 /// apply, labels, range, defaults, help texts), the warning next to the drop-down from
-/// pin_format_warning(), the data rate line from pin_format_quality_hint(). The values live in
+/// marvin_format_warning(), the data rate line from marvin_format_quality_hint(). The values live in
 /// <see cref="FormatChoices"/>; this presents them for one drop-down.
 /// </summary>
 public sealed partial class FormatOptionsViewModel : ObservableObject
 {
     private readonly FormatChoices _choices;
     private readonly bool _analog;  // analog's choices, or DV's (DV and HDV share them)
-    private PinFormat? _format;
+    private MarvinFormat? _format;
     private bool _is60Hz;
     private bool _applying;         // values set from the choices, not by the user
 
@@ -85,7 +85,7 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
     }
 
     /// <summary>The format whose settings are shown (the drop-down's selection), or null.</summary>
-    public PinFormat? Format
+    public MarvinFormat? Format
     {
         get => _format;
         set
@@ -125,7 +125,7 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
     /// <summary>The gear has something to show: the format's settings or the display aspect ratio (else it is disabled).</summary>
     public bool HasSettings => HasAny || AspectEnabled;
 
-    // ---- display aspect ratio (PinAspect order: Auto, 4:3, 16:9). The value is the owner's (the kind's
+    // ---- display aspect ratio (MarvinAspect order: Auto, 4:3, 16:9). The value is the owner's (the kind's
     // tab or the analog panel), which keeps it in step with SyncAspect and takes the user's choice
     // through AspectChosen.
 
@@ -164,7 +164,7 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
         }
     }
 
-    /// <summary>pin_format_warning(): shown next to the drop-down while the format is selected.</summary>
+    /// <summary>marvin_format_warning(): shown next to the drop-down while the format is selected.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasWarning), nameof(HasNote), nameof(HasLineNote))]
     private string _warning = "";
@@ -205,7 +205,7 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
         }
     }
 
-    // ---- deinterlace (two choices in PinDeinterlace order)
+    // ---- deinterlace (two choices in MarvinDeinterlace order)
 
     [ObservableProperty] private string _deinterlaceLabel = "";
     [ObservableProperty] private string _keepFieldsLabel = "";
@@ -213,14 +213,14 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
     [ObservableProperty] private string _keepFieldsHelp = "";
     [ObservableProperty] private string _doubleRateHelp = "";
 
-    /// <summary>The RadioButtons selection: a PinDeinterlace.</summary>
+    /// <summary>The RadioButtons selection: a MarvinDeinterlace.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(KeepFieldsChosen), nameof(DoubleRateChosen))]
     private int _deinterlaceIndex = -1;
 
     /// <summary>"Keep fields" is chosen: its help is shown as a warning (interlaced video loses quality).</summary>
-    public bool KeepFieldsChosen => DeinterlaceIndex == (int)PinDeinterlace.KeepFields;
-    public bool DoubleRateChosen => DeinterlaceIndex == (int)PinDeinterlace.DoubleRate;
+    public bool KeepFieldsChosen => DeinterlaceIndex == (int)MarvinDeinterlace.KeepFields;
+    public bool DoubleRateChosen => DeinterlaceIndex == (int)MarvinDeinterlace.DoubleRate;
 
     partial void OnDeinterlaceIndexChanged(int value)
     {
@@ -265,9 +265,9 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
         _applying = true;
         try
         {
-            PinFormatOptions o = PinFormatOptions.Create();
-            bool ok = _format is PinFormat f && Native.FormatOptions(f, out o) == PinStatus.Ok;
-            Warning = _format is PinFormat w ? Native.FormatWarning(w) : "";
+            MarvinFormatOptions o = MarvinFormatOptions.Create();
+            bool ok = _format is MarvinFormat f && Native.FormatOptions(f, out o) == MarvinStatus.Ok;
+            Warning = _format is MarvinFormat w ? Native.FormatWarning(w) : "";
             HasDeinterlace = ok && o.HasDeinterlace != 0;
             HasQuality = ok && o.HasQuality != 0;
             HasPcmAudio = ok && o.HasPcmAudio != 0;
@@ -290,7 +290,7 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
                 KeepFieldsHelp = o.DeinterlaceKeepHelp;
                 DoubleRateHelp = o.DeinterlaceDoubleHelp;
                 int d = _choices.DeinterlaceFor(_analog);
-                DeinterlaceIndex = d == (int)PinDeinterlace.KeepFields || d == (int)PinDeinterlace.DoubleRate
+                DeinterlaceIndex = d == (int)MarvinDeinterlace.KeepFields || d == (int)MarvinDeinterlace.DoubleRate
                     ? d : o.DeinterlaceDefault;
 
                 QualityLabel = o.QualityLabel;
@@ -313,7 +313,7 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
 
     private void UpdateHint()
     {
-        QualityHint = HasQuality && _format is PinFormat f
+        QualityHint = HasQuality && _format is MarvinFormat f
             ? Native.FormatQualityHint(f, QualityValue, DeinterlaceIndex, _is60Hz)
             : "";
     }

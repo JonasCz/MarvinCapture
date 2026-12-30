@@ -24,7 +24,7 @@ import CMarvinCore
 /// (AppModel sets the log level).
 ///
 /// Whether or not stdout goes anywhere, the same also goes into a log file in the per-user temporary
-/// directory (`startLogFile`, pin_log_file_start): the core writes its own log lines there from the thread
+/// directory (`startLogFile`, marvin_log_file_start): the core writes its own log lines there from the thread
 /// that logs them, so the file is complete even while the main thread hangs; this adds the lines that are
 /// not core log lines (events).
 enum ConsoleOutput {
@@ -55,27 +55,27 @@ enum ConsoleOutput {
 
     /// Starts the log file (once, at launch).
     static func startLogFile() {
-        logFilePath = Pin.logFileStart()
+        logFilePath = Marvin.logFileStart()
         guard logFilePath != nil else { return }
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
-        Pin.logFileWrite("MarvinCapture \(version), macOS \(ProcessInfo.processInfo.operatingSystemVersionString), "
-                         + "process \(ProcessInfo.processInfo.processIdentifier)")
+        Marvin.logFileWrite("MarvinCapture \(version), macOS \(ProcessInfo.processInfo.operatingSystemVersionString), "
+                            + "process \(ProcessInfo.processInfo.processIdentifier)")
         write("log file: \(logFilePath!)")
     }
 
-    static func write(event e: Pin.Event) {
-        if e.kind == PIN_EVT_LOG {
+    static func write(event e: Marvin.Event) {
+        if e.kind == MARVIN_EVT_LOG {
             let text = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
             writeConsole("\(levelName(e.a)): \(text)")   // the core has written it to the log file itself
-        } else if let line = Pin.formatEvent(e) {
+        } else if let line = Marvin.formatEvent(e) {
             write(line)
         }
     }
 
     /// A line for stdout (if it goes anywhere) and the log file.
     static func write(_ line: String) {
-        if logFilePath != nil { Pin.logFileWrite(line) }
+        if logFilePath != nil { Marvin.logFileWrite(line) }
         writeConsole(line)
     }
 

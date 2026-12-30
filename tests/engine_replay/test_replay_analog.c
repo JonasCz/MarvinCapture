@@ -17,15 +17,15 @@
 
 /* Analog capture through the whole session, without a unit: a synthetic acap stream
  * (tests/engine/anacap_synth.h, written as a MarvinFpgaTool fw-acap-capture --raw dump) opened as
- * the replay device on the composite input. The analog source (pin_asrc_anacap.c) replays it in
- * real time through pin_anacap; the session's analog pipeline takes the slots: READY on the
+ * the replay device on the composite input. The analog source (marvin_asrc_anacap.c) replays it in
+ * real time through marvin_anacap; the session's analog pipeline takes the slots: READY on the
  * input, a capture to an uncompressed AVI, the frame counters (frames with LONG lines patched
  * from the frame before count as frames with errors, nothing dropped), the analog counters and
  * the concealment API. DV on an analog dump is refused with the reason. A stream whose decoder
  * loses the vertical sync for a stretch: the frames written without sync are counted
  * (frames_unlocked, the status line and the summary say so) and the console gets a warning. The acap
  * dump has packets lost in transport and records dropped by the FPGA: counted, concealed, the file
- * is written whole (video and audio the same length at its end: pin_av_level). An araw (raw
+ * is written whole (video and audio the same length at its end: marvin_av_level). An araw (raw
  * samples) dump goes through the real software decoder the same way, with lost records. */
 
 #include "replay_test_util.h"
@@ -86,7 +86,7 @@ static int avi_size(const char *path, int *w, int *h)
 }
 
 /* a finished file ends with both streams the same length: the audio within half a frame of the
- * video (pin_av_level: the shorter is padded; the remainder under half a frame stays) */
+ * video (marvin_av_level: the shorter is padded; the remainder under half a frame stays) */
 static void check_av_level(const char *path, unsigned long long min_frames)
 {
     uint64_t fr = 0, sm = 0;
@@ -98,40 +98,40 @@ static void check_av_level(const char *path, unsigned long long min_frames)
     CHECK(diff > -960 && diff < 960);
 }
 
-/* whole frames (PIN_CTL_SW_FULL_FRAME) on the open araw replay: refused while capturing, the source
+/* whole frames (MARVIN_CTL_SW_FULL_FRAME) on the open araw replay: refused while capturing, the source
  * restarts at the other size, the preview keeps the picture's shape, the file has that size */
-static void full_frame_part(pin_session_t *s)
+static void full_frame_part(marvin_session_t *s)
 {
-    pin_status_snapshot_t snap;
-    CHECK(pin_set_control(s, PIN_CTL_SW_FULL_FRAME, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
-    pin_capture_opts_t o;
-    pin_capture_opts_defaults(&o);
+    marvin_status_snapshot_t snap;
+    CHECK(marvin_set_control(s, MARVIN_CTL_SW_FULL_FRAME, 1) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 10000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    marvin_capture_opts_t o;
+    marvin_capture_opts_defaults(&o);
     strncpy(o.path, "analog_replay_full", sizeof(o.path) - 1);
-    o.format_analog = PIN_FMT_ANALOG_AVI;
+    o.format_analog = MARVIN_FMT_ANALOG_AVI;
     remove("analog_replay_full.avi");
-    CHECK(pin_capture_start(s, &o, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 10000, &snap);
+    CHECK(marvin_capture_start(s, &o, 1) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_CAPTURING, MARVIN_STATE_ERROR, 10000, &snap);
     for (int t = 0; t < 4000 && snap.frames < 20; t++) {
-        pin_test_sleep_ms(5);
-        pin_get_status(s, &snap);
+        marvin_test_sleep_ms(5);
+        marvin_get_status(s, &snap);
     }
     CHECK(snap.frames >= 20);
     CHECK(snap.width == 864 && snap.height == 628);
-    CHECK(pin_set_control(s, PIN_CTL_SW_FULL_FRAME, 0) == PIN_ERR_STATE);
-    pin_frame_t f;
+    CHECK(marvin_set_control(s, MARVIN_CTL_SW_FULL_FRAME, 0) == MARVIN_ERR_STATE);
+    marvin_frame_t f;
     memset(&f, 0, sizeof(f));
     f.size = sizeof(f);
-    int have = pin_preview_lock(s, &f) == PIN_OK;
+    int have = marvin_preview_lock(s, &f) == MARVIN_OK;
     CHECK(have);
     if (have) {
         double dar = f.dar_num / (double)f.dar_den, want = 4.0 / 3.0 * (864.0 / 720.0) * (576.0 / 628.0);
         CHECK(f.width == 864 && f.height == 628 && dar > want - 0.001 && dar < want + 0.001);
-        pin_preview_unlock(s);
+        marvin_preview_unlock(s);
     }
-    CHECK(pin_capture_stop(s) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
+    CHECK(marvin_capture_stop(s) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 10000, &snap);
     int w = 0, h = 0;
     CHECK(avi_size("analog_replay_full.avi", &w, &h) == 0);
     printf("whole frames: %d x %d\n", w, h);
@@ -142,7 +142,7 @@ static void full_frame_part(pin_session_t *s)
 
 /* the analog counters start again with each pass of a looping dump: the most each reached while
  * polled (they only grow within a pass) */
-static void stats_peak(pin_analog_stats_t *peak, const pin_analog_stats_t *now)
+static void stats_peak(marvin_analog_stats_t *peak, const marvin_analog_stats_t *now)
 {
 #define PK(f) if (now->f > peak->f) peak->f = now->f
     PK(slots); PK(slots_damaged); PK(slots_repeated); PK(slots_black); PK(lines_missing);
@@ -155,7 +155,7 @@ static void count_packet(void *user, unsigned ep, const uint8_t *pkt, unsigned l
     (void)pkt;
     (void)len;
     (void)now_ms;
-    *(uint64_t *)user += ep != PIN_AJOIN_EP_AUDIO;   /* the video's */
+    *(uint64_t *)user += ep != MARVIN_AJOIN_EP_AUDIO;  /* the video's */
 }
 
 /* USB packets in one frame of a stream, to place losses by frame */
@@ -184,8 +184,8 @@ static void write_dump(const char *path)
     /* two LONG lines in frames 20, 45 and 70 (well under half the rows: patched) */
     for (int fr = 20; fr <= 70; fr += 25) {
         int64_t l0 = 25 + 625 * (int64_t)fr;
-        s.fl[s.nfl++] = (asyn_ev_t){ l0 + 100, 0, PIN_ACAP_LINE_LONG };
-        s.fl[s.nfl++] = (asyn_ev_t){ l0 + 101, 0, PIN_ACAP_LINE_LONG };
+        s.fl[s.nfl++] = (asyn_ev_t){ l0 + 100, 0, MARVIN_ACAP_LINE_LONG };
+        s.fl[s.nfl++] = (asyn_ev_t){ l0 + 101, 0, MARVIN_ACAP_LINE_LONG };
     }
     /* a second kind of fault, 12 frames later each (the capture is 2.5 s of the 3.6 s loop: it sees
      * at least two): packets lost in transport (a few lines gone), audio packets lost on their own way
@@ -205,7 +205,7 @@ static void write_dump(const char *path)
 }
 
 /* a stream whose V periods are 10 lines too long for 16 frames (the decoder taken as vertically
- * unlocked: pin_acap.h lock_min..max), looping like the other one */
+ * unlocked: marvin_acap.h lock_min..max), looping like the other one */
 static void write_dump_unlocked(const char *path)
 {
     FILE *f = fopen(path, "wb");
@@ -262,13 +262,13 @@ static void write_dump_araw(const char *path)
 static int count_log_lines(const char *what)
 {
     int n = 0;
-    pin_event_t ev;
+    marvin_event_t ev;
     for (;;) {
         memset(&ev, 0, sizeof(ev));
         ev.size = sizeof(ev);
-        if (!pin_poll_event(NULL, &ev))
+        if (!marvin_poll_event(NULL, &ev))
             break;
-        if (what && ev.kind == PIN_EVT_LOG && strstr(ev.text, what))
+        if (what && ev.kind == MARVIN_EVT_LOG && strstr(ev.text, what))
             n++;
     }
     return n;
@@ -280,106 +280,106 @@ int main(void)
     write_dump(dump);
 
     char why[256];
-    CHECK(pin_input_available(PIN_INPUT_SVIDEO, why, sizeof(why)) == 1);
-    CHECK(pin_input_available(PIN_INPUT_COMPOSITE, why, sizeof(why)) == 1);
+    CHECK(marvin_input_available(MARVIN_INPUT_SVIDEO, why, sizeof(why)) == 1);
+    CHECK(marvin_input_available(MARVIN_INPUT_COMPOSITE, why, sizeof(why)) == 1);
 
-    pin_session_t *s = NULL;
-    CHECK(pin_open(dump, &s) == PIN_OK);
+    marvin_session_t *s = NULL;
+    CHECK(marvin_open(dump, &s) == MARVIN_OK);
 
-    pin_status_snapshot_t snap;
-    CHECK(pin_set_input(s, PIN_INPUT_COMPOSITE) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 5000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
-    CHECK(snap.input == PIN_INPUT_COMPOSITE);
+    marvin_status_snapshot_t snap;
+    CHECK(marvin_set_input(s, MARVIN_INPUT_COMPOSITE) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 5000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    CHECK(snap.input == MARVIN_INPUT_COMPOSITE);
 
     /* the concealment policy: the defaults, then set and read back */
-    pin_analog_conceal_t cp;
+    marvin_analog_conceal_t cp;
     memset(&cp, 0, sizeof(cp));
     cp.size = sizeof(cp);
-    CHECK(pin_get_analog_conceal(s, &cp) == PIN_OK);
-    CHECK(cp.heavy_percent == 50 && cp.light == PIN_CONCEAL_PATCH && cp.heavy == PIN_CONCEAL_REPEAT &&
-          cp.missing == PIN_CONCEAL_REPEAT && cp.novideo == PIN_CONCEAL_BLACK && cp.unlocked == PIN_CONCEAL_PASS);
+    CHECK(marvin_get_analog_conceal(s, &cp) == MARVIN_OK);
+    CHECK(cp.heavy_percent == 50 && cp.light == MARVIN_CONCEAL_PATCH && cp.heavy == MARVIN_CONCEAL_REPEAT &&
+          cp.missing == MARVIN_CONCEAL_REPEAT && cp.novideo == MARVIN_CONCEAL_BLACK && cp.unlocked == MARVIN_CONCEAL_PASS);
     /* the unlocked choice: a decoder option (live), the same value as the policy's */
-    pin_control_info_t ci;
+    marvin_control_info_t ci;
     memset(&ci, 0, sizeof(ci));
     ci.size = sizeof(ci);
-    CHECK(pin_get_control(s, PIN_CTL_UNLOCKED, &ci) == PIN_OK && ci.value == 0 && ci.enabled);
-    CHECK(pin_set_control(s, PIN_CTL_UNLOCKED, 1) == PIN_OK);
-    CHECK(pin_get_analog_conceal(s, &cp) == PIN_OK && cp.unlocked == PIN_CONCEAL_REPEAT);
+    CHECK(marvin_get_control(s, MARVIN_CTL_UNLOCKED, &ci) == MARVIN_OK && ci.value == 0 && ci.enabled);
+    CHECK(marvin_set_control(s, MARVIN_CTL_UNLOCKED, 1) == MARVIN_OK);
+    CHECK(marvin_get_analog_conceal(s, &cp) == MARVIN_OK && cp.unlocked == MARVIN_CONCEAL_REPEAT);
     /* black is no longer a choice: a caller that asks for it gets repeat */
-    CHECK(pin_set_control(s, PIN_CTL_UNLOCKED, 0) == PIN_OK);
-    cp.unlocked = PIN_CONCEAL_BLACK;
-    CHECK(pin_set_analog_conceal(s, &cp) == PIN_OK);
-    CHECK(pin_get_control(s, PIN_CTL_UNLOCKED, &ci) == PIN_OK && ci.value == 1);
-    CHECK(pin_get_analog_conceal(s, &cp) == PIN_OK && cp.unlocked == PIN_CONCEAL_REPEAT);
+    CHECK(marvin_set_control(s, MARVIN_CTL_UNLOCKED, 0) == MARVIN_OK);
+    cp.unlocked = MARVIN_CONCEAL_BLACK;
+    CHECK(marvin_set_analog_conceal(s, &cp) == MARVIN_OK);
+    CHECK(marvin_get_control(s, MARVIN_CTL_UNLOCKED, &ci) == MARVIN_OK && ci.value == 1);
+    CHECK(marvin_get_analog_conceal(s, &cp) == MARVIN_OK && cp.unlocked == MARVIN_CONCEAL_REPEAT);
     {
         /* a caller from before the field: its shorter struct is taken, the choice kept */
-        pin_analog_conceal_t old = cp;
-        old.size = (uint32_t)offsetof(pin_analog_conceal_t, unlocked);
-        old.unlocked = (pin_conceal_t)77;
-        CHECK(pin_set_analog_conceal(s, &old) == PIN_OK);
-        CHECK(pin_get_control(s, PIN_CTL_UNLOCKED, &ci) == PIN_OK && ci.value == 1);
+        marvin_analog_conceal_t old = cp;
+        old.size = (uint32_t)offsetof(marvin_analog_conceal_t, unlocked);
+        old.unlocked = (marvin_conceal_t)77;
+        CHECK(marvin_set_analog_conceal(s, &old) == MARVIN_OK);
+        CHECK(marvin_get_control(s, MARVIN_CTL_UNLOCKED, &ci) == MARVIN_OK && ci.value == 1);
     }
-    CHECK(pin_set_control(s, PIN_CTL_UNLOCKED, 0) == PIN_OK);
-    cp.unlocked = PIN_CONCEAL_PASS;
-    pin_analog_conceal_t d;
-    pin_analog_conceal_defaults(&d);
+    CHECK(marvin_set_control(s, MARVIN_CTL_UNLOCKED, 0) == MARVIN_OK);
+    cp.unlocked = MARVIN_CONCEAL_PASS;
+    marvin_analog_conceal_t d;
+    marvin_analog_conceal_defaults(&d);
     CHECK(d.heavy_percent == cp.heavy_percent && d.light == cp.light);
     cp.heavy_percent = 40;
-    CHECK(pin_set_analog_conceal(s, &cp) == PIN_OK);
+    CHECK(marvin_set_analog_conceal(s, &cp) == MARVIN_OK);
     memset(&cp, 0, sizeof(cp));
     cp.size = sizeof(cp);
-    CHECK(pin_get_analog_conceal(s, &cp) == PIN_OK && cp.heavy_percent == 40);
-    cp.light = (pin_conceal_t)9;
-    CHECK(pin_set_analog_conceal(s, &cp) == PIN_ERR_ARG);
+    CHECK(marvin_get_analog_conceal(s, &cp) == MARVIN_OK && cp.heavy_percent == 40);
+    cp.light = (marvin_conceal_t)9;
+    CHECK(marvin_set_analog_conceal(s, &cp) == MARVIN_ERR_ARG);
     /* the stream restarted for it: READY again */
-    pin_test_sleep_ms(300);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 5000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
+    marvin_test_sleep_ms(300);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 5000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
 
     /* a capture of ~2.5 s (the dump loops at its end) */
     const char *out = "analog_replay_out";
     char out_avi[64];
     snprintf(out_avi, sizeof(out_avi), "%s.avi", out);
     remove(out_avi);
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, out, sizeof(opts.path) - 1);
-    opts.format_analog = PIN_FMT_ANALOG_AVI;
+    opts.format_analog = MARVIN_FMT_ANALOG_AVI;
     opts.start_deck = 0;
     /* the field rate is fixed once for the capture and freed once after it: the session's tick
      * rewrote it (an SAA7113 write + a log line) on every tick before (round 13: 40 lines / s) */
-    pin_set_log_level(0);
+    marvin_set_log_level(0);
     count_log_lines(NULL);
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 5000, &snap);
-    CHECK(snap.state == PIN_STATE_CAPTURING);
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_CAPTURING, MARVIN_STATE_ERROR, 5000, &snap);
+    CHECK(snap.state == MARVIN_STATE_CAPTURING);
     int rate_lines = 0;
-    pin_analog_stats_t peak;
+    marvin_analog_stats_t peak;
     memset(&peak, 0, sizeof(peak));
     /* until every loss counter asserted below has shown and 40 frames are in (the dump loops, the
      * replay is not paced: counted, not timed; 30 s at most, so a slow machine only takes longer),
      * the log queue drained as it fills */
     for (int t = 0; t < 6000; t++) {
-        pin_test_sleep_ms(5);
+        marvin_test_sleep_ms(5);
         rate_lines += count_log_lines("analog field rate");
-        pin_analog_stats_t now;
+        marvin_analog_stats_t now;
         memset(&now, 0, sizeof(now));
         now.size = sizeof(now);
-        if (pin_get_analog_stats(s, &now) == PIN_OK && now.valid)
+        if (marvin_get_analog_stats(s, &now) == MARVIN_OK && now.valid)
             stats_peak(&peak, &now);
-        pin_get_status(s, &snap);
+        marvin_get_status(s, &snap);
         if (snap.frames >= 40 && snap.frames_error >= 1 && peak.packets_lost >= 2 &&
             peak.fpga_dropped_records >= 1 && peak.audio_fill > 0 && peak.audio_gaps >= 1 &&
             peak.lines_missing >= 1 && peak.slots_damaged + peak.slots_repeated >= 2)
             break;
     }
-    CHECK(pin_capture_stop(s) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
-    pin_test_sleep_ms(300);
+    CHECK(marvin_capture_stop(s) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 10000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    marvin_test_sleep_ms(300);
     rate_lines += count_log_lines("analog field rate");
-    pin_set_log_level(1);
+    marvin_set_log_level(1);
     printf("field rate log lines over the capture: %d\n", rate_lines);
     CHECK(rate_lines >= 1 && rate_lines <= 2);
     printf("frames %llu, with errors %llu, dropped %llu\n", (unsigned long long)snap.frames,
@@ -389,17 +389,17 @@ int main(void)
     CHECK(snap.frames_error >= 1);   /* a frame with LONG lines, patched */
     CHECK(snap.width == 720 && snap.height == 576);
 
-    pin_analog_stats_t as;
+    marvin_analog_stats_t as;
     memset(&as, 0, sizeof(as));
     as.size = sizeof(as);
     /* live counters: they start again at 0 with every pass of the dump, until its first slots */
     for (int t = 0; t < 1000; t++) {
-        CHECK(pin_get_analog_stats(s, &as) == PIN_OK);
+        CHECK(marvin_get_analog_stats(s, &as) == MARVIN_OK);
         if (as.valid && as.slots > 0 && as.slots_good > 0)
             break;
-        pin_test_sleep_ms(5);
+        marvin_test_sleep_ms(5);
     }
-    CHECK(as.valid && as.image == PIN_CAPTURE_IMAGE_ACAP);
+    CHECK(as.valid && as.image == MARVIN_CAPTURE_IMAGE_ACAP);
     CHECK(as.slots > 0 && as.slots_good > 0);
     /* the losses: counted, the audio filled with silence to the sample (no slot short), the rows
      * concealed (the frames above are frames with errors, none dropped) */
@@ -417,28 +417,28 @@ int main(void)
     /* the decoder choice set right before a capture start (the CLI's -i svideo --decoder software
      * --capture): the other image comes up first, then the capture (it started on the old one and
      * the choice was lost, 2026-12-20 on the 500) */
-    pin_set_log_level(0);
+    marvin_set_log_level(0);
     count_log_lines(NULL);
-    pin_capture_opts_t opts2 = opts;
+    marvin_capture_opts_t opts2 = opts;
     strncpy(opts2.path, "analog_replay_sw", sizeof(opts2.path) - 1);
     remove("analog_replay_sw.avi");
-    CHECK(pin_set_control(s, PIN_CTL_DECODER, 1) == PIN_OK);
+    CHECK(marvin_set_control(s, MARVIN_CTL_DECODER, 1) == MARVIN_OK);
     /* the switch shows at once: no capture until the other image is READY */
-    CHECK(pin_capture_start(s, &opts2, 1) == PIN_ERR_STATE);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
-    CHECK(snap.state == PIN_STATE_READY);
-    CHECK(pin_capture_start(s, &opts2, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 10000, &snap);
+    CHECK(marvin_capture_start(s, &opts2, 1) == MARVIN_ERR_STATE);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 10000, &snap);
+    CHECK(snap.state == MARVIN_STATE_READY);
+    CHECK(marvin_capture_start(s, &opts2, 1) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_CAPTURING, MARVIN_STATE_ERROR, 10000, &snap);
     int switches = count_log_lines("switching to the software decoder");
     printf("decoder switches before the capture: %d (state %d)\n", switches, (int)snap.state);
-    CHECK(snap.state == PIN_STATE_CAPTURING);
+    CHECK(snap.state == MARVIN_STATE_CAPTURING);
     CHECK(switches == 1);
-    CHECK(pin_capture_stop(s) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
-    pin_set_log_level(1);
+    CHECK(marvin_capture_stop(s) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 10000, &snap);
+    marvin_set_log_level(1);
     remove("analog_replay_sw.avi");
 
-    pin_close(s);
+    marvin_close(s);
     /* the file: ~60 frames of 720 x 576 YUY2 */
     long long sz = file_size_of(out_avi);
     printf("%s: %lld bytes\n", out_avi, sz);
@@ -447,36 +447,36 @@ int main(void)
     remove(out_avi);
 
     /* DV on an analog dump: refused with the reason */
-    CHECK(pin_open(dump, &s) == PIN_OK);
-    CHECK(pin_set_input(s, PIN_INPUT_DV) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_ERROR, PIN_STATE_READY, 5000, &snap);
-    CHECK(snap.state == PIN_STATE_ERROR);
+    CHECK(marvin_open(dump, &s) == MARVIN_OK);
+    CHECK(marvin_set_input(s, MARVIN_INPUT_DV) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_ERROR, MARVIN_STATE_READY, 5000, &snap);
+    CHECK(snap.state == MARVIN_STATE_ERROR);
     printf("DV on the dump: %s\n", snap.error_text);
-    pin_close(s);
+    marvin_close(s);
 
     /* the CLI's "-i composite --decoder software --capture": the decoder choice reaches the session
      * before the input comes up, so the input opens on it at once, no switch afterwards (before, the
      * runner brought the input up on the hardware decoder and set the choice only after it) */
     {
-        CHECK(pin_open(dump, &s) == PIN_OK);
-        pin_set_log_level(0);
+        CHECK(marvin_open(dump, &s) == MARVIN_OK);
+        marvin_set_log_level(0);
         count_log_lines(NULL);
         const char *argv2[] = { "-i", "composite", "--decoder", "software", "--overwrite", "--capture",
                                 "analog_replay_scr", "--wait", "captured=00:00:01" };
-        pin_script_t *sc = NULL;
+        marvin_script_t *sc = NULL;
         char err[256] = "";
-        if (pin_script_parse(9, argv2, &sc, err, sizeof(err)) != PIN_OK)
+        if (marvin_script_parse(9, argv2, &sc, err, sizeof(err)) != MARVIN_OK)
             printf("parse: %s\n", err);
         CHECK(sc != NULL);
-        CHECK(pin_script_run(s, sc) == PIN_OK);
-        pin_script_free(sc);
+        CHECK(marvin_script_run(s, sc) == MARVIN_OK);
+        marvin_script_free(sc);
         int done = 0, code = -1, sw_lines = 0;
         for (int t = 0; t < 1500 && !done; t++) {
-            pin_event_t ev;
+            marvin_event_t ev;
             memset(&ev, 0, sizeof(ev));
             ev.size = sizeof(ev);
-            while (pin_poll_event(s, &ev)) {
-                if (ev.kind == PIN_EVT_DONE) {
+            while (marvin_poll_event(s, &ev)) {
+                if (ev.kind == MARVIN_EVT_DONE) {
                     done = 1;
                     code = (int)ev.a;
                 }
@@ -484,14 +484,14 @@ int main(void)
                 ev.size = sizeof(ev);
             }
             sw_lines += count_log_lines("switching to the software decoder");
-            pin_test_sleep_ms(20);
+            marvin_test_sleep_ms(20);
         }
         sw_lines += count_log_lines("switching to the software decoder");
-        pin_set_log_level(1);
+        marvin_set_log_level(1);
         printf("script with --decoder software: done %d, code %d, decoder switches %d\n", done, code, sw_lines);
         CHECK(done && code == 0);
         CHECK(sw_lines == 0);
-        pin_close(s);
+        marvin_close(s);
         remove("analog_replay_scr.avi");
     }
     remove(dump);
@@ -501,48 +501,48 @@ int main(void)
     {
         const char *ud = "analog_replay_unl.bin";
         write_dump_unlocked(ud);
-        CHECK(pin_open(ud, &s) == PIN_OK);
-        CHECK(pin_set_input(s, PIN_INPUT_COMPOSITE) == PIN_OK);
-        pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 5000, &snap);
-        CHECK(snap.state == PIN_STATE_READY);
-        pin_capture_opts_t uo;
-        pin_capture_opts_defaults(&uo);
+        CHECK(marvin_open(ud, &s) == MARVIN_OK);
+        CHECK(marvin_set_input(s, MARVIN_INPUT_COMPOSITE) == MARVIN_OK);
+        marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 5000, &snap);
+        CHECK(snap.state == MARVIN_STATE_READY);
+        marvin_capture_opts_t uo;
+        marvin_capture_opts_defaults(&uo);
         strncpy(uo.path, "analog_replay_unl", sizeof(uo.path) - 1);
-        uo.format_analog = PIN_FMT_ANALOG_AVI;
+        uo.format_analog = MARVIN_FMT_ANALOG_AVI;
         remove("analog_replay_unl.avi");
         count_log_lines(NULL);
-        CHECK(pin_capture_start(s, &uo, 1) == PIN_OK);
-        pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 5000, &snap);
-        CHECK(snap.state == PIN_STATE_CAPTURING);
+        CHECK(marvin_capture_start(s, &uo, 1) == MARVIN_OK);
+        marvin_test_wait_state(s, MARVIN_STATE_CAPTURING, MARVIN_STATE_ERROR, 5000, &snap);
+        CHECK(snap.state == MARVIN_STATE_CAPTURING);
         int warns = 0, seen_line = 0;
         char line[512];
         /* until a whole stretch (16 frames) is in, said and shown (the dump loops every 3.6 s; 30 s
          * at most: counted, not timed, so a slow machine only takes longer) */
         for (int t = 0; t < 1500 && !(snap.frames_unlocked >= 16 && warns >= 1 && seen_line); t++) {
-            pin_test_sleep_ms(20);
-            pin_event_t ev;
+            marvin_test_sleep_ms(20);
+            marvin_event_t ev;
             for (;;) {
                 memset(&ev, 0, sizeof(ev));
                 ev.size = sizeof(ev);
-                if (!pin_poll_event(NULL, &ev))
+                if (!marvin_poll_event(NULL, &ev))
                     break;
-                if (ev.kind == PIN_EVT_LOG && ev.a >= 2 && strstr(ev.text, "vertical sync"))
+                if (ev.kind == MARVIN_EVT_LOG && ev.a >= 2 && strstr(ev.text, "vertical sync"))
                     warns++;
             }
-            pin_get_status(s, &snap);
-            pin_format_status_line(&snap, line, sizeof(line));
+            marvin_get_status(s, &snap);
+            marvin_format_status_line(&snap, line, sizeof(line));
             if (strstr(line, "no sync ") && !seen_line) {
                 seen_line = 1;
                 printf("status: %s\n", line);
             }
         }
-        CHECK(pin_capture_stop(s) == PIN_OK);
-        pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
-        pin_status_snapshot_t es;
+        CHECK(marvin_capture_stop(s) == MARVIN_OK);
+        marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 10000, &snap);
+        marvin_status_snapshot_t es;
         memset(&es, 0, sizeof(es));
         es.size = sizeof(es);
-        CHECK(pin_get_capture_end_status(s, &es) == PIN_OK);
-        pin_format_capture_summary(&es, line, sizeof(line));
+        CHECK(marvin_get_capture_end_status(s, &es) == MARVIN_OK);
+        marvin_format_capture_summary(&es, line, sizeof(line));
         printf("%s; warnings %d\n", line, warns);
         CHECK(es.frames_unlocked >= 16 && es.frames_unlocked < es.frames);
         /* written as the decoder made them (PASS), not dropped: the drops are the few frames the
@@ -551,7 +551,7 @@ int main(void)
         CHECK(strstr(line, ", without sync ") != NULL);
         CHECK(seen_line);
         CHECK(warns >= 1);
-        pin_close(s);
+        marvin_close(s);
         check_av_level("analog_replay_unl.avi", 40);
         remove("analog_replay_unl.avi");
         remove(ud);
@@ -562,43 +562,43 @@ int main(void)
     {
         const char *ad = "analog_replay_araw.bin";
         write_dump_araw(ad);
-        CHECK(pin_open(ad, &s) == PIN_OK);
-        CHECK(pin_set_input(s, PIN_INPUT_COMPOSITE) == PIN_OK);
-        pin_control_info_t di;
+        CHECK(marvin_open(ad, &s) == MARVIN_OK);
+        CHECK(marvin_set_input(s, MARVIN_INPUT_COMPOSITE) == MARVIN_OK);
+        marvin_control_info_t di;
         memset(&di, 0, sizeof(di));
         di.size = sizeof(di);
-        CHECK(pin_get_control(s, PIN_CTL_DECODER, &di) == PIN_OK);
+        CHECK(marvin_get_control(s, MARVIN_CTL_DECODER, &di) == MARVIN_OK);
         int ran = 0;
         if (di.enabled) {
-            CHECK(pin_set_control(s, PIN_CTL_DECODER, 1) == PIN_OK);
-            pin_test_sleep_ms(200);
-            pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
-            if (snap.state == PIN_STATE_ERROR && strstr(snap.error_text, "not installed"))
+            CHECK(marvin_set_control(s, MARVIN_CTL_DECODER, 1) == MARVIN_OK);
+            marvin_test_sleep_ms(200);
+            marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 10000, &snap);
+            if (snap.state == MARVIN_STATE_ERROR && strstr(snap.error_text, "not installed"))
                 printf("no software decoder library (%s): the araw part is skipped\n", snap.error_text);
             else
                 ran = 1;
         }
         if (ran) {
-            CHECK(snap.state == PIN_STATE_READY);
-            pin_capture_opts_t ao;
-            pin_capture_opts_defaults(&ao);
+            CHECK(snap.state == MARVIN_STATE_READY);
+            marvin_capture_opts_t ao;
+            marvin_capture_opts_defaults(&ao);
             strncpy(ao.path, "analog_replay_araw", sizeof(ao.path) - 1);
-            ao.format_analog = PIN_FMT_ANALOG_AVI;
+            ao.format_analog = MARVIN_FMT_ANALOG_AVI;
             remove("analog_replay_araw.avi");
-            CHECK(pin_capture_start(s, &ao, 1) == PIN_OK);
-            pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 10000, &snap);
-            CHECK(snap.state == PIN_STATE_CAPTURING);
-            pin_analog_stats_t pk;
+            CHECK(marvin_capture_start(s, &ao, 1) == MARVIN_OK);
+            marvin_test_wait_state(s, MARVIN_STATE_CAPTURING, MARVIN_STATE_ERROR, 10000, &snap);
+            CHECK(snap.state == MARVIN_STATE_CAPTURING);
+            marvin_analog_stats_t pk;
             memset(&pk, 0, sizeof(pk));
-            pin_analog_stats_t last;
+            marvin_analog_stats_t last;
             memset(&last, 0, sizeof(last));
             /* until everything asserted below has shown (30 s at most: counted, not timed) */
             for (int t = 0; t < 6000; t++) {
-                pin_test_sleep_ms(5);
-                pin_analog_stats_t now;
+                marvin_test_sleep_ms(5);
+                marvin_analog_stats_t now;
                 memset(&now, 0, sizeof(now));
                 now.size = sizeof(now);
-                if (pin_get_analog_stats(s, &now) == PIN_OK && now.valid) {
+                if (marvin_get_analog_stats(s, &now) == MARVIN_OK && now.valid) {
                     stats_peak(&pk, &now);
                     if (now.raw_lost > pk.raw_lost)
                         pk.raw_lost = now.raw_lost;
@@ -606,27 +606,27 @@ int main(void)
                         pk.dec_frames = now.dec_frames;
                     last = now;
                 }
-                pin_get_status(s, &snap);
-                if (last.image == PIN_CAPTURE_IMAGE_ARAW && pk.dec_frames >= 20 && pk.packets_lost >= 1 &&
+                marvin_get_status(s, &snap);
+                if (last.image == MARVIN_CAPTURE_IMAGE_ARAW && pk.dec_frames >= 20 && pk.packets_lost >= 1 &&
                     pk.fpga_dropped_records >= 3 && pk.raw_lost >= 3 && pk.audio_fill > 0 && snap.frames >= 20)
                     break;
             }
-            CHECK(pin_capture_stop(s) == PIN_OK);
-            pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
+            CHECK(marvin_capture_stop(s) == MARVIN_OK);
+            marvin_test_wait_state(s, MARVIN_STATE_READY, MARVIN_STATE_ERROR, 10000, &snap);
             printf("araw: image %d, decoder frames %llu, raw records lost %llu, packets lost %llu, fpga dropped %llu, "
                    "fill %llu; frames %llu, with errors %llu, dropped %llu\n", last.image,
                    (unsigned long long)pk.dec_frames, (unsigned long long)pk.raw_lost,
                    (unsigned long long)pk.packets_lost, (unsigned long long)pk.fpga_dropped_records,
                    (unsigned long long)pk.audio_fill, (unsigned long long)snap.frames,
                    (unsigned long long)snap.frames_error, (unsigned long long)snap.frames_dropped);
-            CHECK(last.image == PIN_CAPTURE_IMAGE_ARAW);
+            CHECK(last.image == MARVIN_CAPTURE_IMAGE_ARAW);
             CHECK(pk.dec_frames >= 20);
             CHECK(pk.packets_lost >= 1 && pk.fpga_dropped_records >= 3 && pk.raw_lost >= 3);
             CHECK(pk.audio_fill > 0);
             CHECK(snap.frames >= 20);
             full_frame_part(s);
         }
-        pin_close(s);
+        marvin_close(s);
         if (ran)
             check_av_level("analog_replay_araw.avi", 20);
         remove("analog_replay_araw.avi");

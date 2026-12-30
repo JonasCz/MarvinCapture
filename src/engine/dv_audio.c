@@ -44,7 +44,7 @@
  * FFmpeg's libavformat/dv.c (dv_extract_audio(), dv_audio_12to16()) and
  * libavcodec/dv_profile.c (dv_audio_shuffle525/625, audio_min_samples),
  * read from the FFmpeg source tree scripts/build-ffmpeg.sh unpacks, in this
- * project's own code -- pinnacle_engine_pure links no FFmpeg. See
+ * project's own code -- marvin_engine_pure links no FFmpeg. See
  * dv_audio.h for how this has been validated (and, for the 12-bit mode,
  * how it has *not*).
  */

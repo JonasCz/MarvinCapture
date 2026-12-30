@@ -15,11 +15,11 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pinnacle_reselect_alt (the FIFO reset between two dvout runs) against a fake libusb: a host that sends every
+/* marvin_hw_reselect_alt (the FIFO reset between two dvout runs) against a fake libusb: a host that sends every
  * SET_INTERFACE (Linux) and one that drops the one for the current alt and reports success (WinUSB, measured
  * 2026-12-22: DV playout did not resume after a bus reset, the FX2 kept the previous run's OUT packets). */
 
-#include "pinnacle_device.h"
+#include "marvin_hw_device.h"
 
 #include <stdio.h>
 
@@ -44,7 +44,7 @@ static struct {
 int LIBUSB_CALL libusb_set_interface_alt_setting(libusb_device_handle *h, int ifc, int alt)
 {
     (void)h;
-    CHECK(ifc == PINNACLE_INTERFACE_NUM, "interface 0");
+    CHECK(ifc == MARVIN_HW_INTERFACE_NUM, "interface 0");
     if (++U.calls == U.fail_at)
         return LIBUSB_ERROR_IO;
     if (alt < 2)
@@ -76,18 +76,18 @@ int main(void)
         for (int alt = 2; alt <= 3; alt++)
             for (int from = 0; from <= 3; from++) {
                 unit(drops, from, 0);
-                CHECK(pinnacle_reselect_alt(NULL, alt) == 0, "accepted");
+                CHECK(marvin_hw_reselect_alt(NULL, alt) == 0, "accepted");
                 CHECK(U.stale == 0, "the FIFOs were reset");
                 CHECK(U.alt == alt, "the wanted alt is selected at the end");
                 CHECK(!U.saw_low_alt, "never through alt 0 / 1 (Deluxe mode lines)");
             }
 
     unit(1, 2, 1);
-    CHECK(pinnacle_reselect_alt(NULL, 2) == LIBUSB_ERROR_IO && U.calls == 1, "a failure of the first step is reported");
+    CHECK(marvin_hw_reselect_alt(NULL, 2) == LIBUSB_ERROR_IO && U.calls == 1, "a failure of the first step is reported");
     unit(1, 2, 2);
-    CHECK(pinnacle_reselect_alt(NULL, 2) == LIBUSB_ERROR_IO, "a failure of the second step is reported");
+    CHECK(marvin_hw_reselect_alt(NULL, 2) == LIBUSB_ERROR_IO, "a failure of the second step is reported");
     unit(1, 0, 0);
-    CHECK(pinnacle_reselect_alt(NULL, 0) == LIBUSB_ERROR_INVALID_PARAM && U.calls == 0, "alt 0 is refused");
+    CHECK(marvin_hw_reselect_alt(NULL, 0) == LIBUSB_ERROR_INVALID_PARAM && U.calls == 0, "alt 0 is refused");
 
     printf(g_failures ? "%d failure(s)\n" : "alt reselect: ok\n", g_failures);
     return g_failures ? 1 : 0;

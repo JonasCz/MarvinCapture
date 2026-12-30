@@ -19,12 +19,12 @@
 /*
  * On-the-fly rewrap for DV (-> type-2 AVI or MOV).
  *
- * DV: each reassembled frame (pin_dvunits' whole-unit callback) is
+ * DV: each reassembled frame (marvin_dvunits' whole-unit callback) is
  * muxed as one dvvideo packet -- the DIF bytes are DV's own bitstream, no
  * transcoding needed, exactly like piping raw .dv through `ffmpeg -f dv`.
  * codecpar (width/height/field_order/SAR/colour) is set once, from the
  * first frame's dv_subcode info (see dv_subcode.h) merged with the caller's
- * pin_sink_params_t.
+ * marvin_sink_params_t.
  *
  * Audio: rather than hand-porting IEC 61834's DIF audio-block deshuffle
  * (dv_extract_audio in FFmpeg's libavformat/dv.c) into this project, each
@@ -64,11 +64,11 @@
  * HDV to MOV / MKV is sink_hdvmux.c.
  */
 
-#include "pin_sink.h"
+#include "marvin_sink.h"
 #include "sinks_internal.h"
 #include "../engine/dv_subcode.h"
-#include "../engine/pin_stop.h"
-#include "../core/pin_log.h"
+#include "../engine/marvin_stop.h"
+#include "../core/marvin_log.h"
 
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
@@ -94,8 +94,8 @@ typedef struct {
 } audio_track_t;
 
 typedef struct {
-    pin_format_t format;      /* PIN_FMT_DV_AVI or PIN_FMT_DV_MOV */
-    pin_sink_params_t params;
+    marvin_format_t format;   /* MARVIN_FMT_DV_AVI or MARVIN_FMT_DV_MOV */
+    marvin_sink_params_t params;
 
     AVFormatContext *fmt;
     AVStream *vst;
@@ -106,18 +106,18 @@ typedef struct {
     size_t hold_len[DV_HOLD_MAX]; /* each held frame's own length (NTSC and PAL differ) */
     int nhold;
     int audio_late;           /* an audio pair appeared after the header: the capture fails */
-    int fault_io;             /* fmt->pb is pin_sink_fault_avio_open()'s (PIN_TEST_WRITE_FAIL_AFTER) */
+    int fault_io;             /* fmt->pb is marvin_sink_fault_avio_open()'s (MARVIN_TEST_WRITE_FAIL_AFTER) */
 
-    pin_sink_status_t st;
-    pin_sink_status_pub_t pub;   /* st as of the last call, for other threads */
+    marvin_sink_status_t st;
+    marvin_sink_status_pub_t pub;  /* st as of the last call, for other threads */
 } rewrap_priv_t;
 
-/* pin_sink_set_temp_dir(): "" = next to the output file. No sink writes a temp file at present
+/* marvin_sink_set_temp_dir(): "" = next to the output file. No sink writes a temp file at present
  * (HDV to MOV / MKV used to remux one at close; sink_hdvmux.c now writes live): kept so
- * pin_set_app_dirs() keeps its meaning if one does again. */
+ * marvin_set_app_dirs() keeps its meaning if one does again. */
 static char g_temp_dir[1024];
 
-int pin_sink_set_temp_dir(const char *dir)
+int marvin_sink_set_temp_dir(const char *dir)
 {
     if (!dir || !dir[0]) {
         g_temp_dir[0] = '\0';
@@ -176,7 +176,7 @@ static int64_t mem_seek(void *opaque, int64_t offset, int whence)
  * one. data: the frame after the held ones, or NULL. */
 static void rewrap_set_timecode(rewrap_priv_t *p, const uint8_t *data, size_t len)
 {
-    if (p->format != PIN_FMT_DV_MOV || !p->params.timecode_track)
+    if (p->format != MARVIN_FMT_DV_MOV || !p->params.timecode_track)
         return;
     for (int i = 0; i <= p->nhold; i++) {
         const uint8_t *f = i < p->nhold ? p->hold[i] : data;
@@ -184,11 +184,11 @@ static void rewrap_set_timecode(rewrap_priv_t *p, const uint8_t *data, size_t le
         dv_frame_info_t in;
         if (!f || dv_subcode_parse_frame(f, n, &in) != 0 || !in.timecode.valid)
             continue;
-        if (pin_sink_set_timecode(p->vst, in.timecode.hour, in.timecode.minute, in.timecode.second,
+        if (marvin_sink_set_timecode(p->vst, in.timecode.hour, in.timecode.minute, in.timecode.second,
                              in.timecode.frame, in.timecode.drop_frame, i) == 0)
             return;
     }
-    pin_logf(PIN_LOG_INFO, "sink_rewrap: no timecode in the first frames, the MOV gets no timecode track\n");
+    marvin_logf(MARVIN_LOG_INFO, "sink_rewrap: no timecode in the first frames, the MOV gets no timecode track\n");
 }
 
 /* Demuxes one DV frame's worth of bytes with FFmpeg's own "dv" demuxer and
@@ -198,7 +198,7 @@ static void rewrap_set_timecode(rewrap_priv_t *p, const uint8_t *data, size_t le
  * Every pair keeps all the samples each frame carries while it stays within
  * half a frame of the video timeline -- target_after(vpts+1), not a fixed
  * "rate/fps" constant, so drop-frame rates (29.97 etc.) never accumulate
- * rounding drift; pin_dv_audio_fit() has the rule. Capping each frame to
+ * rounding drift; marvin_dv_audio_fit() has the rule. Capping each frame to
  * its exact share instead dropped a sample in one frame and inserted a
  * zero in another wherever the camera's 1067/1068 (32 kHz NTSC) pattern
  * was out of phase with ours -- about half of all samples on a real
@@ -216,12 +216,12 @@ static void rewrap_set_timecode(rewrap_priv_t *p, const uint8_t *data, size_t le
  * carries forward. Long: truncate the excess, here, for the same reason.
  * Either way every pair's apts stays within half a frame of the video
  * timeline, end to end, whatever any one frame's demux returns. */
-static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *data, size_t len)
+static marvin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *data, size_t len)
 {
     const AVInputFormat *dv_fmt = av_find_input_format("dv");
     if (!dv_fmt) {
-        pin_logf(PIN_LOG_ERROR, "sink_rewrap: \"dv\" demuxer not built in\n");
-        return PIN_ERR_CODEC;
+        marvin_logf(MARVIN_LOG_ERROR, "sink_rewrap: \"dv\" demuxer not built in\n");
+        return MARVIN_ERR_CODEC;
     }
 
     mem_ctx_t mem = { .base = data, .size = len, .pos = 0 };
@@ -230,13 +230,13 @@ static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *dat
     AVFormatContext *in = avformat_alloc_context();
     in->pb = avio;
 
-    pin_status_t result = PIN_OK;
+    marvin_status_t result = MARVIN_OK;
     int rc = avformat_open_input(&in, NULL, dv_fmt, NULL);
     if (rc < 0) {
-        pin_logf(PIN_LOG_WARN, "sink_rewrap: per-frame dv demux failed (%d), frame has no audio\n", rc);
+        marvin_logf(MARVIN_LOG_WARN, "sink_rewrap: per-frame dv demux failed (%d), frame has no audio\n", rc);
         av_freep(&avio->buffer);
         avio_context_free(&avio);
-        return PIN_OK;   /* video still written; treat as an audio-less frame */
+        return MARVIN_OK;  /* video still written; treat as an audio-less frame */
     }
     /* Deliberately *not* calling avformat_find_stream_info() here: on a
      * single buffered frame it was measured to read ahead into (and
@@ -288,7 +288,7 @@ static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *dat
              * part of a tape) cannot go into this file. dv_write_unit() fails the capture
              * rather than drop that audio without a word. */
             if (!p->audio_late)
-                pin_logf(PIN_LOG_ERROR, "sink_rewrap: capture failed: audio pair %d appeared after "
+                marvin_logf(MARVIN_LOG_ERROR, "sink_rewrap: capture failed: audio pair %d appeared after "
                                         "the file header was written\n", pair + 1);
             p->audio_late = 1;
             continue;
@@ -309,7 +309,7 @@ static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *dat
         tr->ast->codecpar->bit_rate = (int64_t)tr->ast->codecpar->sample_rate * 16 *
                                       tr->ast->codecpar->ch_layout.nb_channels;
         tr->ast->time_base = (AVRational){ 1, src->codecpar->sample_rate };
-        pin_logf(PIN_LOG_INFO, "sink_rewrap: DV audio pair %d: %d Hz, %d ch (from the dv "
+        marvin_logf(MARVIN_LOG_INFO, "sink_rewrap: DV audio pair %d: %d Hz, %d ch (from the dv "
                                 "demuxer)%s\n", pair + 1, src->codecpar->sample_rate,
                 src->codecpar->ch_layout.nb_channels,
                 pair == 1 ? " -- 4-channel 32 kHz mode, second stereo pair" : "");
@@ -318,8 +318,8 @@ static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *dat
         rewrap_set_timecode(p, data, len);
         int hrc = avformat_write_header(p->fmt, NULL);
         if (hrc < 0) {
-            pin_logf(PIN_LOG_ERROR, "sink_rewrap: avformat_write_header failed (%d)\n", hrc);
-            result = PIN_ERR_CODEC;
+            marvin_logf(MARVIN_LOG_ERROR, "sink_rewrap: avformat_write_header failed (%d)\n", hrc);
+            result = MARVIN_ERR_CODEC;
         } else {
             p->header_written = 1;
         }
@@ -367,7 +367,7 @@ static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *dat
                 tr->apts += lead;
                 p->st.audio_padded_samples += (uint64_t)lead;
                 if (av_interleaved_write_frame(p->fmt, lp) < 0)
-                    result = PIN_ERR_IO;
+                    result = MARVIN_ERR_IO;
             }
             av_packet_free(&lp);
         }
@@ -375,7 +375,7 @@ static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *dat
                                           p->params.fps_num);
         int64_t frame = av_rescale(1, (int64_t)rate * p->params.fps_den, p->params.fps_num);
         int64_t take, pad;
-        pin_dv_audio_fit(tr->apts, avail_samples, target_after, frame, &take, &pad);
+        marvin_dv_audio_fit(tr->apts, avail_samples, target_after, frame, &take, &pad);
         int64_t need = take + pad;
 
         /* One packet per frame per track -- real bytes (if any) followed by
@@ -415,7 +415,7 @@ static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *dat
                 if (pad > 0)
                     p->st.audio_padded_samples += (uint64_t)pad;
                 if (av_interleaved_write_frame(p->fmt, out_pkt) < 0)
-                    result = PIN_ERR_IO;
+                    result = MARVIN_ERR_IO;
                 p->st.bytes_written += want;
             }
             av_packet_free(&out_pkt);
@@ -433,7 +433,7 @@ static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *dat
     return result;
 }
 
-static pin_status_t dv_open_call(pin_sink_t *s, const char *path, const pin_sink_params_t *params)
+static marvin_status_t dv_open_call(marvin_sink_t *s, const char *path, const marvin_sink_params_t *params)
 {
     rewrap_priv_t *p = s->priv;
     p->params = *params;
@@ -441,15 +441,15 @@ static pin_status_t dv_open_call(pin_sink_t *s, const char *path, const pin_sink
      * as fragmenting would cost compatibility). A capture that ends uncleanly (kill, power loss,
      * pulled drive, ENOSPC at the trailer) leaves a file many players cannot open: ffmpeg can
      * scan an AVI, nothing opens a MOV without its moov. */
-    const char *muxer = p->format == PIN_FMT_DV_AVI ? "avi" : "mov";
+    const char *muxer = p->format == MARVIN_FMT_DV_AVI ? "avi" : "mov";
 
     int rc = avformat_alloc_output_context2(&p->fmt, NULL, muxer, path);
     if (rc < 0 || !p->fmt)
-        return PIN_ERR_CODEC;
+        return MARVIN_ERR_CODEC;
 
     p->vst = avformat_new_stream(p->fmt, NULL);
     if (!p->vst)
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     p->vst->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
     p->vst->codecpar->codec_id = AV_CODEC_ID_DVVIDEO;
     p->vst->codecpar->width = params->width;
@@ -462,11 +462,11 @@ static pin_status_t dv_open_call(pin_sink_t *s, const char *path, const pin_sink
      * must reach the file regardless of what any particular caller passed
      * in those two fields. is_pal from height: DV is always 720-wide, so
      * 576 lines is PAL, 480 is NTSC (matches dv_subcode.h's DSF bit, which
-     * pin_sink_sar_for doesn't need here since geometry already implies it). */
+     * marvin_sink_sar_for doesn't need here since geometry already implies it). */
     {
         int is_pal = params->height == 576;
         int sn, sd;
-        pin_sink_sar_for(PIN_KIND_DV, is_pal, params->aspect, params->width, params->height, &sn, &sd);
+        marvin_sink_sar_for(MARVIN_KIND_DV, is_pal, params->aspect, params->width, params->height, &sn, &sd);
         p->vst->codecpar->sample_aspect_ratio = (AVRational){ sn, sd };
         /* Both the avi and mov muxers read SAR from AVStream, not
          * AVCodecParameters (see libavformat/avienc.c mov/avi vprp/tkhd
@@ -476,12 +476,12 @@ static pin_status_t dv_open_call(pin_sink_t *s, const char *path, const pin_sink
     }
     p->vst->codecpar->color_range = AVCOL_RANGE_MPEG;
     p->vst->codecpar->color_primaries =
-        params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_BT470BG;
+        params->colour_matrix == MARVIN_MATRIX_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_BT470BG;
     p->vst->codecpar->color_space =
-        params->colour_matrix == PIN_MATRIX_BT709 ? AVCOL_SPC_BT709 : AVCOL_SPC_BT470BG;
-    if (p->format == PIN_FMT_DV_AVI)
+        params->colour_matrix == MARVIN_MATRIX_BT709 ? AVCOL_SPC_BT709 : AVCOL_SPC_BT470BG;
+    if (p->format == MARVIN_FMT_DV_AVI)
         p->vst->codecpar->codec_tag = MKTAG('d', 'v', 's', 'd');
-    /* PIN_FMT_DV_MOV: codec_tag left 0 -- the mov muxer picks dvcp/dvc  from
+    /* MARVIN_FMT_DV_MOV: codec_tag left 0 -- the mov muxer picks dvcp/dvc  from
      * codecpar (see libavformat/movenc.c mov_get_dv_codec_tag). */
     p->vst->time_base = (AVRational){ params->fps_den, params->fps_num };
     p->vst->avg_frame_rate = (AVRational){ params->fps_num, params->fps_den };
@@ -489,26 +489,26 @@ static pin_status_t dv_open_call(pin_sink_t *s, const char *path, const pin_sink
     if (params->title[0])
         av_dict_set(&p->fmt->metadata, "title", params->title, 0);
 
-    uint64_t budget = pin_sink_fault_budget();
+    uint64_t budget = marvin_sink_fault_budget();
     if (budget != UINT64_MAX) {
-        rc = pin_sink_fault_avio_open(&p->fmt->pb, path, budget);
+        rc = marvin_sink_fault_avio_open(&p->fmt->pb, path, budget);
         p->fault_io = rc >= 0;
     } else {
         rc = avio_open(&p->fmt->pb, path, AVIO_FLAG_WRITE);
     }
     if (rc < 0)
-        return PIN_ERR_IO;
+        return MARVIN_ERR_IO;
 
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
 /* One video frame (its audio is already out). */
-static pin_status_t dv_put_video(rewrap_priv_t *p, const uint8_t *data, size_t len)
+static marvin_status_t dv_put_video(rewrap_priv_t *p, const uint8_t *data, size_t len)
 {
     AVPacket *pkt = av_packet_alloc();
     if (!pkt || av_new_packet(pkt, (int)len) < 0) {
         av_packet_free(&pkt);
-        return PIN_ERR_NOMEM;
+        return MARVIN_ERR_NOMEM;
     }
     memcpy(pkt->data, data, len);
     pkt->stream_index = p->vst->index;
@@ -520,30 +520,30 @@ static pin_status_t dv_put_video(rewrap_priv_t *p, const uint8_t *data, size_t l
     int rc = av_interleaved_write_frame(p->fmt, pkt);
     av_packet_free(&pkt);
     if (rc < 0) {
-        p->st.last_error = PIN_ERR_IO;
-        return PIN_ERR_IO;
+        p->st.last_error = MARVIN_ERR_IO;
+        return MARVIN_ERR_IO;
     }
     p->st.bytes_written += len;
     p->st.units_written++;
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
 /* Writes the header if it is not out, then the held frames. */
-static pin_status_t dv_flush_hold(rewrap_priv_t *p)
+static marvin_status_t dv_flush_hold(rewrap_priv_t *p)
 {
-    pin_status_t rc = PIN_OK;
+    marvin_status_t rc = MARVIN_OK;
     if (!p->header_written) {
         rewrap_set_timecode(p, NULL, 0);
         int hrc = avformat_write_header(p->fmt, NULL);
         if (hrc < 0) {
-            pin_logf(PIN_LOG_ERROR, "sink_rewrap: avformat_write_header failed (%d)\n", hrc);
-            rc = PIN_ERR_CODEC;
+            marvin_logf(MARVIN_LOG_ERROR, "sink_rewrap: avformat_write_header failed (%d)\n", hrc);
+            rc = MARVIN_ERR_CODEC;
         } else {
             p->header_written = 1;
         }
     }
     for (int i = 0; i < p->nhold; i++) {
-        if (rc == PIN_OK)
+        if (rc == MARVIN_OK)
             rc = dv_put_video(p, p->hold[i], p->hold_len[i]);
         free(p->hold[i]);
         p->hold[i] = NULL;
@@ -552,38 +552,38 @@ static pin_status_t dv_flush_hold(rewrap_priv_t *p)
     return rc;
 }
 
-/* The sink ends the capture on purpose (pin_stop.h, PIN_SINK_FAIL_*). */
-static pin_status_t fail(rewrap_priv_t *p, pin_status_t err, int reason)
+/* The sink ends the capture on purpose (marvin_stop.h, MARVIN_SINK_FAIL_*). */
+static marvin_status_t fail(rewrap_priv_t *p, marvin_status_t err, int reason)
 {
-    if (p->st.last_error == PIN_OK)
+    if (p->st.last_error == MARVIN_OK)
         p->st.last_error = err;
-    if (err == PIN_ERR_CODEC && !p->st.fail_reason)
+    if (err == MARVIN_ERR_CODEC && !p->st.fail_reason)
         p->st.fail_reason = reason;
     return p->st.last_error;
 }
 
-static pin_status_t dv_write_unit_call(pin_sink_t *s, const uint8_t *data, size_t len)
+static marvin_status_t dv_write_unit_call(marvin_sink_t *s, const uint8_t *data, size_t len)
 {
     rewrap_priv_t *p = s->priv;
     if (p->st.fail_reason)
         return p->st.last_error;
     if (!is_valid_dv_unit_len(len)) {
         p->st.units_damaged++;
-        pin_logf(PIN_LOG_WARN, "sink_rewrap: dropping a %zu-byte DV unit (not 10/12 sequences)\n", len);
-        return PIN_OK;
+        marvin_logf(MARVIN_LOG_WARN, "sink_rewrap: dropping a %zu-byte DV unit (not 10/12 sequences)\n", len);
+        return MARVIN_OK;
     }
 
     /* The audio streams must be known before the header: hold frames until one has audio. */
     int held = p->nhold;
     p->vpts += held; /* the held frames' span, for the audio timeline */
-    pin_status_t arc = rewrap_dv_extract_audio(p, data, len);
+    marvin_status_t arc = rewrap_dv_extract_audio(p, data, len);
     p->vpts -= held;
 
     if (!p->header_written) {
         if (p->nhold + 1 < DV_HOLD_MAX) {
             uint8_t *copy = malloc(len);
             if (!copy)
-                return PIN_ERR_NOMEM;
+                return MARVIN_ERR_NOMEM;
             memcpy(copy, data, len);
             p->hold_len[p->nhold] = len;
             p->hold[p->nhold++] = copy;
@@ -593,29 +593,29 @@ static pin_status_t dv_write_unit_call(pin_sink_t *s, const uint8_t *data, size_
          * sink cannot turn into a proper file. We prefer to fail fast: the capture ends with a
          * clear error instead of writing a whole tape without sound. The frames held so far go
          * into the file (video only), which is finished at close; this one is refused. */
-        pin_logf(PIN_LOG_ERROR, "sink_rewrap: capture failed: the DV stream carries no audio (none "
+        marvin_logf(MARVIN_LOG_ERROR, "sink_rewrap: capture failed: the DV stream carries no audio (none "
                                 "in the first %d frames)\n", DV_HOLD_MAX);
-        pin_status_t rc = dv_flush_hold(p);
-        return fail(p, rc != PIN_OK ? rc : PIN_ERR_CODEC, PIN_SINK_FAIL_NO_AUDIO);
+        marvin_status_t rc = dv_flush_hold(p);
+        return fail(p, rc != MARVIN_OK ? rc : MARVIN_ERR_CODEC, MARVIN_SINK_FAIL_NO_AUDIO);
     }
     if (p->audio_late)
-        return fail(p, PIN_ERR_CODEC, PIN_SINK_FAIL_AUDIO_LATE);   /* fail fast, as above */
-    pin_status_t rc = dv_flush_hold(p);
-    if (rc != PIN_OK)
+        return fail(p, MARVIN_ERR_CODEC, MARVIN_SINK_FAIL_AUDIO_LATE);  /* fail fast, as above */
+    marvin_status_t rc = dv_flush_hold(p);
+    if (rc != MARVIN_OK)
         return rc;
     rc = dv_put_video(p, data, len);
-    return rc != PIN_OK ? rc : arc;
+    return rc != MARVIN_OK ? rc : arc;
 }
 
-static pin_status_t dv_close(pin_sink_t *s)
+static marvin_status_t dv_close(marvin_sink_t *s)
 {
     rewrap_priv_t *p = s->priv;
-    pin_status_t rc = PIN_OK;
+    marvin_status_t rc = MARVIN_OK;
     if (p->fmt) {
         if (!p->header_written && p->nhold && p->fmt->pb) {
             /* a short capture without audio: the held frames still go in */
-            if (dv_flush_hold(p) != PIN_OK)
-                rc = PIN_ERR_IO;
+            if (dv_flush_hold(p) != MARVIN_OK)
+                rc = MARVIN_ERR_IO;
         }
         if (!p->header_written && p->fmt->pb) {
             /* No frame ever arrived (or all were damaged): still produce a
@@ -625,50 +625,50 @@ static pin_status_t dv_close(pin_sink_t *s)
                 p->header_written = 1;
         }
         if (p->header_written && av_write_trailer(p->fmt) < 0)
-            rc = PIN_ERR_IO;
+            rc = MARVIN_ERR_IO;
         if (p->fault_io) {
-            if (pin_sink_fault_avio_close(&p->fmt->pb) < 0)
-                rc = PIN_ERR_IO;
+            if (marvin_sink_fault_avio_close(&p->fmt->pb) < 0)
+                rc = MARVIN_ERR_IO;
         } else if (p->fmt->pb && avio_closep(&p->fmt->pb) < 0) {
-            rc = PIN_ERR_IO;
+            rc = MARVIN_ERR_IO;
         }
         avformat_free_context(p->fmt);
     }
-    if (p->st.last_error != PIN_OK)
+    if (p->st.last_error != MARVIN_OK)
         rc = p->st.last_error;
     for (int i = 0; i < p->nhold; i++)
         free(p->hold[i]);
-    pin_sink_status_pub_destroy(&p->pub);
+    marvin_sink_status_pub_destroy(&p->pub);
     free(p);
     free(s);
     return rc;
 }
 
-static pin_status_t dv_open(pin_sink_t *s, const char *path, const pin_sink_params_t *params)
+static marvin_status_t dv_open(marvin_sink_t *s, const char *path, const marvin_sink_params_t *params)
 {
-    pin_status_t r = dv_open_call(s, path, params);
+    marvin_status_t r = dv_open_call(s, path, params);
     rewrap_priv_t *p = s->priv;
-    pin_sink_status_publish(&p->pub, &p->st);
+    marvin_sink_status_publish(&p->pub, &p->st);
     return r;
 }
 
-static pin_status_t dv_write_unit(pin_sink_t *s, const uint8_t *data, size_t len)
+static marvin_status_t dv_write_unit(marvin_sink_t *s, const uint8_t *data, size_t len)
 {
-    pin_status_t r = dv_write_unit_call(s, data, len);
+    marvin_status_t r = dv_write_unit_call(s, data, len);
     rewrap_priv_t *p = s->priv;
-    pin_sink_status_publish(&p->pub, &p->st);
+    marvin_sink_status_publish(&p->pub, &p->st);
     return r;
 }
 
-static void rewrap_get_status(pin_sink_t *s, pin_sink_status_t *out)
+static void rewrap_get_status(marvin_sink_t *s, marvin_sink_status_t *out)
 {
     rewrap_priv_t *p = s->priv;
-    pin_sink_status_read(&p->pub, out);
+    marvin_sink_status_read(&p->pub, out);
 }
 
-pin_sink_t *sink_rewrap_create(pin_format_t format)
+marvin_sink_t *sink_rewrap_create(marvin_format_t format)
 {
-    pin_sink_t *s = calloc(1, sizeof(*s));
+    marvin_sink_t *s = calloc(1, sizeof(*s));
     rewrap_priv_t *p = calloc(1, sizeof(*p));
     if (!s || !p) {
         free(s);
@@ -676,17 +676,17 @@ pin_sink_t *sink_rewrap_create(pin_format_t format)
         return NULL;
     }
     p->format = format;
-    pin_sink_status_pub_init(&p->pub);
+    marvin_sink_status_pub_init(&p->pub);
     s->priv = p;
     s->get_status = rewrap_get_status;
 
-    if (format == PIN_FMT_DV_AVI || format == PIN_FMT_DV_MOV) {
+    if (format == MARVIN_FMT_DV_AVI || format == MARVIN_FMT_DV_MOV) {
         s->open = dv_open;
         s->write_unit = dv_write_unit;
         s->close = dv_close;
         s->supports_title = 1;
     } else {
-        pin_sink_status_pub_destroy(&p->pub);
+        marvin_sink_status_pub_destroy(&p->pub);
         free(p);
         free(s);
         return NULL;

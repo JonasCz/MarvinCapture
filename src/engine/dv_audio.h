@@ -19,8 +19,8 @@
 /*
  * Extracts PCM audio from one already-reassembled DV frame's audio DIF
  * blocks (SMPTE 314M / IEC 61834), for live monitoring/metering
- * (pin_session.c's audio_peak_db/rms and the monitor ring, see pin_api.h's
- * pin_monitor_read()) -- *not* for the archival output file, which always
+ * (marvin_session.c's audio_peak_db/rms and the monitor ring, see marvin_api.h's
+ * marvin_monitor_read()) -- *not* for the archival output file, which always
  * gets the raw DV bytes byte-for-byte via the existing writer/sink path
  * regardless of anything in this file.
  *
@@ -29,7 +29,7 @@
  * libavcodec/dv_profile.c's audio_shuffle525/625 tables and
  * libavformat/dv.c's dv_audio_12to16() implement, read from the FFmpeg
  * source tree scripts/build-ffmpeg.sh unpacks (third_party/ffmpeg-src) and
- * reimplemented here in this project's own style so pinnacle_engine_pure
+ * reimplemented here in this project's own style so marvin_engine_pure
  * (hardware-free, no FFmpeg) can extract audio without linking libavformat.
  * Validated sample-for-sample against libavformat's own "dv" demuxer on
  * real captures -- see tests/engine_replay/test_dv_audio_vs_libavformat.c

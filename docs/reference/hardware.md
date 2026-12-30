@@ -15,9 +15,9 @@ and by reading its decompiled code; how the driver uses it is in the other docs.
 ## Models
 
 All Marvin-family units use VID `0x2304`. The core has one model table
-(`src/core/pinnacle_model.c`, row = PID, name, supported flag, decoder I2C address,
+(`src/core/marvin_hw_model.c`, row = PID, name, supported flag, decoder I2C address,
 EEPROM layout family, FX2 board (which build of our firmware), analog out); nothing else
-hard-codes a PID. Which FPGA image a mode takes is in `src/core/pinnacle_mode.c`.
+hard-codes a PID. Which FPGA image a mode takes is in `src/core/marvin_hw_mode.c`.
 The vendor driver (`MarvinAVS64.sys`) branches on the PID in a few places; where
 it treats two PIDs alike they share a row's behaviour here.
 
@@ -52,7 +52,7 @@ Pro) are not in the INF's list for this driver and are not handled.
 
 **Bitstreams** (the vendor driver, for reference): `MarvinAVS64.sys` embeds one OHCI, one Render and
 one Capture bitstream and uses them for every PID except `0x211`. The app no longer uses them: it
-loads our own FPGA images (dv, acap, araw, aplay; `src/core/pinnacle_mode.h`, checked against the
+loads our own FPGA images (dv, acap, araw, aplay; `src/core/marvin_hw_mode.h`, checked against the
 hash manifest) from `firmware/` next to the core library, with our own FX2 firmware.
 
 **Capability word** (vendor `FUN_00019588`; nibble 0 = decoder type, nibbles 1 and 2 = two
@@ -70,7 +70,7 @@ the `0c` power-up, the `80 <idx> 08` configuration-memory reads, the GUID,
 unchanged.
 
 **MovieBox Deluxe** (`0206`, "classic" firmware): differs from the CR family
-in the config channel (the model table marks it by its FX2 board, `PINNACLE_MODEL_FX2_DELUXE`):
+in the config channel (the model table marks it by its FX2 board, `MARVIN_HW_MODEL_FX2_DELUXE`):
 
 - no `0c` power-up and no `80 <idx> 08` reads (the vendor driver only sends them
   for 0212/0213/0223/0224).
@@ -78,7 +78,7 @@ in the config channel (the model table marks it by its FX2 board, `PINNACLE_MODE
   `0xA0`, sub-addresses `0x74` / `0x78`. The vendor driver reads it as eight single-byte FX2
   vendor requests `0xA0`, wValue `0x78 + i` (`FUN_0002cb5c`, else branch); the core reads it
   before the takeover through the vendor firmware's I2C op `02` and cross-checks the two copies
-  (`deluxe_ee_vendor`, `pinnacle_deluxe_guid_parse` in `src/core/pinnacle_device.c`). The CR
+  (`deluxe_ee_vendor`, `marvin_hw_deluxe_guid_parse` in `src/core/marvin_hw_device.c`). The CR
   family's GUID is the vendor firmware's `80 03 08` (`read_guid_vendor`).
 - the vendor driver sends the `07 00` probe first; if it is not answered `07 01`
   it assumes a blank FX2 and downloads firmware (embedded image at VA `0x49720`
@@ -92,16 +92,16 @@ in the config channel (the model table marks it by its FX2 board, `PINNACLE_MODE
   image shipped as `firmware/fx2-marvin.bin`; both removed 2026-12-19): download,
   close, re-open the same USB port path, retry the probe for up to 10 s. The core now
   RAM-loads our own Deluxe firmware the same way and follows the unit on its port
-  (`pinnacle_bringup_open`, [startup.md](startup.md#the-open-path)); the vendor download
+  (`marvin_hw_bringup_open`, [startup.md](startup.md#the-open-path)); the vendor download
   below is reference.
   Verified on a MovieBox Deluxe (2026-11-28): the unit re-enumerates with the
   same PID on the same port and answers the probe about 2-3 s after the
   download. Its descriptors after the download are the 500-USB's (below).
   While it is off the bus the core keeps listing it for the window whose
-  session is bringing it up (`pin_enumerate`), so a GUI does not drop and
+  session is bringing it up (`marvin_enumerate`), so a GUI does not drop and
   reopen it. The device list shows no serial for a cold unit: the GUID is
   read by the bring-up, not by the list probe. A unit that never comes back fails
-  bring-up with `PINNACLE_ERR_NOT_FOUND` ("replug it").
+  bring-up with `MARVIN_HW_ERR_NOT_FOUND` ("replug it").
   The 500/510 boot from EEPROM and never need this.
 
   **Bench, 2026-12-18 (hardware round 8, vendor path only):** a

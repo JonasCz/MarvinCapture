@@ -37,7 +37,7 @@ static int g_failures = 0;
  * 00:59:59:24 is not on the tape). */
 #define REC_LEN 750
 #define REC_B_START_FRAMES (3600 * 25)
-static int fake_tc_of_frame(void *ctx, int64_t f, pin_tc_t *tc)
+static int fake_tc_of_frame(void *ctx, int64_t f, marvin_tc_t *tc)
 {
     (void)ctx;
     if (f < 0 || f >= 2 * REC_LEN)
@@ -50,7 +50,7 @@ static int fake_tc_of_frame(void *ctx, int64_t f, pin_tc_t *tc)
     tc->sep = ':';
     return 0;
 }
-static int64_t fake_frame_of_tc(void *ctx, const pin_tc_t *tc)
+static int64_t fake_frame_of_tc(void *ctx, const marvin_tc_t *tc)
 {
     (void)ctx;
     int64_t n = (((int64_t)tc->h * 60 + tc->m) * 60 + tc->s) * 25 + tc->f;
@@ -75,9 +75,9 @@ static void fake_ops(pout_tape_ops_t *ops)
 #define NARGS(...) ((int)(sizeof((const char *const[]){ __VA_ARGS__ }) / sizeof(char *)))
 #define PARSE(sc, err, ...) pout_script_parse(NARGS(__VA_ARGS__), ARGS(__VA_ARGS__), &(sc), err, sizeof(err))
 
-static void expect_bad(const char *what, const char *fragment, pin_status_t rc, const char *err)
+static void expect_bad(const char *what, const char *fragment, marvin_status_t rc, const char *err)
 {
-    if (rc != PIN_ERR_ARG || !strstr(err, fragment)) {
+    if (rc != MARVIN_ERR_ARG || !strstr(err, fragment)) {
         printf("FAIL %s: expected a usage error mentioning \"%s\", got rc=%d \"%s\"\n", what, fragment, (int)rc, err);
         g_failures++;
     }
@@ -87,16 +87,16 @@ static void test_parse_good(void)
 {
     pout_script_t *sc = NULL;
     char err[200] = "";
-    CHECK(PARSE(sc, err, "a.dv") == PIN_OK && sc, "just a file");
+    CHECK(PARSE(sc, err, "a.dv") == MARVIN_OK && sc, "just a file");
     CHECK(sc->nfiles == 1 && strcmp(sc->files[0], "a.dv") == 0 && sc->nactions == 0, "one file, no actions");
     CHECK(sc->channel == 63 && sc->speed == 100 && sc->virtual_deck == 1 && !sc->stay && !sc->has_dry_run &&
           !sc->has_device && !sc->debug, "defaults");
     CHECK(sc->timing.wind_speed == 30.0 && sc->timing.play_delay == 1.0 && sc->timing.search_settle == 1.5, "default timing");
     CHECK(!sc->list_devices, "no list by default");
     pout_script_destroy(sc);
-    CHECK(PARSE(sc, err, "--list-devices") == PIN_OK && sc && sc->list_devices && !sc->help, "--list-devices alone");
+    CHECK(PARSE(sc, err, "--list-devices") == MARVIN_OK && sc && sc->list_devices && !sc->help, "--list-devices alone");
     pout_script_destroy(sc);
-    CHECK(PARSE(sc, err, "a.dv", "--device", "00000000AAAAAAAA") == PIN_OK && sc->has_device &&
+    CHECK(PARSE(sc, err, "a.dv", "--device", "00000000AAAAAAAA") == MARVIN_OK && sc->has_device &&
           !strcmp(sc->device, "00000000AAAAAAAA"), "--device with a serial");
     pout_script_destroy(sc);
     CHECK(strstr(pout_script_help_text(), "--list-devices") && strstr(pout_script_help_text(), "can play DV out"),
@@ -105,7 +105,7 @@ static void test_parse_good(void)
     CHECK(PARSE(sc, err, "a.dv", "-f", "b.m2t", "--file=c.ts", "-d", "usb:2-1", "--debug", "--channel", "5", "--speed", "s400",
                 "--no-virtual-deck", "--wind-speed", "60", "--start-delay=0.25", "--search-settle", "2", "--stay",
                 "--rew", "--wait", "--play", "--wait", "timecode=00:00:10:00", "--stop", "--goto", "00:01:00:00",
-                "--wait-all", "idle,wallclock=00:00:10", "--pause", "--ff", "--wait-any=wallclock=00:00:01") == PIN_OK,
+                "--wait-all", "idle,wallclock=00:00:10", "--pause", "--ff", "--wait-any=wallclock=00:00:01") == MARVIN_OK,
           "everything");
     if (sc) {
         CHECK(sc->nfiles == 3 && !strcmp(sc->files[1], "b.m2t") && !strcmp(sc->files[2], "c.ts"), "files in order");
@@ -119,10 +119,10 @@ static void test_parse_good(void)
                   a[3].kind == POUT_ACT_WAIT && a[4].kind == POUT_ACT_STOP && a[5].kind == POUT_ACT_GOTO &&
                   a[6].kind == POUT_ACT_WAIT && a[7].kind == POUT_ACT_PAUSE && a[8].kind == POUT_ACT_FF &&
                   a[9].kind == POUT_ACT_WAIT, "action kinds");
-            CHECK(!a[1].wait_all && a[1].nconds == 1 && a[1].conds[0].kind == PIN_COND_IDLE, "bare --wait is idle");
-            CHECK(a[3].nconds == 1 && a[3].conds[0].kind == PIN_COND_TIMECODE && a[3].conds[0].tc.s == 10, "timecode wait");
+            CHECK(!a[1].wait_all && a[1].nconds == 1 && a[1].conds[0].kind == MARVIN_COND_IDLE, "bare --wait is idle");
+            CHECK(a[3].nconds == 1 && a[3].conds[0].kind == MARVIN_COND_TIMECODE && a[3].conds[0].tc.s == 10, "timecode wait");
             CHECK(a[5].tc.m == 1 && a[5].tc.s == 0, "goto 00:01:00:00");
-            CHECK(a[6].wait_all && a[6].nconds == 2 && a[6].conds[1].kind == PIN_COND_WALLCLOCK, "wait-all list");
+            CHECK(a[6].wait_all && a[6].nconds == 2 && a[6].conds[1].kind == MARVIN_COND_WALLCLOCK, "wait-all list");
             CHECK(!a[9].wait_all && a[9].nconds == 1, "--wait-any=COND");
             char t[100];
             pout_script_action_text(sc, 6, t, sizeof(t));
@@ -133,15 +133,15 @@ static void test_parse_good(void)
         pout_script_destroy(sc);
     }
 
-    CHECK(PARSE(sc, err, "a.dv", "--dry-run", "out.dv", "--realtime") == PIN_OK && sc && sc->has_dry_run &&
+    CHECK(PARSE(sc, err, "a.dv", "--dry-run", "out.dv", "--realtime") == MARVIN_OK && sc && sc->has_dry_run &&
           !strcmp(sc->dry_run, "out.dv") && sc->realtime, "dry run, realtime");
     pout_script_destroy(sc);
 
-    CHECK(PARSE(sc, err, "--help") == PIN_OK && sc && sc->help, "--help");
+    CHECK(PARSE(sc, err, "--help") == MARVIN_OK && sc && sc->help, "--help");
     pout_script_destroy(sc);
-    CHECK(PARSE(sc, err, "a.dv", "--play", "-h") == PIN_OK && sc && sc->help, "-h anywhere");
+    CHECK(PARSE(sc, err, "a.dv", "--play", "-h") == MARVIN_OK && sc && sc->help, "-h anywhere");
     pout_script_destroy(sc);
-    CHECK(pout_script_parse(0, NULL, &sc, err, sizeof(err)) == PIN_OK && sc && sc->help, "no arguments is help");
+    CHECK(pout_script_parse(0, NULL, &sc, err, sizeof(err)) == MARVIN_OK && sc && sc->help, "no arguments is help");
     pout_script_destroy(sc);
     CHECK(strstr(pout_script_help_text(), "--goto") && strstr(pout_script_help_text(), "--dry-run"), "help text");
 }
@@ -150,8 +150,8 @@ static void test_parse_bad(void)
 {
     pout_script_t *sc = NULL;
     char err[200];
-#define BAD(frag, ...) do { err[0] = 0; pin_status_t rc_ = PARSE(sc, err, __VA_ARGS__); \
-        expect_bad(#__VA_ARGS__, frag, rc_, err); if (rc_ == PIN_OK) pout_script_destroy(sc); } while (0)
+#define BAD(frag, ...) do { err[0] = 0; marvin_status_t rc_ = PARSE(sc, err, __VA_ARGS__); \
+        expect_bad(#__VA_ARGS__, frag, rc_, err); if (rc_ == MARVIN_OK) pout_script_destroy(sc); } while (0)
     BAD("no tape file", "--play");
     BAD("--bogus", "a.dv", "--bogus");
     BAD("-x", "a.dv", "-x");
@@ -260,7 +260,7 @@ static pout_script_t *must_parse(int n, const char *const *argv)
 {
     pout_script_t *sc = NULL;
     char err[200] = "";
-    if (pout_script_parse(n, argv, &sc, err, sizeof(err)) != PIN_OK) {
+    if (pout_script_parse(n, argv, &sc, err, sizeof(err)) != MARVIN_OK) {
         printf("FAIL parse: %s\n", err);
         g_failures++;
         return NULL;

@@ -2,24 +2,24 @@
 # Copyright (C) 2026 Jonas Cz.
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# libmarvin-jni.so: the app's JNI layer (pin_api.h wrappers, the preview renderer, the audio
+# libmarvin-jni.so: the app's JNI layer (marvin_api.h wrappers, the preview renderer, the audio
 # monitor). Built by scripts/build-android-native.sh with the NDK's toolchain file, after the
 # core, against the libmarvin-core.so that ships next to it; Gradle only packages the result.
 
 cmake_minimum_required(VERSION 3.22)
 project(marvin_jni C)
 
-set(PIN_SOURCE_DIR "" CACHE PATH "The repository root (for src/api/pin_api.h)")
-set(PIN_CORE_LIBRARY "" CACHE FILEPATH "The libmarvin-core.so to link against")
-if(NOT EXISTS "${PIN_SOURCE_DIR}/src/api/pin_api.h" OR NOT EXISTS "${PIN_CORE_LIBRARY}")
-    message(FATAL_ERROR "Set PIN_SOURCE_DIR (repository root) and PIN_CORE_LIBRARY (libmarvin-core.so)")
+set(MARVIN_SOURCE_DIR "" CACHE PATH "The repository root (for src/api/marvin_api.h)")
+set(MARVIN_CORE_LIBRARY "" CACHE FILEPATH "The libmarvin-core.so to link against")
+if(NOT EXISTS "${MARVIN_SOURCE_DIR}/src/api/marvin_api.h" OR NOT EXISTS "${MARVIN_CORE_LIBRARY}")
+    message(FATAL_ERROR "Set MARVIN_SOURCE_DIR (repository root) and MARVIN_CORE_LIBRARY (libmarvin-core.so)")
 endif()
 
 add_library(marvin-core SHARED IMPORTED)
 set_target_properties(marvin-core PROPERTIES
-    IMPORTED_LOCATION "${PIN_CORE_LIBRARY}"
+    IMPORTED_LOCATION "${MARVIN_CORE_LIBRARY}"
     IMPORTED_SONAME "libmarvin-core.so"
-    INTERFACE_INCLUDE_DIRECTORIES "${PIN_SOURCE_DIR}/src/api")
+    INTERFACE_INCLUDE_DIRECTORIES "${MARVIN_SOURCE_DIR}/src/api")
 
 add_library(marvin-jni SHARED marvin_jni.c preview.c audio.c)
 set_target_properties(marvin-jni PROPERTIES

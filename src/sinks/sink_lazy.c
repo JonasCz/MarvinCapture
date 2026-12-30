@@ -17,7 +17,7 @@
  */
 
 /*
- * pin_sink_lazy(): wraps a file sink so that the file is created when the
+ * marvin_sink_lazy(): wraps a file sink so that the file is created when the
  * first video unit arrives, not when the sink is opened. A capture that
  * receives no video at all (a blank tape, a deck that never plays) then leaves
  * nothing behind, and an existing file that --overwrite would replace is not
@@ -36,25 +36,25 @@
  * sink accepted, which unlike its own counter is exact at any time (sink_ffv1
  * counts in an encoder thread).
  *
- * Taken names (numbered output, pin_sink_lazy_set_renumber()): in Android's
+ * Taken names (numbered output, marvin_sink_lazy_set_renumber()): in Android's
  * shared storage (Movies/) an app lists only its own files, and after a
- * reinstall it no longer owns the ones it wrote before. pin_next_file_number()
+ * reinstall it no longer owns the ones it wrote before. marvin_next_file_number()
  * cannot see those, so it may pick a number whose file exists; creating it then
  * fails (EEXIST from the media provider, or EACCES / EPERM) and the capture
  * would end with a write error at its first frame. So before the real sink
  * creates a numbered file, the name is claimed with an exclusive create (and
  * the empty file removed again at once, so the real sink creates it as
  * before); a name that is taken moves the file to the next number, up to
- * PIN_SINK_LAZY_MAX_SKIP times. The engine picks the new name and number up
- * with pin_sink_lazy_renumbered(). When the name is free nothing changes.
+ * MARVIN_SINK_LAZY_MAX_SKIP times. The engine picks the new name and number up
+ * with marvin_sink_lazy_renumbered(). When the name is free nothing changes.
  * Numbered output never overwrites, so an existing file of the same name
- * (which pin_next_file_number() avoids anyway) counts as taken too. POSIX
+ * (which marvin_next_file_number() avoids anyway) counts as taken too. POSIX
  * only: Windows has no such storage.
  */
 
-#include "pin_sink.h"
-#include "../core/pin_log.h"
-#include "../core/pin_fs.h"
+#include "marvin_sink.h"
+#include "../core/marvin_log.h"
+#include "../core/marvin_fs.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -67,30 +67,30 @@
 #endif
 
 typedef struct {
-    pin_sink_t *inner;
-    char path[PIN_PATH_MAX];    /* written by the writer thread when renumbered: under mtx */
-    pin_sink_params_t params;
+    marvin_sink_t *inner;
+    char path[MARVIN_PATH_MAX];  /* written by the writer thread when renumbered: under mtx */
+    marvin_sink_params_t params;
     int have_open;              /* open() was called */
     /* set by the writer thread, read by get_status() from others: written under mtx */
     int opened;                 /* the real sink was opened (the file exists) */
-    pin_status_t open_error;
+    marvin_status_t open_error;
     uint64_t units;             /* video units the real sink took */
     int created_by_open;        /* a failed open() of the real sink left a file that did not exist before */
-    /* numbered output: candidates for a taken name (pin_sink_lazy_set_renumber) */
-    pin_sink_name_fn next;
+    /* numbered output: candidates for a taken name (marvin_sink_lazy_set_renumber) */
+    marvin_sink_name_fn next;
     void *next_ctx;
     void (*next_free)(void *ctx);
     unsigned skipped;           /* names skipped (under mtx) */
     pthread_mutex_t mtx;
 } lazy_priv_t;
 
-static pin_status_t lazy_open(pin_sink_t *s, const char *path, const pin_sink_params_t *params)
+static marvin_status_t lazy_open(marvin_sink_t *s, const char *path, const marvin_sink_params_t *params)
 {
     lazy_priv_t *p = s->priv;
     if (strlen(path) >= sizeof(p->path))
-        return PIN_ERR_ARG;
+        return MARVIN_ERR_ARG;
     /* the directory has to be there: report that now, not at the first frame */
-    char dir[PIN_PATH_MAX];
+    char dir[MARVIN_PATH_MAX];
     snprintf(dir, sizeof(dir), "%s", path);
     char *sep = NULL;
     for (char *c = dir; *c; c++)
@@ -98,13 +98,13 @@ static pin_status_t lazy_open(pin_sink_t *s, const char *path, const pin_sink_pa
             sep = c;
     if (sep && sep > dir && sep[-1] != ':') {
         *sep = 0;
-        if (!pin_fs_is_dir(dir))
-            return PIN_ERR_IO;
+        if (!marvin_fs_is_dir(dir))
+            return MARVIN_ERR_IO;
     }
     memcpy(p->path, path, strlen(path) + 1);
     p->params = *params;
     p->have_open = 1;
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
 #if !defined(_WIN32)
@@ -128,24 +128,24 @@ static int name_taken(const char *path, int *err)
 static void lazy_renumber(lazy_priv_t *p)
 {
 #if !defined(_WIN32)
-    char cand[PIN_PATH_MAX];
+    char cand[MARVIN_PATH_MAX];
     snprintf(cand, sizeof(cand), "%s", p->path);
     int first_err = 0, err = 0;
     unsigned k = 0;
     while (name_taken(cand, &err)) {
         if (k == 0)
             first_err = err;
-        if (++k > PIN_SINK_LAZY_MAX_SKIP || p->next(p->next_ctx, k, cand, sizeof(cand)) != 0) {
-            pin_logf(PIN_LOG_WARN, "sink_lazy: %s cannot be created (%s) and no free number "
-                     "follows it\n", p->path, strerror(first_err));
+        if (++k > MARVIN_SINK_LAZY_MAX_SKIP || p->next(p->next_ctx, k, cand, sizeof(cand)) != 0) {
+            marvin_logf(MARVIN_LOG_WARN, "sink_lazy: %s cannot be created (%s) and no free number "
+                        "follows it\n", p->path, strerror(first_err));
             return;
         }
     }
     if (k == 0)
         return;
-    pin_logf(PIN_LOG_INFO, "sink_lazy: %s cannot be created (%s; in Android's shared storage "
-             "usually a file left by an earlier installation, which this app cannot see): "
-             "writing %s instead\n", p->path, strerror(first_err), cand);
+    marvin_logf(MARVIN_LOG_INFO, "sink_lazy: %s cannot be created (%s; in Android's shared storage "
+                "usually a file left by an earlier installation, which this app cannot see): "
+                "writing %s instead\n", p->path, strerror(first_err), cand);
     pthread_mutex_lock(&p->mtx);
     snprintf(p->path, sizeof(p->path), "%s", cand);
     p->skipped = k;
@@ -156,53 +156,53 @@ static void lazy_renumber(lazy_priv_t *p)
 }
 
 /* Units the real sink has dropped as damaged so far. A sink counts them inside the write call
- * that drops them and still returns PIN_OK, so a unit is "taken" only if this did not grow. */
+ * that drops them and still returns MARVIN_OK, so a unit is "taken" only if this did not grow. */
 static uint64_t inner_damaged(lazy_priv_t *p)
 {
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
     memset(&st, 0, sizeof(st));
     if (p->inner->get_status)
         p->inner->get_status(p->inner, &st);
     return st.units_damaged;
 }
 
-static pin_status_t lazy_ensure_open(lazy_priv_t *p)
+static marvin_status_t lazy_ensure_open(lazy_priv_t *p)
 {
     if (p->opened)
-        return PIN_OK;
-    if (p->open_error != PIN_OK)
+        return MARVIN_OK;
+    if (p->open_error != MARVIN_OK)
         return p->open_error;
     if (!p->have_open)
-        return PIN_ERR_STATE;
+        return MARVIN_ERR_STATE;
     if (p->next)
         lazy_renumber(p);
     /* A name that existed before may be an old file the open did not touch (read-only, or
      * refused): only a file that appears during a failed open is ours to remove. */
-    int existed = pin_fs_exists(p->path);
-    pin_status_t st = p->inner->open(p->inner, p->path, &p->params);
-    if (st != PIN_OK) {
+    int existed = marvin_fs_exists(p->path);
+    marvin_status_t st = p->inner->open(p->inner, p->path, &p->params);
+    if (st != MARVIN_OK) {
         pthread_mutex_lock(&p->mtx);
         p->open_error = st;
         pthread_mutex_unlock(&p->mtx);
         /* the open can fail after it created the file (header, encoder or thread start) */
-        p->created_by_open = !existed && pin_fs_exists(p->path);
+        p->created_by_open = !existed && marvin_fs_exists(p->path);
         return st;
     }
     pthread_mutex_lock(&p->mtx);
     p->opened = 1;
     pthread_mutex_unlock(&p->mtx);
-    return PIN_OK;
+    return MARVIN_OK;
 }
 
-static pin_status_t lazy_write_unit(pin_sink_t *s, const uint8_t *data, size_t len)
+static marvin_status_t lazy_write_unit(marvin_sink_t *s, const uint8_t *data, size_t len)
 {
     lazy_priv_t *p = s->priv;
-    pin_status_t st = lazy_ensure_open(p);
-    if (st != PIN_OK)
+    marvin_status_t st = lazy_ensure_open(p);
+    if (st != MARVIN_OK)
         return st;
     uint64_t damaged = inner_damaged(p);
     st = p->inner->write_unit(p->inner, data, len);
-    if (st == PIN_OK && inner_damaged(p) == damaged) {
+    if (st == MARVIN_OK && inner_damaged(p) == damaged) {
         pthread_mutex_lock(&p->mtx);
         p->units++;
         pthread_mutex_unlock(&p->mtx);
@@ -210,15 +210,15 @@ static pin_status_t lazy_write_unit(pin_sink_t *s, const uint8_t *data, size_t l
     return st;
 }
 
-static pin_status_t lazy_write_video(pin_sink_t *s, const uint8_t *yuyv, size_t len)
+static marvin_status_t lazy_write_video(marvin_sink_t *s, const uint8_t *yuyv, size_t len)
 {
     lazy_priv_t *p = s->priv;
-    pin_status_t st = lazy_ensure_open(p);
-    if (st != PIN_OK)
+    marvin_status_t st = lazy_ensure_open(p);
+    if (st != MARVIN_OK)
         return st;
     uint64_t damaged = inner_damaged(p);
     st = p->inner->write_video(p->inner, yuyv, len);
-    if (st == PIN_OK && inner_damaged(p) == damaged) {
+    if (st == MARVIN_OK && inner_damaged(p) == damaged) {
         pthread_mutex_lock(&p->mtx);
         p->units++;
         pthread_mutex_unlock(&p->mtx);
@@ -226,7 +226,7 @@ static pin_status_t lazy_write_video(pin_sink_t *s, const uint8_t *yuyv, size_t 
     return st;
 }
 
-static pin_status_t lazy_write_audio(pin_sink_t *s, const int16_t *pcm, size_t frames)
+static marvin_status_t lazy_write_audio(marvin_sink_t *s, const int16_t *pcm, size_t frames)
 {
     lazy_priv_t *p = s->priv;
     /* Before the first video: dropped. The file is created by its first video unit, so when
@@ -234,42 +234,42 @@ static pin_status_t lazy_write_audio(pin_sink_t *s, const int16_t *pcm, size_t f
      * audio of F+1: about one frame (40 ms) of audio is missing at the start. That is accepted;
      * holding audio back until the video arrives would need a queue for a loss this small. */
     if (!p->opened)
-        return PIN_OK;
+        return MARVIN_OK;
     return p->inner->write_audio(p->inner, pcm, frames);
 }
 
-static void lazy_get_status(pin_sink_t *s, pin_sink_status_t *out)
+static void lazy_get_status(marvin_sink_t *s, marvin_sink_status_t *out)
 {
     lazy_priv_t *p = s->priv;
     memset(out, 0, sizeof(*out));
     pthread_mutex_lock(&p->mtx);
     int opened = p->opened;
     uint64_t units = p->units;
-    pin_status_t open_error = p->open_error;
+    marvin_status_t open_error = p->open_error;
     pthread_mutex_unlock(&p->mtx);
     /* the inner sink's own get_status() is safe from any thread once it is open */
     if (opened && p->inner->get_status)
         p->inner->get_status(p->inner, out);
     out->units_written = units;
-    if (open_error != PIN_OK)
+    if (open_error != MARVIN_OK)
         out->last_error = open_error;
 }
 
-static pin_status_t lazy_close(pin_sink_t *s)
+static marvin_status_t lazy_close(marvin_sink_t *s)
 {
     lazy_priv_t *p = s->priv;
     p->inner->final_status = p->opened ? s->final_status : NULL;
-    pin_status_t rc = p->inner->close(p->inner);
+    marvin_status_t rc = p->inner->close(p->inner);
     if (s->final_status) {
         if (!p->opened)
             memset(s->final_status, 0, sizeof(*s->final_status));
         s->final_status->units_written = p->units;
     }
     if (!p->opened)
-        rc = PIN_OK;        /* nothing on disk, the inner sink was only freed */
+        rc = MARVIN_OK;     /* nothing on disk, the inner sink was only freed */
     if ((p->opened && p->units == 0) || p->created_by_open)
-        pin_fs_remove(p->path);    /* no video reached it (or its open failed half-way): an empty container */
-    if (rc == PIN_OK && p->open_error != PIN_OK)
+        marvin_fs_remove(p->path);  /* no video reached it (or its open failed half-way): an empty container */
+    if (rc == MARVIN_OK && p->open_error != MARVIN_OK)
         rc = p->open_error;
     if (p->next_free)
         p->next_free(p->next_ctx);
@@ -279,8 +279,8 @@ static pin_status_t lazy_close(pin_sink_t *s)
     return rc;
 }
 
-void pin_sink_lazy_set_renumber(pin_sink_t *s, pin_sink_name_fn next, void *ctx,
-                                void (*ctx_free)(void *ctx))
+void marvin_sink_lazy_set_renumber(marvin_sink_t *s, marvin_sink_name_fn next, void *ctx,
+                                   void (*ctx_free)(void *ctx))
 {
     if (!s || s->open != lazy_open || !next) {
         if (ctx_free)
@@ -295,7 +295,7 @@ void pin_sink_lazy_set_renumber(pin_sink_t *s, pin_sink_name_fn next, void *ctx,
     p->next_free = ctx_free;
 }
 
-unsigned pin_sink_lazy_renumbered(pin_sink_t *s, char *out, size_t cap)
+unsigned marvin_sink_lazy_renumbered(marvin_sink_t *s, char *out, size_t cap)
 {
     if (!s || s->open != lazy_open)
         return 0;
@@ -308,11 +308,11 @@ unsigned pin_sink_lazy_renumbered(pin_sink_t *s, char *out, size_t cap)
     return k;
 }
 
-pin_sink_t *pin_sink_lazy(pin_sink_t *inner)
+marvin_sink_t *marvin_sink_lazy(marvin_sink_t *inner)
 {
     if (!inner)
         return NULL;
-    pin_sink_t *s = calloc(1, sizeof(*s));
+    marvin_sink_t *s = calloc(1, sizeof(*s));
     lazy_priv_t *p = calloc(1, sizeof(*p));
     if (!s || !p) {
         free(s);

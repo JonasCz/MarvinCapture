@@ -19,7 +19,7 @@ namespace PinnacleCapture;
 /// (MainWindow.ParseCommandLine sets the log level).
 ///
 /// Whether or not there is a console, the same goes into a log file in %TEMP%
-/// (<see cref="StartLogFile"/>, pin_log_file_start): the core writes its own log
+/// (<see cref="StartLogFile"/>, marvin_log_file_start): the core writes its own log
 /// lines there from the thread that logs them, so the file is complete even while
 /// the UI thread hangs; this class adds the lines that are not core log lines
 /// (events, exceptions).
@@ -86,7 +86,7 @@ internal static partial class ConsoleOutput
     /// <summary>
     /// When the GUI was started from a console, Ctrl+C, closing the console, logoff and shutdown end the
     /// process without running any managed code, and the capture file stays unfinalised. This runs
-    /// <paramref name="release"/> (stop, finalise, pin_close) on the UI thread and holds the handler
+    /// <paramref name="release"/> (stop, finalise, marvin_close) on the UI thread and holds the handler
     /// until it is done, as the CLI does; Windows still ends the process after its own time limit for
     /// the close, logoff and shutdown events. A second Ctrl+C quits at once.
     /// </summary>
@@ -138,9 +138,9 @@ internal static partial class ConsoleOutput
     private static TextWriter Open(SafeFileHandle h) =>
         new StreamWriter(new FileStream(h, FileAccess.Write), new UTF8Encoding(false)) { AutoFlush = true };
 
-    public static void WriteEvent(in PinEvent evt)
+    public static void WriteEvent(in MarvinEvent evt)
     {
-        if (evt.Kind == PinEventKind.Log)
+        if (evt.Kind == MarvinEventKind.Log)
         {
             // the core has written it to the log file itself
             if (_out is not null)

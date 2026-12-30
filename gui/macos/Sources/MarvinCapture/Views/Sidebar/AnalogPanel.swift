@@ -68,10 +68,10 @@ struct AnalogPanel: View {
                 // The two stops, half the width each: Stop after left, Stop no signal right (same in all GUIs).
                 HStack(alignment: .top, spacing: 12) {
                     NumberField(title: "Stop after (mins)", value: $m.analogMaxDurationMinutes,
-                                help: Pin.stopMinutesHelp(0, analog: true), width: nil)
+                                help: Marvin.stopMinutesHelp(0, analog: true), width: nil)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     NumberField(title: "Stop no signal (mins)", value: $m.analogIdleStopMinutes,
-                                help: Pin.stopMinutesHelp(1, analog: true), width: nil)
+                                help: Marvin.stopMinutesHelp(1, analog: true), width: nil)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -102,7 +102,7 @@ struct AnalogPanel: View {
     }
 }
 
-/// Auto / 4:3 / 16:9 (pin_aspect_t order).
+/// Auto / 4:3 / 16:9 (marvin_aspect_t order).
 struct AspectPicker: View {
     @Binding var selection: Int
     let label: String

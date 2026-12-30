@@ -16,7 +16,7 @@
 
 import SwiftUI
 
-/// Command-line help (pin_script_help) in a sheet, with the parse error on top when the launch had one.
+/// Command-line help (marvin_script_help) in a sheet, with the parse error on top when the launch had one.
 /// Port of ShowHelpAsync.
 struct HelpSheet: View {
     let error: String?

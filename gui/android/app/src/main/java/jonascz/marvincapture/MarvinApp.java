@@ -33,10 +33,10 @@ import java.nio.file.Files;
 
 /**
  * Process start-up (port of the desktop apps' Startup): loads the native libraries, gives the core
- * the app's directories before any other core call (pin_set_app_dirs: settings in filesDir, the
- * lock files and the HDV remux temp file in cacheDir; without a runtime dir pin_open fails),
+ * the app's directories before any other core call (marvin_set_app_dirs: settings in filesDir, the
+ * lock files and the HDV remux temp file in cacheDir; without a runtime dir marvin_open fails),
  * copies our FPGA images (dv.rbf, ...) out of the APK on the first start of each installed version
- * (pin_set_firmware_dir), and starts the encoder probe. The preview renderer and the audio
+ * (marvin_set_firmware_dir), and starts the encoder probe. The preview renderer and the audio
  * monitor are process-wide native objects created here.
  */
 public final class MarvinApp extends Application {

@@ -7,8 +7,8 @@ reads and the decoding is a separate figure (`analog_buffer_percent`, `host_buff
 
 **Status:** options B and D below are implemented: the fill quartile in every packet header (dv, acap, araw) and dv
 register 9c (the longest PCI Retry run). The core turns them into one **device buffer** figure, `Device buffer 62 % peak, 18 % average
-(last 5 min)` in the frame counter's tooltip (`pin_format_frames_detail`, status fields
-`device_buffer_peak` / `_avg`); per buffer in `pin_get_device_buffers` / `pin_format_device_buffers`; `fw-dv-capture` prints
+(last 5 min)` in the frame counter's tooltip (`marvin_format_frames_detail`, status fields
+`device_buffer_peak` / `_avg`); per buffer in `marvin_get_device_buffers` / `marvin_format_device_buffers`; `fw-dv-capture` prints
 both every second. Run on hardware with dv revision 9 ([fpga-dv.md](fpga-dv.md#hardware-results)). A and C are not done.
 
 ## The buffers
@@ -21,9 +21,9 @@ both every second. Run on hardware with dv revision 9 ([fpga-dv.md](fpga-dv.md#h
 | FX2 audio ring (CPU route) | acap, araw | 116 packets in the FX2's RAM | 36 ms | EP1 op AUDIO: packets held now and the most since the last op ([audio path](fx2-firmware.md#audio-path)); the app and the tools log the run's peak; not part of the device buffer figure |
 | FPGA CDC FIFO (`afifo`, LLC to IFCLK) | acap, araw | 256 x 18 bit | | **high-water since stream start**: register 34 (words; 248 = full, data lost). LLC-domain register read without synchronisation: read twice, take equal reads |
 | FPGA IR record FIFO + `dv_ir` holding register | dv | 5 KB + 4 B | ~1.4 ms | **no**: back-pressure is PCI Retry, never a drop; the 8-bit Retry count in the status word (3c-3f) wraps (thousands per stall), so a 1 s poll cannot tell 0 from 256 |
-| FW3226 IR FIFO | dv | 4 KB (part of it its working set) | ~1.1 ms | **overflows only**: register 9b (desync events = IR FIFO overflows, u8, HDL rev 4+), already polled at 1 Hz by the IR watchdog (`pin_dvlink_watchdog`); OHCI has no IR FIFO fill register |
+| FW3226 IR FIFO | dv | 4 KB (part of it its working set) | ~1.1 ms | **overflows only**: register 9b (desync events = IR FIFO overflows, u8, HDL rev 4+), already polled at 1 Hz by the IR watchdog (`marvin_dvlink_watchdog`); OHCI has no IR FIFO fill register |
 
-The record FIFO's size is register 33 (`pin_devbuf_fifo_bytes`: acap 5,632 bytes, araw 4,096).
+The record FIFO's size is register 33 (`marvin_devbuf_fifo_bytes`: acap 5,632 bytes, araw 4,096).
 
 Before B and D no device buffer had a fill *level* that could be sampled during a stream, only
 threshold events and one monotonic high-water mark (the table above). They still give the bounds below;
@@ -55,14 +55,14 @@ otherwise. These sources give no average.
 Per second, from the new sources:
 
 - **Record / stream FIFO** (all three images): the packets' fill quartiles since the last poll
-  (`pin_fpkt_stream_stats_t.fillq`). Each quartile counts as its middle (12, 37, 62, 87 %): the
+  (`marvin_fpkt_stream_stats_t.fillq`). Each quartile counts as its middle (12, 37, 62, 87 %): the
   **average** is the mean over every packet, the **peak** the highest quartile's middle. A dropped
   record (analog) counts as 100 %, a VDROP lifts the peak to at least the admission threshold.
 - **FW3226 IR FIFO** (dv): register 9c, the longest Retry run in 34 us ticks; while the target Retries
   the FW3226 takes in ~123 bytes per tick (3.6 MB/s) it cannot hand on, so its fill is about
   `ticks x 123` bytes (4 KB = ~33 ticks: the bench measures 33-37 ticks at an overflow). A run of 1 tick
   is ignored (a quadlet held across a tick edge). A 9b overflow counts as 100 %.
-- **Device buffer** (`PIN_DEVBUF_TOTAL`): analog the record FIFO; dv the FPGA's stream FIFO and the
+- **Device buffer** (`MARVIN_DEVBUF_TOTAL`): analog the record FIFO; dv the FPGA's stream FIFO and the
   FW3226's IR FIFO as one 9 KB buffer. The FW3226 only fills while the FPGA FIFO is full (back-pressure),
   so a second with a Retry run peaks at `(5120 + ticks x 123) / 9216`, else at 5/9 of the FPGA FIFO's. The
   average is the FPGA FIFO's samples times 5/9; the FW3226's share of the average is not measured (9c gives
@@ -106,7 +106,7 @@ a packet. That is a sample every 512 bytes (19 us at 27 MB/s, 140 us at DV): the
 true time average from the stream itself, no register, no poll, no I2C. Cost: two compares and a mux,
 ~4-8 LEs per image (`pkt_in` parameter `FILLQ`, a bit per stream: acap / araw / dv stream 0; 0 in aplay). Packets are only started when the FX2 has
 room, so the samples come right after the FIFO was at its fullest (good for the peak). The bits were reserved
-before, so the format version did not change for them; `pin_fpkt` reads them into a per-stream histogram.
+before, so the format version did not change for them; `marvin_fpkt` reads them into a per-stream histogram.
 Finer than quartiles would need more header bits (none free) or a register.
 
 ### C. FPGA registers: record FIFO high-water, CDC clear-on-read

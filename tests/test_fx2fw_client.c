@@ -16,7 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* ctest for pinnacle_fx2fw.[ch] and p1394_transport_i2c_fx2fw.c, built once per board
+/* ctest for marvin_hw_fx2fw.[ch] and p1394_transport_i2c_fx2fw.c, built once per board
  * (-DBOARD=0 marvin56, -DBOARD=1 Deluxe) together with the firmware's own fx2fw/src/policy.c:
  *
  *  - a fake device that answers EP1 as our firmware does (docs/reference/fx2-firmware.md#ep1-protocol),
@@ -29,13 +29,13 @@
  *    ee700.bin / ee500.bin, SET_CONFIGURATION/INTERFACE), with the embedded images when built in;
  *  - the 1394 tunnel's I2C binding. */
 
-#include "pinnacle_device.h"
-#include "pinnacle_fx2fw.h"
-#include "pinnacle_bringup.h"
-#include "pinnacle_bootee.h"
-#include "pinnacle_fx2ram_files.h"
-#include "pinnacle_mode.h"
-#include "pinnacle_cfg_guard.h"
+#include "marvin_hw_device.h"
+#include "marvin_hw_fx2fw.h"
+#include "marvin_hw_bringup.h"
+#include "marvin_hw_bootee.h"
+#include "marvin_hw_fx2ram_files.h"
+#include "marvin_hw_mode.h"
+#include "marvin_hw_cfg_guard.h"
 #include "p1394_transport_i2c_fx2fw.h"
 #include "fx2fw_proto.h"
 #include "policy.h"   /* fx2fw/src: the firmware's own policy, built for BOARD */
@@ -470,10 +470,10 @@ static void fw_new(fw_t *f, int mode, int variant)
 #endif
 }
 
-static void client(pinnacle_fx2fw_t *c, fw_t *f)
+static void client(marvin_hw_fx2fw_t *c, fw_t *f)
 {
-    pinnacle_fx2fw_io_t io = { fw_out, fw_in, fw_ep2, f };
-    pinnacle_fx2fw_init(c, &io);
+    marvin_hw_fx2fw_io_t io = { fw_out, fw_in, fw_ep2, f };
+    marvin_hw_fx2fw_init(c, &io);
 }
 
 /* ------------------------------------------------------------------ tests: guard, mirror */
@@ -487,19 +487,19 @@ static void test_guard(void)
                              FX2FW_OP_FPGA_ABORT, FX2FW_OP_POWER, FX2FW_OP_FPGA_STAMP };
     for (unsigned i = 0; i < sizeof(ours); i++) {
         uint8_t r[4] = { ours[i], 0x11, 0, 0 };
-        CHECK(!pinnacle_fx2fw_request_forbidden(r, 4));
+        CHECK(!marvin_hw_fx2fw_request_forbidden(r, 4));
     }
     /* AUDIO: its three forms and nothing else */
     for (int a = 0; a < 256; a++) {
         uint8_t r[4] = { FX2FW_OP_AUDIO, 0x11, (uint8_t)a, 0 };
-        CHECK(pinnacle_fx2fw_request_forbidden(r, 3) == (a > FX2FW_AUDIO_STATUS));
-        CHECK(pinnacle_fx2fw_request_forbidden(r, 2) && pinnacle_fx2fw_request_forbidden(r, 4));
+        CHECK(marvin_hw_fx2fw_request_forbidden(r, 3) == (a > FX2FW_AUDIO_STATUS));
+        CHECK(marvin_hw_fx2fw_request_forbidden(r, 2) && marvin_hw_fx2fw_request_forbidden(r, 4));
     }
     for (int a = 0; a < 256; a++) {
         uint8_t w[4] = { FX2FW_OP_I2C_WRITE, 0x11, (uint8_t)a, 0 }, rd[4] = { FX2FW_OP_I2C_READ, 0x11, (uint8_t)a, 1 };
         int allowed = (a & 0xfe) == 0x4a || (a & 0xfe) == 0x54 || (a & 0xfe) == 0xf0;
-        CHECK(pinnacle_fx2fw_request_forbidden(w, 4) == !allowed);
-        CHECK(pinnacle_fx2fw_request_forbidden(rd, 4) == !allowed);
+        CHECK(marvin_hw_fx2fw_request_forbidden(w, 4) == !allowed);
+        CHECK(marvin_hw_fx2fw_request_forbidden(rd, 4) == !allowed);
         /* and the firmware agrees, address by address */
         CHECK(pol_i2c_allowed((uint8_t)a) == allowed);
     }
@@ -508,21 +508,21 @@ static void test_guard(void)
                                 0x53, 0x66, 0x6f, FX2FW_AUDIO_MARK, 0x72, 0x00, 0xff };   /* 0x65 = FPGA_STAMP since 1.4 */
     for (unsigned i = 0; i < sizeof(bad_ops); i++) {
         uint8_t r[5] = { bad_ops[i], 0x11, 0x4a, 1, 0 };
-        CHECK(pinnacle_fx2fw_request_forbidden(r, 5));
+        CHECK(marvin_hw_fx2fw_request_forbidden(r, 5));
     }
     uint8_t p[65] = { FX2FW_OP_ECHO, 1 };
-    CHECK(pinnacle_fx2fw_request_forbidden(p, 1));
-    CHECK(pinnacle_fx2fw_request_forbidden(p, 65));
-    CHECK(pinnacle_fx2fw_request_forbidden(NULL, 2));
+    CHECK(marvin_hw_fx2fw_request_forbidden(p, 1));
+    CHECK(marvin_hw_fx2fw_request_forbidden(p, 65));
+    CHECK(marvin_hw_fx2fw_request_forbidden(NULL, 2));
     /* the vendor guard is unchanged */
     const uint8_t v81[2] = { 0x81, 0 }, vw10[5] = { 0x01, 0x10, 2, 0, 0 }, vwa2[5] = { 0x01, 0xa2, 2, 0, 0 },
                   vra2[5] = { 0x02, 0xa2, 1, 3, 0 }, vra2two[5] = { 0x02, 0xa2, 1, 2, 0 }, vra2ok[5] = { 0x02, 0xa2, 1, 1, 0 }, v4a[5] = { 0x01, 0x4a, 2, 0, 0 };
     /* the Deluxe's C0 ID EEPROM (0xA0, 1-byte addressing): one sub-address byte only */
     const uint8_t vra0ok[5] = { 0x02, 0xa0, 8, 1, 0x74 }, vra0bad[6] = { 0x02, 0xa0, 8, 2, 0, 0x74 },
                   vra1bad[6] = { 0x02, 0xa1, 8, 2, 0, 0x74 };
-    CHECK(!pinnacle_cfg_request_forbidden(vra0ok, 5));
-    CHECK(pinnacle_cfg_request_forbidden(vra0bad, 6));
-    CHECK(pinnacle_cfg_request_forbidden(vra1bad, 6));
+    CHECK(!marvin_hw_cfg_request_forbidden(vra0ok, 5));
+    CHECK(marvin_hw_cfg_request_forbidden(vra0bad, 6));
+    CHECK(marvin_hw_cfg_request_forbidden(vra1bad, 6));
     /* our firmware: the one read-only exception, Deluxe board only, exactly `51 tag a0 nr sub` */
     const uint8_t ee_ok[5] = { FX2FW_OP_I2C_READ, 0x11, 0xa0, 12, 0x74 };
     const uint8_t ee_a1[5] = { FX2FW_OP_I2C_READ, 0x11, 0xa1, 12, 0x74 };
@@ -531,38 +531,38 @@ static void test_guard(void)
     const uint8_t ee_big[5] = { FX2FW_OP_I2C_READ, 0x11, 0xa0, 17, 0x74 };
     const uint8_t ee_wr[5] = { FX2FW_OP_I2C_WRITE, 0x11, 0xa0, 0x74, 0x55 };
     const uint8_t ee_a2[5] = { FX2FW_OP_I2C_READ, 0x11, 0xa2, 12, 0x74 };
-    CHECK(pinnacle_fx2fw_ee_read_ok(1, ee_ok, 5));
-    CHECK(!pinnacle_fx2fw_ee_read_ok(0, ee_ok, 5));
-    CHECK(!pinnacle_fx2fw_ee_read_ok(-1, ee_ok, 5));
-    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_a1, 5));
-    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_nw0, 4));
-    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_nw2, 6));
-    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_big, 5));
-    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_wr, 5));
-    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_a2, 5));
-    CHECK(pinnacle_fx2fw_request_forbidden(ee_ok, 5));   /* the general guard still refuses it */
+    CHECK(marvin_hw_fx2fw_ee_read_ok(1, ee_ok, 5));
+    CHECK(!marvin_hw_fx2fw_ee_read_ok(0, ee_ok, 5));
+    CHECK(!marvin_hw_fx2fw_ee_read_ok(-1, ee_ok, 5));
+    CHECK(!marvin_hw_fx2fw_ee_read_ok(1, ee_a1, 5));
+    CHECK(!marvin_hw_fx2fw_ee_read_ok(1, ee_nw0, 4));
+    CHECK(!marvin_hw_fx2fw_ee_read_ok(1, ee_nw2, 6));
+    CHECK(!marvin_hw_fx2fw_ee_read_ok(1, ee_big, 5));
+    CHECK(!marvin_hw_fx2fw_ee_read_ok(1, ee_wr, 5));
+    CHECK(!marvin_hw_fx2fw_ee_read_ok(1, ee_a2, 5));
+    CHECK(marvin_hw_fx2fw_request_forbidden(ee_ok, 5));  /* the general guard still refuses it */
 #if BOARD == 1
     /* every request the host exception lets through, the firmware's policy allows too */
     CHECK(pol_i2c_ee_read_ok(ee_ok[2], 1));
 #endif
-    CHECK(pinnacle_cfg_request_forbidden(v81, 2));
-    CHECK(pinnacle_cfg_request_forbidden(vw10, 5));
-    CHECK(pinnacle_cfg_request_forbidden(vwa2, 5));
-    CHECK(pinnacle_cfg_request_forbidden(vra2, 5));
-    CHECK(pinnacle_cfg_request_forbidden(vra2two, 5)); /* 2 address bytes into the EEPROM block: refused (review 2026-12-18) */
-    CHECK(!pinnacle_cfg_request_forbidden(vra2ok, 5));
-    CHECK(!pinnacle_cfg_request_forbidden(v4a, 5));
+    CHECK(marvin_hw_cfg_request_forbidden(v81, 2));
+    CHECK(marvin_hw_cfg_request_forbidden(vw10, 5));
+    CHECK(marvin_hw_cfg_request_forbidden(vwa2, 5));
+    CHECK(marvin_hw_cfg_request_forbidden(vra2, 5));
+    CHECK(marvin_hw_cfg_request_forbidden(vra2two, 5)); /* 2 address bytes into the EEPROM block: refused (review 2026-12-18) */
+    CHECK(!marvin_hw_cfg_request_forbidden(vra2ok, 5));
+    CHECK(!marvin_hw_cfg_request_forbidden(v4a, 5));
 }
 
 static void test_mirror(void)
 {
     for (uint8_t p = 0; p < 8; p++)
-        CHECK(pinnacle_fx2fw_port_writable(BOARD, p) == pol_port_writable(p));
+        CHECK(marvin_hw_fx2fw_port_writable(BOARD, p) == pol_port_writable(p));
     for (uint8_t p = 0; p < 7; p++)
-        CHECK((pinnacle_fx2fw_port_writable(PINNACLE_FX2FW_BOARD_UNKNOWN, p) & ~pol_port_writable(p)) == 0);
+        CHECK((marvin_hw_fx2fw_port_writable(MARVIN_HW_FX2FW_BOARD_UNKNOWN, p) & ~pol_port_writable(p)) == 0);
     for (uint8_t l = 0; l < FX2FW_LINE_COUNT + 1; l++) {
         uint8_t hp = 0, hb = 0, fp = 0, fb = 0;
-        int h = pinnacle_fx2fw_line_map(BOARD, l, &hp, &hb);
+        int h = marvin_hw_fx2fw_line_map(BOARD, l, &hp, &hb);
         uint8_t st = pol_line(l, &fp, &fb);
         CHECK((h == 0) == (st == FX2FW_ST_OK));
         if (h == 0 && st == FX2FW_ST_OK)
@@ -575,26 +575,26 @@ static void test_mirror(void)
 static void test_vendor_probe(void)
 {
     fw_t f;
-    pinnacle_fx2fw_t c;
-    pinnacle_fx2fw_probe_t p;
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fx2fw_probe_t p;
     fw_new(&f, M_VENDOR, 0);
     client(&c, &f);
-    CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_ERR_VENDOR);
+    CHECK(marvin_hw_fx2fw_probe(&c, 10, &p) == MARVIN_HW_FX2FW_ERR_VENDOR);
     CHECK(!p.ours && p.vendor_version == 0x65);
     /* other ops get nothing from the vendor firmware */
-    CHECK(pinnacle_fx2fw_echo(&c, (const uint8_t *)"x", 1, NULL) == PINNACLE_FX2FW_ERR_TIMEOUT);
+    CHECK(marvin_hw_fx2fw_echo(&c, (const uint8_t *)"x", 1, NULL) == MARVIN_HW_FX2FW_ERR_TIMEOUT);
     fw_new(&f, M_SILENT, 0);
     client(&c, &f);
-    CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_ERR_TIMEOUT);
+    CHECK(marvin_hw_fx2fw_probe(&c, 10, &p) == MARVIN_HW_FX2FW_ERR_TIMEOUT);
 }
 
-/* pinnacle_fx2fw_guid: pinnacle_read_guid's firmware check. With our firmware the GUID comes from
+/* marvin_hw_fx2fw_guid: marvin_hw_read_guid's firmware check. With our firmware the GUID comes from
  * the INFO block and the vendor op (80 03 08, which our firmware refuses after an ~8 s wait) is
  * never needed; with the vendor firmware nothing but one probe is sent and the answer is cached. */
 static void test_guid(void)
 {
     fw_t f;
-    pinnacle_fx2fw_t c;
+    marvin_hw_fx2fw_t c;
     uint8_t g[8] = { 0 };
     int kind = 0;
     const uint8_t want[8] = { 0x08, 0x00, 0x28, 0x00, 0x01, 0x02, 0x03, 0x04 };
@@ -603,36 +603,36 @@ static void test_guid(void)
     memcpy(f.info, "MCIB", 4);
     memcpy(f.info + FX2FW_INFO_OFF_GUID, want, 8);
     client(&c, &f);
-    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 1);
+    CHECK(marvin_hw_fx2fw_guid(&c, &kind, g) == 1);
     CHECK(kind == 2 && !memcmp(g, want, 8));
     CHECK(f.outs == 2);                       /* PROBE + INFO, nothing else */
     memset(g, 0, 8);
-    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 1 && !memcmp(g, want, 8));
+    CHECK(marvin_hw_fx2fw_guid(&c, &kind, g) == 1 && !memcmp(g, want, 8));
     CHECK(f.outs == 3);                       /* cached kind: INFO only, no second probe */
     CHECK(c.timeout_ms != 200);               /* the short timeout was only for the probe */
 
     memset(f.info + FX2FW_INFO_OFF_GUID, 0, 8);   /* takeover found no GUID */
-    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) < 0);
+    CHECK(marvin_hw_fx2fw_guid(&c, &kind, g) < 0);
 
     fw_new(&f, M_VENDOR, 0);
     client(&c, &f);
     kind = 0;
-    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 0 && kind == 1);
+    CHECK(marvin_hw_fx2fw_guid(&c, &kind, g) == 0 && kind == 1);
     CHECK(f.outs == 1);                       /* one probe; the caller's vendor op follows */
-    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 0 && f.outs == 1);   /* cached: nothing sent */
+    CHECK(marvin_hw_fx2fw_guid(&c, &kind, g) == 0 && f.outs == 1);  /* cached: nothing sent */
 
     fw_new(&f, M_SILENT, 0);
     client(&c, &f);
     kind = 0;
-    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 0 && kind == 0);     /* unknown: not cached */
+    CHECK(marvin_hw_fx2fw_guid(&c, &kind, g) == 0 && kind == 0);    /* unknown: not cached */
 }
 
 /* Identifying a unit for a device list / a lookup by serial must not disturb it (hardware, Linux,
  * 2026-12-19: a 700 playing bars from the aplay image stopped when MarvinCaptureCLI --list-devices
  * ran, because the listing's open sent SET_CONFIGURATION and our firmware raises PA3 on it, the
- * image's interlock). The open's configuration steps (pinnacle_claim_steps) against a fake USB
+ * image's interlock). The open's configuration steps (marvin_hw_claim_steps) against a fake USB
  * device whose SET_CONFIGURATION does what usb.c does (alt 0, PA3 high), then the GUID read
- * (pinnacle_fx2fw_guid, as pinnacle_read_guid): passive = no SET_CONFIGURATION to the configured
+ * (marvin_hw_fx2fw_guid, as marvin_hw_read_guid): passive = no SET_CONFIGURATION to the configured
  * unit, no SET_INTERFACE, nothing on EP1 but PROBE + INFO, PA3 stays low; the normal open still
  * sends SET_CONFIGURATION (PA3 high) and the bring-up's open raises PA3 again over EP1. */
 typedef struct {
@@ -681,20 +681,20 @@ static void running_unit(fw_t *f, usbfake_t *u, const uint8_t guid[8])
 
 static void test_identify_passive(void)
 {
-    static const pinnacle_claim_ops_t ops = { uf_get, uf_set, uf_claim };
+    static const marvin_hw_claim_ops_t ops = { uf_get, uf_set, uf_claim };
     const uint8_t want[8] = { 0x00, 0x30, 0x8d, 0x12, 0x01, 0x02, 0x03, 0x04 };
     fw_t f;
     usbfake_t u;
-    pinnacle_fx2fw_t c;
+    marvin_hw_fx2fw_t c;
     uint8_t g[8];
     int kind = 0;
 
     /* the listing: passive open + GUID read of a configured unit whose image runs */
     running_unit(&f, &u, want);
-    CHECK(pinnacle_claim_steps(&ops, &u, 1) == PINNACLE_OK);
+    CHECK(marvin_hw_claim_steps(&ops, &u, 1) == MARVIN_HW_OK);
     CHECK(u.set_configs == 0 && u.claims == 1);
     client(&c, &f);
-    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 1 && !memcmp(g, want, 8));
+    CHECK(marvin_hw_fx2fw_guid(&c, &kind, g) == 1 && !memcmp(g, want, 8));
     CHECK(f.ops[FX2FW_OP_PROBE] == 1 && f.ops[FX2FW_OP_INFO] == 1 && f.outs == 2);   /* nothing else */
     CHECK(f.ops[FX2FW_OP_LINE] == 0 && f.ops[FX2FW_OP_PORT_WRITE] == 0 && f.ops[FX2FW_OP_POWER] == 0 &&
           f.ops[FX2FW_OP_IFCLK] == 0 && f.ops[FX2FW_OP_FIFO_RESET] == 0);
@@ -703,31 +703,31 @@ static void test_identify_passive(void)
 
     /* a second listing in the same state: the same, still nothing moves */
     kind = 0;
-    CHECK(pinnacle_claim_steps(&ops, &u, 1) == PINNACLE_OK && u.set_configs == 0);
+    CHECK(marvin_hw_claim_steps(&ops, &u, 1) == MARVIN_HW_OK && u.set_configs == 0);
     client(&c, &f);
-    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 1);
+    CHECK(marvin_hw_fx2fw_guid(&c, &kind, g) == 1);
     CHECK(!(f.port[LINE_FPGA_BLK_PORT] & LINE_FPGA_BLK_BIT));
 
     /* configuration unreadable: nothing sent either (the claim decides) */
     running_unit(&f, &u, want);
     u.get_rc = -1;
-    CHECK(pinnacle_claim_steps(&ops, &u, 1) == PINNACLE_OK && u.set_configs == 0);
+    CHECK(marvin_hw_claim_steps(&ops, &u, 1) == MARVIN_HW_OK && u.set_configs == 0);
     CHECK(!(f.port[LINE_FPGA_BLK_PORT] & LINE_FPGA_BLK_BIT));
 
     /* unconfigured (a bus reset since, which raised PA3 already): configured */
     running_unit(&f, &u, want);
     f.config = 0;
-    CHECK(pinnacle_claim_steps(&ops, &u, 1) == PINNACLE_OK && u.set_configs == 1 && f.config == 1);
+    CHECK(marvin_hw_claim_steps(&ops, &u, 1) == MARVIN_HW_OK && u.set_configs == 1 && f.config == 1);
 
     /* the normal open (a session's bring-up) is unchanged: SET_CONFIGURATION every time, and
-     * pinnacle_fx2fw_open raises PA3 over EP1 as well (macOS swallows an unchanged one) */
+     * marvin_hw_fx2fw_open raises PA3 over EP1 as well (macOS swallows an unchanged one) */
     running_unit(&f, &u, want);
-    CHECK(pinnacle_claim_steps(&ops, &u, 0) == PINNACLE_OK && u.set_configs == 1 && u.claims == 1);
+    CHECK(marvin_hw_claim_steps(&ops, &u, 0) == MARVIN_HW_OK && u.set_configs == 1 && u.claims == 1);
     CHECK(f.port[LINE_FPGA_BLK_PORT] & LINE_FPGA_BLK_BIT);
     running_unit(&f, &u, want);   /* as on macOS: the SET_CONFIGURATION did not reach the unit */
     client(&c, &f);
-    pinnacle_fx2fw_probe_t pr;
-    CHECK(pinnacle_fx2fw_open(&c, 20, &pr) == PINNACLE_FX2FW_OK);
+    marvin_hw_fx2fw_probe_t pr;
+    CHECK(marvin_hw_fx2fw_open(&c, 20, &pr) == MARVIN_HW_FX2FW_OK);
     CHECK(f.ops[FX2FW_OP_LINE] == 1 && (f.port[LINE_FPGA_BLK_PORT] & LINE_FPGA_BLK_BIT));
 }
 
@@ -739,7 +739,7 @@ static void test_deluxe_ee_guid(void)
     static const uint8_t dump70[16] = { 0x0c, 0x22, 0x17, 0x25, 0x02, 0x88, 0xdb, 0xfe,
                                         0x00, 0x30, 0x8d, 0x12, 0x02, 0x88, 0xdb, 0xfe };
     uint32_t hi = 0, lo = 0;
-    CHECK(pinnacle_deluxe_guid_parse(dump70 + 4, &hi, &lo) == 0);
+    CHECK(marvin_hw_deluxe_guid_parse(dump70 + 4, &hi, &lo) == 0);
     CHECK(hi == 0xfedb8802u && lo == 0x128d3000u);     /* stored order, as the 500's fb82ad03:128d3000 */
     /* 0x70-0x73: the label's first 9 digits, 0x74-0x77 its last 8 */
     CHECK(((uint32_t)dump70[0] << 24 | dump70[1] << 16 | dump70[2] << 8 | dump70[3]) == 203560741u);
@@ -747,56 +747,56 @@ static void test_deluxe_ee_guid(void)
     uint8_t bad[12];
     memcpy(bad, dump70 + 4, 12);
     bad[11] ^= 1;                                       /* the two low-word copies differ */
-    CHECK(pinnacle_deluxe_guid_parse(bad, &hi, &lo) < 0);
+    CHECK(marvin_hw_deluxe_guid_parse(bad, &hi, &lo) < 0);
     memset(bad, 0xff, 12);                              /* blank part */
-    CHECK(pinnacle_deluxe_guid_parse(bad, &hi, &lo) < 0);
+    CHECK(marvin_hw_deluxe_guid_parse(bad, &hi, &lo) < 0);
     memset(bad, 0, 12);
-    CHECK(pinnacle_deluxe_guid_parse(bad, &hi, &lo) < 0);
-    CHECK(pinnacle_deluxe_guid_parse(NULL, &hi, &lo) < 0);
+    CHECK(marvin_hw_deluxe_guid_parse(bad, &hi, &lo) < 0);
+    CHECK(marvin_hw_deluxe_guid_parse(NULL, &hi, &lo) < 0);
 
     fw_t f;
-    pinnacle_fx2fw_t c;
-    pinnacle_fx2fw_probe_t p;
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fx2fw_probe_t p;
     fw_new(&f, M_OURS, 1);
     memcpy(f.ee + 0x70, dump70, 16);
     client(&c, &f);
-    const uint8_t sub = PINNACLE_DELUXE_EE_GUID;
-    uint8_t ee[PINNACLE_DELUXE_EE_LEN] = { 0 };
+    const uint8_t sub = MARVIN_HW_DELUXE_EE_GUID;
+    uint8_t ee[MARVIN_HW_DELUXE_EE_LEN] = { 0 };
     /* before a PROBE the board is unknown: the host refuses, nothing is sent */
-    CHECK(pinnacle_fx2fw_i2c_read(&c, PINNACLE_DELUXE_EE_ADDR8, &sub, 1, ee, PINNACLE_DELUXE_EE_LEN) ==
-          PINNACLE_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_i2c_read(&c, MARVIN_HW_DELUXE_EE_ADDR8, &sub, 1, ee, MARVIN_HW_DELUXE_EE_LEN) ==
+          MARVIN_HW_FX2FW_ERR_REFUSED);
     CHECK(f.outs == 0);
-    CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_OK && c.board == BOARD);
+    CHECK(marvin_hw_fx2fw_probe(&c, 10, &p) == MARVIN_HW_FX2FW_OK && c.board == BOARD);
     int outs = f.outs;
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_i2c_read(&c, PINNACLE_DELUXE_EE_ADDR8, &sub, 1, ee, PINNACLE_DELUXE_EE_LEN);
+    marvin_hw_fx2fw_err_t e = marvin_hw_fx2fw_i2c_read(&c, MARVIN_HW_DELUXE_EE_ADDR8, &sub, 1, ee, MARVIN_HW_DELUXE_EE_LEN);
 #if BOARD == 1
-    CHECK(e == PINNACLE_FX2FW_OK && f.ee_reads == 1);
+    CHECK(e == MARVIN_HW_FX2FW_OK && f.ee_reads == 1);
     CHECK(!memcmp(ee, dump70 + 4, 12));
-    CHECK(pinnacle_deluxe_guid_parse(ee, &hi, &lo) == 0 && hi == 0xfedb8802u && lo == 0x128d3000u);
+    CHECK(marvin_hw_deluxe_guid_parse(ee, &hi, &lo) == 0 && hi == 0xfedb8802u && lo == 0x128d3000u);
 #else
-    CHECK(e == PINNACLE_FX2FW_ERR_REFUSED && f.outs == outs);  /* 500/700: their boot EEPROM's block */
+    CHECK(e == MARVIN_HW_FX2FW_ERR_REFUSED && f.outs == outs);  /* 500/700: their boot EEPROM's block */
 #endif
     /* never: two sub-address bytes, the read address 0xA1, a write */
     const uint8_t sub2[2] = { 0x00, 0x74 }, data[2] = { 0x74, 0x55 };
     outs = f.outs;
-    CHECK(pinnacle_fx2fw_i2c_read(&c, PINNACLE_DELUXE_EE_ADDR8, sub2, 2, ee, 8) == PINNACLE_FX2FW_ERR_REFUSED);
-    CHECK(pinnacle_fx2fw_i2c_read(&c, 0xa1, &sub, 1, ee, 8) == PINNACLE_FX2FW_ERR_REFUSED);
-    CHECK(pinnacle_fx2fw_i2c_write(&c, PINNACLE_DELUXE_EE_ADDR8, data, 2, NULL) == PINNACLE_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_i2c_read(&c, MARVIN_HW_DELUXE_EE_ADDR8, sub2, 2, ee, 8) == MARVIN_HW_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_i2c_read(&c, 0xa1, &sub, 1, ee, 8) == MARVIN_HW_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_i2c_write(&c, MARVIN_HW_DELUXE_EE_ADDR8, data, 2, NULL) == MARVIN_HW_FX2FW_ERR_REFUSED);
     CHECK(f.outs == outs && f.violations == 0);
 
-    /* ee-dump on the Deluxe: the whole 128 bytes in 8 one-address-byte reads of 16 (pinnacle_bootee.h) */
+    /* ee-dump on the Deluxe: the whole 128 bytes in 8 one-address-byte reads of 16 (marvin_hw_bootee.h) */
     for (int i = 0; i < 0x70; i++)
         f.ee[i] = (uint8_t)(0x30 + i);
     f.ee[0] = 0xc2; f.ee[1] = 0x04; f.ee[2] = 0x23; f.ee[3] = 0x06; f.ee[4] = 0x02;
-    uint8_t whole[PINNACLE_DELUXE_EE_SIZE];
+    uint8_t whole[MARVIN_HW_DELUXE_EE_SIZE];
     char why[200] = "";
     int reads = f.ee_reads;
     uint8_t ctl = 0xee;
     outs = f.outs;
-    int rc = pinnacle_deluxe_ee_read_fw(&c, whole, &ctl, why, sizeof(why));
+    int rc = marvin_hw_deluxe_ee_read_fw(&c, whole, &ctl, why, sizeof(why));
 #if BOARD == 1
     CHECK(rc == 0 && f.ee_reads == reads + 8 && !memcmp(whole, f.ee, 128) && f.violations == 0);
-    CHECK(pinnacle_deluxe_ee_check(whole, sizeof(whole), 1, 0xfedb8802u, 0x128d3000u, why, sizeof(why)) == 0);
+    CHECK(marvin_hw_deluxe_ee_check(whole, sizeof(whole), 1, 0xfedb8802u, 0x128d3000u, why, sizeof(why)) == 0);
 #else
     CHECK(rc != 0 && f.ee_reads == reads && f.violations == 0);   /* the 500/700 build: refused before any read */
     (void)ctl;
@@ -806,23 +806,23 @@ static void test_deluxe_ee_guid(void)
 static void test_client_full(void)
 {
     fw_t f;
-    pinnacle_fx2fw_t c;
-    pinnacle_fx2fw_probe_t p;
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fx2fw_probe_t p;
     fw_new(&f, M_OURS, 1);
     client(&c, &f);
     /* a stale vendor reply in EP1 IN in front of ours (after a takeover) */
     uint8_t stale[2] = { 0xf8, 0x65 };
     push(&f, stale, 2);
-    CHECK(c.board == PINNACLE_FX2FW_BOARD_UNKNOWN);
-    CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_OK);
+    CHECK(c.board == MARVIN_HW_FX2FW_BOARD_UNKNOWN);
+    CHECK(marvin_hw_fx2fw_probe(&c, 10, &p) == MARVIN_HW_FX2FW_OK);
     CHECK(p.ours && p.board == BOARD && p.variant == 1 && p.proto_major == 1 && p.config == 1);
     CHECK(p.vbus == (BOARD == 1 ? 1 : -1));   /* Deluxe PC6 VBUS sense; none on the 500/700 */
     CHECK(c.board == BOARD && c.variant == 1);
-    /* fw 0.6 advertises ZEROLENIN: the DV queue keeps the table's 4 KiB reads (pin_dvlink's rule) */
-    CHECK(pinnacle_fx2fw_has_zerolenin(&c));
+    /* fw 0.6 advertises ZEROLENIN: the DV queue keeps the table's 4 KiB reads (marvin_dvlink's rule) */
+    CHECK(marvin_hw_fx2fw_has_zerolenin(&c));
     {
         unsigned tb = 4096, tn = 10;
-        CHECK(pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, pinnacle_fx2fw_has_zerolenin(&c), &tb, &tn) == 0 &&
+        CHECK(marvin_hw_mode_usbq_fw(MARVIN_HW_MODE_DV, marvin_hw_fx2fw_has_zerolenin(&c), &tb, &tn) == 0 &&
               tb == 4096 && tn == 10);
     }
 
@@ -831,196 +831,196 @@ static void test_client_full(void)
     uint8_t e[5] = { 1, 2, 3, 4, 5 }, eo[5];
     f.stale_next = 1;
     unsigned st0 = c.stale_seen;
-    CHECK(pinnacle_fx2fw_echo(&c, e, 5, eo) == PINNACLE_FX2FW_OK && !memcmp(e, eo, 5));
+    CHECK(marvin_hw_fx2fw_echo(&c, e, 5, eo) == MARVIN_HW_FX2FW_OK && !memcmp(e, eo, 5));
     CHECK(c.tag != t0 && c.tag != 0 && c.stale_seen == st0 + 1);
-    CHECK(pinnacle_fx2fw_echo(&c, e, 0, NULL) == PINNACLE_FX2FW_OK);
-    CHECK(pinnacle_fx2fw_echo(&c, e, 62, NULL) == PINNACLE_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_echo(&c, e, 0, NULL) == MARVIN_HW_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_echo(&c, e, 62, NULL) == MARVIN_HW_FX2FW_ERR_ARG);
     c.tag = 0xff;
-    CHECK(pinnacle_fx2fw_echo(&c, e, 1, NULL) == PINNACLE_FX2FW_OK && c.tag == 1);
+    CHECK(marvin_hw_fx2fw_echo(&c, e, 1, NULL) == MARVIN_HW_FX2FW_OK && c.tag == 1);
 
     /* a lost reply: timeout, and the next exchange still works */
     f.swallow_next = 1;
-    CHECK(pinnacle_fx2fw_fifo_reset(&c) == PINNACLE_FX2FW_ERR_TIMEOUT);
-    CHECK(pinnacle_fx2fw_fifo_reset(&c) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_fifo_reset(&c) == MARVIN_HW_FX2FW_ERR_TIMEOUT);
+    CHECK(marvin_hw_fx2fw_fifo_reset(&c) == MARVIN_HW_FX2FW_OK);
 
     uint8_t info[32];
     memcpy(f.info, "MCIB\x01\x01\x01\x00", 8);
-    CHECK(pinnacle_fx2fw_info(&c, info) == PINNACLE_FX2FW_OK && !memcmp(info, "MCIB", 4));
+    CHECK(marvin_hw_fx2fw_info(&c, info) == MARVIN_HW_FX2FW_OK && !memcmp(info, "MCIB", 4));
 
     /* ports: allowed, refused on the host (nothing sent), bad args */
     uint8_t ports[7];
-    CHECK(pinnacle_fx2fw_port_read(&c, ports) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_port_read(&c, ports) == MARVIN_HW_FX2FW_OK);
     int outs = f.outs;
     uint8_t ok1[3] = { 1, 0x04, 0x04 };            /* IOD PD2 */
-    CHECK(pinnacle_fx2fw_port_write(&c, ok1, 1, ports) == PINNACLE_FX2FW_OK && (ports[1] & 0x04));
+    CHECK(marvin_hw_fx2fw_port_write(&c, ok1, 1, ports) == MARVIN_HW_FX2FW_OK && (ports[1] & 0x04));
     uint8_t nconfig[3] = { 1, 0x40, 0x00 };        /* PD6 = nCONFIG (marvin56) / a mode line (Deluxe) */
-    pinnacle_fx2fw_err_t ne = pinnacle_fx2fw_port_write(&c, nconfig, 1, ports);
-    CHECK(BOARD == 0 ? ne == PINNACLE_FX2FW_ERR_REFUSED : ne == PINNACLE_FX2FW_OK);
+    marvin_hw_fx2fw_err_t ne = marvin_hw_fx2fw_port_write(&c, nconfig, 1, ports);
+    CHECK(BOARD == 0 ? ne == MARVIN_HW_FX2FW_ERR_REFUSED : ne == MARVIN_HW_FX2FW_OK);
     uint8_t oe_in[3] = { 2, 0x01, 0x01 };          /* OEA bit 0: CONF_DONE input */
     outs = f.outs;
-    CHECK(pinnacle_fx2fw_port_write(&c, oe_in, 1, ports) == PINNACLE_FX2FW_ERR_REFUSED && f.outs == outs);
+    CHECK(marvin_hw_fx2fw_port_write(&c, oe_in, 1, ports) == MARVIN_HW_FX2FW_ERR_REFUSED && f.outs == outs);
     uint8_t badport[3] = { 7, 0x01, 0x01 };
-    CHECK(pinnacle_fx2fw_port_write(&c, badport, 1, ports) == PINNACLE_FX2FW_ERR_ARG && f.outs == outs);
-    CHECK(pinnacle_fx2fw_port_write(&c, ok1, 0, ports) == PINNACLE_FX2FW_ERR_ARG);
-    CHECK(pinnacle_fx2fw_port_write(&c, ok1, 21, ports) == PINNACLE_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_port_write(&c, badport, 1, ports) == MARVIN_HW_FX2FW_ERR_ARG && f.outs == outs);
+    CHECK(marvin_hw_fx2fw_port_write(&c, ok1, 0, ports) == MARVIN_HW_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_port_write(&c, ok1, 21, ports) == MARVIN_HW_FX2FW_ERR_ARG);
 
     /* lines */
-    CHECK(pinnacle_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, ports) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, ports) == MARVIN_HW_FX2FW_OK);
     CHECK((ports[1] & 0x04) && (ports[3] & 0x04));
-    CHECK(pinnacle_fx2fw_line(&c, FX2FW_LINE_CODEC_RST, 3, ports) == PINNACLE_FX2FW_ERR_ARG);
-    CHECK(pinnacle_fx2fw_line(&c, FX2FW_LINE_COUNT, 0, ports) == PINNACLE_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_line(&c, FX2FW_LINE_CODEC_RST, 3, ports) == MARVIN_HW_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_line(&c, FX2FW_LINE_COUNT, 0, ports) == MARVIN_HW_FX2FW_ERR_ARG);
     outs = f.outs;
     /* PA1 is the power enable (500/510/700/710; POWER op only) or not an output (Deluxe): no line */
-    pinnacle_fx2fw_err_t le = pinnacle_fx2fw_line(&c, FX2FW_LINE_AUX, FX2FW_LEVEL_HIGH, ports);
-    CHECK(le == PINNACLE_FX2FW_ERR_ARG && f.outs == outs);
+    marvin_hw_fx2fw_err_t le = marvin_hw_fx2fw_line(&c, FX2FW_LINE_AUX, FX2FW_LEVEL_HIGH, ports);
+    CHECK(le == MARVIN_HW_FX2FW_ERR_ARG && f.outs == outs);
     uint8_t pa1[3] = { 0, 0x02, 0x02 }, oea1[3] = { 2, 0x02, 0x02 };
-    CHECK(pinnacle_fx2fw_port_write(&c, pa1, 1, ports) == PINNACLE_FX2FW_ERR_REFUSED && f.outs == outs);
-    CHECK(pinnacle_fx2fw_port_write(&c, oea1, 1, ports) == PINNACLE_FX2FW_ERR_REFUSED && f.outs == outs);
-    le = pinnacle_fx2fw_line(&c, FX2FW_LINE_SAA_CE, FX2FW_LEVEL_FLOAT, ports);
-    CHECK(BOARD == 0 ? le == PINNACLE_FX2FW_OK : le == PINNACLE_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_port_write(&c, pa1, 1, ports) == MARVIN_HW_FX2FW_ERR_REFUSED && f.outs == outs);
+    CHECK(marvin_hw_fx2fw_port_write(&c, oea1, 1, ports) == MARVIN_HW_FX2FW_ERR_REFUSED && f.outs == outs);
+    le = marvin_hw_fx2fw_line(&c, FX2FW_LINE_SAA_CE, FX2FW_LEVEL_FLOAT, ports);
+    CHECK(BOARD == 0 ? le == MARVIN_HW_FX2FW_OK : le == MARVIN_HW_FX2FW_ERR_REFUSED);
 
     /* IFCLK and the PRST# interlock: PRST# is released here (from the line test) */
     uint8_t ifc = 0;
     outs = f.outs;
-    CHECK(pinnacle_fx2fw_ifclk(&c, FX2FW_IFCLK_48MHZ, &ifc) == PINNACLE_FX2FW_ERR_REFUSED && f.outs == outs);
-    CHECK(pinnacle_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, ports) == PINNACLE_FX2FW_OK);
-    CHECK(pinnacle_fx2fw_prst_held(&c));
-    CHECK(pinnacle_fx2fw_ifclk(&c, FX2FW_IFCLK_48MHZ, &ifc) == PINNACLE_FX2FW_OK && ifc == 0xE3);
+    CHECK(marvin_hw_fx2fw_ifclk(&c, FX2FW_IFCLK_48MHZ, &ifc) == MARVIN_HW_FX2FW_ERR_REFUSED && f.outs == outs);
+    CHECK(marvin_hw_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, ports) == MARVIN_HW_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_prst_held(&c));
+    CHECK(marvin_hw_fx2fw_ifclk(&c, FX2FW_IFCLK_48MHZ, &ifc) == MARVIN_HW_FX2FW_OK && ifc == 0xE3);
     outs = f.outs;
-    CHECK(pinnacle_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, ports) == PINNACLE_FX2FW_ERR_REFUSED);
-    CHECK(pinnacle_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_FLOAT, ports) == PINNACLE_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, ports) == MARVIN_HW_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_FLOAT, ports) == MARVIN_HW_FX2FW_ERR_REFUSED);
     uint8_t rel1[3] = { 1, 0x04, 0x04 }, rel2[3] = { 3, 0x04, 0x00 };
-    CHECK(pinnacle_fx2fw_port_write(&c, rel1, 1, ports) == PINNACLE_FX2FW_ERR_REFUSED);
-    CHECK(pinnacle_fx2fw_port_write(&c, rel2, 1, ports) == PINNACLE_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_port_write(&c, rel1, 1, ports) == MARVIN_HW_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_port_write(&c, rel2, 1, ports) == MARVIN_HW_FX2FW_ERR_REFUSED);
     CHECK(f.outs == outs);
-    CHECK(pinnacle_fx2fw_ifclk(&c, 0, &ifc) == PINNACLE_FX2FW_OK && ifc == 0xA3);
-    CHECK(pinnacle_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, ports) == PINNACLE_FX2FW_OK);
-    CHECK(pinnacle_fx2fw_ifclk(&c, 0x04, &ifc) == PINNACLE_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_ifclk(&c, 0, &ifc) == MARVIN_HW_FX2FW_OK && ifc == 0xA3);
+    CHECK(marvin_hw_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, ports) == MARVIN_HW_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_ifclk(&c, 0x04, &ifc) == MARVIN_HW_FX2FW_ERR_ARG);
     /* unknown ports: the client reads them before a 48 MHz request */
     {
         fw_t f2;
-        pinnacle_fx2fw_t c2;
+        marvin_hw_fx2fw_t c2;
         fw_new(&f2, M_OURS, 1);
         f2.port[3] |= 0x04;   /* PD2 driven low */
         client(&c2, &f2);
-        CHECK(pinnacle_fx2fw_ifclk(&c2, FX2FW_IFCLK_48MHZ, NULL) == PINNACLE_FX2FW_OK && c2.ports_known);
+        CHECK(marvin_hw_fx2fw_ifclk(&c2, FX2FW_IFCLK_48MHZ, NULL) == MARVIN_HW_FX2FW_OK && c2.ports_known);
         /* IFCONFIG unknown: the client probes before releasing PRST# */
-        pinnacle_fx2fw_t c3;
+        marvin_hw_fx2fw_t c3;
         client(&c3, &f2);
-        CHECK(pinnacle_fx2fw_line(&c3, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, NULL) == PINNACLE_FX2FW_ERR_REFUSED &&
+        CHECK(marvin_hw_fx2fw_line(&c3, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, NULL) == MARVIN_HW_FX2FW_ERR_REFUSED &&
               c3.ifc_known);
         CHECK(f2.violations == 0);
     }
-    CHECK(pinnacle_fx2fw_i2c_speed(&c, 1, NULL) == PINNACLE_FX2FW_OK && f.i2ctl == 1);
-    CHECK(pinnacle_fx2fw_i2c_speed(&c, 2, NULL) == PINNACLE_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_i2c_speed(&c, 1, NULL) == MARVIN_HW_FX2FW_OK && f.i2ctl == 1);
+    CHECK(marvin_hw_fx2fw_i2c_speed(&c, 2, NULL) == MARVIN_HW_FX2FW_ERR_ARG);
 
     /* I2C */
     int acked = -1;
     uint8_t wr[3] = { 0x10, 0xaa, 0xbb }, rd[2];
-    CHECK(pinnacle_fx2fw_i2c_write(&c, 0x4a, wr, 3, &acked) == PINNACLE_FX2FW_OK && acked == 3);
+    CHECK(marvin_hw_fx2fw_i2c_write(&c, 0x4a, wr, 3, &acked) == MARVIN_HW_FX2FW_OK && acked == 3);
     uint8_t sub = 0x10;
-    CHECK(pinnacle_fx2fw_i2c_read(&c, 0x4a, &sub, 1, rd, 2) == PINNACLE_FX2FW_OK && rd[0] == 0xaa && rd[1] == 0xbb);
-    CHECK(pinnacle_fx2fw_i2c_write(&c, 0x54, NULL, 0, &acked) == PINNACLE_FX2FW_OK && acked == 0);
+    CHECK(marvin_hw_fx2fw_i2c_read(&c, 0x4a, &sub, 1, rd, 2) == MARVIN_HW_FX2FW_OK && rd[0] == 0xaa && rd[1] == 0xbb);
+    CHECK(marvin_hw_fx2fw_i2c_write(&c, 0x54, NULL, 0, &acked) == MARVIN_HW_FX2FW_OK && acked == 0);
     outs = f.outs;
-    CHECK(pinnacle_fx2fw_i2c_write(&c, 0xa2, wr, 3, &acked) == PINNACLE_FX2FW_ERR_REFUSED);
-    CHECK(pinnacle_fx2fw_i2c_write(&c, 0xa0, NULL, 0, &acked) == PINNACLE_FX2FW_ERR_REFUSED);
-    CHECK(pinnacle_fx2fw_i2c_read(&c, 0xa3, &sub, 1, rd, 1) == PINNACLE_FX2FW_ERR_REFUSED);
-    CHECK(pinnacle_fx2fw_i2c_write(&c, 0x10, wr, 3, &acked) == PINNACLE_FX2FW_ERR_REFUSED);
-    CHECK(pinnacle_fx2fw_i2c_read(&c, 0x4a, &sub, 1, rd, 0) == PINNACLE_FX2FW_ERR_ARG);
-    CHECK(pinnacle_fx2fw_i2c_read(&c, 0x4a, &sub, 1, rd, 62) == PINNACLE_FX2FW_ERR_ARG);
-    CHECK(pinnacle_fx2fw_i2c_read(&c, 0x4a, wr, 9, rd, 1) == PINNACLE_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_i2c_write(&c, 0xa2, wr, 3, &acked) == MARVIN_HW_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_i2c_write(&c, 0xa0, NULL, 0, &acked) == MARVIN_HW_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_i2c_read(&c, 0xa3, &sub, 1, rd, 1) == MARVIN_HW_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_i2c_write(&c, 0x10, wr, 3, &acked) == MARVIN_HW_FX2FW_ERR_REFUSED);
+    CHECK(marvin_hw_fx2fw_i2c_read(&c, 0x4a, &sub, 1, rd, 0) == MARVIN_HW_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_i2c_read(&c, 0x4a, &sub, 1, rd, 62) == MARVIN_HW_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_i2c_read(&c, 0x4a, wr, 9, rd, 1) == MARVIN_HW_FX2FW_ERR_ARG);
     CHECK(f.outs == outs);
     f.nack_next = 1;
-    CHECK(pinnacle_fx2fw_i2c_write(&c, 0x4a, wr, 3, &acked) == PINNACLE_FX2FW_ERR_STATUS &&
+    CHECK(marvin_hw_fx2fw_i2c_write(&c, 0x4a, wr, 3, &acked) == MARVIN_HW_FX2FW_ERR_STATUS &&
           c.last_status == FX2FW_ST_NACK && acked == 0);
 
     /* FPGA over EP1 and EP2 */
     static uint8_t rbf[1000];
     for (int i = 0; i < 1000; i++)
         rbf[i] = (uint8_t)i;
-    pinnacle_fx2fw_fpga_t fs;
+    marvin_hw_fx2fw_fpga_t fs;
     int ifclk_before = f.ifclk_ops;
-    /* image identity (pin_images.h): bytes not in the manifest are refused before anything is sent,
+    /* image identity (marvin_images.h): bytes not in the manifest are refused before anything is sent,
      * unless loaded as a development image (MarvinFpgaTool --dev-image; these test bytes) */
     outs = f.outs;
-    CHECK(pinnacle_fx2fw_load_image(&c, 2, 0, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_ERR_IMAGE);
-    CHECK(pinnacle_fx2fw_load_image(&c, 0, 0, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_ERR_IMAGE);
+    CHECK(marvin_hw_fx2fw_load_image(&c, 2, 0, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == MARVIN_HW_FX2FW_ERR_IMAGE);
+    CHECK(marvin_hw_fx2fw_load_image(&c, 0, 0, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == MARVIN_HW_FX2FW_ERR_IMAGE);
     CHECK(f.outs == outs);
     /* acap (design 2): PRST# asserted, 48 MHz, PRST# stays held */
-    CHECK(pinnacle_fx2fw_load_image(&c, 2, 1, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_load_image(&c, 2, 1, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == MARVIN_HW_FX2FW_OK);
     CHECK(fs.state == FX2FW_FPGA_IDLE && fs.remaining == 0 && fs.shifted == 1000 && fs.conf_done == 1);
     CHECK(f.ifclk_ops == ifclk_before + 1 && f.ifconfig == 0xE3);
     CHECK((f.port[3] & 4) && !(f.port[1] & 4));
     /* dv (design 1): 30 MHz, PRST# released after the load */
-    CHECK(pinnacle_fx2fw_load_image(&c, 1, 1, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_load_image(&c, 1, 1, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == MARVIN_HW_FX2FW_OK);
     CHECK(f.ifconfig == 0xA3 && (f.port[1] & 4));
     /* FPGA_STAMP (1.4): none after a load until the host sets it; set, read back; the next BEGIN clears it.
      * The Deluxe build has no room for it: NOT_BUILT, never valid */
 #if BOARD != 0
     {
         int valid = -1;
-        CHECK(pinnacle_fx2fw_fpga_stamp(&c, NULL, &valid, NULL) == PINNACLE_FX2FW_ERR_STATUS && valid == 0 &&
+        CHECK(marvin_hw_fx2fw_fpga_stamp(&c, NULL, &valid, NULL) == MARVIN_HW_FX2FW_ERR_STATUS && valid == 0 &&
               c.last_status == FX2FW_ST_NOT_BUILT);
     }
 #else
     {
-        uint8_t stw[PINNACLE_FX2FW_STAMP_LEN], str[PINNACLE_FX2FW_STAMP_LEN];
+        uint8_t stw[MARVIN_HW_FX2FW_STAMP_LEN], str[MARVIN_HW_FX2FW_STAMP_LEN];
         int valid = -1;
-        for (int i = 0; i < PINNACLE_FX2FW_STAMP_LEN; i++)
+        for (int i = 0; i < MARVIN_HW_FX2FW_STAMP_LEN; i++)
             stw[i] = (uint8_t)(0x40 + i);
-        CHECK(pinnacle_fx2fw_fpga_stamp(&c, NULL, &valid, str) == PINNACLE_FX2FW_OK && valid == 0 && str[0] == 0);
-        CHECK(pinnacle_fx2fw_fpga_stamp(&c, stw, &valid, NULL) == PINNACLE_FX2FW_OK && valid == 1);
-        CHECK(pinnacle_fx2fw_fpga_stamp(&c, NULL, &valid, str) == PINNACLE_FX2FW_OK && valid == 1 &&
+        CHECK(marvin_hw_fx2fw_fpga_stamp(&c, NULL, &valid, str) == MARVIN_HW_FX2FW_OK && valid == 0 && str[0] == 0);
+        CHECK(marvin_hw_fx2fw_fpga_stamp(&c, stw, &valid, NULL) == MARVIN_HW_FX2FW_OK && valid == 1);
+        CHECK(marvin_hw_fx2fw_fpga_stamp(&c, NULL, &valid, str) == MARVIN_HW_FX2FW_OK && valid == 1 &&
               !memcmp(str, stw, sizeof(stw)));
-        CHECK(pinnacle_fx2fw_load_image(&c, 1, 1, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
-        CHECK(pinnacle_fx2fw_fpga_stamp(&c, NULL, &valid, str) == PINNACLE_FX2FW_OK && valid == 0);
+        CHECK(marvin_hw_fx2fw_load_image(&c, 1, 1, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == MARVIN_HW_FX2FW_OK);
+        CHECK(marvin_hw_fx2fw_fpga_stamp(&c, NULL, &valid, str) == MARVIN_HW_FX2FW_OK && valid == 0);
     }
 #endif
-    CHECK(pinnacle_fx2fw_release_prst_for_design(1) && !pinnacle_fx2fw_release_prst_for_design(2) &&
-          !pinnacle_fx2fw_release_prst_for_design(3) && !pinnacle_fx2fw_release_prst_for_design(0xE));
+    CHECK(marvin_hw_fx2fw_release_prst_for_design(1) && !marvin_hw_fx2fw_release_prst_for_design(2) &&
+          !marvin_hw_fx2fw_release_prst_for_design(3) && !marvin_hw_fx2fw_release_prst_for_design(0xE));
     /* a 48 MHz load refused when PRST# cannot be held is not possible via load_image (it asserts);
      * the BEGIN flag itself is checked: */
-    CHECK(pinnacle_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, NULL) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, NULL) == MARVIN_HW_FX2FW_OK);
     outs = f.outs;
-    CHECK(pinnacle_fx2fw_fpga_begin(&c, 10, FX2FW_FPGA_SET_IFCLK | (FX2FW_IFCLK_48MHZ << FX2FW_FPGA_IFCLK_SHIFT), 50,
-                                    NULL, NULL) == PINNACLE_FX2FW_ERR_REFUSED && f.outs == outs);
+    CHECK(marvin_hw_fx2fw_fpga_begin(&c, 10, FX2FW_FPGA_SET_IFCLK | (FX2FW_IFCLK_48MHZ << FX2FW_FPGA_IFCLK_SHIFT), 50,
+                                     NULL, NULL) == MARVIN_HW_FX2FW_ERR_REFUSED && f.outs == outs);
     /* re-review 3: load_image always sends SET_IFCLK (also for a design not in the table) */
-    CHECK(pinnacle_fx2fw_load_image(&c, 9, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_load_image(&c, 9, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == MARVIN_HW_FX2FW_OK);
     CHECK(f.begin_flags >= 0 && (f.begin_flags & FX2FW_FPGA_SET_IFCLK) && f.ifconfig == 0xA3);
-    CHECK(pinnacle_fx2fw_load_image(&c, 1, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_load_image(&c, 1, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == MARVIN_HW_FX2FW_OK);
     CHECK((f.begin_flags & FX2FW_FPGA_SET_IFCLK) && !(f.begin_flags & (FX2FW_IFCLK_VALID << FX2FW_FPGA_IFCLK_SHIFT)));
     /* inherited vendor boot IFCONFIG 0xDF (48 MHz select, IFCLK output off): not "48 MHz" for the
      * PRST# interlock; a BEGIN without SET_IFCLK is refused; load_image switches it while held */
     {
         fw_t f3;
-        pinnacle_fx2fw_t c3;
+        marvin_hw_fx2fw_t c3;
         fw_new(&f3, M_OURS, 1);
         f3.ifconfig = 0xDF;
         client(&c3, &f3);
-        CHECK(pinnacle_fx2fw_line(&c3, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, NULL) == PINNACLE_FX2FW_OK);
-        CHECK(pinnacle_fx2fw_fpga_begin(&c3, 10, 0, 50, NULL, NULL) == PINNACLE_FX2FW_ERR_STATUS &&
+        CHECK(marvin_hw_fx2fw_line(&c3, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, NULL) == MARVIN_HW_FX2FW_OK);
+        CHECK(marvin_hw_fx2fw_fpga_begin(&c3, 10, 0, 50, NULL, NULL) == MARVIN_HW_FX2FW_ERR_STATUS &&
               c3.last_status == FX2FW_ST_STATE);
         int outs3 = f3.outs;
         /* a 30 MHz switch with PRST# released: refused by the client before anything is sent */
-        CHECK(pinnacle_fx2fw_ifclk(&c3, 0, NULL) == PINNACLE_FX2FW_ERR_REFUSED && f3.outs == outs3);
-        CHECK(pinnacle_fx2fw_load_image(&c3, 1, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+        CHECK(marvin_hw_fx2fw_ifclk(&c3, 0, NULL) == MARVIN_HW_FX2FW_ERR_REFUSED && f3.outs == outs3);
+        CHECK(marvin_hw_fx2fw_load_image(&c3, 1, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == MARVIN_HW_FX2FW_OK);
         CHECK(f3.ifconfig == 0xA3 && (f3.begin_flags & FX2FW_FPGA_SET_IFCLK) && (f3.port[1] & 4));
         CHECK(f3.violations == 0);
     }
     ifclk_before = f.ifclk_ops;
-    CHECK(pinnacle_fx2fw_fpga_load(&c, rbf, 1000, 1, -1, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_fpga_load(&c, rbf, 1000, 1, -1, 50, 300, NULL, NULL, &fs) == MARVIN_HW_FX2FW_OK);
     CHECK(f.ep2_bytes == 1000 && fs.shifted == 1000 && f.ifclk_ops == ifclk_before);
-    CHECK(pinnacle_fx2fw_fpga_data(&c, rbf, 10, NULL) == PINNACLE_FX2FW_ERR_STATUS &&
+    CHECK(marvin_hw_fx2fw_fpga_data(&c, rbf, 10, NULL) == MARVIN_HW_FX2FW_ERR_STATUS &&
           c.last_status == FX2FW_ST_STATE);
-    CHECK(pinnacle_fx2fw_fpga_begin(&c, 0, 0, 50, NULL, NULL) == PINNACLE_FX2FW_ERR_ARG);
-    CHECK(pinnacle_fx2fw_fpga_begin(&c, 10, 0x80, 50, NULL, NULL) == PINNACLE_FX2FW_ERR_ARG);
-    CHECK(pinnacle_fx2fw_fpga_data(&c, rbf, 63, NULL) == PINNACLE_FX2FW_ERR_ARG);
-    CHECK(pinnacle_fx2fw_fpga_abort(&c) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_fpga_begin(&c, 0, 0, 50, NULL, NULL) == MARVIN_HW_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_fpga_begin(&c, 10, 0x80, 50, NULL, NULL) == MARVIN_HW_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_fpga_data(&c, rbf, 63, NULL) == MARVIN_HW_FX2FW_ERR_ARG);
+    CHECK(marvin_hw_fx2fw_fpga_abort(&c) == MARVIN_HW_FX2FW_OK);
 
-    CHECK(pinnacle_fx2fw_ifclk_for_design(1) == 0 && pinnacle_fx2fw_ifclk_for_design(0xE) == 0);
-    CHECK(pinnacle_fx2fw_ifclk_for_design(2) == FX2FW_IFCLK_48MHZ && pinnacle_fx2fw_ifclk_for_design(3) == FX2FW_IFCLK_48MHZ);
-    CHECK(pinnacle_fx2fw_ifclk_for_design(9) == 0);
-    CHECK(pinnacle_fx2fw_ifclk_for_design(4) == FX2FW_IFCLK_48MHZ && !pinnacle_fx2fw_release_prst_for_design(4));
+    CHECK(marvin_hw_fx2fw_ifclk_for_design(1) == 0 && marvin_hw_fx2fw_ifclk_for_design(0xE) == 0);
+    CHECK(marvin_hw_fx2fw_ifclk_for_design(2) == FX2FW_IFCLK_48MHZ && marvin_hw_fx2fw_ifclk_for_design(3) == FX2FW_IFCLK_48MHZ);
+    CHECK(marvin_hw_fx2fw_ifclk_for_design(9) == 0);
+    CHECK(marvin_hw_fx2fw_ifclk_for_design(4) == FX2FW_IFCLK_48MHZ && !marvin_hw_fx2fw_release_prst_for_design(4));
 
     CHECK(f.violations == 0);
 }
@@ -1028,23 +1028,23 @@ static void test_client_full(void)
 static void test_client_minimal(void)
 {
     fw_t f;
-    pinnacle_fx2fw_t c;
-    pinnacle_fx2fw_probe_t p;
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fx2fw_probe_t p;
     fw_new(&f, M_OURS, 0);
     client(&c, &f);
-    CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_OK && p.variant == 0 && p.features == 0);
+    CHECK(marvin_hw_fx2fw_probe(&c, 10, &p) == MARVIN_HW_FX2FW_OK && p.variant == 0 && p.features == 0);
     {   /* no ZEROLENIN bit (minimal, or a firmware before 0.6): DV reads clamped to 512 B */
         unsigned tb = 4096, tn = 10;
-        CHECK(!pinnacle_fx2fw_has_zerolenin(&c));
-        CHECK(pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, pinnacle_fx2fw_has_zerolenin(&c), &tb, &tn) == 1 &&
+        CHECK(!marvin_hw_fx2fw_has_zerolenin(&c));
+        CHECK(marvin_hw_mode_usbq_fw(MARVIN_HW_MODE_DV, marvin_hw_fx2fw_has_zerolenin(&c), &tb, &tn) == 1 &&
               tb == 512 && tn == 80);
     }
     uint8_t ports[7];
-    CHECK(pinnacle_fx2fw_port_read(&c, ports) == PINNACLE_FX2FW_ERR_STATUS && c.last_status == FX2FW_ST_NOT_BUILT);
-    CHECK(pinnacle_fx2fw_echo(&c, (const uint8_t *)"abc", 3, NULL) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_port_read(&c, ports) == MARVIN_HW_FX2FW_ERR_STATUS && c.last_status == FX2FW_ST_NOT_BUILT);
+    CHECK(marvin_hw_fx2fw_echo(&c, (const uint8_t *)"abc", 3, NULL) == MARVIN_HW_FX2FW_OK);
     /* no POWER op in the minimal image; the probe still reports the state */
-    CHECK(!pinnacle_fx2fw_has_power(&c) && p.power == (BOARD == 0 ? FX2FW_PWR_ON : FX2FW_PWR_NA));
-    CHECK(pinnacle_fx2fw_power(&c, FX2FW_PWR_STATUS, NULL) == PINNACLE_FX2FW_ERR_STATUS &&
+    CHECK(!marvin_hw_fx2fw_has_power(&c) && p.power == (BOARD == 0 ? FX2FW_PWR_ON : FX2FW_PWR_NA));
+    CHECK(marvin_hw_fx2fw_power(&c, FX2FW_PWR_STATUS, NULL) == MARVIN_HW_FX2FW_ERR_STATUS &&
           c.last_status == FX2FW_ST_NOT_BUILT);
     CHECK(f.violations == 0);
 }
@@ -1057,72 +1057,72 @@ static void fake_sleep(unsigned ms) { slept_ms += ms; }
 static void test_power(void)
 {
     fw_t f;
-    pinnacle_fx2fw_t c;
-    pinnacle_fx2fw_probe_t p;
-    pinnacle_fx2fw_power_t ps;
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fx2fw_probe_t p;
+    marvin_hw_fx2fw_power_t ps;
     fw_new(&f, M_OURS, 1);
     client(&c, &f);
     c.sleep_ms = fake_sleep;
-    CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_OK);
-    CHECK(pinnacle_fx2fw_has_power(&c) == (BOARD == 0));
-    CHECK(!strcmp(pinnacle_fx2fw_power_name(FX2FW_PWR_OFF), "off") && !strcmp(pinnacle_fx2fw_power_name(FX2FW_PWR_NA), "n/a"));
+    CHECK(marvin_hw_fx2fw_probe(&c, 10, &p) == MARVIN_HW_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_has_power(&c) == (BOARD == 0));
+    CHECK(!strcmp(marvin_hw_fx2fw_power_name(FX2FW_PWR_OFF), "off") && !strcmp(marvin_hw_fx2fw_power_name(FX2FW_PWR_NA), "n/a"));
     /* host checks: bad action, nothing sent */
     int outs = f.outs;
-    CHECK(pinnacle_fx2fw_power(&c, 3, NULL) == PINNACLE_FX2FW_ERR_ARG && f.outs == outs);
+    CHECK(marvin_hw_fx2fw_power(&c, 3, NULL) == MARVIN_HW_FX2FW_ERR_ARG && f.outs == outs);
     uint8_t led[5] = { 0x46, 0, 3, 0, 0 };
-    CHECK(pinnacle_fx2fw_xfer(&c, led, 5, NULL, 0, NULL, NULL) == PINNACLE_FX2FW_ERR_REFUSED && f.outs == outs);
+    CHECK(marvin_hw_fx2fw_xfer(&c, led, 5, NULL, 0, NULL, NULL) == MARVIN_HW_FX2FW_ERR_REFUSED && f.outs == outs);
     if (BOARD != 0) {
         CHECK(p.power == FX2FW_PWR_NA);
-        CHECK(pinnacle_fx2fw_power(&c, FX2FW_PWR_STATUS, &ps) == PINNACLE_FX2FW_ERR_STATUS &&
+        CHECK(marvin_hw_fx2fw_power(&c, FX2FW_PWR_STATUS, &ps) == MARVIN_HW_FX2FW_ERR_STATUS &&
               c.last_status == FX2FW_ST_NOT_BUILT);
         return;
     }
     CHECK(p.power == FX2FW_PWR_ON && c.power == FX2FW_PWR_ON);
     /* already on: power_up sends STATUS only, no UP, no wait */
     slept_ms = 0;
-    CHECK(pinnacle_fx2fw_power_up(&c, &ps) == PINNACLE_FX2FW_OK && ps.state == FX2FW_PWR_ON && f.power_ups == 0 &&
+    CHECK(marvin_hw_fx2fw_power_up(&c, &ps) == MARVIN_HW_FX2FW_OK && ps.state == FX2FW_PWR_ON && f.power_ups == 0 &&
           slept_ms == 0);
     /* down: the firmware refuses the load (STATE) and every pin-driving op */
-    CHECK(pinnacle_fx2fw_power_down(&c, &ps) == PINNACLE_FX2FW_OK && ps.state == FX2FW_PWR_OFF && c.power == FX2FW_PWR_OFF);
+    CHECK(marvin_hw_fx2fw_power_down(&c, &ps) == MARVIN_HW_FX2FW_OK && ps.state == FX2FW_PWR_OFF && c.power == FX2FW_PWR_OFF);
     CHECK(!c.ports_known && !c.ifc_known);
     static const uint8_t rbf[100];
-    CHECK(pinnacle_fx2fw_fpga_begin(&c, 100, 0, 50, NULL, NULL) == PINNACLE_FX2FW_ERR_STATUS &&
+    CHECK(marvin_hw_fx2fw_fpga_begin(&c, 100, 0, 50, NULL, NULL) == MARVIN_HW_FX2FW_ERR_STATUS &&
           c.last_status == FX2FW_ST_STATE);
-    CHECK(pinnacle_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, NULL) == PINNACLE_FX2FW_ERR_STATUS &&
+    CHECK(marvin_hw_fx2fw_line(&c, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, NULL) == MARVIN_HW_FX2FW_ERR_STATUS &&
           c.last_status == FX2FW_ST_STATE);
     f.violations = 0;
     /* load_image powers up first (cold: the vendor boot leaves PA1 = 1), waits, then loads */
     slept_ms = 0;
-    pinnacle_fx2fw_fpga_t fs;
-    CHECK(pinnacle_fx2fw_load_image(&c, 1, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+    marvin_hw_fx2fw_fpga_t fs;
+    CHECK(marvin_hw_fx2fw_load_image(&c, 1, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == MARVIN_HW_FX2FW_OK);
     CHECK(f.power == FX2FW_PWR_ON && f.power_ups == 1 && slept_ms == 250 && f.fpga_state == FX2FW_FPGA_IDLE);
     CHECK(f.ifconfig == 0xA3 && (f.port[1] & 4));   /* dv: 30 MHz, PRST# released after the load */
     /* streaming alt: DOWN refused, nothing changes */
     f.alt = 3;
-    CHECK(pinnacle_fx2fw_power_down(&c, &ps) == PINNACLE_FX2FW_ERR_STATUS && c.last_status == FX2FW_ST_STATE &&
+    CHECK(marvin_hw_fx2fw_power_down(&c, &ps) == MARVIN_HW_FX2FW_ERR_STATUS && c.last_status == FX2FW_ST_STATE &&
           f.power == FX2FW_PWR_ON);
     f.alt = 0;
     /* cycle: down, off_ms (default 500 when 0), up + the settle */
     slept_ms = 0;
-    CHECK(pinnacle_fx2fw_power_cycle(&c, 0, &ps) == PINNACLE_FX2FW_OK && ps.state == FX2FW_PWR_ON &&
-          f.power_ups == 2 && slept_ms == PINNACLE_FX2FW_POWER_OFF_MS + 250);
+    CHECK(marvin_hw_fx2fw_power_cycle(&c, 0, &ps) == MARVIN_HW_FX2FW_OK && ps.state == FX2FW_PWR_ON &&
+          f.power_ups == 2 && slept_ms == MARVIN_HW_FX2FW_POWER_OFF_MS + 250);
     slept_ms = 0;
     c.power_settle_ms = 0;
-    CHECK(pinnacle_fx2fw_power_cycle(&c, 1200, &ps) == PINNACLE_FX2FW_OK && slept_ms == 1200 && f.power_ups == 3);
+    CHECK(marvin_hw_fx2fw_power_cycle(&c, 1200, &ps) == MARVIN_HW_FX2FW_OK && slept_ms == 1200 && f.power_ups == 3);
     CHECK(f.violations == 0);
 
     /* every open raises PA3 first (macOS never passes SET_CONFIGURATION on, 15.2) ... */
     f.port[0] &= (uint8_t)~0x08;
     f.port[2] &= (uint8_t)~0x08;
-    pinnacle_fx2fw_t c2;
+    marvin_hw_fx2fw_t c2;
     client(&c2, &f);
-    CHECK(pinnacle_fx2fw_open(&c2, 10, &p) == PINNACLE_FX2FW_OK && (f.port[0] & 0x08) && (f.port[2] & 0x08));
+    CHECK(marvin_hw_fx2fw_open(&c2, 10, &p) == MARVIN_HW_FX2FW_OK && (f.port[0] & 0x08) && (f.port[2] & 0x08));
     /* ... but not into an unpowered FPGA */
-    CHECK(pinnacle_fx2fw_power_down(&c2, NULL) == PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_power_down(&c2, NULL) == MARVIN_HW_FX2FW_OK);
     f.port[0] &= (uint8_t)~0x08;
     client(&c2, &f);
     outs = f.outs;
-    CHECK(pinnacle_fx2fw_open(&c2, 10, &p) == PINNACLE_FX2FW_OK && !(f.port[0] & 0x08) && f.outs == outs + 1);
+    CHECK(marvin_hw_fx2fw_open(&c2, 10, &p) == MARVIN_HW_FX2FW_OK && !(f.port[0] & 0x08) && f.outs == outs + 1);
     CHECK(f.violations == 0);
 }
 
@@ -1132,72 +1132,72 @@ static void test_power(void)
 static void test_audio(void)
 {
     fw_t f;
-    pinnacle_fx2fw_t c;
-    pinnacle_fx2fw_audio_t a;
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fx2fw_audio_t a;
     fw_new(&f, M_OURS, 1);
     client(&c, &f);
     c.sleep_ms = fake_sleep;
-    CHECK(!pinnacle_fx2fw_has_audio(&c));     /* not known before a PROBE */
-    pinnacle_fx2fw_probe_t p;
+    CHECK(!marvin_hw_fx2fw_has_audio(&c));    /* not known before a PROBE */
+    marvin_hw_fx2fw_probe_t p;
     f.alt = 3;
-    CHECK(pinnacle_fx2fw_open(&c, 20, &p) == PINNACLE_FX2FW_OK);
-    CHECK(pinnacle_fx2fw_has_audio(&c) == (BOARD == 0));
+    CHECK(marvin_hw_fx2fw_open(&c, 20, &p) == MARVIN_HW_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_has_audio(&c) == (BOARD == 0));
     if (BOARD != 0) {
         CHECK(f.ops[FX2FW_OP_AUDIO] == 0);    /* never sent to a Deluxe */
-        CHECK(pinnacle_fx2fw_audio(&c, FX2FW_AUDIO_ON, &a) != PINNACLE_FX2FW_OK);
+        CHECK(marvin_hw_fx2fw_audio(&c, FX2FW_AUDIO_ON, &a) != MARVIN_HW_FX2FW_OK);
         return;
     }
     CHECK(f.ops[FX2FW_OP_AUDIO] == 1 && !f.audio_on);
-    CHECK(pinnacle_fx2fw_audio(&c, 3, &a) == PINNACLE_FX2FW_ERR_REFUSED && f.ops[FX2FW_OP_AUDIO] == 1);
+    CHECK(marvin_hw_fx2fw_audio(&c, 3, &a) == MARVIN_HW_FX2FW_ERR_REFUSED && f.ops[FX2FW_OP_AUDIO] == 1);
     f.alt = 0;
-    CHECK(pinnacle_fx2fw_audio(&c, FX2FW_AUDIO_ON, &a) == PINNACLE_FX2FW_ERR_STATUS && c.last_status == FX2FW_ST_STATE);
+    CHECK(marvin_hw_fx2fw_audio(&c, FX2FW_AUDIO_ON, &a) == MARVIN_HW_FX2FW_ERR_STATUS && c.last_status == FX2FW_ST_STATE);
     f.alt = 3;
     f.audio_fill = 60;
-    CHECK(pinnacle_fx2fw_audio(&c, FX2FW_AUDIO_ON, &a) == PINNACLE_FX2FW_OK && a.on == 1 && a.used == 2 && a.max == 9);
+    CHECK(marvin_hw_fx2fw_audio(&c, FX2FW_AUDIO_ON, &a) == MARVIN_HW_FX2FW_OK && a.on == 1 && a.used == 2 && a.max == 9);
     uint8_t ports[7];
     unsigned stale = c.stale_seen;
     for (int i = 0; i < 20; i++)
-        CHECK(pinnacle_fx2fw_port_read(&c, ports) == PINNACLE_FX2FW_OK);
+        CHECK(marvin_hw_fx2fw_port_read(&c, ports) == MARVIN_HW_FX2FW_OK);
     CHECK(c.stale_seen == stale && c.audio_seen >= 20 * 59);
     /* a real stale reply between them still counts */
     f.stale_next = 1;
-    CHECK(pinnacle_fx2fw_port_read(&c, ports) == PINNACLE_FX2FW_OK && c.stale_seen == stale + 1);
+    CHECK(marvin_hw_fx2fw_port_read(&c, ports) == MARVIN_HW_FX2FW_OK && c.stale_seen == stale + 1);
     /* the next program: opens in the middle of it */
-    pinnacle_fx2fw_t c2;
-    pinnacle_fx2fw_io_t io = c.io;
-    pinnacle_fx2fw_init(&c2, &io);
+    marvin_hw_fx2fw_t c2;
+    marvin_hw_fx2fw_io_t io = c.io;
+    marvin_hw_fx2fw_init(&c2, &io);
     c2.power_settle_ms = 0;
     int offs = f.ops[FX2FW_OP_AUDIO];
-    CHECK(pinnacle_fx2fw_open(&c2, 20, &p) == PINNACLE_FX2FW_OK && !f.audio_on);
+    CHECK(marvin_hw_fx2fw_open(&c2, 20, &p) == MARVIN_HW_FX2FW_OK && !f.audio_on);
     CHECK(f.ops[FX2FW_OP_AUDIO] == offs + 1 && c2.stale_seen == 0 && c2.audio_seen > 0);
     CHECK(f.violations == 0);
     /* a firmware that sends nothing but audio: an end, not a hang */
     f.audio_on = 1;
     f.audio_fill = 1 << 30;
-    CHECK(pinnacle_fx2fw_port_read(&c2, ports) != PINNACLE_FX2FW_OK);
+    CHECK(marvin_hw_fx2fw_port_read(&c2, ports) != MARVIN_HW_FX2FW_OK);
 }
 
 static void test_image_clock(void)
 {
     int rel = -1;
-    const pin_image_entry_t *e;
+    const marvin_image_entry_t *e;
     /* a listed 30 MHz entry of a 48 MHz design */
-    pin_image_entry_t slow = { "x", PIN_IMAGE_FPGA, 3, "x", 1, "", 30, 0 };
-    CHECK(pinnacle_fx2fw_image_clock(&slow, 3, &rel) == 0 && rel == 0);
-    if ((e = pin_image_find(PIN_IMAGE_FPGA, "aplay")) != NULL)
-        CHECK(pinnacle_fx2fw_image_clock(e, 3, &rel) == FX2FW_IFCLK_48MHZ && rel == 0);
-    if ((e = pin_image_find(PIN_IMAGE_FPGA, "dv")) != NULL)
-        CHECK(pinnacle_fx2fw_image_clock(e, 1, &rel) == 0 && rel == 1);
+    marvin_image_entry_t slow = { "x", MARVIN_IMAGE_FPGA, 3, "x", 1, "", 30, 0 };
+    CHECK(marvin_hw_fx2fw_image_clock(&slow, 3, &rel) == 0 && rel == 0);
+    if ((e = marvin_image_find(MARVIN_IMAGE_FPGA, "aplay")) != NULL)
+        CHECK(marvin_hw_fx2fw_image_clock(e, 3, &rel) == FX2FW_IFCLK_48MHZ && rel == 0);
+    if ((e = marvin_image_find(MARVIN_IMAGE_FPGA, "dv")) != NULL)
+        CHECK(marvin_hw_fx2fw_image_clock(e, 1, &rel) == 0 && rel == 1);
     /* every listed bitstream has its clock set, 30 or 48 */
-    for (unsigned i = 0; i < pin_images_manifest_count; i++)
-        if (pin_images_manifest[i].kind == PIN_IMAGE_FPGA)
-            CHECK(pin_images_manifest[i].ifclk_mhz == 30 || pin_images_manifest[i].ifclk_mhz == 48);
+    for (unsigned i = 0; i < marvin_images_manifest_count; i++)
+        if (marvin_images_manifest[i].kind == MARVIN_IMAGE_FPGA)
+            CHECK(marvin_images_manifest[i].ifclk_mhz == 30 || marvin_images_manifest[i].ifclk_mhz == 48);
     /* a release at 48 MHz never comes out, even from a wrong entry */
-    pin_image_entry_t bad = { "x", PIN_IMAGE_FPGA, 1, "x", 1, "", 48, 1 };
-    CHECK(pinnacle_fx2fw_image_clock(&bad, 1, &rel) == FX2FW_IFCLK_48MHZ && rel == 0);
+    marvin_image_entry_t bad = { "x", MARVIN_IMAGE_FPGA, 1, "x", 1, "", 48, 1 };
+    CHECK(marvin_hw_fx2fw_image_clock(&bad, 1, &rel) == FX2FW_IFCLK_48MHZ && rel == 0);
     /* unlisted development image: its design's row */
-    CHECK(pinnacle_fx2fw_image_clock(NULL, 3, &rel) == FX2FW_IFCLK_48MHZ && rel == 0);
-    CHECK(pinnacle_fx2fw_image_clock(NULL, 1, &rel) == 0 && rel == 1);
+    CHECK(marvin_hw_fx2fw_image_clock(NULL, 3, &rel) == FX2FW_IFCLK_48MHZ && rel == 0);
+    CHECK(marvin_hw_fx2fw_image_clock(NULL, 1, &rel) == 0 && rel == 1);
     /* unlisted development image (--dev-image): 30 MHz, PRST# held, when its name or its .lint's
      * drive= says 30; a "30" before a suffix counts (round-13 review: araw30_cvbs.rbf loaded at 48) */
     static const char *const at30[] = { "fpga/acap/out/araw30_cvbs.rbf", "araw30.rbf", "acap_diag30.rbf",
@@ -1205,18 +1205,18 @@ static void test_image_clock(void)
                                         "C:\\out\\acap30_t.rbf" };
     for (unsigned i = 0; i < sizeof at30 / sizeof at30[0]; i++) {
         rel = -1;
-        CHECK(pinnacle_fx2fw_dev_image_clock(at30[i], NULL, 4, &rel) == 0 && rel == 0);
+        CHECK(marvin_hw_fx2fw_dev_image_clock(at30[i], NULL, 4, &rel) == 0 && rel == 0);
     }
     static const char *const at48[] = { "fpga/acap/out/araw_cvbs.rbf", "araw_pll_cvbs.rbf", "acap.rbf",
                                         "acap130.rbf", "a30b.rbf", "out30/araw.rbf", "x" };
     for (unsigned i = 0; i < sizeof at48 / sizeof at48[0]; i++)
-        CHECK(pinnacle_fx2fw_dev_image_clock(at48[i], NULL, 4, &rel) == FX2FW_IFCLK_48MHZ && rel == 0);
+        CHECK(marvin_hw_fx2fw_dev_image_clock(at48[i], NULL, 4, &rel) == FX2FW_IFCLK_48MHZ && rel == 0);
     /* the .lint's drive entry: renamed to a name without the token, still 30 MHz */
-    CHECK(pinnacle_fx2fw_dev_image_clock("test.rbf", "araw30", 4, &rel) == 0 && rel == 0);
-    CHECK(pinnacle_fx2fw_dev_image_clock("araw_cvbs.rbf", "araw", 4, &rel) == FX2FW_IFCLK_48MHZ);
-    CHECK(pinnacle_fx2fw_dev_image_clock(NULL, NULL, 4, &rel) == FX2FW_IFCLK_48MHZ);
+    CHECK(marvin_hw_fx2fw_dev_image_clock("test.rbf", "araw30", 4, &rel) == 0 && rel == 0);
+    CHECK(marvin_hw_fx2fw_dev_image_clock("araw_cvbs.rbf", "araw", 4, &rel) == FX2FW_IFCLK_48MHZ);
+    CHECK(marvin_hw_fx2fw_dev_image_clock(NULL, NULL, 4, &rel) == FX2FW_IFCLK_48MHZ);
     /* no token: the design's row (dv: 30 MHz and released) */
-    CHECK(pinnacle_fx2fw_dev_image_clock("dv_dbg.rbf", "dv_dbg", 1, &rel) == 0 && rel == 1);
+    CHECK(marvin_hw_fx2fw_dev_image_clock("dv_dbg.rbf", "dv_dbg", 1, &rel) == 0 && rel == 1);
 }
 
 /* ------------------------------------------------------------------ tunnel I2C binding */
@@ -1224,7 +1224,7 @@ static void test_image_clock(void)
 static void test_tunnel_i2c(void)
 {
     fw_t f;
-    pinnacle_fx2fw_t c;
+    marvin_hw_fx2fw_t c;
     p1394_tunnel_i2c_t bus;
     fw_new(&f, M_OURS, 1);
     client(&c, &f);
@@ -1248,7 +1248,7 @@ static void test_tunnel_i2c(void)
 typedef struct {
     fw_t fw;
     uint8_t ram[0x10000];
-    pinnacle_fx2ram_image_t *live;   /* the descriptors the device returns */
+    marvin_hw_fx2ram_image_t *live;  /* the descriptors the device returns */
     int cpucs, ram_violations, releases, reset_calls, reset_cfg, reset_alt, desc_calls;
     int answer_after_release;        /* 0: our firmware stays silent */
     int corrupt_readback;
@@ -1385,7 +1385,7 @@ static int eeprom_dumps_missing(void)
 
 static void d_sleep(void *user, unsigned ms) { (void)user; (void)ms; }
 
-static pinnacle_fx2ram_image_t *load_c2(const char *name)
+static marvin_hw_fx2ram_image_t *load_c2(const char *name)
 {
     static uint8_t buf[0x10000];
     char path[1024];
@@ -1398,9 +1398,9 @@ static pinnacle_fx2ram_image_t *load_c2(const char *name)
     }
     size_t n = fread(buf, 1, sizeof(buf), fp);
     fclose(fp);
-    pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new();
+    marvin_hw_fx2ram_image_t *img = marvin_hw_fx2ram_image_new();
     char why[200];
-    if (pinnacle_fx2ram_parse_c2(buf, n, 0x4000, img, why, sizeof(why)) != PINNACLE_FX2RAM_OK) {
+    if (marvin_hw_fx2ram_parse_c2(buf, n, 0x4000, img, why, sizeof(why)) != MARVIN_HW_FX2RAM_OK) {
         printf("FAIL: %s: %s\n", name, why);
         failures++;
         free(img);
@@ -1411,12 +1411,12 @@ static pinnacle_fx2ram_image_t *load_c2(const char *name)
 
 typedef struct {
     fakedev_t *d;
-    pinnacle_fx2fw_t c;
-    pinnacle_fx2ram_t ram;
-    pinnacle_fx2fw_host_io_t hio;
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fx2ram_t ram;
+    marvin_hw_fx2fw_host_io_t hio;
 } rig_t;
 
-static void rig(rig_t *r, fakedev_t *d, pinnacle_fx2ram_image_t *live, int fw_mode)
+static void rig(rig_t *r, fakedev_t *d, marvin_hw_fx2ram_image_t *live, int fw_mode)
 {
     memset(d, 0, sizeof(*d));
     fw_new(&d->fw, fw_mode, 0);
@@ -1424,19 +1424,19 @@ static void rig(rig_t *r, fakedev_t *d, pinnacle_fx2ram_image_t *live, int fw_mo
     d->answer_after_release = 1;
     memcpy(d->ram, live->mem, 0x4000);   /* the vendor firmware runs from RAM */
     r->d = d;
-    pinnacle_fx2fw_io_t io = { fw_out, fw_in, fw_ep2, &d->fw };
-    pinnacle_fx2fw_init(&r->c, &io);
-    pinnacle_fx2ram_io_t rio = { d_ctrl_out, d_ctrl_in, NULL, NULL, d };
-    pinnacle_fx2ram_init(&r->ram, &rio, 0x4000);
+    marvin_hw_fx2fw_io_t io = { fw_out, fw_in, fw_ep2, &d->fw };
+    marvin_hw_fx2fw_init(&r->c, &io);
+    marvin_hw_fx2ram_io_t rio = { d_ctrl_out, d_ctrl_in, NULL, NULL, d };
+    marvin_hw_fx2ram_init(&r->ram, &rio, 0x4000);
     r->ram.settle_ms = 0;
-    pinnacle_fx2fw_host_io_t h = { d_getdesc, d_hs, d_guid, d_reset, d_sleep, d };
+    marvin_hw_fx2fw_host_io_t h = { d_getdesc, d_hs, d_guid, d_reset, d_sleep, d };
     r->hio = h;
 }
 
-static void test_desc_walk(const pinnacle_fx2ram_image_t *img)
+static void test_desc_walk(const marvin_hw_fx2ram_image_t *img)
 {
-    pinnacle_fx2fw_desc_t ds[16];
-    int n = pinnacle_fx2fw_desc_walk(img, ds, 16);
+    marvin_hw_fx2fw_desc_t ds[16];
+    int n = marvin_hw_fx2fw_desc_walk(img, ds, 16);
     CHECK(n == 7);
     if (n == 7) {
         CHECK(ds[0].type == 1 && ds[0].addr == 0x60 && ds[0].len == 18);
@@ -1448,28 +1448,28 @@ static void test_desc_walk(const pinnacle_fx2ram_image_t *img)
 }
 
 #if BOARD == 0
-static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2ram_image_t *ee500,
-                                   const pinnacle_fx2ram_image_t *ours, const char *label)
+static void test_takeover_marvin56(marvin_hw_fx2ram_image_t *ee700, marvin_hw_fx2ram_image_t *ee500,
+                                   const marvin_hw_fx2ram_image_t *ours, const char *label)
 {
     printf("takeover with %s\n", label);
     fakedev_t *d = calloc(1, sizeof(fakedev_t));
     rig_t r;
-    pinnacle_fx2fw_takeover_opts_t o;
-    pinnacle_fx2fw_takeover_report_t rep;
+    marvin_hw_fx2fw_takeover_opts_t o;
+    marvin_hw_fx2fw_takeover_report_t rep;
 
     /* the 700: vendor first, GUID, compare, load, reset state, stale reply drained, probe */
     rig(&r, d, ee700, M_VENDOR);
-    pinnacle_fx2fw_takeover_defaults(&o);
+    marvin_hw_fx2fw_takeover_defaults(&o);
     o.board = 0;
     o.image_board = 0;
     o.pid = 0x0212;
     o.want_alt = 3;
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    marvin_hw_fx2fw_err_t e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
     if (e)
         printf("  %s\n", rep.msg);
-    CHECK(e == PINNACLE_FX2FW_OK);
+    CHECK(e == MARVIN_HW_FX2FW_OK);
     CHECK(rep.vendor_before && rep.vendor_version == 0x65 && rep.guid_ok && rep.desc_ok && rep.desc_bytes > 300);
-    CHECK(rep.guid_src == PINNACLE_FX2FW_GUID_FROM_VENDOR);
+    CHECK(rep.guid_src == MARVIN_HW_FX2FW_GUID_FROM_VENDOR);
     CHECK(rep.load.released && rep.reset_state_ok && rep.probe_ok && rep.probe.board == 0);
     CHECK(rep.drained >= 1);
     CHECK(d->reset_calls == 1 && d->reset_cfg == 1 && d->reset_alt == 3 && rep.probe.alt == 3);
@@ -1483,57 +1483,57 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
     CHECK(rep.msg[0] == 0 && !rep.power_unexpected);
     {   /* review S3: the image id of the unpatched image in the INFO block (default on) */
         uint8_t iid[8];
-        pinnacle_fx2fw_image_id(ours, iid);
-        CHECK(!memcmp(d->ram + FX2FW_INFO_ADDR + PINNACLE_FX2FW_INFO_OFF_IMAGE_ID, iid, 8));
-        CHECK(pinnacle_fx2fw_info_has_image_id(d->ram + FX2FW_INFO_ADDR, iid));
+        marvin_hw_fx2fw_image_id(ours, iid);
+        CHECK(!memcmp(d->ram + FX2FW_INFO_ADDR + MARVIN_HW_FX2FW_INFO_OFF_IMAGE_ID, iid, 8));
+        CHECK(marvin_hw_fx2fw_info_has_image_id(d->ram + FX2FW_INFO_ADDR, iid));
     }
 
     /* the 500: PID and power come from its live descriptors */
     rig(&r, d, ee500, M_VENDOR);
     o.pid = 0x0213;
     o.want_alt = 0;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_OK);
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == MARVIN_HW_FX2FW_OK);
     CHECK(d->ram[0x6A] == 0x13 && d->ram[0x84] == 0x96 && rep.hs_power == 0x96 && !rep.power_unexpected);
 
     /* compare only: nothing written */
     rig(&r, d, ee700, M_VENDOR);
     o.pid = 0x0212;
     o.compare_only = 1;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_OK && rep.desc_ok && d->norder == 0 && d->desc_calls > 0);
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == MARVIN_HW_FX2FW_OK && rep.desc_ok && d->norder == 0 && d->desc_calls > 0);
     o.compare_only = 0;
 
     /* a descriptor that differs: refused, CPUCS never written */
-    pinnacle_fx2ram_image_t *bad = pinnacle_fx2ram_image_new();
+    marvin_hw_fx2ram_image_t *bad = marvin_hw_fx2ram_image_new();
     memcpy(bad, ee700, sizeof(*bad));
     bad->mem[0x150] ^= 0x01;   /* a character of the manufacturer string */
     rig(&r, d, bad, M_VENDOR);
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_ERR_DESC && d->norder == 0 && strstr(rep.msg, "not loading") && !rep.vendor_gone);
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == MARVIN_HW_FX2FW_ERR_DESC && d->norder == 0 && strstr(rep.msg, "not loading") && !rep.vendor_gone);
     free(bad);
 
     /* PID mismatch (the unit was opened as another model) */
     rig(&r, d, ee700, M_VENDOR);
     o.pid = 0x0213;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_ERR_MODEL && d->norder == 0);
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == MARVIN_HW_FX2FW_ERR_MODEL && d->norder == 0);
     o.pid = 0x0212;
 
     /* image for the other board */
     rig(&r, d, ee700, M_VENDOR);
     o.image_board = 1;
-    CHECK(pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep) == PINNACLE_FX2FW_ERR_MODEL);
+    CHECK(marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep) == MARVIN_HW_FX2FW_ERR_MODEL);
     o.image_board = 0;
 
     /* nothing answers before: not loaded */
     rig(&r, d, ee700, M_SILENT);
-    CHECK(pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep) == PINNACLE_FX2FW_ERR_TIMEOUT &&
+    CHECK(marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep) == MARVIN_HW_FX2FW_ERR_TIMEOUT &&
           d->norder == 0);
 
     /* our firmware already runs: nothing loaded unless reload */
     rig(&r, d, ee700, M_OURS);
-    CHECK(pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep) == PINNACLE_FX2FW_OK && rep.ours_before &&
+    CHECK(marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep) == MARVIN_HW_FX2FW_OK && rep.ours_before &&
           d->norder == 0);
 
     /* reload over ours: the GUID comes from the running firmware's INFO block (no vendor op: the
@@ -1544,10 +1544,10 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
     memcpy(d->fw.info + FX2FW_INFO_OFF_GUID, old_guid, 8);
     o.reload = 1;
     g_vendor_guid_calls = 0;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
     if (e)
         printf("  %s\n", rep.msg);
-    CHECK(e == PINNACLE_FX2FW_OK && rep.ours_before && rep.guid_ok && rep.guid_src == PINNACLE_FX2FW_GUID_FROM_INFO);
+    CHECK(e == MARVIN_HW_FX2FW_OK && rep.ours_before && rep.guid_ok && rep.guid_src == MARVIN_HW_FX2FW_GUID_FROM_INFO);
     CHECK(!memcmp(rep.guid, old_guid, 8) && g_vendor_guid_calls == 0);
     CHECK(!memcmp(d->ram + FX2FW_INFO_ADDR + FX2FW_INFO_OFF_GUID, old_guid, 8));
     CHECK(!memcmp(d->fw.info + FX2FW_INFO_OFF_GUID, old_guid, 8));
@@ -1557,13 +1557,13 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
      * all-zero GUID stashed) */
     rig(&r, d, ee700, M_OURS);
     memcpy(d->fw.info, FX2FW_INFO_MAGIC, 4);
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_ERR_REFUSED && d->norder == 0 && !rep.vendor_gone && strstr(rep.msg, "no GUID"));
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == MARVIN_HW_FX2FW_ERR_REFUSED && d->norder == 0 && !rep.vendor_gone && strstr(rep.msg, "no GUID"));
     /* ... unless no GUID was asked for */
     rig(&r, d, ee700, M_OURS);
     o.read_guid = 0;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_OK && !rep.guid_ok && rep.guid_src == PINNACLE_FX2FW_GUID_FROM_NONE);
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == MARVIN_HW_FX2FW_OK && !rep.guid_ok && rep.guid_src == MARVIN_HW_FX2FW_GUID_FROM_NONE);
     o.read_guid = 1;
     o.reload = 0;
 
@@ -1574,11 +1574,11 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
     memcpy(d->fw.info, FX2FW_INFO_MAGIC, 4);
     memcpy(d->fw.info + FX2FW_INFO_OFF_GUID, old_guid, 8);
     o.reload = 1;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
     if (e)
         printf("  %s\n", rep.msg);
-    CHECK(e == PINNACLE_FX2FW_OK && rep.ours_before && rep.ours_other && rep.other_fw_major == 1);
-    CHECK(rep.guid_ok && rep.guid_src == PINNACLE_FX2FW_GUID_FROM_INFO && !memcmp(rep.guid, old_guid, 8));
+    CHECK(e == MARVIN_HW_FX2FW_OK && rep.ours_before && rep.ours_other && rep.other_fw_major == 1);
+    CHECK(rep.guid_ok && rep.guid_src == MARVIN_HW_FX2FW_GUID_FROM_INFO && !memcmp(rep.guid, old_guid, 8));
     CHECK(!memcmp(d->ram + FX2FW_INFO_ADDR + FX2FW_INFO_OFF_GUID, old_guid, 8));
     CHECK(!strcmp(d->order, "HwrRS") && rep.probe_ok);
     /* ... without --reload: refused, nothing touched */
@@ -1587,56 +1587,56 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
     memcpy(d->fw.info, FX2FW_INFO_MAGIC, 4);
     memcpy(d->fw.info + FX2FW_INFO_OFF_GUID, old_guid, 8);
     o.reload = 0;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_ERR_PROTO && d->norder == 0 && rep.ours_other && strstr(rep.msg, "--reload"));
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == MARVIN_HW_FX2FW_ERR_PROTO && d->norder == 0 && rep.ours_other && strstr(rep.msg, "--reload"));
     /* ... and a reply too short to carry the versions is not "ours", reload or not */
     rig(&r, d, ee700, M_OURS);
-    d->fw.probe_len = PINNACLE_FX2FW_PROBE_MIN_LEN - 1;
+    d->fw.probe_len = MARVIN_HW_FX2FW_PROBE_MIN_LEN - 1;
     o.reload = 1;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_ERR_PROTO && d->norder == 0 && !rep.ours_before);
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == MARVIN_HW_FX2FW_ERR_PROTO && d->norder == 0 && !rep.ours_before);
     o.reload = 0;
     /* the short reply is only for the reload: the ordinary probe still refuses it */
     rig(&r, d, ee700, M_OURS);
     d->fw.probe_len = 23;
-    pinnacle_fx2fw_probe_t pp;
-    CHECK(pinnacle_fx2fw_probe(&r.c, 20, &pp) == PINNACLE_FX2FW_ERR_PROTO && pp.ours_other && !pp.ours &&
-          pp.reply_len == 23 && r.c.board == PINNACLE_FX2FW_BOARD_UNKNOWN);
+    marvin_hw_fx2fw_probe_t pp;
+    CHECK(marvin_hw_fx2fw_probe(&r.c, 20, &pp) == MARVIN_HW_FX2FW_ERR_PROTO && pp.ours_other && !pp.ours &&
+          pp.reply_len == 23 && r.c.board == MARVIN_HW_FX2FW_BOARD_UNKNOWN);
 
     /* the vendor op answers with an all-zero GUID: not taken as one */
     rig(&r, d, ee700, M_VENDOR);
     g_vendor_guid_zero = 1;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
     g_vendor_guid_zero = 0;
-    CHECK(e == PINNACLE_FX2FW_OK && !rep.guid_ok && rep.guid_src == PINNACLE_FX2FW_GUID_FROM_NONE);
+    CHECK(e == MARVIN_HW_FX2FW_OK && !rep.guid_ok && rep.guid_src == MARVIN_HW_FX2FW_GUID_FROM_NONE);
 
     /* the same with require_guid (the app's bring-up): refused before anything is written */
     rig(&r, d, ee700, M_VENDOR);
     g_vendor_guid_zero = 1;
     o.require_guid = 1;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
     o.require_guid = 0;
     g_vendor_guid_zero = 0;
-    CHECK(e == PINNACLE_FX2FW_ERR_REFUSED && !rep.vendor_gone && !rep.load.released && strstr(rep.msg, "GUID"));
+    CHECK(e == MARVIN_HW_FX2FW_ERR_REFUSED && !rep.vendor_gone && !rep.load.released && strstr(rep.msg, "GUID"));
 
     /* read-back mismatch: held, replug message */
     rig(&r, d, ee700, M_VENDOR);
     d->corrupt_readback = 1;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_ERR_LOAD && r.ram.held && rep.vendor_gone && strstr(rep.msg, "Replug"));
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == MARVIN_HW_FX2FW_ERR_LOAD && r.ram.held && rep.vendor_gone && strstr(rep.msg, "Replug"));
     CHECK(d->releases == 0 && d->reset_calls == 0);
-    pinnacle_fx2ram_release(&r.ram);   /* drop the process-wide guard for the next case */
+    marvin_hw_fx2ram_release(&r.ram);  /* drop the process-wide guard for the next case */
 
     /* no answer after the release */
     rig(&r, d, ee700, M_VENDOR);
     d->answer_after_release = 0;
-    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_ERR_TIMEOUT && rep.load.released && strstr(rep.msg, "Replug"));
+    e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == MARVIN_HW_FX2FW_ERR_TIMEOUT && rep.load.released && strstr(rep.msg, "Replug"));
 
     /* without the GUID option */
     rig(&r, d, ee700, M_VENDOR);
     o.read_guid = 0;
-    CHECK(pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep) == PINNACLE_FX2FW_OK && !rep.guid_ok);
+    CHECK(marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep) == MARVIN_HW_FX2FW_OK && !rep.guid_ok);
     CHECK(d->ram[FX2FW_INFO_ADDR + FX2FW_INFO_OFF_GUID + 4] == 0);
     free(d);
 }
@@ -1644,24 +1644,24 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
 #endif
 
 #if BOARD == 1
-static void test_takeover_deluxe(const pinnacle_fx2ram_image_t *ours)
+static void test_takeover_deluxe(const marvin_hw_fx2ram_image_t *ours)
 {
     printf("takeover (Deluxe, re-enumerates)\n");
     fakedev_t *d = calloc(1, sizeof(fakedev_t));
     rig_t r;
-    pinnacle_fx2fw_takeover_opts_t o;
-    pinnacle_fx2fw_takeover_report_t rep;
-    pinnacle_fx2ram_image_t *live = pinnacle_fx2ram_image_new();
+    marvin_hw_fx2fw_takeover_opts_t o;
+    marvin_hw_fx2fw_takeover_report_t rep;
+    marvin_hw_fx2ram_image_t *live = marvin_hw_fx2ram_image_new();
     memcpy(live, ours, sizeof(*live));   /* the vendor's Deluxe descriptors = ours (doc section 9) */
     rig(&r, d, live, M_VENDOR);
-    pinnacle_fx2fw_takeover_defaults(&o);
+    marvin_hw_fx2fw_takeover_defaults(&o);
     o.board = 1;
     o.image_board = 1;
     o.pid = 0x0206;
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    marvin_hw_fx2fw_err_t e = marvin_hw_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
     if (e)
         printf("  %s\n", rep.msg);
-    CHECK(e == PINNACLE_FX2FW_OK && rep.reenumerating && rep.desc_ok && d->reset_calls == 0);
+    CHECK(e == MARVIN_HW_FX2FW_OK && rep.reenumerating && rep.desc_ok && d->reset_calls == 0);
     CHECK(d->ram[0x6A] == 0x06 && d->ram[0x84] == 0x00);
     free(live);
     free(d);
@@ -1672,51 +1672,51 @@ static void test_takeover_deluxe(const pinnacle_fx2ram_image_t *ours)
 /* review S3: the image id (no EEPROM dumps needed: synthetic images) */
 static void test_image_id(void)
 {
-    pinnacle_fx2ram_image_t *a = pinnacle_fx2ram_image_new(), *b = pinnacle_fx2ram_image_new();
+    marvin_hw_fx2ram_image_t *a = marvin_hw_fx2ram_image_new(), *b = marvin_hw_fx2ram_image_new();
     uint8_t ia[8], ib[8], info[32];
     for (unsigned i = 0; i < 0x1000; i++) {
         a->mem[i] = (uint8_t)(i * 7);
         a->used[i] = 1;
     }
     memcpy(b, a, sizeof(*a));
-    pinnacle_fx2fw_image_id(a, ia);
+    marvin_hw_fx2fw_image_id(a, ia);
     /* the INFO block (GUID, PID, the id itself) does not change it */
-    pinnacle_fx2fw_fill_info(b, 1, 0, (const uint8_t *)"\x01\x02\x03\x04\x05\x06\x07\x08", 0x0212);
-    pinnacle_fx2fw_info_set_image_id(b, ia);
-    pinnacle_fx2fw_image_id(b, ib);
+    marvin_hw_fx2fw_fill_info(b, 1, 0, (const uint8_t *)"\x01\x02\x03\x04\x05\x06\x07\x08", 0x0212);
+    marvin_hw_fx2fw_info_set_image_id(b, ia);
+    marvin_hw_fx2fw_image_id(b, ib);
     CHECK(!memcmp(ia, ib, 8));
     memcpy(info, b->mem + FX2FW_INFO_ADDR, 32);
-    CHECK(pinnacle_fx2fw_info_has_image_id(info, ia));
+    CHECK(marvin_hw_fx2fw_info_has_image_id(info, ia));
     CHECK(!memcmp(info + FX2FW_INFO_OFF_GUID, "\x01\x02\x03\x04\x05\x06\x07\x08", 8));
     /* one code byte, or one more used byte, changes it */
     b->mem[0x123] ^= 1;
-    pinnacle_fx2fw_image_id(b, ib);
+    marvin_hw_fx2fw_image_id(b, ib);
     CHECK(memcmp(ia, ib, 8) != 0);
     b->mem[0x123] ^= 1;
     b->used[0x1000] = 1;
-    pinnacle_fx2fw_image_id(b, ib);
+    marvin_hw_fx2fw_image_id(b, ib);
     CHECK(memcmp(ia, ib, 8) != 0);
     /* an INFO block without it (a load that did not stamp one, or not ours) */
-    memset(info + PINNACLE_FX2FW_INFO_OFF_IMAGE_ID, 0, 8);
-    CHECK(!pinnacle_fx2fw_info_has_image_id(info, ia));
-    memcpy(info + PINNACLE_FX2FW_INFO_OFF_IMAGE_ID, ia, 8);
+    memset(info + MARVIN_HW_FX2FW_INFO_OFF_IMAGE_ID, 0, 8);
+    CHECK(!marvin_hw_fx2fw_info_has_image_id(info, ia));
+    memcpy(info + MARVIN_HW_FX2FW_INFO_OFF_IMAGE_ID, ia, 8);
     info[0] = 'X';
-    CHECK(!pinnacle_fx2fw_info_has_image_id(info, ia));
+    CHECK(!marvin_hw_fx2fw_info_has_image_id(info, ia));
     free(a);
     free(b);
     /* the bring-up's I2C speed per model: 400 kHz everywhere since fw 0.7 (the Deluxe's ST M24C01-W at
      * 3.3 V with 2.7 kOhm pull-ups, owner 2026-12-19); [USB] deluxe_i2c_khz=100 is the Deluxe's fallback */
-    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0206)) == 400);
-    CHECK(pinnacle_bringup_i2c_khz_opt(pinnacle_model_lookup(0x0206), 0) == 400);
-    CHECK(pinnacle_bringup_i2c_khz_opt(pinnacle_model_lookup(0x0206), 100) == 100);
-    CHECK(pinnacle_bringup_i2c_khz_opt(pinnacle_model_lookup(0x0206), 400) == 400);
-    CHECK(pinnacle_bringup_i2c_khz_opt(pinnacle_model_lookup(0x0206), 250) == 400);
-    CHECK(pinnacle_bringup_i2c_khz_opt(pinnacle_model_lookup(0x0213), 100) == 400);  /* Deluxe only */
-    CHECK(pinnacle_bringup_i2c_khz_opt(NULL, 100) == 400);
-    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0213)) == 400);
-    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0223)) == 400);
-    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0212)) == 400);
-    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0224)) == 400);
+    CHECK(marvin_hw_bringup_i2c_khz(marvin_hw_model_lookup(0x0206)) == 400);
+    CHECK(marvin_hw_bringup_i2c_khz_opt(marvin_hw_model_lookup(0x0206), 0) == 400);
+    CHECK(marvin_hw_bringup_i2c_khz_opt(marvin_hw_model_lookup(0x0206), 100) == 100);
+    CHECK(marvin_hw_bringup_i2c_khz_opt(marvin_hw_model_lookup(0x0206), 400) == 400);
+    CHECK(marvin_hw_bringup_i2c_khz_opt(marvin_hw_model_lookup(0x0206), 250) == 400);
+    CHECK(marvin_hw_bringup_i2c_khz_opt(marvin_hw_model_lookup(0x0213), 100) == 400);  /* Deluxe only */
+    CHECK(marvin_hw_bringup_i2c_khz_opt(NULL, 100) == 400);
+    CHECK(marvin_hw_bringup_i2c_khz(marvin_hw_model_lookup(0x0213)) == 400);
+    CHECK(marvin_hw_bringup_i2c_khz(marvin_hw_model_lookup(0x0223)) == 400);
+    CHECK(marvin_hw_bringup_i2c_khz(marvin_hw_model_lookup(0x0212)) == 400);
+    CHECK(marvin_hw_bringup_i2c_khz(marvin_hw_model_lookup(0x0224)) == 400);
 }
 
 int main(void)
@@ -1738,7 +1738,7 @@ int main(void)
     test_image_clock();
     test_tunnel_i2c();
 
-    pinnacle_fx2ram_image_t *ee700 = load_c2("ee700.bin"), *ee500 = load_c2("ee500.bin");
+    marvin_hw_fx2ram_image_t *ee700 = load_c2("ee700.bin"), *ee500 = load_c2("ee500.bin");
     if (ee700 && ee500) {
         test_desc_walk(ee700);
 #if BOARD == 0
@@ -1746,14 +1746,14 @@ int main(void)
         test_takeover_marvin56(ee700, ee500, ee700, "ee700.bin as the image");
 #endif
     }
-    printf("embedded images: %d\n", pinnacle_fx2fw_embedded_count());
-    pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new();
+    printf("embedded images: %d\n", marvin_hw_fx2fw_embedded_count());
+    marvin_hw_fx2ram_image_t *img = marvin_hw_fx2ram_image_new();
     for (int v = 0; v <= 1; v++) {
-        const pinnacle_fx2fw_blob_t *b = pinnacle_fx2fw_embedded(BOARD, v);
+        const marvin_hw_fx2fw_blob_t *b = marvin_hw_fx2fw_embedded(BOARD, v);
         if (!b)
             continue;
         /* code end of the unit's RAM: the 500/700 build uses the FX2LP's 16 KB */
-        CHECK(pinnacle_fx2fw_image_from_blob(b, BOARD == 0 ? 0x4000 : 0x2000, img) == PINNACLE_FX2FW_OK);
+        CHECK(marvin_hw_fx2fw_image_from_blob(b, BOARD == 0 ? 0x4000 : 0x2000, img) == MARVIN_HW_FX2FW_OK);
         test_desc_walk(img);
         CHECK(!memcmp(img->mem + FX2FW_INFO_ADDR, "MCIB", 4));
 #if BOARD == 0
@@ -1763,9 +1763,9 @@ int main(void)
         test_takeover_deluxe(img);
 #endif
     }
-    if (pinnacle_fx2fw_embedded_count()) {
-        CHECK(pinnacle_fx2fw_embedded_count() == 4);
-        CHECK(pinnacle_fx2fw_embedded(0, 0) && pinnacle_fx2fw_embedded(1, 1));
+    if (marvin_hw_fx2fw_embedded_count()) {
+        CHECK(marvin_hw_fx2fw_embedded_count() == 4);
+        CHECK(marvin_hw_fx2fw_embedded(0, 0) && marvin_hw_fx2fw_embedded(1, 1));
     }
     free(img);
     free(ee700);

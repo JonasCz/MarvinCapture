@@ -3,9 +3,9 @@
 What the core does between opening a unit and receiving the first stream byte. Since
 2026-12-19 the app uses only our own FX2 firmware and our own FPGA images: no vendor firmware
 or bitstream is loaded or shipped. The open path is in
-[`src/core/pinnacle_bringup.h`](../../src/core/pinnacle_bringup.h) (firmware and image),
-[`src/core/pinnacle_mode.h`](../../src/core/pinnacle_mode.h) (which image a mode takes) and
-[`src/engine/pin_dvlink.h`](../../src/engine/pin_dvlink.h) (the DV link). The vendor bring-up this
+[`src/core/marvin_hw_bringup.h`](../../src/core/marvin_hw_bringup.h) (firmware and image),
+[`src/core/marvin_hw_mode.h`](../../src/core/marvin_hw_mode.h) (which image a mode takes) and
+[`src/engine/marvin_dvlink.h`](../../src/engine/marvin_dvlink.h) (the DV link). The vendor bring-up this
 page used to describe is kept at the end as reference.
 
 ## The open path
@@ -25,11 +25,11 @@ page used to describe is kept at the end as reference.
    is held and our images' outputs are cleared.
 4. **GUID.** Read from the firmware's INFO block (the Deluxe: from its ID EEPROM over I2C).
    Without it the FireWire side uses a fallback GUID (a warning in the log).
-5. **The image for the mode** (`pinnacle_mode.h`): `dv` for DV/HDV capture; `acap` / `araw`
+5. **The image for the mode** (`marvin_hw_mode.h`): `dv` for DV/HDV capture; `acap` / `araw`
    for analog capture and `aplay` for analog playout (models with analog out only), not wired
-   into the session yet; `dvout` for DV/HDV playout (`pin_dvplay_*`, `MarvinPlayoutDV`). The file is looked for in the image
+   into the session yet; `dvout` for DV/HDV playout (`marvin_dvplay_*`, `MarvinPlayoutDV`). The file is looked for in the image
    folders ([usage.md](../usage.md#fpga-images-and-firmware)) and checked against the hash manifest
-   (`src/core/pin_images_manifest.c`: size and SHA-256). Any other file is refused. Within a
+   (`src/core/marvin_images_manifest.c`: size and SHA-256). Any other file is refused. Within a
    session, an image that already runs for the mode is not loaded again.
 6. **POWER cycle.** Before the first image load of an open that loaded our firmware, the FPGA's
    power is cycled: the FPGA starts clean and the FW3226 forgets a GUID a vendor driver wrote
@@ -39,18 +39,18 @@ page used to describe is kept at the end as reference.
    48 MHz for `acap`, `araw`, `aplay`), the bitstream sent over EP1.
    PRST# is released after the load only for `dv` (at 30 MHz). Then the image's identity
    registers 00-03 are read back (magic `4D`, design id); a mismatch fails the open.
-8. **DV link up** (`pin_dvlink_up`): alt setting 3, PA3 low (the image's I2C block running), the
+8. **DV link up** (`marvin_dvlink_up`): alt setting 3, PA3 low (the image's I2C block running), the
    `dv` image's identity, event set-up, a USB reader thread on EP 0x82 + EP 0x86, the streams
    on, the PCI tunnel attached. The host then runs the whole OHCI 1.1 bring-up of the FW3226
    through the tunnel (`p1394_link_init`: soft reset, LPS, self-ID buffer, config ROM, AR and AT
    contexts, the GUID into the FW3226, link enable, bus reset). Details:
    [host-1394.md](host-1394.md),
    [fpga-dv.md](fpga-dv.md#isochronous-receive).
-9. **The source** (`pin_dvlink_find_source`): the first other node with an oMPR, its name from
+9. **The source** (`marvin_dvlink_find_source`): the first other node with an oMPR, its name from
    its config ROM, our point-to-point connection on its oPCR[0], the channel from the oPCR (see
    "The camera" below).
 10. **Isochronous receive** on that channel. The image's records (stream 1) go to the session's
-    frame assembler (`pin_dvunits.h`). A watchdog restarts a receive context that lost sync,
+    frame assembler (`marvin_dvunits.h`). A watchdog restarts a receive context that lost sync,
     died or went silent. A bus reset restores the connection within 1 s (IEC 61883-1).
 
 **Closing.** Receive off, the connection released, the link off, the image's PCI layer off, the
@@ -63,7 +63,7 @@ bring-up took about 5.4 s from a cold start.
 
 ## The camera
 
-The host 1394 stack (`src/core/pinnacle_1394.c`) finds and connects to the camera the same way
+The host 1394 stack (`src/core/marvin_hw_1394.c`) finds and connects to the camera the same way
 over our `dv` image as it did over the vendor bitstream.
 
 | step | how |
@@ -224,7 +224,7 @@ switch.
 | RAM `0x1180`, `0x1190` | `280c9000 00807000 00801191 00009000` and `…00801181…` | Two INPUT_MORE descriptors filling the same 36 KiB buffer (`0x807000`–`0x80ffff`), branching to each other: "listen forever". Bit 23 is set on every address of this path, apparently selecting the memory that is forwarded to EP 0x88. |
 | IR0.CommandPtr, ContextControlSet | `0x00801181`, run\|wake | go |
 
-**Stop** (`pinnacle_stream_stop`), with EP 0x88 kept drained throughout:
+**Stop** (`marvin_hw_stream_stop`), with EP 0x88 kept drained throughout:
 
 1. Type 4 [0] = `0x00b40100` (isochronous-to-USB off).
 2. IR0.ContextControlClear run.

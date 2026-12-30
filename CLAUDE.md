@@ -26,7 +26,7 @@ machine is in use, also for captures. Child processes inherit it. Tell subagents
 ## Where things are
 
 - `src/core` USB, device and protocol layer; `src/engine` capture sessions, deck control, formats, UI texts;
-  `src/api` the public C API (`pin_api.h`) every GUI and the CLI use; `src/sinks` output writers;
+  `src/api` the public C API (`marvin_api.h`) every GUI and the CLI use; `src/sinks` output writers;
   `src/cli` MarvinCaptureCLI.
 - `gui/windows` (C#, WinUI 3), `gui/macos` (Swift), `gui/android` (Java + JNI); each has a README.
 - `decode` the software decoder for raw analog captures (our `araw` image, `docs/reference/fpga-acap.md`, `codec.md`): `ycdecode`
@@ -57,7 +57,7 @@ path. Worktrees link to it; they never commit the link. Recovery: docs/building.
 
 - **Keep logic in the core.** Anything that isn't widgets, dialogs, bindings or the native call layer
   (status texts, enable rules, naming/validation, settings, option handling) goes in `src/engine` and is
-  exposed through `src/api/pin_api.h`, with a test in `tests/engine`. The GUIs only call it.
+  exposed through `src/api/marvin_api.h`, with a test in `tests/engine`. The GUIs only call it.
 - Before writing C#, Swift or Java logic ask "would another GUI need this too?" If yes, it belongs in the core.
 - Behaviour changes in one GUI: check the other two (macOS is a port of Windows, Android of macOS).
 - Details (state flow, threading, build gotchas): `.claude/skills/gui-changes`.

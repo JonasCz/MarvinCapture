@@ -2,7 +2,7 @@ namespace PinnacleCapture.Services;
 
 /// <summary>
 /// Live audio monitoring (WASAPI playback of the core's PCM monitor ring,
-/// pin_monitor_enable/pin_monitor_read) -- see <see cref="WasapiAudioMonitorService"/>
+/// marvin_monitor_enable/marvin_monitor_read) -- see <see cref="WasapiAudioMonitorService"/>
 /// for the Phase 10 implementation. This interface is the seam: the owner
 /// wires it up by giving the service a reader delegate backed by
 /// Native.MonitorRead(session, ...) and an enable delegate backed by

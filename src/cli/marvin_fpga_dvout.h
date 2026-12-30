@@ -14,25 +14,25 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-/* MarvinFpgaTool fw-dv-out: the developer front of the dvout playout (src/engine/pin_dvout.c, which the
- * app's pin_dvplay_* uses too): its options, the checks before the unit is opened, and the run with the
+/* MarvinFpgaTool fw-dv-out: the developer front of the dvout playout (src/engine/marvin_dvout.c, which the
+ * app's marvin_dvplay_* uses too): its options, the checks before the unit is opened, and the run with the
  * report on stdout. marvin_fpga.c runs the image gates, opens the unit (our firmware) and loads the image. */
 
 #ifndef MARVIN_FPGA_DVOUT_H
 #define MARVIN_FPGA_DVOUT_H
 
-#include "pin_dvout.h"
+#include "marvin_dvout.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define FW_DV_OUT_DESIGN       PIN_DVOUT_DESIGN
+#define FW_DV_OUT_DESIGN       MARVIN_DVOUT_DESIGN
 #define FW_DV_OUT_DEF_IMAGE    "fpga/dvout/out/dvout.rbf"
-#define FW_DV_OUT_MAX_FILES    PIN_DVOUT_MAX_FILES
+#define FW_DV_OUT_MAX_FILES    MARVIN_DVOUT_MAX_FILES
 
 typedef struct {
-    pin_dvout_opts_t run;
+    marvin_dvout_opts_t run;
     const char *image;           /* the dvout bitstream (default FW_DV_OUT_DEF_IMAGE) */
     int dev_image;               /* an image the manifest does not list (its .lint must pass) */
 } fw_dv_out_opts_t;
@@ -48,7 +48,7 @@ int fw_dv_out_check(const fw_dv_out_opts_t *o);
 
 /* Runs the command on the open unit (h->print NULL: stdout). Returns the tool's exit code (0 ok,
  * 2 device, 4 check failed, 5 nothing was transmitted). */
-int cmd_fw_dv_out(const pin_dvout_host_t *h, const fw_dv_out_opts_t *o);
+int cmd_fw_dv_out(const marvin_dvout_host_t *h, const fw_dv_out_opts_t *o);
 
 #ifdef __cplusplus
 }

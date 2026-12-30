@@ -4,8 +4,8 @@ using System.Text;
 namespace PinnacleCapture.Interop;
 
 /// <summary>
-/// pin_api.h embeds UTF-8 C strings as fixed-size char[] arrays inside
-/// structs (PIN_NAME_MAX/PIN_PATH_MAX/PIN_TEXT_MAX and the smaller ad-hoc
+/// marvin_api.h embeds UTF-8 C strings as fixed-size char[] arrays inside
+/// structs (MARVIN_NAME_MAX/MARVIN_PATH_MAX/MARVIN_TEXT_MAX and the smaller ad-hoc
 /// buffers like timecode[16]) rather than pointers, so they round-trip by
 /// value with the rest of the struct. Those are not marshallable as a
 /// managed `string` by the source-generated P/Invoke, so each struct below

@@ -17,12 +17,12 @@
  */
 
 /*
- * ctest: PIN_REPLAY=dvusb-pal.bin (a dump of our dv image's USB stream made at test time from
- * dv-pal-32k.dv by tests/make_dvusb.c, see tests/data/README.md), `pin_capture_start` with
- * PIN_FMT_DV_RAW for a couple of seconds (through pin_api.h, same calls the API capture path
+ * ctest: MARVIN_REPLAY=dvusb-pal.bin (a dump of our dv image's USB stream made at test time from
+ * dv-pal-32k.dv by tests/make_dvusb.c, see tests/data/README.md), `marvin_capture_start` with
+ * MARVIN_FMT_DV_RAW for a couple of seconds (through marvin_api.h, same calls the API capture path
  * makes) must produce whole 144000/120000-byte DV frames, every one of which appears in the
  * baseline: the .dv file the dump was made from (the dump is lossless, so the session's
- * pin_fpkt -> pin_dvrec path must give its frames back byte for byte).
+ * marvin_fpkt -> marvin_dvrec path must give its frames back byte for byte).
  *
  * Usage: test_replay_dv_baseline <source.dv> <trace_file>
  */
@@ -53,8 +53,8 @@ int main(int argc, char **argv)
     const char *baseline_path = argv[1];
     const char *trace_path = argv[2];
 
-    pin_test_require_fixture(trace_path);
-    pin_test_require_fixture(baseline_path);
+    marvin_test_require_fixture(trace_path);
+    marvin_test_require_fixture(baseline_path);
 
     long baseline_len = 0;
     unsigned char *baseline = read_whole_file(baseline_path, &baseline_len);
@@ -68,21 +68,21 @@ int main(int argc, char **argv)
 
     /* 2. Capture a few seconds through the public API against the same
      * trace via the replay device. */
-    pin_session_t *s = pin_test_open_replay(trace_path);
-    pin_test_prepare_dv(s);
+    marvin_session_t *s = marvin_test_open_replay(trace_path);
+    marvin_test_prepare_dv(s);
 
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, "dv_baseline_test_cap", sizeof(opts.path) - 1);
-    opts.format_dv = PIN_FMT_DV_RAW;
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
-    pin_status_snapshot_t snap;
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 3000, &snap);
-    CHECK(snap.state == PIN_STATE_CAPTURING);
+    opts.format_dv = MARVIN_FMT_DV_RAW;
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
+    marvin_status_snapshot_t snap;
+    marvin_test_wait_state(s, MARVIN_STATE_CAPTURING, MARVIN_STATE_ERROR, 3000, &snap);
+    CHECK(snap.state == MARVIN_STATE_CAPTURING);
 
-    pin_test_sleep_ms(2500); /* a couple of seconds of frames at ~30 fps pacing */
-    CHECK(pin_capture_stop(s) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_READY, -1, 3000, &snap);
+    marvin_test_sleep_ms(2500); /* a couple of seconds of frames at ~30 fps pacing */
+    CHECK(marvin_capture_stop(s) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, -1, 3000, &snap);
     printf("DV stats: frames=%llu error=%llu dropped=%llu clip=%llu/%llu\n",
            (unsigned long long)snap.frames, (unsigned long long)snap.frames_error,
            (unsigned long long)snap.frames_dropped, (unsigned long long)snap.clip_frames,
@@ -92,7 +92,7 @@ int main(int argc, char **argv)
      * consistent here; clean-frame behaviour is in test_dv_error. */
     CHECK(snap.frames > 0 && snap.frames_error <= snap.frames && snap.frames_dropped <= snap.frames_error);
     CHECK(snap.clip_frames == snap.frames);
-    pin_close(s);
+    marvin_close(s);
 
     /* 3. Every whole frame the capture wrote must appear as a frame-aligned
      * slice somewhere in the baseline. */

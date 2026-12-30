@@ -18,14 +18,14 @@
 
 /*
  * ctest: synthetic PAL-geometry YUYV frames + a sine tone through
- * sink_avi (PIN_FMT_ANALOG_AVI) and sink_ffv1 (PIN_FMT_ANALOG_FFV1_MKV),
+ * sink_avi (MARVIN_FMT_ANALOG_AVI) and sink_ffv1 (MARVIN_FMT_ANALOG_FFV1_MKV),
  * reopened and checked with libavformat: sink_avi's frames, audio, title and YUY2 tag (with
  * the 16:9 aspect override in both sinks), FFV1 lossless to the pixel, FLAC exact to the sample,
  * timestamps of very long captures, a failing write, a skipped frame.
  */
 
 #include "test_util.h"
-#include "../../src/sinks/pin_sink.h"
+#include "../../src/sinks/marvin_sink.h"
 #include "../../src/sinks/sinks_internal.h"
 
 #include <libavformat/avformat.h>
@@ -73,45 +73,45 @@ static void fill_tone(int16_t *pcm, int frames, int frame_idx)
     }
 }
 
-static void common_params(pin_sink_params_t *p, const char *title)
+static void common_params(marvin_sink_params_t *p, const char *title)
 {
     memset(p, 0, sizeof(*p));
-    p->kind = PIN_KIND_ANALOG;
+    p->kind = MARVIN_KIND_ANALOG;
     p->width = W;
     p->height = H;
     p->fps_num = FPS_NUM;
     p->fps_den = FPS_DEN;
     p->interlaced = 1;
     p->top_field_first = 1;
-    p->aspect = PIN_ASPECT_4_3;
-    pin_sink_sar_for(PIN_KIND_ANALOG, 1, p->aspect, W, H, &p->sample_aspect_num, &p->sample_aspect_den);
-    p->colour_matrix = PIN_MATRIX_BT601;
+    p->aspect = MARVIN_ASPECT_4_3;
+    marvin_sink_sar_for(MARVIN_KIND_ANALOG, 1, p->aspect, W, H, &p->sample_aspect_num, &p->sample_aspect_den);
+    p->colour_matrix = MARVIN_MATRIX_BT601;
     p->audio_rate = ARATE;
     p->audio_channels = ACHAN;
     snprintf(p->title, sizeof(p->title), "%s", title);
 }
 
-/* A non-AUTO aspect override (PIN_ASPECT_16_9, e.g. from pin_set_aspect()
+/* A non-AUTO aspect override (MARVIN_ASPECT_16_9, e.g. from marvin_set_aspect()
  * for widescreen VHS/LaserDisc sources the SAA7113 can't detect on its
  * own) must reach the file's SAR/DAR from every sink that writes one --
  * this checks sink_avi's OpenDML vprp DAR and sink_ffv1's Matroska
  * DisplayWidth/Height-derived SAR both honour it, using
- * pin_sink_sar_for()'s own 16:9 PAL value (64:45) as the expected figure
+ * marvin_sink_sar_for()'s own 16:9 PAL value (64:45) as the expected figure
  * so this test and the sinks can never silently agree on the wrong
  * number. */
 static void test_aspect_override(void)
 {
     printf("== sink_avi, aspect override (16:9) ==\n");
-    pin_sink_params_t p;
+    marvin_sink_params_t p;
     common_params(&p, "aspect override test");
-    p.aspect = PIN_ASPECT_16_9;
+    p.aspect = MARVIN_ASPECT_16_9;
     int want_num, want_den;
-    pin_sink_sar_for(PIN_KIND_ANALOG, 1, PIN_ASPECT_16_9, W, H, &want_num, &want_den);
+    marvin_sink_sar_for(MARVIN_KIND_ANALOG, 1, MARVIN_ASPECT_16_9, W, H, &want_num, &want_den);
     CHECK_EQ_I(want_num, 64);   /* PAL 16:9, 720-wide: the documented 64:45 */
     CHECK_EQ_I(want_den, 45);
     /* whole frames (864 x 628): the same pixels as the picture in them */
     int full_num, full_den;
-    pin_sink_sar_for(PIN_KIND_ANALOG, 1, PIN_ASPECT_16_9, 864, 628, &full_num, &full_den);
+    marvin_sink_sar_for(MARVIN_KIND_ANALOG, 1, MARVIN_ASPECT_16_9, 864, 628, &full_num, &full_den);
     CHECK(full_num == want_num && full_den == want_den);
     /* sample_aspect_num/den intentionally left at whatever common_params()
      * set for 4:3 (or even garbage): the point of this test is that the
@@ -122,16 +122,16 @@ static void test_aspect_override(void)
     const int N = 10;
     uint8_t *yuyv = malloc((size_t)W * H * 2);
     int16_t *pcm = malloc((size_t)SAMPLES_PER_FRAME * ACHAN * sizeof(int16_t));
-    pin_sink_t *avi = pin_sink_create(PIN_FMT_ANALOG_AVI);
-    CHECK(avi && avi->open(avi, "test_aspect.avi", &p) == PIN_OK);
+    marvin_sink_t *avi = marvin_sink_create(MARVIN_FMT_ANALOG_AVI);
+    CHECK(avi && avi->open(avi, "test_aspect.avi", &p) == MARVIN_OK);
     for (int i = 0; i < N; i++) {
         fill_gradient_frame(yuyv, i);
         fill_tone(pcm, SAMPLES_PER_FRAME, i);
-        CHECK(avi->write_video(avi, yuyv, (size_t)W * H * 2) == PIN_OK);
-        CHECK(avi->write_audio(avi, pcm, SAMPLES_PER_FRAME) == PIN_OK);
+        CHECK(avi->write_video(avi, yuyv, (size_t)W * H * 2) == MARVIN_OK);
+        CHECK(avi->write_audio(avi, pcm, SAMPLES_PER_FRAME) == MARVIN_OK);
     }
     free(pcm);
-    CHECK(avi->close(avi) == PIN_OK);
+    CHECK(avi->close(avi) == MARVIN_OK);
 
     AVFormatContext *fc = NULL;
     CHECK(avformat_open_input(&fc, "test_aspect.avi", NULL, NULL) >= 0);
@@ -167,10 +167,10 @@ static void test_aspect_override(void)
     avformat_close_input(&fc);
     printf("  sink_avi: SAR read back as %d:%d (16:9 DAR correctly round-tripped)\n", dar.num, dar.den);
 
-    pin_sink_t *ffv1 = pin_sink_create(PIN_FMT_ANALOG_FFV1_MKV);
-    CHECK(ffv1 && ffv1->open(ffv1, "test_aspect.mkv", &p) == PIN_OK);
-    CHECK(ffv1->write_video(ffv1, yuyv, (size_t)W * H * 2) == PIN_OK);
-    CHECK(ffv1->close(ffv1) == PIN_OK);
+    marvin_sink_t *ffv1 = marvin_sink_create(MARVIN_FMT_ANALOG_FFV1_MKV);
+    CHECK(ffv1 && ffv1->open(ffv1, "test_aspect.mkv", &p) == MARVIN_OK);
+    CHECK(ffv1->write_video(ffv1, yuyv, (size_t)W * H * 2) == MARVIN_OK);
+    CHECK(ffv1->close(ffv1) == MARVIN_OK);
     free(yuyv);
 
     CHECK(avformat_open_input(&fc, "test_aspect.mkv", NULL, NULL) >= 0);
@@ -183,19 +183,19 @@ static void test_aspect_override(void)
     CHECK_EQ_I(fc->streams[vidx]->sample_aspect_ratio.num, want_num);
     CHECK_EQ_I(fc->streams[vidx]->sample_aspect_ratio.den, want_den);
     avformat_close_input(&fc);
-    printf("  sink_ffv1: SAR read back as %d:%d (matches pin_sink_sar_for exactly)\n",
+    printf("  sink_ffv1: SAR read back as %d:%d (matches marvin_sink_sar_for exactly)\n",
            want_num, want_den);
 }
 
 static void test_ffv1_correctness(void)
 {
     printf("== sink_ffv1 (correctness) ==\n");
-    pin_sink_params_t p;
+    marvin_sink_params_t p;
     common_params(&p, "marvin-core FFV1 test");
 
-    pin_sink_t *s = pin_sink_create(PIN_FMT_ANALOG_FFV1_MKV);
+    marvin_sink_t *s = marvin_sink_create(MARVIN_FMT_ANALOG_FFV1_MKV);
     CHECK(s);
-    CHECK(s->open(s, "test_analog.mkv", &p) == PIN_OK);
+    CHECK(s->open(s, "test_analog.mkv", &p) == MARVIN_OK);
 
     const int N = 10;
     uint8_t *yuyv = malloc((size_t)W * H * 2);
@@ -203,8 +203,8 @@ static void test_ffv1_correctness(void)
     for (int i = 0; i < N; i++) {
         fill_gradient_frame(yuyv, i);
         fill_tone(pcm, SAMPLES_PER_FRAME, i);
-        CHECK(s->write_video(s, yuyv, (size_t)W * H * 2) == PIN_OK);
-        CHECK(s->write_audio(s, pcm, SAMPLES_PER_FRAME) == PIN_OK);
+        CHECK(s->write_video(s, yuyv, (size_t)W * H * 2) == MARVIN_OK);
+        CHECK(s->write_audio(s, pcm, SAMPLES_PER_FRAME) == MARVIN_OK);
         /* Give the encoder thread time to keep the bounded queue from
          * overflowing under a synthetic, no-USB-pacing test loop -- a real
          * capture is naturally paced by the device at 25/30 fps. */
@@ -218,10 +218,10 @@ static void test_ffv1_correctness(void)
     free(yuyv);
     free(pcm);
 
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
     s->get_status(s, &st);
-    CHECK_EQ_I(st.last_error, PIN_OK);
-    CHECK(s->close(s) == PIN_OK);
+    CHECK_EQ_I(st.last_error, MARVIN_OK);
+    CHECK(s->close(s) == MARVIN_OK);
     printf("  encoder_behind flag during the paced correctness run: %d\n", st.encoder_behind);
 
     AVFormatContext *fc = NULL;
@@ -271,22 +271,22 @@ static void test_ffv1_correctness(void)
 static void test_field_order_bff(void)
 {
     printf("== sink_avi / sink_ffv1, bottom field first ==\n");
-    pin_sink_params_t p;
+    marvin_sink_params_t p;
     common_params(&p, "field order test");
     p.top_field_first = 0;
     static uint8_t frame[W * H * 2];
     static int16_t pcm[2 * 4096];
     const char *path[2] = { "test_bff.avi", "test_bff.mkv" };
     for (int k = 0; k < 2; k++) {
-        pin_sink_t *s = pin_sink_create(k ? PIN_FMT_ANALOG_FFV1_MKV : PIN_FMT_ANALOG_AVI);
+        marvin_sink_t *s = marvin_sink_create(k ? MARVIN_FMT_ANALOG_FFV1_MKV : MARVIN_FMT_ANALOG_AVI);
         CHECK(s != NULL);
-        CHECK(s->open(s, path[k], &p) == PIN_OK);
+        CHECK(s->open(s, path[k], &p) == MARVIN_OK);
         for (int i = 0; i < 3; i++) {
             fill_gradient_frame(frame, i);
-            CHECK(s->write_video(s, frame, sizeof(frame)) == PIN_OK);
-            CHECK(s->write_audio(s, pcm, 1920) == PIN_OK);
+            CHECK(s->write_video(s, frame, sizeof(frame)) == MARVIN_OK);
+            CHECK(s->write_audio(s, pcm, 1920) == MARVIN_OK);
         }
-        CHECK(s->close(s) == PIN_OK);
+        CHECK(s->close(s) == MARVIN_OK);
     }
     static uint8_t head[4096];
     FILE *f = fopen(path[0], "rb");
@@ -375,7 +375,7 @@ static const uint8_t *find_streaminfo(const uint8_t *ex, int size)
 static void roundtrip(const char *path, int64_t vstart, int64_t astart, int nvideo,
                       size_t naudio, int big_call)
 {
-    pin_sink_params_t p;
+    marvin_sink_params_t p;
     common_params(&p, "flac roundtrip");
 
     int16_t *in = malloc(naudio * ACHAN * sizeof(int16_t));
@@ -385,16 +385,16 @@ static void roundtrip(const char *path, int64_t vstart, int64_t astart, int nvid
     CHECK(yuyv);
     fill_gradient_frame(yuyv, 3);   /* static content: only the audio is under test */
 
-    pin_sink_t *s = pin_sink_create(PIN_FMT_ANALOG_FFV1_MKV);
+    marvin_sink_t *s = marvin_sink_create(MARVIN_FMT_ANALOG_FFV1_MKV);
     CHECK(s);
     if (vstart || astart)
         sink_ffv1_test_set_start(s, vstart, astart);
-    CHECK(s->open(s, path, &p) == PIN_OK);
+    CHECK(s->open(s, path, &p) == MARVIN_OK);
 
     size_t done = 0;
     int call = 0;
     for (int i = 0; i < nvideo; i++) {
-        CHECK(s->write_video(s, yuyv, (size_t)W * H * 2) == PIN_OK);
+        CHECK(s->write_video(s, yuyv, (size_t)W * H * 2) == MARVIN_OK);
         size_t target = (size_t)(i + 1) * SAMPLES_PER_FRAME;
         if (target > naudio)
             target = naudio;
@@ -403,7 +403,7 @@ static void roundtrip(const char *path, int64_t vstart, int64_t astart, int nvid
             call++;
             if (n > naudio - done)
                 n = naudio - done;
-            CHECK(s->write_audio(s, in + done * ACHAN, n) == PIN_OK);
+            CHECK(s->write_audio(s, in + done * ACHAN, n) == MARVIN_OK);
             done += n;
         }
     }
@@ -411,15 +411,15 @@ static void roundtrip(const char *path, int64_t vstart, int64_t astart, int nvid
         size_t n = chunk_sizes[call++ % N_CHUNKS];
         if (n > naudio - done)
             n = naudio - done;
-        CHECK(s->write_audio(s, in + done * ACHAN, n) == PIN_OK);
+        CHECK(s->write_audio(s, in + done * ACHAN, n) == MARVIN_OK);
         done += n;
     }
     free(yuyv);
 
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
     s->get_status(s, &st);
-    CHECK_EQ_I(st.last_error, PIN_OK);
-    CHECK(s->close(s) == PIN_OK);
+    CHECK_EQ_I(st.last_error, MARVIN_OK);
+    CHECK(s->close(s) == MARVIN_OK);
 
     AVFormatContext *fc = NULL;
     CHECK(avformat_open_input(&fc, path, NULL, NULL) >= 0);
@@ -557,12 +557,12 @@ static void test_ffv1_long_capture(void)
     roundtrip("test_flac_2p31.mkv", a31 / SAMPLES_PER_FRAME, a31, 250, 250 * (size_t)SAMPLES_PER_FRAME + 55, 0);
 }
 
-/* A write that fails (PIN_TEST_WRITE_FAIL_AFTER: a full or pulled drive) shows in write_video()
+/* A write that fails (MARVIN_TEST_WRITE_FAIL_AFTER: a full or pulled drive) shows in write_video()
  * and write_audio() while capturing, and in close(); not only at stop. */
 static void test_ffv1_write_fail(void)
 {
     printf("== sink_ffv1 write failure ==\n");
-    pin_sink_params_t p;
+    marvin_sink_params_t p;
     common_params(&p, "write failure");
     uint8_t *yuyv = malloc((size_t)W * H * 2);
     int16_t *pcm = malloc((size_t)SAMPLES_PER_FRAME * ACHAN * sizeof(int16_t));
@@ -571,24 +571,24 @@ static void test_ffv1_write_fail(void)
     fill_tone(pcm, SAMPLES_PER_FRAME, 0);
 
 #if defined(_WIN32)
-    _putenv_s("PIN_TEST_WRITE_FAIL_AFTER", "20000");
+    _putenv_s("MARVIN_TEST_WRITE_FAIL_AFTER", "20000");
 #else
-    setenv("PIN_TEST_WRITE_FAIL_AFTER", "20000", 1);
+    setenv("MARVIN_TEST_WRITE_FAIL_AFTER", "20000", 1);
 #endif
-    pin_sink_t *s = pin_sink_create(PIN_FMT_ANALOG_FFV1_MKV);
+    marvin_sink_t *s = marvin_sink_create(MARVIN_FMT_ANALOG_FFV1_MKV);
     CHECK(s);
     int rc = s->open(s, "test_ffv1_write_fail.mkv", &p);
 #if defined(_WIN32)
-    _putenv_s("PIN_TEST_WRITE_FAIL_AFTER", "");
+    _putenv_s("MARVIN_TEST_WRITE_FAIL_AFTER", "");
 #else
-    setenv("PIN_TEST_WRITE_FAIL_AFTER", "", 1);
+    setenv("MARVIN_TEST_WRITE_FAIL_AFTER", "", 1);
 #endif
-    CHECK(rc == PIN_OK);
+    CHECK(rc == MARVIN_OK);
 
     int failed_at = -1;
     for (int i = 0; i < 200 && failed_at < 0; i++) {
-        if (s->write_video(s, yuyv, (size_t)W * H * 2) != PIN_OK ||
-            s->write_audio(s, pcm, SAMPLES_PER_FRAME) != PIN_OK)
+        if (s->write_video(s, yuyv, (size_t)W * H * 2) != MARVIN_OK ||
+            s->write_audio(s, pcm, SAMPLES_PER_FRAME) != MARVIN_OK)
             failed_at = i;
         else {   /* the encoder thread runs behind the writer */
 #if defined(_WIN32)
@@ -601,12 +601,12 @@ static void test_ffv1_write_fail(void)
     }
     printf("  write error reported at frame %d\n", failed_at);
     CHECK(failed_at >= 0);
-    CHECK(s->write_video(s, yuyv, (size_t)W * H * 2) != PIN_OK);
-    CHECK(s->write_audio(s, pcm, SAMPLES_PER_FRAME) != PIN_OK);
-    pin_sink_status_t st;
+    CHECK(s->write_video(s, yuyv, (size_t)W * H * 2) != MARVIN_OK);
+    CHECK(s->write_audio(s, pcm, SAMPLES_PER_FRAME) != MARVIN_OK);
+    marvin_sink_status_t st;
     s->get_status(s, &st);
-    CHECK(st.last_error != PIN_OK);
-    CHECK(s->close(s) != PIN_OK);
+    CHECK(st.last_error != MARVIN_OK);
+    CHECK(s->close(s) != MARVIN_OK);
     free(yuyv);
     free(pcm);
 }
@@ -617,11 +617,11 @@ static void test_ffv1_skipped_frame_keeps_pts(void)
 {
     printf("== sink_ffv1 (skipped frame advances pts) ==\n");
     const char *path = "test_ffv1_skip.mkv";
-    pin_sink_params_t p;
+    marvin_sink_params_t p;
     common_params(&p, "");
-    pin_sink_t *s = pin_sink_create(PIN_FMT_ANALOG_FFV1_MKV);
+    marvin_sink_t *s = marvin_sink_create(MARVIN_FMT_ANALOG_FFV1_MKV);
     CHECK(s);
-    CHECK_EQ_I(s->open(s, path, &p), PIN_OK);
+    CHECK_EQ_I(s->open(s, path, &p), MARVIN_OK);
     uint8_t *yuyv = calloc(1, (size_t)W * H * 2);
     CHECK(yuyv);
     for (int i = 0; i < 5; i++) {
@@ -629,12 +629,12 @@ static void test_ffv1_skipped_frame_keeps_pts(void)
         size_t len = (size_t)W * H * 2;
         if (i == 2)
             len = 100;
-        CHECK_EQ_I(s->write_video(s, yuyv, len), PIN_OK);
+        CHECK_EQ_I(s->write_video(s, yuyv, len), MARVIN_OK);
     }
-    pin_sink_status_t st;
+    marvin_sink_status_t st;
     s->get_status(s, &st);
     CHECK_EQ_I(st.units_damaged, 1);
-    CHECK_EQ_I(s->close(s), PIN_OK);
+    CHECK_EQ_I(s->close(s), MARVIN_OK);
     free(yuyv);
 
     AVFormatContext *fc = NULL;

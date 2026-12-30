@@ -1,7 +1,7 @@
 #!/bin/sh
 # Simulates the dvout image (fpga/dvout, phase 3 playout: docs/reference/fpga-dv.md#the-dvout-image) with
 # iverilog: tb_dvout against fw3226_model's IT DMA, aplay_fx2_model (EP2/EP6 OUT) and pci_check, with the
-# host stream built by dvout_gen from the real host code (pout_cip + pin_itrec); check_dvout.py checks the
+# host stream built by dvout_gen from the real host code (pout_cip + marvin_itrec); check_dvout.py checks the
 # bus, the drain and the counters. Output in fpga/sim/out/dvout/<run>/. Exit status non-zero on any failure.
 #   fpga/sim/run_dvout.sh          all runs
 #   fpga/sim/run_dvout.sh quick    pal only
@@ -27,7 +27,7 @@ PASS  $1"; else summary="$summary
 FAIL  $1"; fail=1; fi; }
 
 if ! cc -std=c11 -O2 -Wall -Wextra -I"$repo/src/engine" -I"$repo/src/playout" -I"$repo/src/core" -o "$out/dvout_gen$only" \
-        "$here/dvout_gen.c" "$repo/src/engine/pin_itrec.c" "$repo/src/playout/pout_cip.c" > "$out/gen$only.build.txt" 2>&1; then
+        "$here/dvout_gen.c" "$repo/src/engine/marvin_itrec.c" "$repo/src/playout/pout_cip.c" > "$out/gen$only.build.txt" 2>&1; then
     cat "$out/gen$only.build.txt"; echo "SIM FAIL"; exit 1
 fi
 

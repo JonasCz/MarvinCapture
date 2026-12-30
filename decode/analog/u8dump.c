@@ -18,7 +18,7 @@
 /* u8dump: a rawcap capture's samples (fw-acap-capture's .u8: composite one byte a sample, S-Video
  * Y/C pairs, Y first) as an araw image's USB stream, written as a MarvinFpgaTool
  * fw-acap-capture --raw dump (anacap_synth.h: 432-pair records, uncoded, with the audio
- * pattern; 512-byte packets on both endpoints). The app's replay (PIN_REPLAY=FILE
+ * pattern; 512-byte packets on both endpoints). The app's replay (MARVIN_REPLAY=FILE
  * MarvinCaptureCLI ...) then runs the real software decoder on a real picture without a unit: the
  * replay pacing, the decoder's speed in the session, the host ring. A developer tool.
  *

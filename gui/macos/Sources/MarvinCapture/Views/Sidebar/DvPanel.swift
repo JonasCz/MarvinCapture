@@ -104,7 +104,7 @@ struct DeckRow: View {
                 .accessibilityLabel("Eject")
             }
             Menu {
-                ForEach(Pin.deckSpeeds) { speed in
+                ForEach(Marvin.deckSpeeds) { speed in
                     if speed.startsGroup { Divider() }
                     Button(speed.label) { model.userRequestedDeckSpeed(speed) }
                         .disabled(!model.deckSpeedAllowed(speed))

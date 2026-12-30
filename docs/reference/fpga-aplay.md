@@ -1,11 +1,11 @@
 # The aplay image: analog playout
 
-Our FPGA image for analog out: design id **3** (`PIN_FPKT_DESIGN_APLAY`), HDL revision 3 (register 03).
+Our FPGA image for analog out: design id **3** (`MARVIN_FPKT_DESIGN_APLAY`), HDL revision 3 (register 03).
 It runs on the units that have the ADV7179 video encoder at I2C 0x54: **700-USB, 710-USB and MovieBox
 Deluxe**. The 500 and 510 have no encoder; the app refuses aplay on them. The app uses it through
-`MarvinPlayoutAnalog` and the `pin_playout_*` API ([../cli.md](../cli.md#analog-playout-marvinplayoutanalog)).
+`MarvinPlayoutAnalog` and the `marvin_playout_*` API ([../cli.md](../cli.md#analog-playout-marvinplayoutanalog)).
 Other images, loading and the manifest: [fpga-images.md](fpga-images.md). Common registers 00-1f and
-the packet format: [stream-format.md](stream-format.md). The host side (pin_anaplay, the A/V checker):
+the packet format: [stream-format.md](stream-format.md). The host side (marvin_anaplay, the A/V checker):
 [analog-engine.md](analog-engine.md#playout-feed). Encoder data sheet summary: [adv717x.md](adv717x.md).
 Board nets: [../board-schematic.md](../board-schematic.md).
 
@@ -30,10 +30,10 @@ Board nets: [../board-schematic.md](../board-schematic.md).
 Files: `fpga/aplay/` (`aplay.v` top level / IFCLK side, `aplay_video.v` LLC side, `aplay_audio.v`
 BIT_CLK side, `aplay_dec.v` line decoder, `aplay_afifo.v`, `build.sh`, README),
 `fpga/common/fx2_out_rd.v` (FX2 OUT FIFO reader), `fpga/common/fx2_bus_arb.v` (FD bus sharing, status-IN
-variant only), benches `fpga/sim/tb_aplay*.v` + `run_aplay.sh`; host `src/engine/pin_aplay.{c,h}` (record
-writer, status decoding, interlocks), `pin_aplay_vcode.{c,h}` (line coder), `pin_anaplay.{c,h}`,
-`pin_aplayout.{c,h}` (the device set-up and the playout thread); tests `test_pin_aplay`,
-`test_pin_aplay_vcode`, `test_pin_anaplay`.
+variant only), benches `fpga/sim/tb_aplay*.v` + `run_aplay.sh`; host `src/engine/marvin_aplay.{c,h}` (record
+writer, status decoding, interlocks), `marvin_aplay_vcode.{c,h}` (line coder), `marvin_anaplay.{c,h}`,
+`marvin_aplayout.{c,h}` (the device set-up and the playout thread); tests `test_marvin_aplay`,
+`test_marvin_aplay_vcode`, `test_marvin_anaplay`.
 
 Clock domains: IFCLK (OUT reader, record parser, registers, status), LLC (raster, player, pixel bus),
 BIT_CLK (AC-link). They meet through 2-FF synchronisers, the dual-clock slot RAM and a gray-pointer
@@ -139,7 +139,7 @@ the stream is reset (reg 04 b0 off/on, or reg 25 b0). Records span packets freel
 - The codec runs from LLC, so the AC'97 frame rate is locked to the raster: one sample = 562.5 LLC, a
   line = 3.072 (PAL) / 3.0507 (NTSC) samples. **Line TL carries samples A(TL) .. A(TL+1) - 1 with
   A(TL) = floor(TL x 2HT / 1125)** (2HT = 3456 PAL, 3432 NTSC): 3 or 4 per line, a pattern repeating
-  every 125 / 375 lines (`pin_aplay_sample_index()`, `pin_aplay_line_samples()`). n is in the record, so
+  every 125 / 375 lines (`marvin_aplay_sample_index()`, `marvin_aplay_line_samples()`). n is in the record, so
   the format would allow trimming; measured, no trimming is needed (1 kHz tone at exactly 1000.00 Hz, no
   A/V drift in 61 min: [analog-engine.md](analog-engine.md#av-drift)).
 - The LLC side copies the samples of each **played** line into a 128-sample FIFO to the AC-link; for a
@@ -155,8 +155,8 @@ the stream is reset (reg 04 b0 off/on, or reg 25 b0). Records span packets freel
 
 Lossless, always on (owner decision 2026-12-19). The host codes the video bytes of every full line;
 `aplay_dec.v` decodes them on the IFCLK side, between the record parser and the slot RAM, so the LLC side,
-slots, timeline and underrun behaviour do not change. **The C model `src/engine/pin_aplay_vcode.c` is
-normative** (encoder `pin_aplay_venc_*`, decoder model `pin_aplay_vdec_*`); the HDL matches it bit for
+slots, timeline and underrun behaviour do not change. **The C model `src/engine/marvin_aplay_vcode.c` is
+normative** (encoder `marvin_aplay_venc_*`, decoder model `marvin_aplay_vdec_*`); the HDL matches it bit for
 bit (simulated).
 
 **Format.** Flags b1:0 = 1 coded 1-D, 2 coded 2-D (3: the line is black). A coded line = 180 blocks of
@@ -171,11 +171,11 @@ byte. Byte i = clip((p + e) mod 256), clip 00 -> 01, FF -> FE. Predictor p:
 History before byte 0: 128 16 128 16. The decoder stops after 1440 bytes or when the record ends inside a
 header or residual (rest of the line black).
 
-**Host.** `pin_aplay_venc_line` codes a 1440-byte line as 1-D and, once a full line has been sent since
+**Host.** `marvin_aplay_venc_line` codes a 1440-byte line as 1-D and, once a full line has been sent since
 the last stream reset, as 2-D, and sends the smaller; if both are >= 1440 bytes the line goes raw. So a
 line is **never bigger than raw**. Short lines and lines without video go raw. The writer
-(`pin_aplay_add_line`, `pin_aplay_config_t.vcode`, default 1) codes on the caller's thread (the playout
-thread in the app, never a USB thread). `pin_aplay_reset` and a raw record (`pin_aplay_add_raw`) make
+(`marvin_aplay_add_line`, `marvin_aplay_config_t.vcode`, default 1) codes on the caller's thread (the playout
+thread in the app, never a USB thread). `marvin_aplay_reset` and a raw record (`marvin_aplay_add_raw`) make
 the coder forget the reference. The image decodes every record it parses (late and early ones too), so
 its reference stays in sync.
 
@@ -235,7 +235,7 @@ Multi-bit settings (20 b2, 21, 22, 23, 2c-34) take effect cleanly only while RUN
 | 44-45 | audio FIFO fill (samples, at the latch) |
 | 46-47 | 0 |
 
-**The counters are 16 bits** (bytes 2-3 of each u32 are 0; they wrap): the host polls (pin_anaplay at
+**The counters are 16 bits** (bytes 2-3 of each u32 are 0; they wrap): the host polls (marvin_anaplay at
 least once per ~1 s of lines; the app every 200 ms) and extends them to 64 bits. TL and S are latched a
 few microseconds apart (LLC and BIT_CLK domains); bytes 1-3 and 36-45 (IFCLK) are live.
 
@@ -249,23 +249,23 @@ firmware layout with an IN FIFO (re-enumeration).
 
 ## Host side and interlocks
 
-`src/engine/pin_aplay.{c,h}` builds the OUT byte stream (one line record per TL with its samples and
-video, seq8, pads to the chunk end, chunk alternation), the timeline and sample helpers (`pin_aplay_tl`,
-`pin_aplay_content_tl`, `pin_aplay_sample_index`, `pin_aplay_line_samples`), status decoding and the
-**interlocks** (`pin_aplay_guard_fpga_write`, `pin_aplay_guard_saa_write`,
-`pin_aplay_guard_codec_reset`, `pin_aplay_pixoe_allowed`):
+`src/engine/marvin_aplay.{c,h}` builds the OUT byte stream (one line record per TL with its samples and
+video, seq8, pads to the chunk end, chunk alternation), the timeline and sample helpers (`marvin_aplay_tl`,
+`marvin_aplay_content_tl`, `marvin_aplay_sample_index`, `marvin_aplay_line_samples`), status decoding and the
+**interlocks** (`marvin_aplay_guard_fpga_write`, `marvin_aplay_guard_saa_write`,
+`marvin_aplay_guard_codec_reset`, `marvin_aplay_pixoe_allowed`):
 
 - refuse reg 20 b1 = 1 unless SAA7113 0x11 reads back with bit 3 (OEYC) clear;
 - refuse SAA7113 0x11 bit 3 = 1 while reg 20 b1 reads back set;
 - refuse a codec reset while reg 20 b4 (AC-link) is set.
 
-Both `pin_aplayout.c` (the app) and `MarvinFpgaTool` (`wr 20`, `i2c-wr 4a 11`, `reset f2`) read the
-registers back right before the write and call these. `test_pin_aplay` round-trips the writer through a
+Both `marvin_aplayout.c` (the app) and `MarvinFpgaTool` (`wr 20`, `i2c-wr 4a 11`, `reset f2`) read the
+registers back right before the write and call these. `test_marvin_aplay` round-trips the writer through a
 C model of the FPGA parser and covers the checks.
 
 ## Device set-up sequence
 
-What `pin_aplayout.c` `device_setup` does (the order matters):
+What `marvin_aplayout.c` `device_setup` does (the order matters):
 
 1. Alt 2, PA3 low (FX2 line FPGA_BLK). Check the running image is design 3.
 2. Streams off (reg 04 = 0), reg 20 = 0 (RUN, PIXOE, AC-link off).
@@ -292,8 +292,8 @@ SAA7113 VPO on again.
 
 ## Encoder set-up
 
-The ADV7179 (I2C 0x54) settings our code writes by default (`pin_aplayout_adv_regs`), the same in substance
-as the vendor driver's; `MarvinPlayoutAnalog`'s Video options change them (`pin_aplayout_adv_regs_for`, below):
+The ADV7179 (I2C 0x54) settings our code writes by default (`marvin_aplayout_adv_regs`), the same in substance
+as the vendor driver's; `MarvinPlayoutAnalog`'s Video options change them (`marvin_aplayout_adv_regs_for`, below):
 
 | Reg | PAL | NTSC | Meaning |
 |---|---|---|---|
@@ -416,7 +416,7 @@ random bytes, records aborted by a stream reset): 1500 lines, 0 errors.
 - **Line coding A/B** (2026-12-20, same image, 37 s each): raw 21.10 MB/s vs coded 2.34 MB/s (video 10.6x
   on the generated picture), every packet read, framing clean; the coded capture matches the raw one within
   the capture chain's own noise (no wrong or torn lines).
-- **App path** (`pin_playout_*`; then `MarvinCaptureCLI --playout`, now `MarvinPlayoutAnalog`): A/V clip 925 frames, 0 underruns while playing; a DV clip decoded by
+- **App path** (`marvin_playout_*`; then `MarvinCaptureCLI --playout`, now `MarvinPlayoutAnalog`): A/V clip 925 frames, 0 underruns while playing; a DV clip decoded by
   FFmpeg and coded, 936 frames, 0 underruns while playing (lines counted as underrun / late before
   PLAYING are the image waiting for the first records), video 3.19x. 61 min of a QR clip: no A/V drift,
   constant +25-26 samples offset ([analog-engine.md](analog-engine.md#av-drift)).

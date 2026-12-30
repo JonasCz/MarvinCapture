@@ -8,7 +8,7 @@ int main(int ac,char**av){
  t->search_from=0;t->search_pics=!hdv;t->strict=0;t->tc_session=1;t->max_s=20000;
  if(!hdv){t->search_rate=9.7;t->fwd_rate=9.9;t->rate=30;t->search_delay_s=3.1;t->coast_s=.34;t->play_delay_s=1;t->slow_rate=.32;t->slow_delay_s=.6;}
  else{t->search_rate=6.7;t->fwd_rate=6.8;t->rate=33;t->search_delay_s=1.5;t->coast_s=.3;t->play_delay_s=1;t->gop_tc=1;}
- pin_retry_cfg_t c;cfg_def(&c);c.attempts=2;c.slow=!hdv;pin_retry_stats_t st;
+ marvin_retry_cfg_t c;cfg_def(&c);c.attempts=2;c.slow=!hdv;marvin_retry_stats_t st;
  run(t,&c,&g_out,&st);int bad=check_complete(t,&g_out,"bench");
  printf("%d %d %.0f %.0f %llu %llu %d %d\n",want,n,L,g_end_s-L-10,(unsigned long long)st.rewinds,(unsigned long long)st.forwards,bad,g_failures);
  return 0;}

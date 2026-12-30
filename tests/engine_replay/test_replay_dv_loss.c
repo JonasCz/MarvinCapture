@@ -18,7 +18,7 @@
 
 /*
  * ctest: a raw DV capture from a dv image USB dump that loses data in transit on the 1394 side
- * (built here from the frames of dv-ntsc.dv with pin_dvsynth: dvusb_write.h): frames 4-6 whole, the tail (sequences
+ * (built here from the frames of dv-ntsc.dv with marvin_dvsynth: dvusb_write.h): frames 4-6 whole, the tail (sequences
  * 7-9) of frame 10 and the first sequence of frame 11. The status must show
  *   - the 3 lost frames as dropped (frames_dropped, clip_frames_dropped) and lost_blocks,
  *   - frames 10 and 11 as the only frames with error (two frames, not one merged),
@@ -53,7 +53,7 @@ static unsigned char *read_whole_file(const char *path, long *out_len)
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
-    pin_test_require_fixture(argv[1]);
+    marvin_test_require_fixture(argv[1]);
 
     long src_len = 0;
     unsigned char *src = read_whole_file(argv[1], &src_len);
@@ -62,44 +62,44 @@ int main(int argc, char **argv)
 
     /* 25 packets per DIF sequence, 250 per NTSC frame: frames 4-6 whole (packets 1000-1749), then
      * sequences 7-9 of frame 10 and sequence 0 of frame 11 (packets 2675-2774) */
-    pin_dvsynth_config_t cfg;
+    marvin_dvsynth_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.xfer_packets = 8;
     cfg.drop_iso_at = 10 * 250 + 7 * 25;
     cfg.drop_iso_n = 100;
     FILE *tf = NULL;
-    pin_dvsynth_t *w = dvusb_open("dv_loss_test.bin", &cfg, &tf);
+    marvin_dvsynth_t *w = dvusb_open("dv_loss_test.bin", &cfg, &tf);
     CHECK(w);
     for (int f = 0; f < TAPE_FRAMES; f++) {
         if (f == 4)
-            pin_dvsynth_drop_iso(w, 3 * 250);
-        CHECK(pin_dvsynth_dv_frame(w, src + (size_t)(f % src_frames) * FRAME, FRAME) == 0);
+            marvin_dvsynth_drop_iso(w, 3 * 250);
+        CHECK(marvin_dvsynth_dv_frame(w, src + (size_t)(f % src_frames) * FRAME, FRAME) == 0);
     }
     CHECK(dvusb_close(w, tf) == 0);
 
     /* The capture is asked for before the first frame arrives: the frame that makes the
      * stream kind known is the one that opens the file. */
-    pin_test_setenv("PIN_REPLAY_HOLD_MS", "400");
-    pin_session_t *s = pin_test_open_replay("dv_loss_test.bin");
-    pin_test_prepare_dv(s);
-    pin_capture_opts_t opts;
-    pin_capture_opts_defaults(&opts);
+    marvin_test_setenv("MARVIN_REPLAY_HOLD_MS", "400");
+    marvin_session_t *s = marvin_test_open_replay("dv_loss_test.bin");
+    marvin_test_prepare_dv(s);
+    marvin_capture_opts_t opts;
+    marvin_capture_opts_defaults(&opts);
     strncpy(opts.path, "dv_loss_test_cap", sizeof(opts.path) - 1);
-    opts.format_dv = PIN_FMT_DV_RAW;
-    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
+    opts.format_dv = MARVIN_FMT_DV_RAW;
+    CHECK(marvin_capture_start(s, &opts, 1) == MARVIN_OK);
 
-    pin_status_snapshot_t snap;
+    marvin_status_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     snap.size = sizeof(snap);
     for (int waited = 0; waited < 8000; waited += 20) {
-        pin_get_status(s, &snap);
-        if (snap.state == PIN_STATE_ERROR || snap.clip_frames >= 24)
+        marvin_get_status(s, &snap);
+        if (snap.state == MARVIN_STATE_ERROR || snap.clip_frames >= 24)
             break;
-        pin_test_sleep_ms(20);
+        marvin_test_sleep_ms(20);
     }
-    CHECK(snap.state == PIN_STATE_CAPTURING);
-    CHECK(pin_capture_stop(s) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_READY, -1, 3000, &snap);
+    CHECK(snap.state == MARVIN_STATE_CAPTURING);
+    CHECK(marvin_capture_stop(s) == MARVIN_OK);
+    marvin_test_wait_state(s, MARVIN_STATE_READY, -1, 3000, &snap);
     printf("DV stats: frames=%llu error=%llu dropped=%llu lost_blocks=%llu clip=%llu/%llu/%llu\n",
            (unsigned long long)snap.frames, (unsigned long long)snap.frames_error,
            (unsigned long long)snap.frames_dropped, (unsigned long long)snap.lost_blocks,
@@ -116,8 +116,8 @@ int main(int argc, char **argv)
     CHECK_EQ_I(snap.clip_frames_error_audio, 2);
     CHECK_EQ_I(snap.window_frames_error_video, 2);
     CHECK_EQ_I(snap.window_frames_error_audio, 2);
-    char tip[PIN_FRAMES_DETAIL_MAX];
-    pin_format_frames_detail(&snap, tip, sizeof(tip));
+    char tip[MARVIN_FRAMES_DETAIL_MAX];
+    marvin_format_frames_detail(&snap, tip, sizeof(tip));
     printf("tooltip:\n%s\n", tip);
     CHECK(strstr(tip, "\n  Picture errors: 2 frames \xc2\xb7 Sound errors: 2 frames\n"));
     /* lost on the way: no drum head's bad blocks; the file is the whole capture, so no section for it */
@@ -126,7 +126,7 @@ int main(int argc, char **argv)
     CHECK(!strstr(tip, "head A") && !strstr(tip, "This file"));
     CHECK(snap.lost_blocks > 0);
     CHECK(strcmp(snap.saved_file, "dv_loss_test_cap.dv") == 0);
-    pin_close(s);
+    marvin_close(s);
 
     long cap_len = 0;
     unsigned char *cap = read_whole_file("dv_loss_test_cap.dv", &cap_len);

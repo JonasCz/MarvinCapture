@@ -10,9 +10,9 @@ From the session handoffs of 2026-12-17 to 2026-12-20 (since deleted; their last
 reference pages).
 
 - **Field parity while the decoder's F flag is stuck: the owner confirms the rule** (asked 2026-12-20).
-  pin_acap follows the host's own field alternation and takes F only after 4 disagreeing field starts in a
+  marvin_acap follows the host's own field alternation and takes F only after 4 disagreeing field starts in a
   row ([analog-engine.md](../reference/analog-engine.md#fields-without-a-field-start)).
-- **GUI device pick on hardware** (owner): the initial pick in the core (`pin_device_pick_initial`) makes
+- **GUI device pick on hardware** (owner): the initial pick in the core (`marvin_device_pick_initial`) makes
   the GUIs say when the remembered unit is absent or in use instead of silently opening another; try it
   with the remembered unit unplugged and in use ([core-runtime.md](../reference/core-runtime.md#windows-on-hardware);
   the Windows GUI remembers the VCR box usb:1-8). Edit user settings with PowerShell: a Bash-sandbox copy of
@@ -38,16 +38,16 @@ present).
 
 | Id | What | Why it waits |
 |---|---|---|
-| C9 | 1394 transport ops sized for two transports: `p1394_phy_read`'s generic PhyControl fallback and the reply pump in `p1394_reg_read` (`pinnacle_1394.c`); make `phy_read` / `self_ids` required and drop the fallbacks (the tunnel supplies both; tests use FAKE_OPS) | DV path, medium risk: needs a DV capture run |
+| C9 | 1394 transport ops sized for two transports: `p1394_phy_read`'s generic PhyControl fallback and the reply pump in `p1394_reg_read` (`marvin_hw_1394.c`); make `phy_read` / `self_ids` required and drop the fallbacks (the tunnel supplies both; tests use FAKE_OPS) | DV path, medium risk: needs a DV capture run |
 | C10 | `FALLBACK_GUID_HI/LO` (`p1394_transport_tunnel.c`): fail instead (bringup already refuses a unit without a GUID); 4 uses incl. tests | test churn, no user effect |
-| C11 | DV read-size clamp for firmware without ZEROLENIN (`pinnacle_mode_usbq_fw`, `pinnacle_fx2fw_has_zerolenin`, `pin_dvlink.c`): the bringup always loads this build's firmware, which has it; only tool paths without `bu` could still need it | DV path, needs a DV run |
-| C12 | Minimal FX2 firmware builds embedded in the core (`src/core/fx2fw_images/*_minimal.*`, ~6.5 KB): move into `src/devtools` (needs a registration hook in `pinnacle_fx2fw_embedded`) | small gain |
+| C11 | DV read-size clamp for firmware without ZEROLENIN (`marvin_hw_mode_usbq_fw`, `marvin_hw_fx2fw_has_zerolenin`, `marvin_dvlink.c`): the bringup always loads this build's firmware, which has it; only tool paths without `bu` could still need it | DV path, needs a DV run |
+| C12 | Minimal FX2 firmware builds embedded in the core (`src/core/fx2fw_images/*_minimal.*`, ~6.5 KB): move into `src/devtools` (needs a registration hook in `marvin_hw_fx2fw_embedded`) | small gain |
 | C13 | fx2fw: alt 1 "vendor's 2x2 mixed layout" in `apply_alt` (unreachable with `ALT_MASK` 0x0D) and `I2C_EE_100K` | a firmware rebuild = new image ids and hashes, review, hardware re-check |
-| C14 | `wait_back_dev` (Deluxe re-enumeration, `pinnacle_fx2ram.c`) probes with the vendor cfg op f8, 2 s x 5 stale replies: use `pinnacle_fx2fw_probe` | Deluxe open path; needs the Deluxe |
-| C15 | `CFG_TIMEOUT_MS` 2000 x `CFG_STALE_REPLIES` 4 (`pinnacle_cfg.c`): a unit that does not answer costs ~10 s in `pinnacle_read_guid`'s vendor branch; shorter identify timeout | needs the rig: identify on a cold unit |
-| E5 | Session-level bus-reset poll (`pin_session.c`, `bus_pending` / `bus_sig`: SELF_ID_COUNT every 0.5 s) though `pin_dvlink_service()` already counts resets and restores the connection; drive `bus_changed` from the link | live DV path (stop rule for a moved cable), medium-high risk; needs hardware |
-| E6 | Pluggable analog source (`pin_session_set_analog_source`, `g_asrc`, the `!s->asrc` branches and "not available in this build" texts): `pin_api.c` always registers `pin_asrc_anacap_ops()`; call it directly | pin_session.c / analog engine |
-| E8 | API without a front end: analog concealment get / set / defaults and analog stats (the replay tests use them); analog playout `pin_playout_*` (CLI only since 2026-12-19, no GUI) | owner: wire into the apps or drop |
+| C14 | `wait_back_dev` (Deluxe re-enumeration, `marvin_hw_fx2ram.c`) probes with the vendor cfg op f8, 2 s x 5 stale replies: use `marvin_hw_fx2fw_probe` | Deluxe open path; needs the Deluxe |
+| C15 | `CFG_TIMEOUT_MS` 2000 x `CFG_STALE_REPLIES` 4 (`marvin_hw_cfg.c`): a unit that does not answer costs ~10 s in `marvin_hw_read_guid`'s vendor branch; shorter identify timeout | needs the rig: identify on a cold unit |
+| E5 | Session-level bus-reset poll (`marvin_session.c`, `bus_pending` / `bus_sig`: SELF_ID_COUNT every 0.5 s) though `marvin_dvlink_service()` already counts resets and restores the connection; drive `bus_changed` from the link | live DV path (stop rule for a moved cable), medium-high risk; needs hardware |
+| E6 | Pluggable analog source (`marvin_session_set_analog_source`, `g_asrc`, the `!s->asrc` branches and "not available in this build" texts): `marvin_api.c` always registers `marvin_asrc_anacap_ops()`; call it directly | marvin_session.c / analog engine |
+| E8 | API without a front end: analog concealment get / set / defaults and analog stats (the replay tests use them); analog playout `marvin_playout_*` (CLI only since 2026-12-19, no GUI) | owner: wire into the apps or drop |
 
 ## DV capture bugs from testing
 
@@ -56,14 +56,14 @@ present).
   repeated for 8.4 s.
 - **Deck shows "Stopped" while the camera plays, after a retry's PLAY went unanswered** (510, Panasonic
   NV-GS17, 2026-12-18). The shown deck state comes only from TRANSPORT STATE answers
-  (`pin_session.c`); after a reverse search, an unanswered PLAY (`c3 75`), then STOP + PLAY 60 ms apart, it
+  (`marvin_session.c`); after a reverse search, an unanswered PLAY (`c3 75`), then STOP + PLAY 60 ms apart, it
   stayed "Stopped" for over a minute while DV with advancing timecode arrived. Either the camera keeps
   answering "stopped", or the polls fail; `p1394_avc_response_matches` also lets a TRANSPORT STATE query take
-  any `c1`-`c4` transport answer. Done so far: failed polls are logged (once per run, `pin_deck_pollfail_note`).
+  any `c1`-`c4` transport answer. Done so far: failed polls are logged (once per run, `marvin_deck_pollfail_note`).
   Next: an AV/C trace (CLI `--debug` on the NV-GS17: reverse search, then STOP and PLAY close together);
   then any of: count a running DV stream with advancing timecode as PLAYING for the shown state; in the
   retry's recovery wait until STOP has taken effect before PLAY. Source: dv-fixes-todo-from-testing item 2.
-- (Item 1 of that list, tape end on a still-frame blip, is fixed: `pin_tapeend` counts "left PLAY" only after
+- (Item 1 of that list, tape end on a still-frame blip, is fixed: `marvin_tapeend` counts "left PLAY" only after
   3 s without a break; not yet tried on a camera.)
 
 ## Retry
@@ -87,9 +87,9 @@ The retry of bad sections was rebuilt after [retry-deck-model.md](retry-deck-mod
 - `--seek 00:02:20:00` from that tape's start failed ("the tape ends at 00:00:19:13"): FF in the damaged part. Not looked into.
 - HDV: where another recording begins whose clock is up to 10 minutes ahead, right after a re-read, the difference is
   reported as missing though nothing is.
-- `pin_retry_cfg_t.gentle` (wear counts three times) is in the engine; no option offers it.
+- `marvin_retry_cfg_t.gentle` (wear counts three times) is in the engine; no option offers it.
 - The deck model is kept per session, not stored per camera.
-- **Random decks that still fail** (`test_pin_retry_decks 1 SEED` shows one), of the seeds 0-3999 and 20000-20799: 26, where the
+- **Random decks that still fail** (`test_marvin_retry_decks 1 SEED` shows one), of the seeds 0-3999 and 20000-20799: 26, where the
   engine of before 2026-12-30 had 61 (0-1023: 13 -> 7, 1024-3999: 38 -> 15, 20000-20799: 10 -> 4).
   - 177 (DV slow, does things by itself): 2 frames missing at a cut between two recordings that both start at 00:00:00:00. Not reported.
   - 664, 689 (HDV): 2 and 4 pictures missing at a recording change inside a GOP.
@@ -98,7 +98,7 @@ The retry of bad sections was rebuilt after [retry-deck-model.md](retry-deck-mod
     after the change (dies in the middle of a sweep, the dropouts are not re-read).
   - Not looked into: 1273, 1481, 1490, 1833, 1954, 2931, 3471, 3846, 3918, 20223, 20701, 20771, 20780.
   - Tape missing, but the engine says 0: 177, 1954, 2365, 2994, 3127, 3433, 3918.
-- Other random decks, measured 2026-12-29 and not again as a whole since (`test_pin_retry_decks 80 S`, S = first seed + 0, 1000 .. 13000;
+- Other random decks, measured 2026-12-29 and not again as a whole since (`test_marvin_retry_decks 80 S`, S = first seed + 0, 1000 .. 13000;
   1120 decks each), failures with quirks the code knew / one or two new ones / hostile decks (they must only end):
 
   | First seed | Before the rebuild | After the review | 2026-12-29 |
@@ -141,12 +141,12 @@ The retry of bad sections was rebuilt after [retry-deck-model.md](retry-deck-mod
 
 ## Found by the tests
 
-- **A settings save is lost when another process has `settings.ini` open** (Windows, 2026-12-24). `pin_fs_rename()`
-  (`src/core/pin_fs.c`) calls `MoveFileExW` once; Windows refuses (error 5) while the target is open, also when it was
-  opened with full sharing, and the callers only log it or nothing. It makes `test_pin_platform_api` fail now and then
-  (5 of 300 under load); with a second process reading the file through `pin_settings_read()` 551 of 1236 saves failed.
+- **A settings save is lost when another process has `settings.ini` open** (Windows, 2026-12-24). `marvin_fs_rename()`
+  (`src/core/marvin_fs.c`) calls `MoveFileExW` once; Windows refuses (error 5) while the target is open, also when it was
+  opened with full sharing, and the callers only log it or nothing. It makes `test_marvin_platform_api` fail now and then
+  (5 of 300 under load); with a second process reading the file through `marvin_settings_read()` 551 of 1236 saves failed.
   Who holds the file otherwise is not known (a virus scanner?). A rename tried again for up to 1 s: 0 of 330.
-- **An EP1 command sent from the read loop's own tick can be lost at the stop** (`pinnacle_fpkt_read_loop()` without a
+- **An EP1 command sent from the read loop's own tick can be lost at the stop** (`marvin_hw_fpkt_read_loop()` without a
   ring, 2026-12-24): the tick still runs after the reads were cancelled. Nothing in the product sends one there today;
   `fpkt_ep1_sharing` fails by it very rarely (1 of 60 on 4 cores with 6 copies).
 
@@ -168,7 +168,7 @@ Hardware checks not yet done through the app ([core-runtime.md](../reference/cor
   lines from a camera that writes FCP acked pending; a byte compare against a capture of the same tape by
   another program, and an hours-long soak (DV and HDV). In round 13 one virtual-deck run had 6 damaged
   frames early in PLAY while a hub event dropped another box off USB; it did not repeat.
-- Unplug during a capture and during a playout on hardware (`PIN_ERR_UNPLUGGED`; only replay-tested).
+- Unplug during a capture and during a playout on hardware (`MARVIN_ERR_UNPLUGGED`; only replay-tested).
 - macOS / Linux: CPU per read size (4 / 8 / 64 KiB) as measured on Windows, before adding a per-platform
   row to the queue table.
 - Windows: `cb` up to ~2.1 ms inside a completion (an 8 KiB copy: most likely preemption of the boosted
@@ -182,7 +182,7 @@ Hardware checks not yet done through the app ([core-runtime.md](../reference/cor
 - MarvinPlayoutAnalog (2026-12-21, out of MarvinCaptureCLI --playout) not yet run on hardware: stdin (NUT
   from ffmpeg), `--bars` (the image's bars with no host stream), `--loop`, `--hold`, and every encoder /
   codec option beyond the PAL / NTSC defaults (`--std` pal-n / ntsc-j / pal-60 / ntsc-443, `--output`,
-  filters, `--wss` / `--cgms`, `--volume`); only the model tests in `test_pin_playout` cover them.
+  filters, `--wss` / `--cgms`, `--volume`); only the model tests in `test_marvin_playout` cover them.
 
 ## Cameras, tapes, drives and hosts not yet tried
 
@@ -196,7 +196,7 @@ and NTSC composite. "In code" = covered by ctest on synthetic data only.
   reopen, a replug; how long the open takes. Android (`-d fd:N`; the Deluxe cannot be opened from a descriptor).
 - Deck control: every transport command, TIME CODE while winding.
 - Bus resets with a camera: cable moved, camera off and on, power save, tape loaded; during a capture
-  (`PIN_STOP_CAMERA_LOST`) and while waiting for the first frame.
+  (`MARVIN_STOP_CAMERA_LOST`) and while waiting for the first frame.
 - Other bus layouts: two nodes (only the first that answers oMPR is taken), a source that wants an allocated
   channel or has several output plugs, S200 / S400.
 - **Slow re-reads** (`--retry-slow`, [retry.md](../retry.md#slow-re-reads-dv)): used on two tapes (2026-12-25) and
@@ -255,7 +255,7 @@ and NTSC composite. "In code" = covered by ctest on synthetic data only.
 - Sleep, resume and USB autosuspend are not handled.
 - GUIs: aspect / title / scene-split enable states and tooltips; Windows logoff / shutdown during a capture; the
   stop dialog when a file cannot be finished (all three).
-- **Live sound buffer** (`pin_monbuf.c`, 2026-12-25): listen on all three GUIs, stable and unstable tape, analog
+- **Live sound buffer** (`marvin_monbuf.c`, 2026-12-25): listen on all three GUIs, stable and unstable tape, analog
   and DV: no crackle, `audio monitor: N gap(s)` only when the source stops, lip sync.
 
 ### Test gaps and open decisions
@@ -287,7 +287,7 @@ or done):
   about N x 21 MB/s / (drive or encoder rate) to drain; more than the writer queue's ~25 s still ends the
   capture as DISK_SLOW. Test: unplug the S-Video cable for 30 s during an uncompressed AVI and an FFV1
   capture onto a USB 2 stick or SD card.
-- **AV/C TIME CODE drop-frame bit** (`pin_deck_parse_timecode`, bit 6 of the frame byte as SMPTE 12M /
+- **AV/C TIME CODE drop-frame bit** (`marvin_deck_parse_timecode`, bit 6 of the frame byte as SMPTE 12M /
   IEC 61834): play an NTSC drop-frame tape; the display should show `;`.
 - **V4, HDV continuity aliasing at 16 lost packets** (`hdv_demux.c` `ts_packet()`, `hdv_error.c`): a loss of
   exactly 16k packets of a PID passes the CC check. Raw HDV is covered by the DBC count; HDV MOV / MKV pass
@@ -353,7 +353,7 @@ the background.
   wrong for that moment.
 - SYNTH / RESYNC on a real LLC or EAV stop (SAA7113 reset, VCR stop or unplug) and TIMEOUT on an LLC stop:
   simulated only.
-- The host's Y/C phase rule in `pin_acap` can misfire on saturated chroma; a sync-tip run rule (24 in a row,
+- The host's Y/C phase rule in `marvin_acap` can misfire on saturated chroma; a sync-tip run rule (24 in a row,
   as the FPGA slip guard uses) would be safer. Minor: the phase is searched only at the start and after CLK.
 - Free-run clamp: with HPLL open the clamp is mistimed; ideas listed, none tried.
 - Codec: the BT.656 predictor sets 8-11 were trained on colour bars only (refit before use); decoder speed on
@@ -393,8 +393,8 @@ the background.
   so almost certainly the same.
 - The 500 ms power-cycle off time is a guess.
 - The 710 (0224) boot-EEPROM dump doesn't exist yet (`ee510.bin` does): read it with `ee-dump`, add it to
-  `pinnacle_fx2ram_eeprom_name`.
-- The 710's expected HS power (`pinnacle_fx2fw_expected_power`) is a guess, as the 700 (80 / C8), until its dump exists.
+  `marvin_hw_fx2ram_eeprom_name`.
+- The 710's expected HS power (`marvin_hw_fx2fw_expected_power`) is a guess, as the 700 (80 / C8), until its dump exists.
 - Suspend is not implemented: real idle or leave it.
 - Deluxe: the nets of PD4-PD7 and FX2 pin 79 (WAKEUP) unknown (on the 500/510/700/710 PD4-PD7 are the FPGA
   loader pins); the M24C01-W WC pin 7 unmeasured
@@ -427,4 +427,4 @@ the background.
   NEON for macOS arm64), data layout, fewer passes and allocations, thread scaling 1-16; keep the
   determinism tests. Goal: comfortably real time on a 4-core laptop-class CPU, with the full 3-D comb.
   Until then a decoder that cannot keep up stops the capture cleanly and suggests the hardware decoder
-  (`PIN_STOP_DECODE_SLOW`, [analog-engine.md](../reference/analog-engine.md#keeping-up)).
+  (`MARVIN_STOP_DECODE_SLOW`, [analog-engine.md](../reference/analog-engine.md#keeping-up)).

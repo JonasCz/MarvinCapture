@@ -19,7 +19,7 @@
 /*
  * The DV playout's script language (the removed MarvinPlayoutDV's command line): the same left-to-right language as
  * MarvinCaptureCLI (docs/cli.md), reusing its timecode/duration/condition
- * parsers and its wait evaluator (pin_script.h, pin_script_eval.h), plus the
+ * parsers and its wait evaluator (marvin_script.h, marvin_script_eval.h), plus the
  * sequencer's pure logic: given what the deck looks like now, which deck
  * command comes next, or is the current wait done, failed, or the script over.
  *
@@ -35,8 +35,8 @@
 
 #include "pout_deck.h"
 #include "pout_switch.h"
-#include "pin_script.h"
-#include "pin_script_eval.h"
+#include "marvin_script.h"
+#include "marvin_script_eval.h"
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -58,23 +58,23 @@ typedef enum {
 
 typedef struct {
     pout_act_kind_t kind;
-    pin_tc_t tc;                /* GOTO */
+    marvin_tc_t tc;             /* GOTO */
     int wait_all;               /* WAIT: --wait-all, else any */
     int nconds;
-    pin_script_cond_t conds[PIN_SCRIPT_MAX_CONDS];  /* WAIT: only idle, timecode, wallclock */
+    marvin_script_cond_t conds[MARVIN_SCRIPT_MAX_CONDS];  /* WAIT: only idle, timecode, wallclock */
 } pout_action_t;
 
 typedef struct pout_script {
     int help;
     int list_devices;           /* --list-devices: print the device list and exit */
     int debug;
-    char device[PIN_PATH_MAX];  /* -d; "" = the first free device that can play DV out */
+    char device[MARVIN_PATH_MAX];  /* -d; "" = the first free device that can play DV out */
     int has_device;
     int channel;                /* isochronous channel 0..63, default 63 */
     int speed;                  /* bus speed in Mbit/s: 100, 200 or 400 (s100..s400), default 100 */
     int virtual_deck;           /* answer AV/C (default 1; --no-virtual-deck clears it) */
     pout_deck_timing_t timing;  /* defaults, then --wind-speed / --start-delay / --search-settle */
-    char dry_run[PIN_PATH_MAX]; /* --dry-run OUT: no device, write what would be sent */
+    char dry_run[MARVIN_PATH_MAX]; /* --dry-run OUT: no device, write what would be sent */
     int has_dry_run;
     int realtime;               /* with --dry-run: pace like the bus */
     int stay;                   /* keep serving the virtual deck after the actions */
@@ -87,9 +87,9 @@ typedef struct pout_script {
 } pout_script_t;
 
 /* Parses argv (no program name). With no arguments or -h/--help the result has
- * help set. On a usage error returns PIN_ERR_ARG with a one-line message
+ * help set. On a usage error returns MARVIN_ERR_ARG with a one-line message
  * naming the offending argument. */
-pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t **out, char *err, size_t err_cap);
+marvin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t **out, char *err, size_t err_cap);
 void pout_script_destroy(pout_script_t *sc);
 /* "play", "goto 00:01:00:00", "wait-any idle=00:00:05" */
 void pout_script_action_text(const pout_script_t *sc, int i, char *out, size_t cap);
@@ -103,7 +103,7 @@ typedef struct {
     pout_deck_mode_t state;     /* pout_deck_state(): as reported, a search shows as FF or REW */
     int picture;                /* pout_deck_picture(): frames are going out (the "signal") */
     int tc_valid;
-    pin_tc_t tc;                /* pout_deck_timecode() */
+    marvin_tc_t tc;             /* pout_deck_timecode() */
     double fps;                 /* the tape's, for durations with frames */
 } pout_obs_t;
 
@@ -117,7 +117,7 @@ typedef enum {
 typedef struct {
     pout_seq_status_t status;
     pout_act_kind_t cmd;
-    pin_tc_t tc;
+    marvin_tc_t tc;
     int exit_code;
     char why[200];
     int action;                 /* index of the action the status is about */
@@ -128,7 +128,7 @@ typedef struct {
     int next;
     int in_wait;
     int finished, failed;
-    pin_script_track_t track;
+    marvin_script_track_t track;
 } pout_seq_t;
 
 void pout_seq_init(pout_seq_t *q, const pout_script_t *sc);

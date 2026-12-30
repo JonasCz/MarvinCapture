@@ -15,18 +15,18 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* EP 0x81 with two users: the read loop (pinnacle_fpkt.c) with audio packets on it, and EP1 commands
- * (pinnacle_fx2fw.c) from another thread and from the loop's own tick, against a unit made of a fake libusb:
+/* EP 0x81 with two users: the read loop (marvin_hw_fpkt.c) with audio packets on it, and EP1 commands
+ * (marvin_hw_fx2fw.c) from another thread and from the loop's own tick, against a unit made of a fake libusb:
  * the functions below stand in for the library's (async and synchronous transfers, event handling on any
  * thread, cancellation), behind them a firmware that answers ECHO / AUDIO and sends video and audio. No
  * reply may be lost or late at the loop's start, stop, failure, unplug or with a transfer that never comes
  * back. */
 
 #include "fx2fw_proto.h"
-#include "pin_log.h"
-#include "pinnacle_ep1.h"
-#include "pinnacle_fpkt.h"
-#include "pinnacle_fx2fw.h"
+#include "marvin_log.h"
+#include "marvin_hw_ep1.h"
+#include "marvin_hw_fpkt.h"
+#include "marvin_hw_fx2fw.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -292,12 +292,12 @@ int LIBUSB_CALL libusb_get_max_raw_io_transfer_size(libusb_device_handle *h, uns
 /* ------------------------------------------------------------------ the host side */
 
 typedef struct {
-    pinnacle_device_t dev;
-    pinnacle_fx2fw_t c;
-    pinnacle_fpkt_t f;
-    pinnacle_fpkt_loop_cfg_t lc;
-    pinnacle_fpkt_loop_stats_t ls;
-    pinnacle_status_t st;
+    marvin_hw_device_t dev;
+    marvin_hw_fx2fw_t c;
+    marvin_hw_fpkt_t f;
+    marvin_hw_fpkt_loop_cfg_t lc;
+    marvin_hw_fpkt_loop_stats_t ls;
+    marvin_hw_status_t st;
     pthread_t th;
     volatile int stop, returned;
     uint64_t audio, video;
@@ -318,13 +318,13 @@ static int echo(host_t *h, unsigned k)
     uint8_t in[20], out[20];
     for (unsigned i = 0; i < sizeof(in); i++)
         in[i] = (uint8_t)(k * 7 + i);
-    return pinnacle_fx2fw_echo(&h->c, in, sizeof(in), out) == PINNACLE_FX2FW_OK && !memcmp(in, out, sizeof(in)) ? 0 : -1;
+    return marvin_hw_fx2fw_echo(&h->c, in, sizeof(in), out) == MARVIN_HW_FX2FW_OK && !memcmp(in, out, sizeof(in)) ? 0 : -1;
 }
 
 static int on_data(void *user, unsigned ep, const uint8_t *d, size_t len)
 {
     host_t *h = user;
-    if (ep != PINNACLE_FPKT_EP_AUDIO) {
+    if (ep != MARVIN_HW_FPKT_EP_AUDIO) {
         h->video++;
         return 0;
     }
@@ -348,7 +348,7 @@ static void on_tick(void *user)
 static void *loop_main(void *u)
 {
     host_t *h = u;
-    h->st = pinnacle_fpkt_read_loop(&h->f, &h->lc, on_data, h, &h->stop, &h->ls);
+    h->st = marvin_hw_fpkt_read_loop(&h->f, &h->lc, on_data, h, &h->stop, &h->ls);
     h->returned = 1;
     return NULL;
 }
@@ -378,7 +378,7 @@ static host_t *host_new(size_t ring)
     host_t *h = calloc(1, sizeof(*h));
     h->dev.handle = (libusb_device_handle *)(uintptr_t)0x10;
     h->f.dev = &h->dev;
-    pinnacle_fx2fw_attach(&h->c, &h->dev);
+    marvin_hw_fx2fw_attach(&h->c, &h->dev);
     h->lc.transfers = 16;
     h->lc.transfer_bytes = 4096;
     h->lc.audio_transfers = 640;
@@ -390,7 +390,7 @@ static host_t *host_new(size_t ring)
 
 static void host_free(host_t *h)
 {
-    pinnacle_ep1_unref(h->dev.ep1);
+    marvin_hw_ep1_unref(h->dev.ep1);
     free(h);
 }
 
@@ -416,7 +416,7 @@ static void test_stream(int on_loop, size_t ring)
     pthread_t ct;
     CHECK(echo(h, 1) == 0, "a command before the loop: synchronous");
     CHECK(D.sync81 == 1, "... it read for itself");
-    CHECK(pinnacle_fx2fw_audio(&h->c, FX2FW_AUDIO_ON, NULL) == PINNACLE_FX2FW_OK, "AUDIO on");
+    CHECK(marvin_hw_fx2fw_audio(&h->c, FX2FW_AUDIO_ON, NULL) == MARVIN_HW_FX2FW_OK, "AUDIO on");
     /* the unit's packet count starts over before the loop does: once its reads are queued packets come, and
      * a restart after the first ones would look like packets out of order */
     pthread_mutex_lock(&U);
@@ -436,16 +436,16 @@ static void test_stream(int on_loop, size_t ring)
         pthread_join(ct, NULL);
     }
     /* the stop as the analog source does it: AUDIO off while the reads are there */
-    pinnacle_fx2fw_audio_t a = { 1, 0, 0 };
+    marvin_hw_fx2fw_audio_t a = { 1, 0, 0 };
     if (!on_loop)
-        CHECK(pinnacle_fx2fw_audio(&h->c, FX2FW_AUDIO_OFF, &a) == PINNACLE_FX2FW_OK && !a.on, "AUDIO off");
+        CHECK(marvin_hw_fx2fw_audio(&h->c, FX2FW_AUDIO_OFF, &a) == MARVIN_HW_FX2FW_OK && !a.on, "AUDIO off");
     unit_stream(0);
     h->stop = 1;
     pthread_join(h->th, NULL);
     printf("  %s%s: %llu audio packets, %llu video reads, %u commands, longest %.1f ms\n",
            on_loop ? "commands on the loop's thread" : "commands beside the loop", ring ? ", worker" : "",
            (unsigned long long)h->audio, (unsigned long long)h->video, on_loop ? h->ticks : h->cmds, h->worst * 1e3);
-    CHECK(h->st == PINNACLE_OK, "the loop ended well");
+    CHECK(h->st == MARVIN_HW_OK, "the loop ended well");
     CHECK(h->ls.ring_dropped_transfers == 0, "the worker's ring was never full");
     CHECK(h->audio > 1000 && h->video > 500 && h->bad_audio == 0, "every audio packet, in order, none a reply");
     CHECK(h->cmd_fail == 0 && h->tick_fail == 0, "no reply lost");
@@ -477,7 +477,7 @@ static void test_handover(void)
         nap_us((long)(loops * 37 % 23) * 100);
         h->stop = 1;
         pthread_join(h->th, NULL);
-        CHECK(h->st == PINNACLE_OK, "short loop");
+        CHECK(h->st == MARVIN_HW_OK, "short loop");
         nap_us((long)(loops * 53 % 17) * 100);
     }
     h->cmd_stop = 1;
@@ -497,7 +497,7 @@ static void test_failures(void)
     for (int v = 0; v < 3; v++) {
         host_t *h = host_new(1u << 20);
         pthread_t ct;
-        pinnacle_fx2fw_audio(&h->c, FX2FW_AUDIO_ON, NULL);
+        marvin_hw_fx2fw_audio(&h->c, FX2FW_AUDIO_ON, NULL);
         loop_start(h);
         unit_stream(1);
         pthread_create(&ct, NULL, cmd_main, h);
@@ -537,7 +537,7 @@ static void test_failures(void)
         static const char *name[] = { "unplugged", "error on EP 0x81", "cancelled reads that never complete" };
         printf("  %s: the loop returned after %.0f ms, %u commands failed of %u, longest %.1f ms\n", name[v], dt * 1e3,
                h->cmd_fail, h->cmds, h->worst * 1e3);
-        CHECK(v == 2 ? h->st == PINNACLE_OK : h->st == PINNACLE_ERR_USB_TRANSFER, "the loop's result");
+        CHECK(v == 2 ? h->st == MARVIN_HW_OK : h->st == MARVIN_HW_ERR_USB_TRANSFER, "the loop's result");
         CHECK(dt < (v == 2 ? 3.0 : 0.5), "the loop returned in time");
         CHECK(h->worst < 0.5, "no command hung");
         if (v == 0) {
@@ -558,7 +558,7 @@ static void test_failures(void)
     }
 }
 
-/* pinnacle_ep1 alone: what the loop's last reads bring stays for the command */
+/* marvin_hw_ep1 alone: what the loop's last reads bring stays for the command */
 static int never(void *u, unsigned char *b, int cap, int *got, unsigned ms)
 {
     (void)b;
@@ -573,32 +573,32 @@ static void test_ep1(void)
 {
     int reads = 0, got;
     unsigned char b[64], p[100];
-    pinnacle_ep1_io_t io = { never, NULL, &reads };
-    pinnacle_ep1_t *e = pinnacle_ep1_new();
-    CHECK(pinnacle_ep1_in(e, &io, b, 64, &got, 5) == 1 && reads == 1, "no loop: the synchronous read");
-    CHECK(pinnacle_ep1_in(NULL, &io, b, 64, &got, 5) == 1 && reads == 2, "no sharing at all");
-    pinnacle_ep1_begin(e);
+    marvin_hw_ep1_io_t io = { never, NULL, &reads };
+    marvin_hw_ep1_t *e = marvin_hw_ep1_new();
+    CHECK(marvin_hw_ep1_in(e, &io, b, 64, &got, 5) == 1 && reads == 1, "no loop: the synchronous read");
+    CHECK(marvin_hw_ep1_in(NULL, &io, b, 64, &got, 5) == 1 && reads == 2, "no sharing at all");
+    marvin_hw_ep1_begin(e);
     double t = now_s();
-    CHECK(pinnacle_ep1_in(e, &io, b, 64, &got, 30) == 1 && reads == 2, "loop: no synchronous read, a time-out");
+    CHECK(marvin_hw_ep1_in(e, &io, b, 64, &got, 30) == 1 && reads == 2, "loop: no synchronous read, a time-out");
     CHECK(now_s() - t >= 0.029, "... after the time asked for");
     memset(p, 1, sizeof(p));
-    pinnacle_ep1_put(e, p, 100);
+    marvin_hw_ep1_put(e, p, 100);
     p[0] = 2;
-    pinnacle_ep1_put(e, p, 7);
-    pinnacle_ep1_end(e, 0);
-    CHECK(pinnacle_ep1_in(e, &io, b, 64, &got, 5) == 0 && got == 64 && b[0] == 1, "kept after the end, cut to 64");
-    CHECK(pinnacle_ep1_in(e, &io, b, 64, &got, 5) == 0 && got == 7 && b[0] == 2 && reads == 2, "in order");
+    marvin_hw_ep1_put(e, p, 7);
+    marvin_hw_ep1_end(e, 0);
+    CHECK(marvin_hw_ep1_in(e, &io, b, 64, &got, 5) == 0 && got == 64 && b[0] == 1, "kept after the end, cut to 64");
+    CHECK(marvin_hw_ep1_in(e, &io, b, 64, &got, 5) == 0 && got == 7 && b[0] == 2 && reads == 2, "in order");
     for (int i = 0; i < 40; i++) {
         p[0] = (unsigned char)i;
-        pinnacle_ep1_put(e, p, 3);
+        marvin_hw_ep1_put(e, p, 3);
     }
-    CHECK(pinnacle_ep1_in(e, &io, b, 64, &got, 5) == 0 && b[0] == 8, "the oldest go when nobody reads");
-    pinnacle_ep1_ref(e);
-    pinnacle_ep1_unref(e);
-    pinnacle_ep1_unref(e);
+    CHECK(marvin_hw_ep1_in(e, &io, b, 64, &got, 5) == 0 && b[0] == 8, "the oldest go when nobody reads");
+    marvin_hw_ep1_ref(e);
+    marvin_hw_ep1_unref(e);
+    marvin_hw_ep1_unref(e);
 }
 
-static void quiet(pin_log_level_t level, const char *msg, void *user)
+static void quiet(marvin_log_level_t level, const char *msg, void *user)
 {
     (void)level;
     (void)msg;
@@ -607,7 +607,7 @@ static void quiet(pin_log_level_t level, const char *msg, void *user)
 
 int main(void)
 {
-    pin_log_set_sink(quiet, NULL);
+    marvin_log_set_sink(quiet, NULL);
     test_ep1();
     test_stream(0, 0);
     /* 8 MB/s of video: 1 MiB held 0.12 s, less than a busy machine can keep the worker waiting, and packets

@@ -15,7 +15,7 @@ public sealed partial class RetryOptionsView : UserControl
         // before the bindings set SelectedIndex (on Loading)
         for (int i = 0; i < kind.RepairModeCount; i++)
         {
-            ModeBox.Items.Add(new ComboBoxItem { Content = Native.RepairModeLabel((PinRepairMode)i) });
+            ModeBox.Items.Add(new ComboBoxItem { Content = Native.RepairModeLabel((MarvinRepairMode)i) });
         }
         for (int i = 0; i < Native.SlowSpeedCount(); i++)
         {

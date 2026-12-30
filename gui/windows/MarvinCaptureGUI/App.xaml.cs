@@ -61,7 +61,7 @@ public partial class App : Application
         };
     }
 
-    /// <summary>Startup breadcrumbs: disabled (was PINNACLE_GUI_FIRSTCHANCE=1 in Debug builds); remove the #if false to bring it back.</summary>
+    /// <summary>Startup breadcrumbs: disabled (was MARVIN_HW_GUI_FIRSTCHANCE=1 in Debug builds); remove the #if false to bring it back.</summary>
     [System.Diagnostics.Conditional("DEBUG")]
     public static void Trace(string what)
     {
@@ -93,9 +93,9 @@ public partial class App : Application
         try
         {
             uint v = Interop.Native.ApiVersion();
-            if (v != 3)
+            if (v != 4)
             {
-                problem = $"marvin-core.dll implements API version {v}, but this app needs version 3.";
+                problem = $"marvin-core.dll implements API version {v}, but this app needs version 4.";
             }
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)

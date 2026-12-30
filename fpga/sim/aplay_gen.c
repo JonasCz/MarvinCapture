@@ -1,21 +1,21 @@
-/* aplay_gen: builds the host OUT stream for tb_aplay with the real host writer (src/engine/pin_aplay.c),
+/* aplay_gen: builds the host OUT stream for tb_aplay with the real host writer (src/engine/marvin_aplay.c),
  * so the bench checks the HDL against the host code. Simulation tool, not part of the app.
  *
  *   aplay_gen OUTDIR CHUNK_PACKETS [VCODE [NTSC]]
  *
- * VCODE (default 1): the writer's lossless video coding on (pin_aplay_vcode: 1-D / 2-D coded lines, raw
+ * VCODE (default 1): the writer's lossless video coding on (marvin_aplay_vcode: 1-D / 2-D coded lines, raw
  * when coding does not pay, short lines raw); 0: every line raw. NTSC 1: the same scenario on the NTSC
  * timeline (525 lines, 63.56 us; content lines 23-30 and 285-292, the stall from line 285).
  *
  * Scenario (PAL, TL = frame * 625 + line - 1): a line record for EVERY TL from 0 to 4 frames; each
- * carries the line's audio (A(TL+1) - A(TL) = 3 or 4 samples, pin_aplay_sample_index), video only on
+ * carries the line's audio (A(TL+1) - A(TL) = 3 or 4 samples, marvin_aplay_sample_index), video only on
  * the content-window lines 23-30 and 336-343 (16 lines per frame), all other lines are audio-only.
  *   frame 0: all lines
  *   frame 1: line 26 left out (no record: an "early" repeat, silence filled for its audio), line 28
  *            short (200 bytes), lines 400..410 left out (underrun + silence fill on non-content lines)
  *   frame 2: the records from line 336 on sit behind a host stall (released at TL(2, 343) * 64 us +
  *            2 ms): those lines arrive late (dropped, underrun repeats, silence fill)
- *   frame 3: all lines, on time; four content lines as hand-made records (pin_aplay_add_raw): line 24
+ *   frame 3: all lines, on time; four content lines as hand-made records (marvin_aplay_add_raw): line 24
  *            coded 1-D and cut short (the image shows what decodes, the rest black), line 25 coded
  *            1-D with 37 extra bytes (ignored), line 27 coding 3 with 1440 bytes (black), line 29
  *            coding 1 without video bytes (black)
@@ -30,7 +30,7 @@
  * n_samples first_sample" per record, kind 0 normal, 1 behind the stall and due before its release
  * (late), 3 due within 3 ms after the release (late or not: the backlog is still being read), 2 the
  * corrupted one, 4 on time and shown black; first_sample = A(tl)). */
-#include "pin_aplay.h"
+#include "marvin_aplay.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,41 +65,41 @@ static uint8_t content(uint32_t tl, unsigned j)
 
 static int g_ntsc;
 
-static void line(pin_aplay_writer_t *w, uint32_t tl, size_t n, int kind)
+static void line(marvin_aplay_writer_t *w, uint32_t tl, size_t n, int kind)
 {
     uint8_t px[1440];
     int16_t lr[2 * 8];
-    uint64_t a = pin_aplay_sample_index(g_ntsc, tl);
-    unsigned ns = pin_aplay_line_samples(g_ntsc, tl);
+    uint64_t a = marvin_aplay_sample_index(g_ntsc, tl);
+    unsigned ns = marvin_aplay_line_samples(g_ntsc, tl);
     for (unsigned k = 0; k < 4; k++) px[k] = (uint8_t)(0x20 + ((tl >> (7 * k)) & 0x7f));
     for (unsigned j = 4; j < 1440; j++) px[j] = content(tl, j);
     for (unsigned i = 0; i < ns; i++) {
         lr[2 * i] = (int16_t)aud_l((uint32_t)a + i);
         lr[2 * i + 1] = (int16_t)aud_r((uint32_t)a + i);
     }
-    pin_aplay_add_line(w, tl, lr, ns, n ? px : NULL, n);
+    marvin_aplay_add_line(w, tl, lr, ns, n ? px : NULL, n);
     fprintf(fsent, "L %u %zu %d %u %llu\n", tl, n, kind, ns, (unsigned long long)a);
 }
 
 /* a hand-made line record (frame 3): its audio as line() sends it, flags = coding, video as given */
-static void special(pin_aplay_writer_t *w, uint32_t tl, int which)
+static void special(marvin_aplay_writer_t *w, uint32_t tl, int which)
 {
     uint8_t x[1440], c[1640], pay[6 + 4 * 8 + 1640];
-    uint64_t a = pin_aplay_sample_index(g_ntsc, tl);
-    unsigned ns = pin_aplay_line_samples(g_ntsc, tl), i;
+    uint64_t a = marvin_aplay_sample_index(g_ntsc, tl);
+    unsigned ns = marvin_aplay_line_samples(g_ntsc, tl), i;
     size_t vl = 0, n = 0;
     int coding = 1, kind = 0;
     for (unsigned k = 0; k < 4; k++) x[k] = (uint8_t)(0x20 + ((tl >> (7 * k)) & 0x7f));
     for (unsigned j = 4; j < 1440; j++) x[j] = content(tl, j);
     static uint8_t zero[1440];
-    size_t full = pin_aplay_venc_code(x, zero, PIN_APLAY_VC_1D, c, sizeof c);
+    size_t full = marvin_aplay_venc_code(x, zero, MARVIN_APLAY_VC_1D, c, sizeof c);
     if (which == 0) {                    /* cut short: the decoded prefix, then black */
-        pin_aplay_vdec_t d;
+        marvin_aplay_vdec_t d;
         uint8_t out[1440];
         memset(&d, 0, sizeof d);
         vl = full / 2;
         for (;;) {
-            n = pin_aplay_vdec_line(&d, PIN_APLAY_VC_1D, c, vl, out);
+            n = marvin_aplay_vdec_line(&d, MARVIN_APLAY_VC_1D, c, vl, out);
             /* the bench counts matching bytes: the first black byte must not match the content */
             if (n >= 4 && n < 1440 && x[n] != ((n & 1) ? 0x10 : 0x80)) break;
             vl--;
@@ -122,7 +122,7 @@ static void special(pin_aplay_writer_t *w, uint32_t tl, int which)
         pay[8 + 4 * i] = (uint8_t)r; pay[9 + 4 * i] = (uint8_t)(r >> 8);
     }
     memcpy(pay + 6 + 4 * ns, c, vl);
-    pin_aplay_add_raw(w, PIN_APLAY_TAG_LINE, pay, 6 + 4 * ns + vl);
+    marvin_aplay_add_raw(w, MARVIN_APLAY_TAG_LINE, pay, 6 + 4 * ns + vl);
     fprintf(fsent, "L %u %zu %d %u %llu\n", tl, n, kind, ns, (unsigned long long)a);
 }
 
@@ -136,23 +136,23 @@ int main(int argc, char **argv)
     snprintf(p, sizeof p, "%s/aplay_sent.txt", argv[1]); fsent = fopen(p, "w");
     if (!fhex || !fchk || !fsent) { perror("open"); return 2; }
 
-    pin_aplay_config_t cfg;
-    pin_aplay_config_default(&cfg);
+    marvin_aplay_config_t cfg;
+    marvin_aplay_config_default(&cfg);
     cfg.chunk_packets = atoi(argv[2]);
     cfg.on_chunk = on_chunk;
     cfg.vcode = argc > 3 ? atoi(argv[3]) : 1;
-    pin_aplay_writer_t w;
-    if (pin_aplay_init(&w, &cfg) != 0) return 2;
+    marvin_aplay_writer_t w;
+    if (marvin_aplay_init(&w, &cfg) != 0) return 2;
 
     /* Every line of 4 frames in timeline order (lines at TL * line time). */
-    const uint32_t lpf = pin_aplay_lpf(g_ntsc), f2 = g_ntsc ? 285 : 336;
+    const uint32_t lpf = marvin_aplay_lpf(g_ntsc), f2 = g_ntsc ? 285 : 336;
     const double lus = g_ntsc ? 1716.0 / 27.0 : 64.0;
     int stalled = 0;
     for (uint32_t tl = 0; tl < 4 * lpf; tl++) {
         uint32_t f = tl / lpf, l = tl % lpf + 1;
         int content = (l >= 23 && l <= 30) || (l >= f2 && l <= f2 + 7);
-        if (!stalled && tl == pin_aplay_tl(g_ntsc, 2, f2)) {
-            pin_aplay_flush(&w);
+        if (!stalled && tl == marvin_aplay_tl(g_ntsc, 2, f2)) {
+            marvin_aplay_flush(&w);
             /* TL(2, f2 + 7) starts at that many line times after TL 0; + 2 ms */
             release_us = (long)((2 * lpf + f2 + 6) * lus) + 2000;
             stalled = 1;
@@ -166,10 +166,10 @@ int main(int argc, char **argv)
         line(&w, tl, content ? ((f == 1 && l == 28) ? 200 : 1440) : 0,
              !stalled ? 0 : t < release_us ? 1 : t < release_us + 3000 ? 3 : 0);
     }
-    pin_aplay_flush(&w);
+    marvin_aplay_flush(&w);
     size_t corrupt_at = nbytes;          /* the next record starts on a chunk boundary */
-    line(&w, pin_aplay_tl(g_ntsc, 5, 23), 1440, 2);
-    pin_aplay_flush(&w);
+    line(&w, marvin_aplay_tl(g_ntsc, 5, 23), 1440, 2);
+    marvin_aplay_flush(&w);
     /* corrupt the magic of that record (one "xx\n" line per byte in the hex file) */
     fflush(fhex);
     fseek(fhex, (long)(corrupt_at * 3), SEEK_SET);
@@ -179,7 +179,7 @@ int main(int argc, char **argv)
             nbytes, (unsigned long long)w.chunks, (unsigned long long)w.venc.lines_raw,
             (unsigned long long)w.venc.lines_1d, (unsigned long long)w.venc.lines_2d,
             (unsigned long long)w.venc.bytes_video, (unsigned long long)w.venc.bytes_coded);
-    pin_aplay_free(&w);
+    marvin_aplay_free(&w);
     fclose(fhex); fclose(fchk); fclose(fsent);
     return 0;
 }

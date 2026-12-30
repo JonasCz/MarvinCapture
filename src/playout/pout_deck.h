@@ -17,7 +17,7 @@
  */
 
 /*
- * The DV playout's virtual deck (pin_dvout.c): the transport of a "tape" as a pure state
+ * The DV playout's virtual deck (marvin_dvout.c): the transport of a "tape" as a pure state
  * machine on a caller-supplied clock (double seconds, any monotonic origin),
  * so it is unit-tested with a fake clock and needs no hardware.
  *
@@ -64,7 +64,7 @@
 #ifndef POUT_DECK_H
 #define POUT_DECK_H
 
-#include "pout_tape.h"     /* pout_tape_ops_t, pin_tc_t */
+#include "pout_tape.h"     /* pout_tape_ops_t, marvin_tc_t */
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -132,7 +132,7 @@ int pout_deck_wind_stop(pout_deck_t *d, double now);    /* same as stop: AV/C st
 int pout_deck_ff(pout_deck_t *d, double now);
 int pout_deck_rew(pout_deck_t *d, double now);
 int pout_deck_search_frame(pout_deck_t *d, double now, int64_t frame);  /* clamped to the tape */
-int pout_deck_search_tc(pout_deck_t *d, double now, const pin_tc_t *tc); /* -1: not on the tape */
+int pout_deck_search_tc(pout_deck_t *d, double now, const marvin_tc_t *tc); /* -1: not on the tape */
 /* Reverse search with AV/C PLAY operand op: -1 if the deck has none, or not that one. */
 int pout_deck_rsearch(pout_deck_t *d, double now, unsigned op);
 /* Whether it takes op (0x49..0x4F) at all. */
@@ -150,7 +150,7 @@ int pout_deck_moving(pout_deck_t *d, double now);
 /* Frames are coming out (the mechanism is really playing, not just told to). */
 int pout_deck_picture(pout_deck_t *d, double now);
 int64_t pout_deck_position(pout_deck_t *d, double now);                 /* frame under the head */
-int pout_deck_timecode(pout_deck_t *d, double now, pin_tc_t *tc);       /* 0 ok, -1 none */
+int pout_deck_timecode(pout_deck_t *d, double now, marvin_tc_t *tc);    /* 0 ok, -1 none */
 
 /* Once per frame period. */
 pout_out_kind_t pout_deck_next_output(pout_deck_t *d, double now, int64_t *frame);

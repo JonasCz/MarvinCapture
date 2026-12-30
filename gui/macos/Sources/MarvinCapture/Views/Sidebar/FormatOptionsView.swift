@@ -17,7 +17,7 @@
 import SwiftUI
 import CMarvinCore
 
-/// The display aspect ratio choice shown at the top of a format's settings (pin_aspect_t order:
+/// The display aspect ratio choice shown at the top of a format's settings (marvin_aspect_t order:
 /// Auto, 4:3, 16:9); only for a format that stores one.
 struct AspectOption {
     var selection: Binding<Int>
@@ -49,7 +49,7 @@ struct FormatOptionsButton: View {
     }
 }
 
-/// The settings of one output format, in the gear's popover. Built from the core's pin_format_options() for
+/// The settings of one output format, in the gear's popover. Built from the core's marvin_format_options() for
 /// the selected format: only the parts whose has_* flag is set, with the core's labels, range and help texts.
 /// Locked while capturing. Port of FormatOptionsView.xaml.
 struct FormatOptionsView: View {
@@ -93,12 +93,12 @@ struct FormatOptionsView: View {
             }
 
             if o.hasDeinterlace {
-                // two choices in pin_deinterlace_t order
+                // two choices in marvin_deinterlace_t order
                 Field(o.deinterlaceLabel) {
                     VStack(alignment: .leading, spacing: 8) {
                         Picker(o.deinterlaceLabel, selection: $options.deinterlace) {
-                            Text(o.keepFieldsLabel).tag(Int(PIN_DEINTERLACE_KEEP_FIELDS.rawValue))
-                            Text(o.doubleRateLabel).tag(Int(PIN_DEINTERLACE_DOUBLE_RATE.rawValue))
+                            Text(o.keepFieldsLabel).tag(Int(MARVIN_DEINTERLACE_KEEP_FIELDS.rawValue))
+                            Text(o.doubleRateLabel).tag(Int(MARVIN_DEINTERLACE_DOUBLE_RATE.rawValue))
                         }
                         .pickerStyle(.radioGroup)
                         .labelsHidden()

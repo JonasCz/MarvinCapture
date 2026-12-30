@@ -30,7 +30,7 @@
 
 #include "dv_subcode.h"
 #include "hdv_aux.h"
-#include "pin_fs.h"     /* UTF-8 paths on Windows */
+#include "marvin_fs.h"  /* UTF-8 paths on Windows */
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -807,7 +807,7 @@ void pout_tape_close(pout_tape_t *t)
 
 static int open_file(pout_tape_t *t, file_t *f, char *err, size_t cap)
 {
-    FILE *fp = pin_fs_fopen(f->path, "rb");
+    FILE *fp = marvin_fs_fopen(f->path, "rb");
     if (!fp) {
         set_err(err, cap, "%s: cannot open", f->path);
         return -1;
@@ -1040,12 +1040,12 @@ static FILE *use_file(pout_tape_t *t, int i)
         return t->cur;
     if (t->cur)
         fclose(t->cur);
-    t->cur = pin_fs_fopen(t->files[i].path, "rb");
+    t->cur = marvin_fs_fopen(t->files[i].path, "rb");
     t->cur_idx = t->cur ? i : -1;
     return t->cur;
 }
 
-static void fill_tc(const file_t *file, int h, int m, int s, int f, pin_tc_t *tc)
+static void fill_tc(const file_t *file, int h, int m, int s, int f, marvin_tc_t *tc)
 {
     tc->h = h;
     tc->m = m;
@@ -1068,7 +1068,7 @@ static int64_t model_count(const file_t *f, int64_t local, int64_t day)
     return mod64(f->segs[lo].count + (local - f->segs[lo].first), day);
 }
 
-int pout_tape_tc_of_frame(const pout_tape_t *ct, int64_t frame, pin_tc_t *tc)
+int pout_tape_tc_of_frame(const pout_tape_t *ct, int64_t frame, marvin_tc_t *tc)
 {
     pout_tape_t *t = (pout_tape_t *)ct;
     if (!tc || frame < 0 || frame >= t->frames)
@@ -1090,7 +1090,7 @@ int pout_tape_tc_of_frame(const pout_tape_t *ct, int64_t frame, pin_tc_t *tc)
     return 0;
 }
 
-int64_t pout_tape_frame_of_tc(const pout_tape_t *ct, const pin_tc_t *tc)
+int64_t pout_tape_frame_of_tc(const pout_tape_t *ct, const marvin_tc_t *tc)
 {
     pout_tape_t *t = (pout_tape_t *)ct;
     if (!tc)
@@ -1215,12 +1215,12 @@ int64_t pout_tape_play_start(const pout_tape_t *t, int64_t frame)
     return f->base + best;
 }
 
-static int ops_tc_of_frame(void *ctx, int64_t frame, pin_tc_t *tc)
+static int ops_tc_of_frame(void *ctx, int64_t frame, marvin_tc_t *tc)
 {
     return pout_tape_tc_of_frame((const pout_tape_t *)ctx, frame, tc);
 }
 
-static int64_t ops_frame_of_tc(void *ctx, const pin_tc_t *tc)
+static int64_t ops_frame_of_tc(void *ctx, const marvin_tc_t *tc)
 {
     return pout_tape_frame_of_tc((const pout_tape_t *)ctx, tc);
 }

@@ -18,7 +18,7 @@ import Foundation
 
 /// Helpers for the fixed-size `char[N]` fields of the C structs, which Swift
 /// imports as N-tuples of CChar. Generic over the tuple type, so they work for
-/// every size (PIN_NAME_MAX, PIN_TEXT_MAX, PIN_PATH_MAX, ...).
+/// every size (MARVIN_NAME_MAX, MARVIN_TEXT_MAX, MARVIN_PATH_MAX, ...).
 
 /// Reads a NUL-terminated UTF-8 string out of a char-array tuple.
 /// Invalid UTF-8 is replaced, never crashes. A missing terminator reads the whole array.

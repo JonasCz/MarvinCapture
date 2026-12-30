@@ -94,8 +94,8 @@ typedef struct {
     int lost_data;          /* the caller's lost_data was set for this unit */
     int seq_found;          /* an MPEG-2 sequence header was in the unit: */
     int seq_width, seq_height;  /* its horizontal_size / vertical_size */
-    int seq_aspect;             /* its aspect_ratio_information (2 = 4:3, 3 = 16:9, see pin_vidfmt.h) */
-    int seq_frame_rate_code;    /* its frame_rate_code (1..8, see pin_vidfmt.h) */
+    int seq_aspect;             /* its aspect_ratio_information (2 = 4:3, 3 = 16:9, see marvin_vidfmt.h) */
+    int seq_frame_rate_code;    /* its frame_rate_code (1..8, see marvin_vidfmt.h) */
     int seqext_found;       /* a sequence extension (extension id 1) was in the unit: */
     int seq_progressive;        /* its progressive_sequence */
     int seq_fr_ext_n, seq_fr_ext_d; /* its frame_rate_extension_n / _d (0 for HDV) */
