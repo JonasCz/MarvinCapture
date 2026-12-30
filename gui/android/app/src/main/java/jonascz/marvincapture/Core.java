@@ -114,7 +114,7 @@ final class Core {
             SS_STOP_TEXT = 10, SS_CURRENT_FILE = 11, SS_VIDEO_LABEL = 12, SS_TIMECODE = 13,
             SS_STATUS_LINE = 14, SS_MANUAL_BLOCK = 15, SS_COUNTDOWN = 16, SS_STOP_LINE = 17,
             SS_DECK_STATE = 18, SS_DECK_TIP = 19, SS_CAPTURE_INFO = 20,
-            SS_SAVED_FILE = 21, SS_SAVED_TEXT = 22, SS_COUNT = 23;
+            SS_SAVED_FILE = 21, SS_SAVED_TEXT = 22, SS_PREVIEW_TEXT = 23, SS_COUNT = 24;
 
     // ---- process-wide ----------------------------------------------------------------------
 
@@ -211,9 +211,8 @@ final class Core {
     static native void previewDetach(long renderer);
     static native void previewSetVisible(long renderer, boolean visible);
     static native int previewInfo(long renderer, int[] dar);
-    /** marvin_preview_message: the text of the box over the preview, or null to hide it. */
-    static native String previewMessage(int state, int input, int signal, double idleS, String detail,
-                                        String error, boolean hasPicture, boolean shown);
+    /** marvin_preview_message: whether the box over the preview shows (its text: SS_PREVIEW_TEXT). */
+    static native boolean previewBoxShows(int signal, double idleS, boolean hasPicture, boolean shown);
 
     // ---- audio (audio.c) -----------------------------------------------------------------------
 

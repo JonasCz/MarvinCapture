@@ -2061,6 +2061,9 @@ int marvin_preview_message(const marvin_status_snapshot_t *st, int has_picture, 
         snprintf(out, cap, "%s", st->detail[0] ? st->detail : "Preparing device\xe2\x80\xa6");
     else if (st->state == MARVIN_STATE_ERROR)
         snprintf(out, cap, "%s", st->error_text[0] ? st->error_text : "Device error");
+    else if (st->state == MARVIN_STATE_CAPTURING && st->retry_on && st->retry_phase >= MARVIN_RETRY_PHASE_REWINDING)
+        /* on the way back to a bad section: what the status bar says, more than "the tape winds" */
+        marvin_format_retry_status(st, out, cap);
     else if (st->detail[0])
         snprintf(out, cap, "%s", st->detail);
     else if (st->signal)

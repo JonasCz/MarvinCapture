@@ -327,6 +327,32 @@ static void test_preview_message(void)
     marvin_preview_message(&st, 1, 0, b, sizeof(b));
     CHECK_STR(b, "No video signal on the S-Video input.", "capturing, no signal");
 
+    /* a retry on its way back: the status bar's line, with and without a signal, before the detail */
+    st = snap(MARVIN_STATE_CAPTURING);
+    st.input = MARVIN_INPUT_DV;
+    st.signal = 1;
+    st.retry_on = 1;
+    st.retry_attempt = 1;
+    st.retry_attempts = 3;
+    st.retry_section_s = 14.2;
+    st.retry_bad = 5;
+    st.retry_phase = MARVIN_RETRY_PHASE_REWINDING;
+    CHECK(marvin_preview_message(&st, 0, 0, b, sizeof(b)) == 1, "retry rewinds: shown");
+    CHECK_STR(b, "Retry 1/3: rewinding 14s, 5 bad frames", "retry rewinds, signal");
+    st.signal = 0;
+    snprintf(st.detail, sizeof(st.detail), "Rewinding the tape. No picture while the tape winds.");
+    marvin_preview_message(&st, 0, 1, b, sizeof(b));
+    CHECK_STR(b, "Retry 1/3: rewinding 14s, 5 bad frames", "retry rewinds, no signal");
+    st.retry_phase = MARVIN_RETRY_PHASE_SEEKING;
+    marvin_preview_message(&st, 0, 1, b, sizeof(b));
+    CHECK_STR(b, "Retry 1/3: finding the section", "retry seeks");
+    st.signal = 1;
+    CHECK(marvin_preview_message(&st, 1, 1, b, sizeof(b)) == 0, "retry with a picture: hidden");
+    st.detail[0] = 0;
+    st.retry_phase = MARVIN_RETRY_PHASE_HOLDING;
+    marvin_preview_message(&st, 0, 1, b, sizeof(b));
+    CHECK_STR(b, "Waiting for the picture\xe2\x80\xa6", "holding: the tape still plays");
+
     st = snap(MARVIN_STATE_READY);
     st.input = MARVIN_INPUT_DV;
     marvin_preview_message(&st, 0, 0, b, sizeof(b));

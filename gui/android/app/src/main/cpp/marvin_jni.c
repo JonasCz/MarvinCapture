@@ -701,7 +701,7 @@ MJ_FN(jint, pollEvent)(JNIEnv *env, jclass c, jlong s, jintArray a, jobjectArray
 #define N_INTS 34
 #define N_LONGS 7
 #define N_DOUBLES 11
-#define N_STRS 23
+#define N_STRS 24
 
 MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArray longs,
                        jdoubleArray dbls, jobjectArray strs)
@@ -775,11 +775,13 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
     marvin_format_deck_state(st.deck, st.camera_name, deck_state, sizeof(deck_state));
     char saved[MARVIN_TEXT_MAX];
     marvin_format_saved_file(&st, saved, sizeof(saved));
+    char preview_text[MARVIN_TEXT_MAX + 64];
+    marvin_preview_message(&st, 0, 0, preview_text, sizeof(preview_text));
     const char *sv[N_STRS] = {
         short_text, state, signal, frames, frames_detail, sizes, free_text, storage_detail,
         st.detail, st.error_text, st.stop_text, st.current_file, st.video_label, st.timecode,
         line, marvin_manual_capture_block_text(deck_available, st.deck, st.signal), countdown, stop_line,
-        deck_state, deck_tip, capture_info, st.saved_file, saved,
+        deck_state, deck_tip, capture_info, st.saved_file, saved, preview_text,
     };
     for (int i = 0; i < N_STRS; i++) {
         jstring js = mj_string(env, sv[i]);
@@ -789,26 +791,19 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
     return MARVIN_OK;
 }
 
-/* marvin_preview_message() on the snapshot fields it reads (the activity has them from getStatus and
- * knows the picture and the box): the box's text, or null to hide it. */
-MJ_FN(jstring, previewMessage)(JNIEnv *env, jclass c, jint state, jint input, jint signal,
-                               jdouble idle_s, jstring detail, jstring error, jboolean has_picture,
-                               jboolean shown)
+/* marvin_preview_message(): whether the box shows, on the snapshot fields that decide it (the activity
+ * has them from getStatus and knows the picture and the box). Its text is getStatus's SS_PREVIEW_TEXT. */
+MJ_FN(jboolean, previewBoxShows)(JNIEnv *env, jclass c, jint signal, jdouble idle_s,
+                                 jboolean has_picture, jboolean shown)
 {
+    (void)env;
     (void)c;
     marvin_status_snapshot_t st;
     memset(&st, 0, sizeof(st));
     st.size = sizeof(st);
-    st.state = (marvin_state_t)state;
-    st.input = (marvin_input_t)input;
     st.signal = signal;
     st.idle_s = idle_s;
-    mj_utf8(env, detail, st.detail, sizeof(st.detail));
-    mj_utf8(env, error, st.error_text, sizeof(st.error_text));
-    char out[MARVIN_TEXT_MAX + 64];
-    if (!marvin_preview_message(&st, has_picture, shown, out, sizeof(out)))
-        return NULL;
-    return mj_string(env, out);
+    return marvin_preview_message(&st, has_picture, shown, NULL, 0) ? JNI_TRUE : JNI_FALSE;
 }
 
 /* ---- playback of captured files (the library) -------------------------------------------- */

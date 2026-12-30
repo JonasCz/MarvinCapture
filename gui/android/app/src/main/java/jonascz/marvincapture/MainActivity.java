@@ -731,8 +731,8 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         if (!has) {
             why = svc.cardText();
         } else {
-            why = Core.previewMessage(state, st.input(), st.signal() ? 1 : 0, st.d[Core.SD_IDLE],
-                    st.text(Core.SS_DETAIL), st.text(Core.SS_ERROR), video, boxShown);
+            why = Core.previewBoxShows(st.signal() ? 1 : 0, st.d[Core.SD_IDLE], video, boxShown)
+                    ? st.text(Core.SS_PREVIEW_TEXT) : null;
             if (why != null && state == Core.STATE_ERROR) why += "\n\nTap to try again.";
         }
         boolean showBox = why != null;
