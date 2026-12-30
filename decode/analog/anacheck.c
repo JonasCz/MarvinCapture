@@ -514,7 +514,7 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     if (o->avi && !x->raw) {
         x->conv = malloc((size_t)1440 * height);
         x->avi = x->conv ? avi_open_titled(o->avi, 720, height, o->ntsc ? 30000 : 25, o->ntsc ? 1001 : 1, 4, 3,
-                                           48000, 2, NULL) : NULL;
+                                           48000, 2, NULL, NULL) : NULL;
         if (!x->avi)
             fprintf(stderr, "anacheck: cannot create %s\n", o->avi);
     }

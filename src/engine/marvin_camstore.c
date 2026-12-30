@@ -59,7 +59,8 @@ int marvin_camid_section(const marvin_camid_t *id, char *out, size_t cap)
     }
     if (!has_model(id))
         return 0;
-    snprintf(out, cap < MARVIN_SETTINGS_SECTION_MAX ? cap : MARVIN_SETTINGS_SECTION_MAX, "model %s%s%s", id->vendor, id->vendor[0] ? " " : "",
+    /* cut so that a long vendor name leaves room for the model */
+    snprintf(out, cap < MARVIN_SETTINGS_SECTION_MAX ? cap : MARVIN_SETTINGS_SECTION_MAX, "model %.24s%s%.32s", id->vendor, id->vendor[0] ? " " : "",
              id->model);
     for (char *p = out; *p; p++)        /* what a section's header can hold */
         if (!isalnum((unsigned char)*p) && !strchr(" ._-", *p))

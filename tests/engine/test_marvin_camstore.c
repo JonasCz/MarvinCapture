@@ -77,6 +77,8 @@ static void test_ids(void)
     CHECK(marvin_camid_section(&id, s, sizeof(s)) && !strcmp(s, "model Canon MV890"), "by its model");
     id = cam(0, 0, "A]b\n", "[x]");
     CHECK(marvin_camid_section(&id, s, sizeof(s)) && !strcmp(s, "model A_b_ _x_"), "a name a header can hold");
+    id = cam(0, 0, "A manufacturer with a very long name, more than a section can hold", "DV-1");
+    CHECK(marvin_camid_section(&id, s, sizeof(s)) && !strcmp(s + strlen(s) - 5, " DV-1"), "a long vendor leaves the model in");
     id = cam(0, 0, "Sony", "");
     CHECK(!marvin_camid_section(&id, s, sizeof(s)) && !s[0], "a vendor alone is no camera");
     id = cam(0, 0, "Sony", "SONY");
