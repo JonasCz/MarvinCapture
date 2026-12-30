@@ -1227,7 +1227,7 @@ static int hdv_ts_titled(const marvin_session_t *s)
 /* HDV: the latest PAT and PMT, so what follows decodes from its first packet. A titled raw
  * transport stream (hdv_ts_titled()) then gets its title as a DVB SDT packet (hdv_sdt_packet()),
  * the TS's own place for one: ffprobe shows it as the program's service_name, MediaInfo as
- * "Service name". Behind the PAT, where MediaInfo looks for it; once per file is enough for both. */
+ * "Service name", VLC takes the provider, so that is the title too. Behind the PAT, where MediaInfo looks for it; once per file is enough for both. */
 static void hdv_emit_psi(marvin_session_t *s)
 {
     /* with retry the units reach the file well after they arrived: the PAT/PMT the file has seen
@@ -1237,7 +1237,7 @@ static void hdv_emit_psi(marvin_session_t *s)
     if (psi->pmt_valid) commit_unit(s, psi->pmt, HDV_TS_PACKET_SIZE);
     uint8_t sdt[HDV_TS_PACKET_SIZE];
     if (s->sink && hdv_ts_titled(s) &&
-        hdv_sdt_packet(psi, "MarvinCapture", s->capture_opts.title, s->hdv_sdt_cc, sdt)) {
+        hdv_sdt_packet(psi, s->capture_opts.title, s->hdv_sdt_cc, sdt)) {
         s->hdv_sdt_cc = (s->hdv_sdt_cc + 1) & 0x0F;
         commit_push(s, sdt, sizeof(sdt), -1); /* not commit_unit(), which leaves SDTs out */
     }
@@ -4610,6 +4610,10 @@ static int handle_inline_commands(marvin_session_t *s, uint16_t camera_node)
         marvin_closer_take_saved(s->closer, NULL, 0);
         s->capture_began = 0;
         memset(&s->retry_stats, 0, sizeof(s->retry_stats));
+        /* the last capture's totals go now, not only when the file opens: a rewind can be long */
+        reset_frame_counters(s);
+        s->bytes_written = s->bytes_closed = 0;
+        s->files_closed = 0;
         s->capture_want_start = 1;
         s->capture_req_s = marvin_session_now();
         s->rewind_before_capture = 0;

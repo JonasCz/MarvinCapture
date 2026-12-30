@@ -64,14 +64,14 @@ On stop, the trailing partial picture is cut, so the file ends on a whole one.
 GUIs' name field), each raw `.m2t` / `.ts` file, and HDV on standard output,
 gets one more packet right behind the PAT and PMT: a DVB SDT (Service
 Description Table, ETSI EN 300 468, PID 0x11) that names the PAT's program with
-the title as `service_name` and "MarvinCapture" as `service_provider`
+the title as both `service_name` and `service_provider`, the one VLC shows
 (`hdv_sdt_packet()` in `src/engine/hdv_aux.c`). It is how a transport stream
 carries a title: ffmpeg's own TS muxer puts `-metadata title` there. ffprobe
 shows it as the program's `service_name` tag (`ffprobe -show_programs`), not as
 a format-level `title`; MediaInfo shows "Service name" in its Menu section. One
 SDT per file is enough for both, but MediaInfo reads it only after a PAT, hence
-its place. The text is UTF-8 behind the 0x15 selector (EN 300 468 Annex A), cut
-at a character boundary after about 140 bytes so the table fits one packet. An
+its place. The text is UTF-8 behind the 0x15 selector (EN 300 468 Annex A), each cut
+at a character boundary after at most 78 bytes so the table fits one packet. An
 SDT the stream sends itself (the test camera sends none; ffmpeg's TS muxer,
 which makes the test fixtures, always does) is left out of a titled file, so the
 title is its only service name. Without a title the file is the stream as it

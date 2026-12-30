@@ -159,7 +159,8 @@ static probed_t probe(const char *path)
 }
 
 /* A raw HDV file with a title: PAT, PMT, the title's SDT (PID 0x11, table_id 0x42), then the
- * first GOP; libavformat reads the title back as the program's service_name, as ffprobe shows it. */
+ * first GOP; libavformat reads the title back as the program's service_name and
+ * service_provider (which VLC shows), as ffprobe shows them. */
 static void check_ts_title(const char *path, const char *title)
 {
     file_t m = read_file(path);
@@ -188,7 +189,7 @@ static void check_ts_title(const char *path, const char *title)
     if (prov[0] == 0x15)
         prov++;
     CHECK(n && strcmp(name, title) == 0);
-    CHECK(p && strcmp(prov, "MarvinCapture") == 0);
+    CHECK(p && strcmp(prov, title) == 0);
     avformat_close_input(&fc);
 }
 

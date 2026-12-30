@@ -257,16 +257,15 @@ static size_t dvb_utf8_text(const char *s, uint8_t *out, size_t cap)
     return 1 + n;
 }
 
-int hdv_sdt_packet(const hdv_psi_t *psi, const char *provider, const char *name, unsigned cc,
+int hdv_sdt_packet(const hdv_psi_t *psi, const char *title, unsigned cc,
                    uint8_t out[HDV_TS_PACKET_SIZE])
 {
     int tsid, program;
     if (!psi || !out || !psi->pat_valid || !pat_first_program(psi->pat, &tsid, &program))
         return 0;
-    uint8_t prov[HDV_SDT_TEXT_ROOM], text[HDV_SDT_TEXT_ROOM];
-    size_t pl = dvb_utf8_text(provider, prov, HDV_SDT_TEXT_ROOM / 2);
-    size_t nl = dvb_utf8_text(name, text, HDV_SDT_TEXT_ROOM - pl);
-    if (!nl)
+    uint8_t text[HDV_SDT_TEXT_MAX];
+    size_t tl = dvb_utf8_text(title, text, sizeof(text));
+    if (!tl)
         return 0;
 
     memset(out, 0xFF, HDV_TS_PACKET_SIZE); /* stuffing behind the section */
@@ -277,7 +276,7 @@ int hdv_sdt_packet(const hdv_psi_t *psi, const char *provider, const char *name,
     *p++ = (uint8_t)(0x10 | (cc & 0x0F)); /* payload only */
     *p++ = 0x00;                          /* pointer_field */
     uint8_t *sec = p;
-    size_t desc_len = 3 + pl + nl;        /* service_type, two length bytes, the texts */
+    size_t desc_len = 3 + 2 * tl;         /* service_type, two length bytes, the text twice */
     size_t section_length = 5 + 3 + 5 + 2 + desc_len + 4;
     *p++ = 0x42; /* table_id: SDT of the actual transport stream */
     *p++ = (uint8_t)(0xF0 | (section_length >> 8)); /* section_syntax_indicator, reserved bits */
@@ -298,12 +297,11 @@ int hdv_sdt_packet(const hdv_psi_t *psi, const char *provider, const char *name,
     *p++ = 0x48;                                     /* service_descriptor */
     *p++ = (uint8_t)desc_len;
     *p++ = 0x01; /* service_type: digital television */
-    *p++ = (uint8_t)pl;
-    memcpy(p, prov, pl);
-    p += pl;
-    *p++ = (uint8_t)nl;
-    memcpy(p, text, nl);
-    p += nl;
+    for (int i = 0; i < 2; i++) { /* service_provider_name, then service_name */
+        *p++ = (uint8_t)tl;
+        memcpy(p, text, tl);
+        p += tl;
+    }
     uint32_t crc = hdv_crc32_mpeg(sec, (size_t)(p - sec));
     *p++ = (uint8_t)(crc >> 24);
     *p++ = (uint8_t)(crc >> 16);

@@ -281,6 +281,8 @@ static const uint8_t *sdt_name(const uint8_t *pkt, size_t *len)
     const uint8_t *d = s + 16, *n = d + 4 + d[3];
     if (n + 1 + n[0] + 4 != s + 3 + sl)
         return NULL;
+    if (d[3] != n[0] || memcmp(d + 4, n + 1, n[0]) != 0) /* the provider: the same text */
+        return NULL;
     for (const uint8_t *q = s + 3 + sl; q < pkt + HDV_TS_PACKET_SIZE; q++)
         if (*q != 0xFF)
             return NULL;
@@ -293,7 +295,7 @@ static void test_sdt_packet(void)
     hdv_psi_t psi;
     memset(&psi, 0, sizeof(psi));
     uint8_t pkt[HDV_TS_PACKET_SIZE];
-    CHECK(!hdv_sdt_packet(&psi, "MarvinCapture", "Tape", 0, pkt), "no PAT: no SDT");
+    CHECK(!hdv_sdt_packet(&psi, "Tape", 0, pkt), "no PAT: no SDT");
 
     /* a PAT with the NIT (program 0) first, then program 7; transport_stream_id 0x1234 */
     uint8_t pat[HDV_TS_PACKET_SIZE];
@@ -307,11 +309,11 @@ static void test_sdt_packet(void)
     put16(ps + 14, 0xE081);
     hdv_psi_scan(&psi, pat, 1);
     CHECK(psi.pat_valid && psi.pmt_pid == 0x0081, "PAT with the NIT first");
-    CHECK(!hdv_sdt_packet(&psi, "MarvinCapture", "", 0, pkt), "empty title: no SDT");
-    CHECK(!hdv_sdt_packet(&psi, "MarvinCapture", NULL, 0, pkt), "no title: no SDT");
+    CHECK(!hdv_sdt_packet(&psi, "", 0, pkt), "empty title: no SDT");
+    CHECK(!hdv_sdt_packet(&psi, NULL, 0, pkt), "no title: no SDT");
 
     const char *title = "Tape 3 \xE2\x80\x93 \xC3\x96sterreich $#"; /* en dash, O umlaut, UTF-8 */
-    CHECK(hdv_sdt_packet(&psi, "MarvinCapture", title, 17, pkt), "SDT made");
+    CHECK(hdv_sdt_packet(&psi, title, 17, pkt), "SDT made");
     CHECK(pkt[0] == 0x47 && pkt[1] == 0x40 && pkt[2] == 0x11 && pkt[3] == 0x11 && pkt[4] == 0,
           "TS header: PID 0x11, section start, payload only, cc 17 & 15, pointer_field 0");
     const uint8_t *s = pkt + 5;
@@ -324,7 +326,8 @@ static void test_sdt_packet(void)
     const uint8_t *d = s + 16;
     CHECK(((size_t)(s[14] & 0x0F) << 8 | s[15]) == 2u + d[1], "one descriptor in the loop");
     CHECK(d[0] == 0x48 && d[2] == 0x01, "service_descriptor, digital television");
-    CHECK(d[3] == 14 && d[4] == 0x15 && !memcmp(d + 5, "MarvinCapture", 13), "provider, 0x15 UTF-8");
+    CHECK(d[3] == 1 + strlen(title) && d[4] == 0x15 && !memcmp(d + 5, title, strlen(title)),
+          "provider: the title too, 0x15 UTF-8");
     size_t nl = 0;
     const uint8_t *n = sdt_name(pkt, &nl);
     CHECK(n && nl == 1 + strlen(title) && n[0] == 0x15 && !memcmp(n + 1, title, strlen(title)),
@@ -333,21 +336,26 @@ static void test_sdt_packet(void)
     /* too long for one packet: cut, never inside a character */
     char lng[256];
     size_t k = 0;
+    lng[k++] = 'x'; /* the characters start at odd offsets, so byte 78 is inside one */
     while (k + 2 < sizeof(lng)) {
         lng[k++] = (char)0xC3;
         lng[k++] = (char)0x96;
     }
     lng[k] = 0;
-    CHECK(hdv_sdt_packet(&psi, "MarvinCapture", lng, 0, pkt), "long title: SDT made");
+    CHECK(hdv_sdt_packet(&psi, lng, 0, pkt), "long title: SDT made");
     n = sdt_name(pkt, &nl);
-    CHECK(n && nl == 1 + 142 && !memcmp(n + 1, lng, 142),
-          "two-byte characters: 71 whole ones (143 bytes of room after the 0x15)");
+    CHECK(n && nl == 1 + 77 && !memcmp(n + 1, lng, 77),
+          "two-byte characters: 38 whole ones behind the x (78 bytes of room after the 0x15)");
     memset(lng, 'A', sizeof(lng) - 1);
     lng[sizeof(lng) - 1] = 0;
-    CHECK(hdv_sdt_packet(&psi, "MarvinCapture", lng, 0, pkt), "long ASCII title: SDT made");
+    CHECK(hdv_sdt_packet(&psi, lng, 0, pkt), "long ASCII title: SDT made");
     n = sdt_name(pkt, &nl);
-    CHECK(n && nl == 1 + 143, "ASCII: the room filled");
-    CHECK(HDV_SDT_TEXT_ROOM == 14 + 1 + 143, "the room: provider and name with their selectors");
+    CHECK(n && nl == 1 + 78, "ASCII: the room filled");
+    CHECK(HDV_SDT_TEXT_ROOM == 2 * (1 + 78), "the room: provider and name with their selectors");
+    lng[78] = 0;
+    CHECK(hdv_sdt_packet(&psi, lng, 0, pkt), "title of 78 bytes: SDT made");
+    n = sdt_name(pkt, &nl);
+    CHECK(n && nl == 1 + 78 && !memcmp(n + 1, lng, 78), "78 bytes: not cut");
 }
 
 /* The stream's own SDT left out of a unit: the other packets, in their order. */

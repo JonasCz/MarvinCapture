@@ -101,18 +101,21 @@ uint32_t hdv_crc32_mpeg(const uint8_t *data, size_t len);
 /* Bytes of service provider and service name together that fit in one TS packet: the payload
  * (184) less the pointer_field and the SDT's own 25 bytes. Each name counts its 0x15 prefix. */
 #define HDV_SDT_TEXT_ROOM (HDV_TS_PACKET_SIZE - 4 - 1 - 25)
+/* Both names are the title, so each gets half: 79 bytes, the 0x15 and 78 of the title. */
+#define HDV_SDT_TEXT_MAX (HDV_SDT_TEXT_ROOM / 2)
 
 /* The title of a raw HDV transport stream, the way TS files carry one: a DVB SDT (Service
  * Description Table, ETSI EN 300 468 5.2.3) in one TS packet on PID 0x11, describing the first
  * program of psi's PAT (service_id = its program_number, transport_stream_id = the PAT's) with a
- * service descriptor (0x48; service_type 0x01, digital television) of provider and name. Both are
- * UTF-8, written with the 0x15 "UTF-8" selector of EN 300 468 Annex A; the name is cut at a
- * character boundary to fit HDV_SDT_TEXT_ROOM. Version 0, running. ffprobe shows them as the
+ * service descriptor (0x48; service_type 0x01, digital television) whose provider and name are both
+ * the title: VLC shows the provider as the window title. They are UTF-8, written with the 0x15
+ * "UTF-8" selector of EN 300 468 Annex A; a longer title is cut at a character boundary to fit
+ * HDV_SDT_TEXT_MAX. Version 0, running. ffprobe shows them as the
  * program's service_provider / service_name tags, MediaInfo as "Service provider" / "Service
  * name" in its Menu section (MediaInfo reads an SDT only after a PAT: put it behind the PAT/PMT).
  * cc: the packet's continuity counter (only its low 4 bits count). Fills out and returns 1, or
- * returns 0 when psi has no PAT with a program or name is empty. */
-int hdv_sdt_packet(const hdv_psi_t *psi, const char *provider, const char *name, unsigned cc,
+ * returns 0 when psi has no PAT with a program or title is empty. */
+int hdv_sdt_packet(const hdv_psi_t *psi, const char *title, unsigned cc,
                    uint8_t out[HDV_TS_PACKET_SIZE]);
 
 /* How many of n_packets TS packets are on pid. */
