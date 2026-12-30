@@ -215,6 +215,7 @@ unsigned marvin_retry_search_fwd_op(int i);
  * tests look at (0: not measured). */
 typedef struct {
     marvin_dm_learned_t deck;
+    int unproven;           /* it is from a file: MARVIN_DM_UNPROVEN, less the landings that agreed (marvin_dm_t.unproven) */
     double rew_rate, rew_spread_s, rew_coast_s;         /* REW: speed, how far landings are off, how far it runs on after PLAY (s of tape) */
     signed char search_ok[MARVIN_RETRY_SEARCH_OPS];     /* reverse search: 0 not tried, 1 works, -1 does not */
     double search_rate[MARVIN_RETRY_SEARCH_OPS], search_spread_s[MARVIN_RETRY_SEARCH_OPS], search_coast_s[MARVIN_RETRY_SEARCH_OPS];
@@ -319,7 +320,7 @@ typedef struct {
     int whole;              /* holding the whole tape (mode WHOLE) */
     int spooling;           /* units go to the temporary file */
     uint64_t spool_bytes;   /* its size now */
-    int spool_failed;       /* it could not be written: RAM, sections only */
+    int spool_failed;       /* it could not be written, or not fast enough for now: RAM, sections only */
     uint64_t searches;      /* winds back by reverse search (counted in rewinds too) */
     unsigned search_op;     /* the search operand in use (works or being tried), 0 = REW only */
     double search_rate;     /* its learned speed, 0 = not known */

@@ -106,7 +106,6 @@ typedef struct {
     size_t hold_len[DV_HOLD_MAX]; /* each held frame's own length (NTSC and PAL differ) */
     int nhold;
     int audio_late;           /* an audio pair appeared after the header: the capture fails */
-    int fault_io;             /* fmt->pb is marvin_sink_fault_avio_open()'s (MARVIN_TEST_WRITE_FAIL_AFTER) */
 
     marvin_sink_status_t st;
     marvin_sink_status_pub_t pub;  /* st as of the last call, for other threads */
@@ -489,13 +488,7 @@ static marvin_status_t dv_open_call(marvin_sink_t *s, const char *path, const ma
     if (params->title[0])
         av_dict_set(&p->fmt->metadata, "title", params->title, 0);
 
-    uint64_t budget = marvin_sink_fault_budget();
-    if (budget != UINT64_MAX) {
-        rc = marvin_sink_fault_avio_open(&p->fmt->pb, path, budget);
-        p->fault_io = rc >= 0;
-    } else {
-        rc = avio_open(&p->fmt->pb, path, AVIO_FLAG_WRITE);
-    }
+    rc = marvin_sink_avio_open(&p->fmt->pb, path);
     if (rc < 0)
         return MARVIN_ERR_IO;
 
@@ -626,12 +619,8 @@ static marvin_status_t dv_close(marvin_sink_t *s)
         }
         if (p->header_written && av_write_trailer(p->fmt) < 0)
             rc = MARVIN_ERR_IO;
-        if (p->fault_io) {
-            if (marvin_sink_fault_avio_close(&p->fmt->pb) < 0)
-                rc = MARVIN_ERR_IO;
-        } else if (p->fmt->pb && avio_closep(&p->fmt->pb) < 0) {
+        if (marvin_sink_avio_close(&p->fmt->pb) < 0)
             rc = MARVIN_ERR_IO;
-        }
         avformat_free_context(p->fmt);
     }
     if (p->st.last_error != MARVIN_OK)

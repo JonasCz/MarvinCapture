@@ -520,6 +520,7 @@ int marvin_dvcap_dump_parse(const char *line, uint32_t *off, uint32_t *q)
 
 #define WD_CTX_RUN  0x8000u
 #define WD_CTX_DEAD 0x0800u
+#define WD_SETTLED_MS 10000u
 
 void marvin_dvcap_wd_init(marvin_dvcap_wd_t *w, int self_resync, uint64_t now_ms)
 {
@@ -534,7 +535,7 @@ void marvin_dvcap_wd_init(marvin_dvcap_wd_t *w, int self_resync, uint64_t now_ms
 
 static int wd_silent(const marvin_dvcap_wd_t *w, const marvin_dvcap_wd_in_t *in)
 {
-    return in->had_data && in->now_ms - w->t_quiet >= w->silent_ms;
+    return in->had_data && !in->quiet && in->now_ms - w->t_quiet >= w->silent_ms;
 }
 
 int marvin_dvcap_wd_wants_ctl(const marvin_dvcap_wd_t *w, const marvin_dvcap_wd_in_t *in)
@@ -567,10 +568,13 @@ int marvin_dvcap_wd_poll(marvin_dvcap_wd_t *w, const marvin_dvcap_wd_in_t *in, i
         w->have_regs = 1;
     }
     w->records = in->records;
-    if (moving)
+    if (moving) {
         w->trailing_silent = 0;
+        if (in->now_ms - w->t_restart >= WD_SETTLED_MS)
+            w->silent_ms = w->silent_ms0;
+    }
     w->desync_polls = (in->regs_ok && (in->s99 & 0x01)) ? w->desync_polls + 1 : 0;
-    if (moving || !in->had_data)
+    if (moving || !in->had_data || in->quiet)
         w->t_quiet = in->now_ms;
 
     int why = MARVIN_DVCAP_WD_NONE;
@@ -582,7 +586,8 @@ int marvin_dvcap_wd_poll(marvin_dvcap_wd_t *w, const marvin_dvcap_wd_in_t *in, i
         why = MARVIN_DVCAP_WD_SILENT;
     if (why == MARVIN_DVCAP_WD_NONE)
         return why;
-    if (w->restarts >= w->max_restarts || (w->t_restart && in->now_ms - w->t_restart < w->gap_ms)) {
+    const unsigned used = why == MARVIN_DVCAP_WD_SILENT ? w->trailing_silent : w->restarts_desync + w->restarts_dead;
+    if (used >= w->max_restarts || (w->t_restart && in->now_ms - w->t_restart < w->gap_ms)) {
         w->refused++;
         if (refused)
             *refused = 1;

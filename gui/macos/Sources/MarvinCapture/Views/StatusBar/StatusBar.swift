@@ -90,7 +90,10 @@ private struct DeckItem: View {
             Text(model.deckStateText)
         }
         .fixedSize()
-        .help(model.deckTip)
+        // A click resets what the tooltip says about how the deck winds.
+        .contentShape(Rectangle())
+        .onTapGesture { model.userRequestedDeckLearnedReset() }
+        .heldHelp(model.deckTip)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(model.deckTip)
     }

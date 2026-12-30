@@ -465,6 +465,11 @@ public unsafe struct MarvinStatusSnapshot
     // Appended later: retry: frames of the tape that are missing, and 1 when it gave up for the rest of the capture (2: it waits for new tape).
     public ulong RetryMissing;
     public int RetryPaused;
+    // Appended later: what is known about how the deck winds (Native.FormatDeckLearned), and 1 while ResetDeckLearned is allowed.
+    public fixed byte DeckLearnedBuf[MarvinLimits.TextMax];
+    public int DeckLearnedReset;
+    // Appended later: the measured speeds of the slow play modes (Native.FormatDeckSpeedLabel).
+    public fixed double DeckSlowSpeeds[7];
 
     public string SavedFile { get { fixed (byte* p = SavedFileBuf) return Utf8Fixed.Get(p, MarvinLimits.PathMax); } }
 

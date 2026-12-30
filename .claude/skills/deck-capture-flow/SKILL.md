@@ -37,7 +37,7 @@ session engine"). The traps:
   is `REWINDING` for every wind: ask `marvin_dm_dir(r->way)`). PLAY_ON goes out only in slow play, not after a wind. The session marks them `retry_cmd_inflight`, reports a
   refusal back (`retry_cmd_failed`) and passes TRANSPORT STATE, TIME CODE and the free disk
   space in. What the deck does is learned per way of winding (`marvin_deckmodel.h`,
-  `marvin_retry_learned_t`, kept in `s->retry_learned` per camera for the session). Units go through
+  `marvin_retry_learned_t`, kept in `s->retry_learned` and, with a retry, per camera in `cameras.ini`: `marvin_camstore.h`). Units go through
   the engine (`retry_routes()`), which hands them to `unit_commit()` later, possibly mended; the
   arrival half of `dv_on_unit()` (preview, monitor, timecode display, error analysis) still runs
   at once. Test the engine in `tests/engine/test_marvin_retry.c` and `test_marvin_retry_decks.c`

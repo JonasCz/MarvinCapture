@@ -89,7 +89,6 @@ typedef struct {
     AVCodecContext *venc, *aenc;
     pthread_mutex_t mux_lock;
     int header_written;
-    int fault_io;   /* fmt->pb is marvin_sink_fault_avio_open()'s (MARVIN_TEST_WRITE_FAIL_AFTER) */
 
     int width, height;
     int tff;                       /* the fields' order, on every frame */
@@ -478,15 +477,9 @@ static marvin_status_t ffv1_open(marvin_sink_t *s, const char *path, const marvi
     if (params->title[0])
         av_dict_set(&p->fmt->metadata, "title", params->title, 0);
 
-    uint64_t budget = marvin_sink_fault_budget();
-    if (budget != UINT64_MAX) {
-        rc = marvin_sink_fault_avio_open(&p->fmt->pb, path, budget);
-        p->fault_io = rc >= 0;
-    } else {
-        rc = avio_open(&p->fmt->pb, path, AVIO_FLAG_WRITE);
-    }
+    rc = marvin_sink_avio_open(&p->fmt->pb, path);
     if (rc < 0) {
-        marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: avio_open(%s) failed (%d)\n", path, rc);
+        marvin_logf(MARVIN_LOG_ERROR, "sink_ffv1: opening %s failed (%d)\n", path, rc);
         return MARVIN_ERR_IO;
     }
     rc = avformat_write_header(p->fmt, NULL);
@@ -674,12 +667,8 @@ static marvin_status_t ffv1_close(marvin_sink_t *s)
     if (p->fmt) {
         if (p->header_written && av_write_trailer(p->fmt) < 0)
             rc = MARVIN_ERR_IO;
-        if (p->fault_io) {
-            if (marvin_sink_fault_avio_close(&p->fmt->pb) < 0)
-                rc = MARVIN_ERR_IO;
-        } else if (p->fmt->pb && avio_closep(&p->fmt->pb) < 0) {
+        if (marvin_sink_avio_close(&p->fmt->pb) < 0)
             rc = MARVIN_ERR_IO;
-        }
         avformat_free_context(p->fmt);
     }
     avcodec_free_context(&p->venc);

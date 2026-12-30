@@ -155,7 +155,9 @@ void marvin_dm_wind(marvin_dm_t *m, double now, int way, double from)
 {
     m->way = way;
     m->winding = 1;
-    m->played = m->fixes = m->play_known = m->measured = 0;
+    m->played = m->fixes = m->play_known = m->measured = m->discarded = 0;
+    m->was_v = m->l.way[way].v.n ? m->l.way[way].v.mean : 0;
+    memset(&m->seen_v, 0, sizeof(m->seen_v));
     m->cmd_t = now;
     m->began_t = 0;
     m->from = from;
@@ -219,6 +221,8 @@ int marvin_dm_seen(marvin_dm_t *m, double now, double t, double pos, marvin_dm_s
                 /* a slower speed is often the wind still getting up to it (REW, FF), so upwards it follows at once */
                 marvin_dm_learn(&w->v, v);
                 w->v.mean = fmax(w->v.mean, v);
+                marvin_dm_learn(&m->seen_v, v);
+                m->seen_v.mean = fmax(m->seen_v.mean, v);
             }
             m->fix0_t = t;
             m->fix0_pos = pos;
@@ -358,6 +362,31 @@ void marvin_dm_play(marvin_dm_t *m, double now)
     m->played = 1;
 }
 
+/* Far more than winds of one deck differ: a long REW lands 6 s off, a search 1 s, and a deck gets up to speed in a few seconds. */
+static int another_deck(const marvin_dm_t *m, double miss, double wound)
+{
+    const double spread = m->l.way[m->way].miss.spread;
+    if (fabs(miss) > spread + (is_search(m->way) ? fmax(8, 0.3 * wound) : fmax(15, 0.35 * wound)))
+        return 1;
+    /* (REW and FF: their speed follows the tape on the reel and the length of the wind) */
+    return is_search(m->way) && m->was_v > 0 && m->seen_v.n >= 3 && (m->seen_v.mean < 0.6 * m->was_v || m->seen_v.mean > m->was_v / 0.6);
+}
+
+/* All that is known is of another deck. What failed did so on this one. */
+static void discard(marvin_dm_t *m)
+{
+    signed char failed[MARVIN_DM_WAYS];
+    for (int i = 0; i < MARVIN_DM_WAYS; i++)
+        failed[i] = m->l.way[i].ok < 0;
+    memset(&m->l, 0, sizeof(m->l));
+    for (int i = 0; i < MARVIN_DM_WAYS; i++)
+        m->l.way[i].ok = failed[i] ? -1 : 0;
+    m->l.way[m->way].v = m->seen_v;
+    m->unproven = 0;
+    m->measured = 0;            /* the miss tells nothing about how precisely this deck lands */
+    m->discarded = 1;
+}
+
 double marvin_dm_landed(marvin_dm_t *m, double t, double pos, int learn_run_on)
 {
     if (!m->winding || !m->played)
@@ -375,6 +404,12 @@ double marvin_dm_landed(marvin_dm_t *m, double t, double pos, int learn_run_on)
     m->cmd_t = t;
     if (never)
         return miss;
+    if (m->unproven > 0 && m->measured && learn_run_on) {
+        if (another_deck(m, miss, wound))
+            discard(m);
+        else
+            m->unproven--;
+    }
     if (m->moving_t > 0)
         marvin_dm_learn(&w->start, m->moving_t - cmd_t);
     if (t - m->play_t < 60)

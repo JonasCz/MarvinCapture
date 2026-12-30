@@ -516,6 +516,62 @@ int marvin_settings_update(const char *path, const marvin_settings_kv_t *kv, siz
     return rc;
 }
 
+static void remove_section(marvin_settings_t *s, const char *section)
+{
+    size_t k = 0;
+    for (size_t i = 0; i < s->count; i++) {
+        if (strcmp(s->entries[i].section, section) != 0) {
+            s->entries[k++] = s->entries[i];
+            continue;
+        }
+        free(s->entries[i].section);
+        free(s->entries[i].key);
+        free(s->entries[i].value);
+    }
+    s->count = k;
+}
+
+int marvin_settings_replace_section(const char *path, const char *section, const marvin_settings_kv_t *kv, size_t n,
+                                    const char *age_key, size_t keep)
+{
+    if (!path || !section || strlen(section) >= MARVIN_SETTINGS_SECTION_MAX || (n && !kv))
+        return MARVIN_SETTINGS_BAD_KEY;
+    pthread_mutex_lock(&g_file_lock);
+    marvin_settings_t st;
+    marvin_settings_init(&st);
+    int rc = load_unlocked(&st, path);
+    if (rc != 0) {   /* saving now would wipe the real file */
+        rc = MARVIN_SETTINGS_IO;
+    } else {
+        remove_section(&st, section);
+        for (;;) {
+            const marvin_settings_entry_t *oldest = NULL;
+            size_t have = 1;
+            for (size_t i = 0; keep && age_key && i < st.count; i++) {
+                const marvin_settings_entry_t *e = &st.entries[i];
+                if (strcmp(e->key, age_key) != 0)
+                    continue;
+                have++;
+                if (!oldest || strcmp(e->value, oldest->value) < 0)
+                    oldest = e;
+            }
+            if (!oldest || have <= keep)
+                break;
+            char name[256];     /* (the entry goes with its section) */
+            snprintf(name, sizeof(name), "%s", oldest->section);
+            remove_section(&st, name);
+        }
+        for (size_t i = 0; i < n && rc == 0; i++)
+            if (set_entry(&st, section, kv[i].key, kv[i].value) != 0)
+                rc = MARVIN_SETTINGS_BAD_KEY;
+        if (rc == 0 && save_unlocked(&st, path) != 0)
+            rc = MARVIN_SETTINGS_IO;
+    }
+    marvin_settings_free(&st);
+    pthread_mutex_unlock(&g_file_lock);
+    return rc;
+}
+
 int marvin_settings_migrate_section(const char *path, const char *from, const char *to)
 {
     if (!path || !from || !to || strcmp(from, to) == 0)
@@ -716,6 +772,16 @@ int marvin_settings_default_path(char *out, size_t out_size)
     int n = snprintf(out, out_size, "%s/settings.ini", buf);
     return (n < 0 || (size_t)n >= out_size) ? -1 : 0;
 #endif
+}
+
+int marvin_settings_file_path(const char *name, char *out, size_t out_size)
+{
+    char path[4096];
+    if (!name || !out || marvin_settings_default_path(path, sizeof(path)) != 0)
+        return -1;
+    path[strlen(path) - strlen("settings.ini")] = 0;
+    int n = snprintf(out, out_size, "%s%s", path, name);
+    return (n < 0 || (size_t)n >= out_size) ? -1 : 0;
 }
 
 int marvin_settings_loop_through(const marvin_settings_t *s)

@@ -752,9 +752,15 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <!-- deck status (DV / HDV input only) -->
+                <!-- deck status (DV / HDV input only). The tooltip (an element, as for the frames: its text changes while
+                     capturing) also has what a retry learned about the deck; a click resets that. -->
                 <StackPanel Grid.Column="1" x:Name="StatusDeckHost" Margin="24,0,0,0" VerticalAlignment="Center">
-                    <StackPanel Style="{StaticResource StatusItemStyle}" ToolTipService.ToolTip="{x:Bind VM.DeckTip, Mode=OneWay}">
+                    <StackPanel Style="{StaticResource StatusItemStyle}" Background="Transparent" Tapped="StatusDeck_Tapped">
+                        <ToolTipService.ToolTip>
+                            <ToolTip>
+                                <TextBlock Text="{x:Bind VM.DeckTip, Mode=OneWay}" TextWrapping="Wrap" />
+                            </ToolTip>
+                        </ToolTipService.ToolTip>
                         <!-- tape (cassette) icon drawn as a path, like SF Symbols "recordingtape";
                              grey while a deck command is pending (two copies, toggled, so each keeps its brush) -->
                         <Viewbox Width="14" Height="14" Margin="0,-1,0,1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"

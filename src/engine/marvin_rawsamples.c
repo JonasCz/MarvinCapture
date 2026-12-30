@@ -139,6 +139,9 @@ int marvin_rawsamples_start(marvin_rawsamples_t *w, int svideo, int ntsc, char *
             w->fy = w->fc = NULL;
             return 0;
         }
+        setvbuf(w->fy, NULL, _IOFBF, 4 << 20);
+        if (w->fc)
+            setvbuf(w->fc, NULL, _IOFBF, 4 << 20);
         w->st.started = 1;
         w->st.svideo = svideo;
         w->st.ntsc = ntsc;

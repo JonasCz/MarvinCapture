@@ -194,7 +194,7 @@ final class Core {
     static native int deck(long s, int cmd);
     // the playback speed menu: items, separators and rules are the core's (marvin_deck_speed_*)
     static native int deckSpeedCount();
-    static native String deckSpeedLabel(int i);
+    static native String deckSpeedLabel(long s, int i);
     static native boolean deckSpeedStartsGroup(int i);
     /** Item i can be chosen; missing: ST_DECK_SPEED_MISSING. Only while the button is enabled. */
     static native boolean deckSpeedAllowed(int state, int deck, int missing, int i);

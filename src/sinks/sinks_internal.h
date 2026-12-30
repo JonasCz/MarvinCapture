@@ -65,18 +65,22 @@ int marvin_sink_set_timecode(struct AVStream *v, int hh, int mm, int ss, int ff,
 /* Tests only (marvin_sink_fault.c): the seam MARVIN_TEST_WRITE_FAIL_AFTER=<bytes>, a file that takes
  * that many bytes and refuses the rest, as a full drive would. marvin_sink_fault_budget() is a new
  * file's budget (UINT64_MAX: the seam is off); marvin_sink_fault_fwrite() is fwrite() within
- * *left (short, errno ENOSPC, where it runs out); marvin_sink_fault_avio_open() opens path for a
- * muxer with such a budget, marvin_sink_fault_avio_close() closes what it opened (negative: the final
- * flush or the close failed). */
-struct AVIOContext;
+ * *left (short, errno ENOSPC, where it runs out). */
 uint64_t marvin_sink_fault_budget(void);
 size_t marvin_sink_fault_fwrite(const void *data, size_t len, FILE *f, uint64_t *left);
-int marvin_sink_fault_avio_open(struct AVIOContext **pb, const char *path, uint64_t budget);
-int marvin_sink_fault_avio_close(struct AVIOContext **pb);
+
+/* The output file of a muxer (marvin_sink_fault.c), instead of avio_open(): FFmpeg's own writes 32 KB or 256 KB at a time and
+ * may flush after every packet; this one gathers MARVIN_SINK_AVIO_BUF, so that a drive that several things write to does not
+ * seek between small pieces. (With one of the seams above or below set: small pieces, so that they strike where they say.) 0 or
+ * negative. Closing (NULL is fine): negative when the final flush, a write before or the close failed. */
+#define MARVIN_SINK_AVIO_BUF (1 << 20)
+struct AVIOContext;
+int marvin_sink_avio_open(struct AVIOContext **pb, const char *path);
+int marvin_sink_avio_close(struct AVIOContext **pb);
 marvin_sink_t *sink_hwenc_create(marvin_format_t format);  /* ANALOG_ / DV_ H264_MKV, HEVC_MKV */
 
 /* Tests only (marvin_sink_fault.c): MARVIN_TEST_WRITE_STALL=<bytes>:<ms> makes a file opened through
- * marvin_sink_fault_avio_open() (the seam turns that on by itself) stop for <ms> once, at the first
+ * marvin_sink_avio_open() stop for <ms> once, at the first
  * write past <bytes>, as a drive that spins up or a share that stalls would.
  * MARVIN_TEST_STALL_TIMEOUT_MS=<ms> replaces the encoder sinks' watchdog (STALL_TIMEOUT_S) and
  * close()'s patience with a thread stuck in a write (MARVIN_SINK_CLOSE_STALL_S) by <ms>. */

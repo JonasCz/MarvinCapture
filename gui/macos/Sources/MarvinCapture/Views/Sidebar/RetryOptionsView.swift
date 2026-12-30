@@ -65,7 +65,7 @@ struct RetryOptionsView: View {
                 Field("Speed to use for slow play") {
                     Picker("Speed to use for slow play", selection: $kind.slowSpeedIndex) {
                         ForEach(0..<Marvin.slowSpeedCount, id: \.self) { i in
-                            Text(Marvin.slowSpeedLabel(i)).tag(i).selectionDisabled(!kind.slowSpeedAllowed(i))
+                            Text(kind.slowSpeedLabels[i]).tag(i).selectionDisabled(!kind.slowSpeedAllowed(i))
                         }
                     }
                     .labelsHidden()

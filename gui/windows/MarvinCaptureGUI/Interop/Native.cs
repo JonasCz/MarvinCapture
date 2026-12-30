@@ -406,6 +406,17 @@ public static unsafe partial class Native
     public static string DeckSpeedLabel(int i) => PtrToUtf8(marvin_deck_speed_label(i));
 
     [LibraryImport(Lib)]
+    private static partial void marvin_format_deck_speed_label(in MarvinStatusSnapshot st, int i, byte* out_, nuint cap);
+    /// <summary>The same with what is known of the connected deck: "Slow play 1 (fastest, 0.5x)".</summary>
+    public static string FormatDeckSpeedLabel(in MarvinStatusSnapshot st, int i)
+    {
+        const int cap = 64;
+        byte* buf = stackalloc byte[cap];
+        marvin_format_deck_speed_label(in st, i, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
+
+    [LibraryImport(Lib)]
     private static partial int marvin_deck_speed_starts_group(int i);
     public static bool DeckSpeedStartsGroup(int i) => marvin_deck_speed_starts_group(i) != 0;
 
@@ -709,6 +720,12 @@ public static unsafe partial class Native
     public static MarvinStatus ResetCounters(SafeHandle s) => marvin_reset_counters(s);
 
     [LibraryImport(Lib)]
+    private static partial MarvinStatus marvin_reset_deck_learned(SafeHandle s);
+
+    /// <summary>Forgets what was learned about how the connected deck winds; only while the status says so, else ErrState.</summary>
+    public static MarvinStatus ResetDeckLearned(SafeHandle s) => marvin_reset_deck_learned(s);
+
+    [LibraryImport(Lib)]
     private static partial nint marvin_counters_reset_hint(MarvinState state, int signal);
 
     /// <summary>"Click to reset the counters" while <see cref="ResetCounters"/> is allowed, else "".</summary>
@@ -874,6 +891,18 @@ public static unsafe partial class Native
         const int cap = 96;
         byte* buf = stackalloc byte[cap];
         marvin_format_deck_tip(s, busy ? 1 : 0, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
+
+    [LibraryImport(Lib)]
+    private static partial int marvin_format_deck_learned(in MarvinStatusSnapshot st, byte* out_, nuint cap);
+
+    /// <summary>The deck tooltip's lines about how the deck winds, "" for none; resettable: a click may forget them.</summary>
+    public static string FormatDeckLearned(in MarvinStatusSnapshot st, out bool resettable)
+    {
+        const int cap = 512;
+        byte* buf = stackalloc byte[cap];
+        resettable = marvin_format_deck_learned(in st, buf, (nuint)cap) != 0;
         return Utf8Fixed.Get(buf, cap);
     }
 
@@ -1423,6 +1452,17 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial nint marvin_slow_speed_label(int item);
     public static string SlowSpeedLabel(int item) => PtrToUtf8(marvin_slow_speed_label(item));
+
+    [LibraryImport(Lib)]
+    private static partial void marvin_format_slow_speed_label(in MarvinStatusSnapshot st, int item, byte* out_, nuint cap);
+    /// <summary>The same with what is known of the connected deck.</summary>
+    public static string FormatSlowSpeedLabel(in MarvinStatusSnapshot st, int item)
+    {
+        const int cap = 64;
+        byte* buf = stackalloc byte[cap];
+        marvin_format_slow_speed_label(in st, item, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
 
     [LibraryImport(Lib)]
     private static partial nint marvin_slow_speed_text(int item);

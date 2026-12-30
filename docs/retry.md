@@ -26,6 +26,7 @@ drives the deck for it (`retry_tick()` in `src/engine/marvin_session.c`).
 | `marvin_retry.[ch]` | API, settings, what comes in (push, tick), flush, HDV continuity counters |
 | `marvin_retry_fifo.c` | the held frames: slots, the temporary file, letting them go; keys |
 | `marvin_spool.[ch]` | the temporary file on a thread of its own |
+| `marvin_camstore.[ch]` | what was learned about each deck, in `cameras.ini` |
 | `marvin_retry_section.c` | sections and attempts, when to go back, edges of recordings, scene changes |
 | `marvin_retry_merge.c` | grading what arrives, merging a re-read into what is held |
 | `marvin_retry_sound.c` | the late sound of a slow re-read |
@@ -112,7 +113,7 @@ The measurements behind the deck model are in [reference/retry-deck-model.md](re
    the timecodes they must have, as many as possible keeping their own. A frame that had another one is replaced as a whole.
    Frames too many are taken out once the re-read has the ones around them; missing ones the re-read puts in. If the numbers do not fit
    (a recording that begins there), everything is left as read. The log has a line `timecodes in a dropout` for
-   each. In the re-read itself a damaged frame whose timecode does not go on from the one before is not used.
+   each with frames too many, missing or with a wrong timecode, and one for all the others of a section together. In the re-read itself a damaged frame whose timecode does not go on from the one before is not used.
    On an NV-GS17 tape with a dropout of 2 to 3 s every minute or so (2026-12-27, 7.5 minutes, one re-read of each plus the other
    speeds): of 298 damaged frames 6 were left, with 27 sound blocks in all, and every timecode followed the one before.
    Without this, 39 % of such frames stayed bad.
@@ -231,8 +232,28 @@ when pictures come), and what comes is compared with it (`marvin_deckmodel.h`). 
 | miss | landing against what was expected; its spread makes the preroll |
 
 Also learned: the age of a TIME CODE answer, and how far the tape moves until slow play begins and ends. A source of
-positions that two landings contradict is not used any more. The model is kept across the captures of a session for
-the same camera (vendor and model from the configuration ROM). It is not stored: a restart of the app forgets it.
+positions that two landings contradict is not used any more.
+
+**Kept in `cameras.ini`** (`marvin_camstore.h`), beside `settings.ini`, written at the end of each capture with a retry and
+read when a deck is connected and rewind and retry is on; without it, it is neither read, used, shown nor written. It
+belongs to the deck, not to the capture unit:
+
+- One section a deck, named by its FireWire GUID. A GUID that cannot be one (all zeros or ones, in the vendor's or the
+  chip's part) is written down but not gone by: then the section is `model VENDOR MODEL`. A deck with neither, only a
+  vendor's name ("Sony"), is not kept, and starts afresh after every change on the bus.
+- A deck not seen before begins with the values of the one of its model that was used last.
+- The 100 used last stay (`used`), for a camera that has another GUID at every power-up.
+- It is a start, not the truth: until two landings agreed with it, one far off (a search by more than 8 s and 30 % of the
+  wind, REW and FF by 15 s and 35 %, each plus the scatter; or a search at under 0.6 or over 1.7 times the speed) drops all of it, and
+  everything is measured afresh (`retry: this deck does not wind as the saved values say`). What was not known yet is
+  added by whichever capture finds it out.
+- Also in it: the slow play mode that read best, which the next session uses without a trial (played at another speed than saved, by a
+  quarter, or not there on this deck: looked for afresh); whether slow play starts only from PLAY; whether a wind ends only after a STOP or
+  PAUSE; and what the deck said it can do (eject, slow play, the speeds missing), shown at once and asked again all the same.
+- The measured speeds of the slow play modes are in it too. They are shown in the slow play entries of the playback speed menu and of
+  "Speed to use for slow play": `Slow play 1 (fastest, 0.5x)`, `(not supported)`, `(unknown)` (`marvin_format_deck_speed_label()`).
+- The deck item of the status bar has the values in its tooltip; a click there resets them while no capture runs
+  (`marvin_reset_deck_learned()`). A deck reset does not take another one's values either.
 
 ### How far the tape moves with a command
 
@@ -451,11 +472,13 @@ in every mode.
 
 The temporary file is written and read on a thread of its own (`marvin_spool`), so a slow drive never holds up the
 capture thread, which also serves the FireWire link. Tape stays in memory until it is written; what is about to go to
-the output, and what a re-read is about to be merged into, is read back ahead. Tape that is due but not back yet goes
+the output, and what a re-read is about to be merged into, is read back ahead. Reads and writes take turns and go in pieces of up to
+4 MB (what is to be written gathers for 1.5 s at most): with reads always first, nothing at all was written while a section of 20 minutes
+went to the output (2026-12-30). Tape that is due but not back yet goes
 with a later frame. `MARVIN_TEST_SPOOL_DELAY_MS` makes every read and write take that long.
 
-If the temporary file cannot be written (drive full, no permission), or more than 256 MB wait for the drive, the
-engine goes on in memory, with sections only (`retry_stats.spool_failed`, a line in the log).
+If the temporary file cannot be written (drive full, no permission), the engine goes on in memory, with sections only
+(`retry_stats.spool_failed`, a line in the log). The same when more than 256 MB wait for the drive, until no more than 32 MB do.
 
 While it winds back and re-reads, the no-signal timeout and the time limit stand still, the status
 says what it does (`retry_phase`, `marvin_format_retry_status()`: "Retry 2/3: rewinding 14s, 5 bad frames", "winding forward",

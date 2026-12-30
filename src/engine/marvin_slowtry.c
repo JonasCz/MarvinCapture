@@ -74,6 +74,15 @@ void marvin_slowtry_take(marvin_slowtry_t *t, int i)
     t->chosen = i + 1;
 }
 
+void marvin_slowtry_saved(marvin_slowtry_t *t, int i, double speed)
+{
+    if (t->chosen || t->tried || t->measuring || i < 0 || i >= MARVIN_SLOWTRY_MODES || !(speed > 0))
+        return;
+    t->chosen = i + 1;
+    t->speed[i] = speed;
+    t->saved = 1;
+}
+
 double marvin_slowtry_speed(const marvin_slowtry_t *t, int i)
 {
     return i < 0 || i >= MARVIN_SLOWTRY_MODES || t->out[i] ? -1 : t->speed[i];

@@ -60,6 +60,8 @@ final class KindSettingsModel: Identifiable {
     var deckSlowPlay: Int32 = -1
     /// The status' deck_speed_missing: the playback speeds the deck does not have.
     var deckSpeedMissing: UInt32 = 0
+    /// The items of "Speed to use for slow play", with the deck's speeds as far as they are known.
+    var slowSpeedLabels: [String] = (0..<Marvin.slowSpeedCount).map { Marvin.slowSpeedLabel($0) }
     /// How the retry works (attempts, ignored damage): this tab's own.
     let retryOptions = RetryOptionsModel()
     /// Aspect override (marvin_aspect_t order: Auto, 4:3, 16:9): the user's choice, kept (and saved) while the

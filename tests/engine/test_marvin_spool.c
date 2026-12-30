@@ -149,6 +149,42 @@ static void test_slow_drive(void)
     delay("0");
 }
 
+/* A long section goes to the output, so blocks are asked for without end: what is put meanwhile is written all the same
+ * (2026-12-30: nothing was for 75 s, and the retry gave the file up). */
+static void test_turns(void)
+{
+    enum { BIG = 1 << 20, OLD = 60, NEW = 12 };
+    marvin_spool_block_t *b[OLD], *n[NEW];
+    marvin_spool_t *sp = marvin_spool_open("", 4 * (size_t)BIG);
+    for (int i = 0; i < OLD; i++) {
+        uint8_t *d = malloc(BIG);
+        memset(d, i, BIG);
+        b[i] = marvin_spool_put(sp, d, BIG);
+    }
+    CHECK(written(sp), "written");
+    for (int i = 0; i < NEW; i++) {
+        uint8_t *d = malloc(BIG);
+        memset(d, 200 + i, BIG);
+        n[i] = marvin_spool_put(sp, d, BIG);
+    }
+    for (int k = 0; k < 3000 && marvin_spool_waiting(sp); k++) {
+        for (int i = 0; i < 16; i++)        /* more than is kept: there is always something to read */
+            marvin_spool_want(sp, b[(k * 16 + i) % OLD]);
+        wait_ms(1);
+    }
+    CHECK(marvin_spool_waiting(sp) == 0, "writes get their turn while reads go on");
+    static uint8_t out[BIG];
+    for (int i = 0; i < OLD; i += 7)
+        CHECK(marvin_spool_get(sp, b[i], out) == 0 && out[0] == i && out[BIG - 1] == i, "the contents, read in pieces");
+    for (int i = 0; i < NEW; i++)
+        CHECK(marvin_spool_get(sp, n[i], out) == 0 && out[0] == 200 + i && out[BIG - 1] == 200 + i, "and those written in pieces");
+    for (int i = 0; i < OLD; i++)
+        marvin_spool_free(b[i]);
+    for (int i = 0; i < NEW; i++)
+        marvin_spool_free(n[i]);
+    marvin_spool_close(sp);
+}
+
 static void test_no_folder(void)
 {
     marvin_spool_t *sp = marvin_spool_open("no/such/folder", LEN);
@@ -171,6 +207,7 @@ int main(void)
 {
     test_contents();
     test_slow_drive();
+    test_turns();
     test_no_folder();
     if (!failures)
         printf("ok: spool\n");

@@ -290,6 +290,12 @@ enum Marvin {
     static func deckTip(_ d: marvin_deck_state_t, busy: Bool) -> String {
         format { marvin_format_deck_tip(d, busy ? 1 : 0, $0, $1) }
     }
+    /// The deck tooltip's lines about how the deck winds, "" for none; `resettable`: a click may forget them.
+    static func deckLearned(_ st: marvin_status_snapshot_t) -> (text: String, resettable: Bool) {
+        var resettable = false
+        let text = withUnsafePointer(to: st) { p in format { resettable = marvin_format_deck_learned(p, $0, $1) != 0 } }
+        return (text, resettable)
+    }
     static func deckCmdAllowed(state: marvin_state_t, deckAvailable: Bool, deck: marvin_deck_state_t,
                                cmd: marvin_deck_cmd_t) -> Bool {
         marvin_deck_cmd_allowed(state, deckAvailable ? 1 : 0, deck, cmd) != 0
@@ -312,6 +318,12 @@ enum Marvin {
     static let deckSpeeds: [DeckSpeed] = (0..<marvin_deck_speed_count()).map {
         DeckSpeed(index: $0, label: String(cString: marvin_deck_speed_label($0)),
                   startsGroup: marvin_deck_speed_starts_group($0) != 0)
+    }
+    /// Their labels with what is known of the connected deck: "Slow play 1 (fastest, 0.5x)".
+    static func deckSpeedLabels(_ st: marvin_status_snapshot_t) -> [String] {
+        withUnsafePointer(to: st) { p in
+            (0..<marvin_deck_speed_count()).map { i in format { marvin_format_deck_speed_label(p, i, $0, $1) } }
+        }
     }
     static func deckSpeed(_ s: Session, _ index: Int32) -> marvin_status_t { marvin_deck_speed(s, index) }
     /// The playback speed button (core rule).
@@ -423,6 +435,12 @@ enum Marvin {
 
     static let slowSpeedCount = Int(marvin_slow_speed_count())
     static func slowSpeedLabel(_ item: Int) -> String { string(marvin_slow_speed_label(Int32(item))) }
+    /// The items of "Speed to use for slow play", with what is known of the connected deck.
+    static func slowSpeedLabels(_ st: marvin_status_snapshot_t) -> [String] {
+        withUnsafePointer(to: st) { p in
+            (0..<slowSpeedCount).map { i in format { marvin_format_slow_speed_label(p, Int32(i), $0, $1) } }
+        }
+    }
     static func slowSpeedText(_ item: Int) -> String { string(marvin_slow_speed_text(Int32(item))) }
     static func slowSpeedValue(_ item: Int) -> Int { Int(marvin_slow_speed_value(Int32(item))) }
     static func slowSpeedItem(_ value: Int) -> Int { Int(marvin_slow_speed_item(Int32(clamping: value))) }
@@ -475,6 +493,8 @@ enum Marvin {
 
     /// Zeroes the frame counters; only while READY with no video coming in.
     static func resetCounters(_ s: Session) -> marvin_status_t { marvin_reset_counters(s) }
+    /// Forgets what was learned about how the connected deck winds; only while `deckLearned` says so.
+    static func resetDeckLearned(_ s: Session) -> marvin_status_t { marvin_reset_deck_learned(s) }
     /// "Click to reset the counters" while `resetCounters` is allowed, else "".
     static func countersResetHint(state: marvin_state_t, signal: Bool) -> String {
         String(cString: marvin_counters_reset_hint(state, signal ? 1 : 0))

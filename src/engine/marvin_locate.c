@@ -239,7 +239,8 @@ marvin_locate_action_t marvin_locate_tick(marvin_locate_t *l, const marvin_locat
             l->phase_t = l->cmd_t = now;
             return MARVIN_LOCATE_ACT_NONE;
         }
-        if (now - l->phase_t > WIND_MAX_S) {
+        /* (not while the tape is seen to move on: a long tape on a slow deck) */
+        if (now - (l->moving && l->prev_valid ? fmax(l->phase_t, l->prev_tc_t) : l->phase_t) > WIND_MAX_S) {
             fail(l, "winding took too long%s%s", NULL, NULL);
             return MARVIN_LOCATE_ACT_STOP;
         }

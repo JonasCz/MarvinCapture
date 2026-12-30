@@ -91,6 +91,8 @@ int rt_dts_follows(const marvin_retry_t *r, int64_t a, int64_t b, int between)
 #define SPOOL_KEEP ((size_t)64 << 20)
 /* So much waiting in memory for the drive (70 s of DV): it is too slow for this */
 #define SPOOL_WAITING_MAX ((size_t)256 << 20)
+/* Down to this it has caught up: the file is used again */
+#define SPOOL_WAITING_OK ((size_t)32 << 20)
 #define READ_AHEAD ((size_t)16 << 20)
 
 /* The file itself is made on the spool's own thread: a folder that cannot be written shows later (rt_spool_check()). */
@@ -108,18 +110,27 @@ int rt_spool_open(marvin_retry_t *r)
     return 0;
 }
 
-/* The drive is full, failing or too slow: RAM from here on, and no more holding the whole tape. */
+/* The drive is full or failing: RAM from here on. Too slow: RAM until it has caught up. Either way no more holding the whole tape. */
 void rt_spool_check(marvin_retry_t *r)
 {
     if (!r->sp || r->spool_failed)
         return;
     const int failed = marvin_spool_failed(r->sp);
-    if (!failed && marvin_spool_waiting(r->sp) <= SPOOL_WAITING_MAX)
+    const size_t waiting = marvin_spool_waiting(r->sp);
+    if (!failed && r->spool_behind) {
+        if (waiting <= SPOOL_WAITING_OK) {
+            r->spool_behind = 0;
+            rt_rlog(r, "retry: the temporary file has caught up: used again\n");
+        }
         return;
-    r->spool_failed = 1;
+    }
+    if (!failed && waiting <= SPOOL_WAITING_MAX)
+        return;
+    r->spool_failed = failed;
+    r->spool_behind = !failed;
     r->whole = 0;
-    rt_rlog(r, "retry: the temporary file %s: held tape stays in memory from here on\n",
-            failed ? "cannot be written" : "is written too slowly");
+    rt_rlog(r, "retry: the temporary file %s (%.0f MB wait): held tape stays in memory %s\n",
+            failed ? "cannot be written" : "is written too slowly", (double)waiting / 1e6, failed ? "from here on" : "until it has caught up");
 }
 
 static void slot_want(marvin_retry_t *r, const slot_t *s)
@@ -173,7 +184,7 @@ int rt_front_ready(marvin_retry_t *r, int limit)
 
 int rt_spool_wanted(const marvin_retry_t *r)
 {
-    if (r->spool_failed)
+    if (r->spool_failed || r->spool_behind)
         return 0;
     if (r->cfg.storage == MARVIN_RETRY_STORE_FILE || r->whole)
         return 1;

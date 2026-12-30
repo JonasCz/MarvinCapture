@@ -421,6 +421,45 @@ static void test_signal(void)
     CHECK_STR(b, "Composite", "analog, no signal");
 }
 
+static void test_deck_learned(void)
+{
+    char b[MARVIN_TEXT_MAX + 80];
+    marvin_status_snapshot_t st = snap(MARVIN_STATE_READY);
+    CHECK(marvin_format_deck_learned(&st, b, sizeof(b)) == 0, "nothing known");
+    CHECK_STR(b, "", "nothing known: no text");
+    snprintf(st.deck_learned, sizeof(st.deck_learned), "Rewind 48.5x, lands within 6.1 s");
+    CHECK(marvin_format_deck_learned(&st, b, sizeof(b)) == 0, "known, no reset now");
+    CHECK_STR(b, "Deck performance parameters for error retry:\nRewind 48.5x, lands within 6.1 s", "known");
+    st.deck_learned_reset = 1;
+    CHECK(marvin_format_deck_learned(&st, b, sizeof(b)) == 1, "a click resets");
+    CHECK_STR(b, "Deck performance parameters for error retry:\nRewind 48.5x, lands within 6.1 s\nClick to reset", "with the hint");
+}
+
+static void test_slow_labels(void)
+{
+    char b[64];
+    marvin_status_snapshot_t st = snap(MARVIN_STATE_READY);
+    marvin_format_slow_speed_label(&st, 1, b, sizeof(b));
+    CHECK_STR(b, "Slow play 1 (fastest)", "no deck: the plain name");
+    st.camera_present = 1;
+    st.deck_slow_speeds[0] = 0.5;
+    st.deck_slow_speeds[1] = 1.0 / 3;
+    st.deck_speed_missing = UINT32_C(1) << marvin_slow_speed_value(3);
+    st.deck_slow_speeds[4] = -1;
+    static const char *const want[] = { "Auto", "Slow play 1 (fastest, 0.5x)", "Slow play 2 (0.33x)", "Slow play 3 (not supported)",
+                                        "Slow play 4 (unknown)", "Slow play 5 (not supported)", "Slow play 6 (unknown)", "Slow play 7 (slowest, unknown)" };
+    for (int i = 0; i < 8; i++) {
+        marvin_format_slow_speed_label(&st, i, b, sizeof(b));
+        CHECK_STR(b, want[i], "slow play item");
+    }
+    marvin_format_deck_speed_label(&st, marvin_slow_speed_value(2), b, sizeof(b));
+    CHECK_STR(b, "Slow play 2 (0.33x)", "the same in the speed menu");
+    marvin_format_deck_speed_label(&st, 1, b, sizeof(b));
+    CHECK_STR(b, "Fast forward 1 (slowest)", "the others as they are");
+    marvin_format_deck_speed_label(NULL, -1, b, sizeof(b));
+    CHECK_STR(b, "", "out of range");
+}
+
 static void test_counters(void)
 {
     char b[MARVIN_FRAMES_DETAIL_MAX];
@@ -1583,6 +1622,8 @@ int main(void)
     test_state_and_short();
     test_signal();
     test_preview_message();
+    test_deck_learned();
+    test_slow_labels();
     test_counters();
     test_deck_name();
     test_devices();

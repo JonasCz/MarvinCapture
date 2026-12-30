@@ -130,6 +130,12 @@ typedef struct {
  * load fails or any entry is invalid. Returns 0, MARVIN_SETTINGS_IO or MARVIN_SETTINGS_BAD_KEY. */
 int marvin_settings_update(const char *path, const marvin_settings_kv_t *kv, size_t n);
 
+/* Makes kv[] (keys without a section) all that `section` holds. Of the sections with a key age_key, whose values sort by age as
+ * text ("2026-12-30 18:46:47"), only the `keep` latest stay (this one always; 0: all). One load, one atomic save; the
+ * same results as marvin_settings_update(). */
+int marvin_settings_replace_section(const char *path, const char *section, const marvin_settings_kv_t *kv, size_t n,
+                                    const char *age_key, size_t keep);
+
 /* Renames section `from` to `to` in the file if `from` has entries and `to` has none (one load,
  * one atomic save). Returns 0 (also when there was nothing to do), MARVIN_SETTINGS_IO or
  * MARVIN_SETTINGS_BAD_KEY. */
@@ -161,6 +167,8 @@ int marvin_settings_device_key(const char *serial, const char *id, const char *k
  * Returns 0 on success, -1 if out_size was too small or no usable home/
  * config directory could be found in the environment. */
 int marvin_settings_default_path(char *out, size_t out_size);
+/* The same for another file of that directory ("cameras.ini"). */
+int marvin_settings_file_path(const char *name, char *out, size_t out_size);
 
 /* Puts settings.ini straight into dir (created if missing) instead of the
  * platform directory above; NULL or "" goes back to that. For an app whose

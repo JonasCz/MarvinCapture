@@ -191,6 +191,10 @@ and NTSC composite. "In code" = covered by ctest on synthetic data only.
 
 ### App open path and FireWire
 
+- 2026-12-30, neither built nor tested when written: `cameras.ini` (`marvin_camstore`: learned winding per deck, dropped when the deck
+  winds otherwise; the deck tooltip and its reset; slow play speeds in the menus), the retry's temporary file with reads and writes in
+  turns (a long section going to the output while the tape plays on), the muxers' own 1 MB output (`marvin_sink_avio_open()`), and the
+  IR watchdog standing still while the deck winds (`dv_quiet()`; no `IR restarted` lines in a long REW).
 - 2026-12-30, not run on hardware: the bus served while the worker waits for a drive (`off_thread()` / `serve_link()`: a
   capture's end with a long writer queue, an output drive that spins up), a layer fault ending a capture (write
   register 3b in mid-capture), a long retry with the temporary file on a slow drive. The fault of that day was most likely

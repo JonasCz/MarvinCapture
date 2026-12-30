@@ -54,6 +54,7 @@ typedef struct {
 void marvin_dm_learn(marvin_dm_est_t *e, double x);
 
 #define MARVIN_DM_PAIRS 8
+#define MARVIN_DM_SLOW 7
 
 typedef struct {
     int ok;                 /* 1 works, 0 not tried, -1 failed: not used in this capture any more */
@@ -71,16 +72,31 @@ typedef struct {
 typedef enum { MARVIN_DM_BY_TIME = 0, MARVIN_DM_BY_PICTURE, MARVIN_DM_BY_TIMECODE, MARVIN_DM_SOURCES } marvin_dm_source_t;
 const char *marvin_dm_source_name(marvin_dm_source_t s);
 
-/* What is kept from one capture to the next for the same camera. */
+/* What else is known of a deck: not for the model, but kept and dropped with the rest. 0: not known. */
+typedef struct {
+    double slow_speed[MARVIN_DM_SLOW];  /* slow forward 1 .. 6 and slowest, x real time */
+    int slow_best;              /* the one that read best, 1 .. MARVIN_DM_SLOW */
+    int slow_from_play;         /* it starts slow play only from PLAY, not from stop */
+    int stop_first;             /* PLAY alone does not end a wind: STOP (1) or PAUSE (2) has to go before */
+    int probed;                 /* what it said it can do: */
+    int eject, slow_play;       /* 1 yes, 0 no */
+    unsigned speed_missing;     /* marvin_status_snapshot_t.deck_speed_missing */
+} marvin_dm_other_t;
+
+/* What is kept from one capture to the next for the same camera, also in a file (marvin_camstore.h). */
 typedef struct {
     marvin_dm_way_t way[MARVIN_DM_WAYS];
     marvin_dm_est_t tc_lag;     /* how old a TIME CODE answer is, s */
     marvin_dm_est_t slow_move;  /* s of tape from the command for slow play until it plays slowly */
     marvin_dm_est_t back_move;  /* ... from PLAY then until it is at normal speed */
+    marvin_dm_other_t other;
 } marvin_dm_learned_t;
 
 typedef struct {
     marvin_dm_learned_t l;
+    int unproven;               /* l is from a file: so many landings have to agree with it yet. One far off instead: another deck, or one
+                                 * that has changed, and all of l is measured afresh (discarded) */
+    int discarded;              /* the last landing did that */
     int distrust[MARVIN_DM_SOURCES];  /* contradicted by so many landings: from 2 on not used for positions */
     /* the wind running, or the last one */
     int way;                    /* -1 none yet */
@@ -96,12 +112,16 @@ typedef struct {
     double play_pos;            /* where the deck was at PLAY, if places were seen (play_known) */
     int play_known;
     double expect;              /* where it is expected to land */
+    double was_v;               /* the speed known before this wind, 0 none */
+    marvin_dm_est_t seen_v;     /* the speed as seen in this wind */
     int measured;               /* ... on measured numbers: the landing says how far off they are */
 } marvin_dm_t;
 
 void marvin_dm_init(marvin_dm_t *m);
 /* For the next capture: what failed is tried once more. */
 void marvin_dm_carry_over(marvin_dm_learned_t *l);
+/* Landings that have to agree with what a file says before it is taken for this deck's. */
+#define MARVIN_DM_UNPROVEN 2
 
 /* -1 for ways back, 1 forward */
 int marvin_dm_dir(int way);

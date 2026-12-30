@@ -24,6 +24,9 @@
  * read back ahead of its use: marvin_spool_want() asks for it, marvin_spool_ready() says whether it is there.
  * The blocks asked for last stay in memory (up to keep_bytes).
  *
+ * Reads and writes take turns, so neither holds up the other for long, and go in pieces of up to 4 MB: what is to be
+ * written gathers in memory for that, 1.5 s at most.
+ *
  * One owner thread. Only marvin_spool_get() of a block that is not ready, and marvin_spool_close(), wait.
  */
 #ifndef MARVIN_SPOOL_H

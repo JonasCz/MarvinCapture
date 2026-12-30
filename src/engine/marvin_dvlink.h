@@ -143,8 +143,9 @@ const char *marvin_dvlink_failure(const marvin_dvlink_t *lk);
 
 /* The IR watchdog, about every 100 ms while IR runs (cheap otherwise: it returns at once). 1 when it
  * restarted IR (the caller then restarts its record parser: marvin_dvunits_ir_restart), 0 when not,
- * -1 when a restart failed. */
-int marvin_dvlink_watchdog(marvin_dvlink_t *lk);
+ * -1 when a restart failed. quiet: the deck sends nothing now and is not expected to (it winds, or was just told to play):
+ * silence is no reason then. */
+int marvin_dvlink_watchdog(marvin_dvlink_t *lk, int quiet);
 
 /* Everything off (see above); safe at any stage and more than once. */
 void marvin_dvlink_down(marvin_dvlink_t *lk);

@@ -22,7 +22,9 @@
  * DV MOV) take that many bytes and then refuse the rest, as a full drive (ENOSPC) or FAT32's
  * file size limit would: the write that crosses it is cut short there, every later one fails,
  * the container's index or trailer included. Read when a file is opened; nothing changes
- * unless it is set (the files are then written exactly as without this file).
+ * unless it is set.
+ *
+ * Also the muxers' output file, marvin_sink_avio_open().
  */
 
 #define _FILE_OFFSET_BITS 64
@@ -83,7 +85,7 @@ size_t marvin_sink_fault_fwrite(const void *data, size_t len, FILE *f, uint64_t 
     return done;
 }
 
-/* The custom output of marvin_sink_fault_avio_open(): a stdio file with a byte budget. */
+/* The output of marvin_sink_avio_open(): a stdio file, with a byte budget in a test. */
 typedef struct {
     FILE *f;
     uint64_t left;
@@ -112,8 +114,9 @@ static int fault_write(void *opaque, const uint8_t *buf, int size)
         ff->stall_ms = 0;
         sleep_ms(ms);
     }
+    errno = 0;
     size_t done = marvin_sink_fault_fwrite(buf, (size_t)size, ff->f, &ff->left);
-    return done == (size_t)size ? size : AVERROR(ENOSPC);
+    return done == (size_t)size ? size : AVERROR(errno ? errno : EIO);
 }
 
 static int64_t fault_seek(void *opaque, int64_t offset, int whence)
@@ -133,32 +136,38 @@ static int64_t fault_seek(void *opaque, int64_t offset, int whence)
     return (int64_t)ftello(ff->f);
 }
 
-int marvin_sink_fault_avio_open(AVIOContext **pb, const char *path, uint64_t budget)
+int marvin_sink_avio_open(AVIOContext **pb, const char *path)
 {
+    const uint64_t budget = marvin_sink_fault_budget();
+    const int size = budget == UINT64_MAX ? MARVIN_SINK_AVIO_BUF : 32768;
     fault_file_t *ff = calloc(1, sizeof(*ff));
-    uint8_t *buf = av_malloc(32768);
+    uint8_t *buf = av_malloc((size_t)size);
+    errno = 0;
     if (ff)
         ff->f = marvin_fs_fopen(path, "wb");
+    const int err = errno;
     if (!ff || !ff->f || !buf) {
         if (ff && ff->f)
             fclose(ff->f);
         free(ff);
         av_free(buf);
-        return AVERROR(EIO);
+        return AVERROR(err ? err : EIO);
     }
     ff->left = budget;
     stall_seam(&ff->stall_after, &ff->stall_ms);
-    *pb = avio_alloc_context(buf, 32768, 1, ff, NULL, fault_write, fault_seek);
+    *pb = avio_alloc_context(buf, size, 1, ff, NULL, fault_write, fault_seek);
     if (!*pb) {
         fclose(ff->f);
         free(ff);
         av_free(buf);
         return AVERROR(ENOMEM);
     }
+    if (budget == UINT64_MAX)
+        (*pb)->min_packet_size = size;      /* the muxer's flush after each packet waits for a full buffer */
     return 0;
 }
 
-int marvin_sink_fault_avio_close(AVIOContext **pb)
+int marvin_sink_avio_close(AVIOContext **pb)
 {
     if (!pb || !*pb)
         return 0;

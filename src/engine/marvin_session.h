@@ -88,6 +88,7 @@ marvin_status_t marvin_session_check_output(marvin_session_t *s, const marvin_ca
                                        marvin_output_check_t *out);
 marvin_status_t marvin_session_set_output_hint(marvin_session_t *s, const marvin_capture_opts_t *o);
 marvin_status_t marvin_session_reset_counters(marvin_session_t *s);
+marvin_status_t marvin_session_reset_deck_learned(marvin_session_t *s);
 marvin_status_t marvin_session_capture_start(marvin_session_t *s, const marvin_capture_opts_t *o,
                                         int overwrite);
 marvin_status_t marvin_session_capture_stop(marvin_session_t *s, marvin_stop_deck_t stop_deck);

@@ -1359,6 +1359,11 @@ marvin_status_t marvin_reset_counters(marvin_session_t *s)
     WATCHED(marvin_status_t, marvin_session_reset_counters(s));
 }
 
+marvin_status_t marvin_reset_deck_learned(marvin_session_t *s)
+{
+    WATCHED(marvin_status_t, marvin_session_reset_deck_learned(s));
+}
+
 marvin_status_t marvin_capture_start(marvin_session_t *s, const marvin_capture_opts_t *o, int overwrite)
 {
     marvin_capture_opts_t buf;
@@ -1681,6 +1686,52 @@ void marvin_format_deck_tip(marvin_deck_state_t s, int busy, char *out, size_t c
         return;
     snprintf(out, cap, busy ? "Deck: %s " EM_DASH " waiting for the deck to respond" : "Deck: %s",
              marvin_deck_state_name(s));
+}
+
+void marvin_format_deck_speed_label(const marvin_status_snapshot_t *st, int i, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    const char *label = marvin_deck_speeds_label(i);
+    const int k = i - marvin_deck_speeds_slow_first();
+    snprintf(out, cap, "%s", label);
+    if (!st || !ST_HAS(st, deck_slow_speeds) || st->camera_present != 1 || k < 0 || k >= marvin_deck_speeds_slow_count())
+        return;
+    const double v = st->deck_slow_speeds[k];
+    const int none = (st->deck_speed_missing >> i & 1) || v < 0;
+    char what[24];
+    if (none)
+        snprintf(what, sizeof(what), "not supported");
+    else if (v > 0)
+        snprintf(what, sizeof(what), "%.2gx", v);
+    else
+        snprintf(what, sizeof(what), "unknown");
+    /* "Slow play 1 (fastest)": the name, and its own note where the deck has the speed */
+    const char *note = strstr(label, " (");
+    const int name = note ? (int)(note - label) : (int)strlen(label);
+    if (note && !none)
+        snprintf(out, cap, "%.*s, %s)", (int)strlen(label) - 1, label, what);
+    else
+        snprintf(out, cap, "%.*s (%s)", name, label, what);
+}
+
+void marvin_format_slow_speed_label(const marvin_status_snapshot_t *st, int item, char *out, size_t cap)
+{
+    if (item > 0 && item < marvin_slow_speed_count())
+        marvin_format_deck_speed_label(st, marvin_slow_speed_value(item), out, cap);
+    else if (out && cap)
+        snprintf(out, cap, "%s", marvin_slow_speed_label(item));
+}
+
+int marvin_format_deck_learned(const marvin_status_snapshot_t *st, char *out, size_t cap)
+{
+    if (out && cap)
+        out[0] = 0;
+    if (!ST_HAS(st, deck_learned_reset) || !st->deck_learned[0])
+        return 0;
+    if (out && cap)
+        snprintf(out, cap, "Deck performance parameters for error retry:\n%s%s", st->deck_learned, st->deck_learned_reset ? "\nClick to reset" : "");
+    return st->deck_learned_reset != 0;
 }
 
 int marvin_deck_cmd_allowed(marvin_state_t state, int deck_available, marvin_deck_state_t deck,

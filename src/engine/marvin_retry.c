@@ -158,6 +158,8 @@ void marvin_retry_get_learned(const marvin_retry_t *r, marvin_retry_learned_t *o
     const marvin_dm_learned_t *l = &r->dm.l;
     const marvin_dm_way_t *w = &l->way[MARVIN_DM_REW];
     out->deck = *l;
+    out->unproven = r->dm.unproven;
+    out->deck.other.stop_first = r->stop_first;
     out->rew_rate = w->v.n || w->pairs ? marvin_dm_speed(&r->dm, MARVIN_DM_REW, NULL) : 0;
     out->rew_spread_s = w->miss.spread;
     out->rew_coast_s = w->run_on.mean;
@@ -177,6 +179,8 @@ void marvin_retry_put_learned(marvin_retry_t *r, const marvin_retry_learned_t *i
     if (!r || !in)
         return;
     r->dm.l = in->deck;
+    r->dm.unproven = in->unproven;
+    r->stop_first = in->deck.other.stop_first;
     marvin_dm_carry_over(&r->dm.l);
 }
 
@@ -548,7 +552,7 @@ void marvin_retry_get_stats(const marvin_retry_t *r, marvin_retry_stats_t *out)
     out->whole = r->whole;
     out->spooling = r->sp != NULL && rt_spool_wanted(r);
     out->spool_bytes = r->sp ? marvin_spool_bytes(r->sp) : 0;
-    out->spool_failed = r->spool_failed;
+    out->spool_failed = r->spool_failed || r->spool_behind;
     /* the search in use: the one winding now, else the first that worked */
     int op = r->way >= 0 && r->way < MARVIN_DM_FWD && r->st.rewinds ? r->way : -1;
     if (op < 0)

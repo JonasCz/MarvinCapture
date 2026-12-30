@@ -70,6 +70,7 @@ typedef struct {
 typedef struct {
     int tried;              /* modes done with */
     int chosen;             /* index + 1, 0 none yet */
+    int saved;              /* it was not found now but is known from before (marvin_slowtry_saved()) */
     int probe;              /* index + 1 of another mode in use for one re-read, 0 none */
     int measuring;
     double sent_t;
@@ -101,6 +102,8 @@ marvin_slowtry_action_t marvin_slowtry_frame(marvin_slowtry_t *t, double now, in
 void marvin_slowtry_probe(marvin_slowtry_t *t, int i);
 /* Mode i is the one chosen from now on. */
 void marvin_slowtry_take(marvin_slowtry_t *t, int i);
+/* Mode i is known to be the best from an earlier session, at that speed: taken without a trial. Only before one began. */
+void marvin_slowtry_saved(marvin_slowtry_t *t, int i, double speed);
 /* How fast mode i plays: 0.33 ..., 0 not known, -1 not usable. */
 double marvin_slowtry_speed(const marvin_slowtry_t *t, int i);
 /* "slow-fwd-1" ... of an operand. */

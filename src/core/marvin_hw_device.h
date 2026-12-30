@@ -104,6 +104,7 @@ typedef struct {
     /* the camera's name from its configuration ROM (p1394_read_identity()), "" if it has none */
     char camera_vendor[64];
     char camera_model[64];
+    uint32_t camera_guid_hi, camera_guid_lo;     /* its GUID as read (bus info block), 0 0 if it could not be */
     uint32_t camera_vendor_id, camera_model_id;  /* IEEE company id / model id, 0 if unknown */
     int node_count;            /* nodes on the 1394 bus, us included (0 = not scanned) */
     int iso_channel;           /* channel IR context 0 listens on */

@@ -29,6 +29,7 @@
 #define MARVIN_SESSION_PRIV_H
 
 #include "marvin_retry.h"
+#include "marvin_camstore.h"
 #include "marvin_drop_log.h"
 #include "marvin_playdir.h"
 #include "marvin_tapeend.h"
@@ -489,7 +490,12 @@ struct marvin_session {
     double slow_tick_s;           /* slow_clock(): its last call, 0 none */
     int retry_trace;              /* units after a retry's PLAY still to log (debug) */
     marvin_retry_learned_t retry_learned; /* learned on this deck (the model and what the log tells of it), kept across captures */
-    char retry_learned_cam[130];  /* the camera it was learned on ("vendor model") */
+    int slow_wrong;               /* the slow play mode known from before plays at another speed now: found afresh in the next capture */
+    double slow_fixed_speed[MARVIN_DM_SLOW]; /* measured while the user's own choice of slow play ran, 0 not */
+    marvin_camid_t cam_id;        /* the camera it was learned on */
+    int cam_seen;                 /* the source was looked at since the last look at the bus */
+    int cam_loaded;               /* cameras.ini was read for it, */
+    int cam_source;               /* ... and had this: MARVIN_CAMSTORE_* */
     marvin_retry_stats_t retry_stats; /* the last capture's, once it ended */
     int deck_tc_valid;              /* the deck's last TIME CODE answer, as frames */
     int64_t deck_tc_frames;         /* (at the rate known then; --seek takes deck_tc) */

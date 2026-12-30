@@ -339,7 +339,9 @@ The status bar shows the counts short, numbers first (`marvin_format_frames`): D
 ("Since capture start (41m12s)", "Since the input was selected (3m05s)", or "Last capture (ended
 14:32, 41m12s long, 3 files)": when a capture ends its totals stay as they were, nothing more is
 counted, until the next capture or input switch). While no video comes in and no capture runs, a click on
-the counter (Windows, macOS) resets it ("Since the counters were reset (12s)"). A verdict follows it:
+the counter (Windows, macOS) resets it ("Since the counters were reset (12s)"). The deck's name beside it works the same way: with
+rewind and retry on, its tooltip lists what the retry measured of the deck ("Deck performance parameters for error retry:"), saved per
+deck in `cameras.ini`, and a click resets that ([retry.md](retry.md#the-deck-model)). A verdict follows the counter:
 
 | Verdict | Frames with errors (analog: without sync, or incomplete) | Frames missed or not written |
 |---|---|---|

@@ -355,8 +355,52 @@ static void test_dump_file(void)
     CHECKEQ(marvin_dvcap_dump_parse("\n", &off, &q), 0, "blank");
 }
 
+/* The IR watchdog, polled every 100 ms from *t on for ms: data comes, or not. Restarts done. */
+static unsigned wd_run(marvin_dvcap_wd_t *w, uint64_t *t, uint64_t *records, unsigned ms, int data, int quiet, int dead)
+{
+    unsigned n = 0;
+    for (unsigned k = 0; k < ms / 100; k++) {
+        *t += 100;
+        *records += data ? 10 : 0;
+        marvin_dvcap_wd_in_t in;
+        memset(&in, 0, sizeof(in));
+        in.now_ms = *t;
+        in.records = *records;
+        in.had_data = 1;
+        in.quiet = quiet;
+        in.ctl_ok = 1;
+        in.ctl = dead ? 0x8800u : 0x8000u;
+        const int why = marvin_dvcap_wd_poll(w, &in, NULL);
+        if (why == MARVIN_DVCAP_WD_NONE)
+            continue;
+        marvin_dvcap_wd_restarted(w, why, *t, 0, 0, 0);
+        n++;
+    }
+    return n;
+}
+
+static void test_watchdog(void)
+{
+    marvin_dvcap_wd_t w;
+    uint64_t t = 1000, rec = 1;
+    marvin_dvcap_wd_init(&w, 1, t);
+    wd_run(&w, &t, &rec, 5000, 1, 0, 0);
+    CHECK(wd_run(&w, &t, &rec, 120000, 0, 1, 0) == 0 && w.restarts == 0, "a deck that winds: silence is no reason");
+    CHECK(wd_run(&w, &t, &rec, 1000, 0, 1, 1) == 1, "a dead context is one all the same");
+    wd_run(&w, &t, &rec, 15000, 1, 0, 0);
+    CHECK(wd_run(&w, &t, &rec, 1000, 0, 0, 0) == 1, "silence that nobody expects");
+    /* a source off for an hour uses up its restarts, not those for a fault */
+    CHECK(wd_run(&w, &t, &rec, 3600000, 0, 0, 0) < 20, "bounded");
+    wd_run(&w, &t, &rec, 15000, 1, 0, 0);
+    CHECK(w.silent_ms == w.silent_ms0, "after a while of data the wait is short again");
+    CHECK(wd_run(&w, &t, &rec, 1000, 0, 0, 0) == 1, "and silence is looked at again");
+    wd_run(&w, &t, &rec, 15000, 1, 0, 0);
+    CHECK(wd_run(&w, &t, &rec, 200000, 0, 0, 1) == 19, "a dead context: 20 in all");
+}
+
 int main(void)
 {
+    test_watchdog();
     test_raw_packed();
     test_raw_first_header();
     test_raw_refetch();

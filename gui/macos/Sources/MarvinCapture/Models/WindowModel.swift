@@ -206,6 +206,8 @@ final class WindowModel {
     private(set) var deckCanEject: Int32 = -1
     /// The playback speeds the deck does not have (status deck_speed_missing).
     private(set) var deckSpeedMissing: UInt32 = 0
+    /// The items of the playback speed menu, with the deck's speeds as far as they are known.
+    private(set) var deckSpeedLabels: [String] = Marvin.deckSpeeds.map(\.label)
 
     // MARK: enable rules (all from the core)
 
@@ -578,7 +580,8 @@ final class WindowModel {
     /// left before capturing starts.
     func pushOutputHint() {
         guard !loading, let s = session, !isCapturing else { return }
-        Marvin.setOutputHint(s, buildCaptureOpts(startDeck: false))
+        // as "Automatic rewind & capture": the core shows what it knows about the deck when that retries
+        Marvin.setOutputHint(s, buildCaptureOpts(startDeck: true))
     }
 
     // MARK: status bar
@@ -821,6 +824,8 @@ final class WindowModel {
         saveKindSettings(k)
         if field == .format || field == .aspect {
             applyPreviewAspect()   // a format without an aspect makes it Auto
+            pushOutputHint()
+        } else if field == .repair {
             pushOutputHint()
         }
     }
@@ -1168,6 +1173,12 @@ final class WindowModel {
         report(Marvin.resetCounters(s), "Could not reset the counters")
     }
 
+    /// A click on the status bar's deck item: forget what was learned about how this deck winds.
+    func userRequestedDeckLearnedReset() {
+        guard deckLearned.resettable, let s = session else { return }
+        report(Marvin.resetDeckLearned(s), "Could not reset the deck's parameters")
+    }
+
     /// An item of the playback speed menu.
     func userRequestedDeckSpeed(_ speed: Marvin.DeckSpeed) {
         guard let s = session, !isCapturing else { return }
@@ -1176,6 +1187,8 @@ final class WindowModel {
 
     /// The status snapshot's camera_name ("Vendor Model", "" without one), shown before the deck state.
     @ObservationIgnored private var cameraName = ""
+    /// The deck tooltip's lines about how the deck winds.
+    @ObservationIgnored private var deckLearned: (text: String, resettable: Bool) = ("", false)
 
     private func applyDeckStatus(_ state: marvin_deck_state_t, busy: Bool) {
         set(\.deckBusy, busy)
@@ -1185,7 +1198,7 @@ final class WindowModel {
         set(\.isStopChecked, state == MARVIN_DECK_STOPPED)
         set(\.isFfChecked, state == MARVIN_DECK_FAST_FORWARD)
         set(\.deckStateText, Marvin.deckStateText(state, camera: cameraName))
-        set(\.deckTip, Marvin.deckTip(state, busy: busy))
+        set(\.deckTip, Marvin.deckTip(state, busy: busy) + (deckLearned.text.isEmpty ? "" : "\n\n" + deckLearned.text))
     }
 
     // MARK: capture
@@ -1470,6 +1483,7 @@ final class WindowModel {
         set(\.isCapturing, capturingState)
 
         cameraName = cString(st.camera_name)
+        deckLearned = Marvin.deckLearned(st)
         applyDeckStatus(st.deck, busy: st.deck_busy != 0)
 
         // One place says why there is no picture: the core's own sentence (bring-up step,
@@ -1501,6 +1515,9 @@ final class WindowModel {
         let slow = isDvInput ? st.deck_slow_play : -1
         if dvSettings.deckSlowPlay != slow { dvSettings.deckSlowPlay = slow }
         if dvSettings.deckSpeedMissing != deckSpeedMissing { dvSettings.deckSpeedMissing = deckSpeedMissing }
+        set(\.deckSpeedLabels, Marvin.deckSpeedLabels(st))
+        let slowLabels = Marvin.slowSpeedLabels(st)
+        if dvSettings.slowSpeedLabels != slowLabels { dvSettings.slowSpeedLabels = slowLabels }
 
         set(\.windowTitle, Marvin.formatWindowTitle(st, deviceName: selectedDevice?.displayName))
     }

@@ -521,6 +521,7 @@ struct marvin_retry {
     /* the temporary file */
     marvin_spool_t *sp;
     int spool_failed;
+    int spool_behind;       /* too much waits for the drive: no more goes there until it has caught up */
     int ahead_need, ahead_cursor;   /* what rt_spool_ahead() last asked for */
     uint8_t *iobuf, *mbuf;
     size_t iocap, mcap;

@@ -423,6 +423,7 @@ int marvin_dvlink_find_source(marvin_dvlink_t *lk)
     dev->camera_node = 0;
     dev->camera_vendor[0] = dev->camera_model[0] = 0;
     dev->camera_vendor_id = dev->camera_model_id = 0;
+    dev->camera_guid_hi = dev->camera_guid_lo = 0;
     dev->node_count = lk->l->node_count;
     uint16_t node = 0;
     uint32_t ompr = 0, opcr = 0;
@@ -433,6 +434,10 @@ int marvin_dvlink_find_source(marvin_dvlink_t *lk)
         p1394_read_identity(lk->l, node, &dev->camera_vendor_id, &dev->camera_model_id, dev->camera_vendor,
                             sizeof(dev->camera_vendor), dev->camera_model, sizeof(dev->camera_model));
         lk->have_src_guid = p1394_node_guid(lk->l, node, &lk->src_guid_hi, &lk->src_guid_lo) == 0;
+        if (lk->have_src_guid) {
+            dev->camera_guid_hi = lk->src_guid_hi;
+            dev->camera_guid_lo = lk->src_guid_lo;
+        }
         if (!lk->have_src_guid)
             marvin_logf(MARVIN_LOG_WARN, "dvlink: the source's GUID could not be read (after a bus reset it is "
                         "looked for under its old node ID)\n");
@@ -640,7 +645,7 @@ int marvin_dvlink_service(marvin_dvlink_t *lk, unsigned ms)
     return reset;
 }
 
-int marvin_dvlink_watchdog(marvin_dvlink_t *lk)
+int marvin_dvlink_watchdog(marvin_dvlink_t *lk, int quiet)
 {
     if (!lk->ir_running || !lk->wd_init)
         return 0;
@@ -651,6 +656,7 @@ int marvin_dvlink_watchdog(marvin_dvlink_t *lk)
     marvin_dvcap_wd_in_t wi;
     memset(&wi, 0, sizeof(wi));
     wi.now_ms = now;
+    wi.quiet = quiet;
     wi.regs_ok = p1394_tunnel_ir_status3(lk->l, &wi.s99, &wi.p9a, &wi.r9b) == 0;
     uint8_t bp = 0;
     int bp_ok = now - lk->bp_last >= 1000 && p1394_tunnel_ir_backpressure(lk->l, &bp) == 0;

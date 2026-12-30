@@ -2076,6 +2076,9 @@ static void landed(marvin_retry_t *r, double now)
     const double miss = marvin_dm_landed(&r->dm, fwd_t, landing, !r->at_start && r->steps == r->stopped_first && !r->slow_measured);
     if (r->steps > r->stopped_first && !r->at_start)
         r->stop_first = r->steps;
+    if (r->dm.discarded)
+        rt_rlog(r, "retry: this deck does not wind as the saved values say (%.1f s off, %.1fx, saved %.1fx): they are dropped, all is measured afresh\n",
+                miss, marvin_dm_speed(&r->dm, r->way, NULL), was_v);
     r->tl.fwd_t = now;
     r->ret_land = landing;
     r->ret_way = r->way;

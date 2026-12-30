@@ -93,6 +93,9 @@ void rt_keys_repair(marvin_retry_t *r)
     if (r->hdv)
         return;
     int a = -1;
+    /* the usual dropouts, as many frames as timecodes and none with a wrong one: told together */
+    int plain = 0, plain_frames = 0, longest = 0;
+    char first[32] = "", last[32] = "", at_longest[32] = "";
     for (int b = r->sec_start > 0 ? r->sec_start : 0; b < r->n; b++) {
         if (!key_sure(r, b))
             continue;
@@ -133,7 +136,7 @@ void rt_keys_repair(marvin_retry_t *r)
                 continue;
             o += (size_t)snprintf(was + o, sizeof(was) - o, " %s", s->key_valid ? rt_place_text(r, s, t, sizeof(t)) : "none");
         }
-        int fixed = 0;
+        int fixed = 0, odd = 0;
         const int few = n < m ? n : (int)m;
         for (int i = 0, k = 0; i < n || (n < m && k < m);) {
             /* skip: by frame if they are too many, by timecode if too few */
@@ -152,16 +155,32 @@ void rt_keys_repair(marvin_retry_t *r)
                 i++;
             const int64_t key = k0 + 1 + k++;
             fixed += !s->key_valid || s->key != key;
+            odd += s->key_valid && s->key != key;
             key_give(s, key);
             rt_map_fix(r, s);
         }
         free(skip);
         char t0[32], t1[32];
+        if (n == m && !odd) {
+            rt_place_text(r, r->s[from], t0, sizeof(t0));
+            if (!plain++)
+                snprintf(first, sizeof(first), "%s", t0);
+            snprintf(last, sizeof(last), "%s", rt_place_text(r, r->s[b], t1, sizeof(t1)));
+            plain_frames += fixed;
+            if (n > longest) {
+                longest = n;
+                snprintf(at_longest, sizeof(at_longest), "%s", t0);
+            }
+            continue;
+        }
         rt_rlog(r, "retry: timecodes in a dropout between %s and %s: %d frame(s) came for %lld; %d right, %d put right, %d too many, "
                  "%lld missing (runs began at%s)\n", rt_place_text(r, r->s[from], t0, sizeof(t0)),
              rt_place_text(r, r->s[b], t1, sizeof(t1)), n, (long long)m, best, fixed, n - few,
              (long long)m - few, was);
     }
+    if (plain)
+        rt_rlog(r, "retry: timecodes in a dropout: %d place(s) between %s and %s, as many frames as the tape has there, %d without a timecode "
+                   "given theirs; the longest %d frame(s) after %s\n", plain, first, last, plain_frames, longest, at_longest);
     /* what is bad may be more now */
     if (r->sec_start >= 0)
         for (int i = r->sec_start; i < r->n; i++)

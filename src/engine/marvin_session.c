@@ -1154,7 +1154,8 @@ static void rate_sample(marvin_session_t *s)
         return;
     double now = marvin_session_now();
     /* slow motion: bytes per second of tape, like the time shown */
-    marvin_rate_add(&s->rate_win, s->capture_opts.slow_play ? now - s->capture_start_s : now,
+    /* (with a retry too: nothing new is written while it winds back and re-reads, and that clock stands still then) */
+    marvin_rate_add(&s->rate_win, s->capture_opts.slow_play || s->retry ? now - s->capture_start_s : now,
                     s->bytes_closed + s->bytes_written);
     if (s->stream_kind == MARVIN_KIND_ANALOG && s->active_format == MARVIN_FMT_ANALOG_FFV1_MKV &&
         now - s->rate_saved_s > 60.0) {
@@ -3487,8 +3488,21 @@ static void dv_on_unit(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_t len
     ctx->slow_done_ok = 0;
     marvin_session_lock(s);
     double v = dv_slow_speed(&s->slow);
-    if (v > 0)
+    if (v > 0) {
         s->slow_speed = v;
+        if (s->slow_fixed_sent > 0x37 - MARVIN_DM_SLOW && s->slow_fixed_sent <= 0x37)
+            s->slow_fixed_speed[0x37 - s->slow_fixed_sent] = v;
+        /* the mode an earlier session found: does it still play like that? */
+        if (s->slow_try.saved && !s->slow_try.probe && s->slow_play_sent == 0x38 - (unsigned)s->slow_try.chosen && s->slow.nruns >= 12) {
+            double *known = &s->slow_try.speed[s->slow_try.chosen - 1];
+            s->slow_try.saved = 0;
+            s->slow_wrong = v < 0.75 * *known || v > *known / 0.75;
+            if (s->slow_wrong)
+                marvin_logf(MARVIN_LOG_INFO, "session: slow motion: %s plays at %.2fx, not at the %.2fx saved: the best one is looked for again in the "
+                            "next capture\n", marvin_slowtry_name(s->slow_play_sent), v, *known);
+            *known = v;
+        }
+    }
     if (s->retry)
         marvin_retry_set_audio_whole(s->retry, s->capture_opts.slow_play && s->slow.audio == DV_SLOW_AUDIO_SLOWED);
     if (!s->slow_said && v > 0 && v < 0.75 && s->slow.audio != DV_SLOW_AUDIO_UNKNOWN && s->slow.nruns >= 12) {
@@ -3601,6 +3615,24 @@ static void deck_send(marvin_session_t *s, uint16_t node, marvin_deck_cmd_t cmd)
 }
 
 /* A camera not seen before: what is known of the deck starts afresh. Caller holds the lock. */
+/* What cameras.ini has about the deck besides its winding, into where the session learns it: known at once, and corrected by what the
+ * deck does and answers from now on. Caller holds the lock. */
+static void cam_apply(marvin_session_t *s)
+{
+    const marvin_dm_other_t *o = &s->retry_learned.deck.other;
+    if (!s->cam_loaded || !s->eject_asked)
+        return;
+    if (o->probed && s->deck_can_eject < 0 && s->deck_slow_play < 0) {      /* (not asked yet) */
+        s->deck_can_eject = o->eject;
+        s->deck_slow_play = o->slow_play;
+        s->deck_speed_missing = o->speed_missing;
+    }
+    if (o->slow_best > 0 && o->slow_best <= MARVIN_DM_SLOW)
+        marvin_slowtry_saved(&s->slow_try, o->slow_best - 1, o->slow_speed[o->slow_best - 1]);
+    if (o->slow_from_play)
+        s->slow_start.no_stop = 1;
+}
+
 static void deck_new_camera(marvin_session_t *s, uint16_t node)
 {
     if (s->eject_asked && s->eject_node == node)
@@ -3611,9 +3643,12 @@ static void deck_new_camera(marvin_session_t *s, uint16_t node)
     s->deck_slow_play = -1;
     s->deck_speed_missing = 0;
     memset(&s->slow_try, 0, sizeof(s->slow_try));
+    memset(s->slow_fixed_speed, 0, sizeof(s->slow_fixed_speed));
     memset(&s->slow_start, 0, sizeof(s->slow_start));
     s->slow_speed = 0;
+    s->slow_wrong = 0;
     s->probe_next = 0;
+    cam_apply(s);
 }
 
 /* PLAY op for slow play: a slow operand, or MARVIN_SLOWSTART_PLAY before it (slow_start). trial: the
@@ -3930,12 +3965,117 @@ static void retry_log_line(void *user, const char *line)
     marvin_logf(MARVIN_LOG_INFO, "session: %s", line);
 }
 
+/* ---- what was learned about the camera (marvin_camstore.h) ----
+ * Only with "rewind and retry" on: else it is neither read, used, shown nor written. */
+
+/* The capture that runs or is about to, else the options the GUI shows. Caller holds the lock. */
+static int retry_wanted(const marvin_session_t *s)
+{
+    if (s->capture_want_start || capture_active(s))
+        return s->capture_opts.retry != 0;
+    return s->have_output_hint && s->output_hint.retry != 0;
+}
+
+typedef struct {
+    marvin_camid_t id;
+    marvin_dm_learned_t l;
+    int source, save, failed;
+} cam_file_t;
+
+static void cam_file_fn(void *arg)
+{
+    cam_file_t *c = arg;
+    char path[MARVIN_PATH_MAX];
+    c->failed = marvin_settings_file_path("cameras.ini", path, sizeof(path)) != 0;
+    if (c->failed)
+        return;
+    if (!c->save) {
+        c->source = marvin_camstore_load(path, &c->id, &c->l);
+        return;
+    }
+    char used[32] = "";
+    const time_t t = time(NULL);
+    const struct tm *tm = localtime(&t);
+    if (tm)
+        strftime(used, sizeof(used), "%Y-%m-%d %H:%M:%S", tm);
+    c->failed = marvin_camstore_save(path, &c->id, c->save > 0 ? &c->l : NULL, used) != 0;
+}
+
+/* Another camera, or the first: nothing is known about it yet, and it is asked what it can do. After each look at the bus.
+ * Caller holds the lock. */
+static void cam_look(marvin_session_t *s)
+{
+    if (s->cam_seen || !s->dev.camera_node)
+        return;
+    s->cam_seen = 1;
+    marvin_camid_t id;
+    memset(&id, 0, sizeof(id));
+    id.guid_hi = s->dev.camera_guid_hi;
+    id.guid_lo = s->dev.camera_guid_lo;
+    const char *vendor = s->dev.camera_vendor[0] ? s->dev.camera_vendor : marvin_ui_camera_vendor_name(s->dev.camera_vendor_id);
+    snprintf(id.vendor, sizeof(id.vendor), "%s", vendor ? vendor : "");
+    snprintf(id.model, sizeof(id.model), "%s", s->dev.camera_model);
+    char section[MARVIN_SETTINGS_SECTION_MAX];
+    const int known = marvin_camid_section(&id, section, sizeof(section)), same = marvin_camid_same(&id, &s->cam_id);
+    if (same && known)
+        return;
+    /* (one that nothing tells from others of its make may be another one after every change on the bus) */
+    if (!same)
+        s->eject_asked = 0;
+    s->cam_id = id;
+    s->cam_loaded = 0;
+    s->cam_source = MARVIN_CAMSTORE_NONE;
+    memset(&s->retry_learned, 0, sizeof(s->retry_learned));
+}
+
+/* What the file has about it, once and only for a retry. The link is served meanwhile. Caller holds the lock. */
+static void cam_load(marvin_session_t *s)
+{
+    cam_look(s);
+    if (s->cam_loaded || !s->cam_seen)
+        return;
+    s->cam_loaded = 1;
+    char section[MARVIN_SETTINGS_SECTION_MAX];
+    if (!marvin_camid_section(&s->cam_id, section, sizeof(section))) {
+        marvin_logf(MARVIN_LOG_INFO, "session: the deck has no usable GUID (%08x %08x) and no model name: how it winds is not saved\n",
+                    (unsigned)s->cam_id.guid_hi, (unsigned)s->cam_id.guid_lo);
+        return;
+    }
+    cam_file_t *c = calloc(1, sizeof(*c));
+    if (!c)
+        return;
+    c->id = s->cam_id;
+    off_thread(s, cam_file_fn, c);
+    s->cam_source = c->source;
+    if (c->source && marvin_camstore_any(&c->l)) {
+        marvin_dm_t m;
+        marvin_dm_init(&m);
+        m.l = s->retry_learned.deck = c->l;
+        s->retry_learned.unproven = MARVIN_DM_UNPROVEN;
+        /* for the log's lines */
+        s->retry_learned.rew_rate = c->l.way[MARVIN_DM_REW].v.n || c->l.way[MARVIN_DM_REW].pairs ? marvin_dm_speed(&m, MARVIN_DM_REW, NULL) : 0;
+        s->retry_learned.rew_coast_s = c->l.way[MARVIN_DM_REW].run_on.mean;
+        s->retry_learned.rew_spread_s = c->l.way[MARVIN_DM_REW].miss.spread;
+    }
+    marvin_logf(MARVIN_LOG_INFO, "session: how this deck winds (cameras.ini, [%s]): %s\n", section,
+                c->source == MARVIN_CAMSTORE_OWN ? "saved before" : c->source ? "not yet known, begun with another one's of the model" : "not yet known");
+    free(c);
+    cam_apply(s);
+}
+
+/* How fast slow play mode i of this deck is as measured since it is connected, 0 not measured, -1 it does not play slowly in it. */
+static double slow_measured(const marvin_session_t *s, int i)
+{
+    /* (also one the retry cannot use, because the deck re-encodes in it) */
+    return s->slow_try.speed[i] > 0 ? s->slow_try.speed[i] : s->slow_fixed_speed[i] > 0 ? s->slow_fixed_speed[i] : s->slow_try.out[i] ? -1 : 0;
+}
+
 /* What the session knows about this camera's ways of winding back. */
 static void retry_log_learned(marvin_session_t *s, const char *when)
 {
     const marvin_retry_learned_t *l = &s->retry_learned;
     marvin_logf(MARVIN_LOG_INFO, "session: retry: %s (%s): REW %.1fx, runs on %.1f s of tape after PLAY, scatter %.2f s\n",
-                when, s->retry_learned_cam[0] ? s->retry_learned_cam : "camera", l->rew_rate, l->rew_coast_s,
+                when, s->cam_id.model[0] ? s->cam_id.model : s->cam_id.vendor[0] ? s->cam_id.vendor : "camera", l->rew_rate, l->rew_coast_s,
                 l->rew_spread_s);
     for (int i = 0; i < MARVIN_RETRY_SEARCH_OPS; i++)
         if (l->search_ok[i] || l->search_rate[i] > 0)
@@ -3984,6 +4124,7 @@ static void retry_start(marvin_session_t *s, uint16_t camera_node)
     cfg.audio_whole = slow_on(s) && s->slow.audio != DV_SLOW_AUDIO_REPEATED;
     cfg.slow = slow_rereads(s);
     marvin_retry_cfg_clamp(&cfg);
+    cam_load(s);
     s->retry = marvin_retry_new(&cfg, retry_release, s);
     if (!s->retry)
         return;
@@ -3992,16 +4133,7 @@ static void retry_start(marvin_session_t *s, uint16_t camera_node)
         s->retry_cc = malloc(sizeof(*s->retry_cc));
     if (s->retry_cc)
         marvin_retry_cc_fix_init(s->retry_cc);
-    {
-        /* what was learned about this camera's winding, unless it is another camera now */
-        char cam[sizeof(s->retry_learned_cam)];
-        snprintf(cam, sizeof(cam), "%s %s", s->dev.camera_vendor, s->dev.camera_model);
-        if (strcmp(cam, s->retry_learned_cam) != 0) {
-            memset(&s->retry_learned, 0, sizeof(s->retry_learned));
-            snprintf(s->retry_learned_cam, sizeof(s->retry_learned_cam), "%s", cam);
-        }
-        marvin_retry_put_learned(s->retry, &s->retry_learned);
-    }
+    marvin_retry_put_learned(s->retry, &s->retry_learned);
     marvin_retry_set_log(s->retry, retry_log_line, s);
     memset(&s->retry_stats, 0, sizeof(s->retry_stats));
     s->retry_cmd_inflight = s->retry_cmd_failed = 0;
@@ -4052,8 +4184,46 @@ static void retry_end(marvin_session_t *s)
     marvin_retry_get_stats(s->retry, &s->retry_stats);
     s->retry_stats.phase = MARVIN_RETRY_IDLE;
     s->retry_stats.attempt = 0;
+    const marvin_dm_learned_t was = s->retry_learned.deck;
     marvin_retry_get_learned(s->retry, &s->retry_learned);
+    for (int i = 0; i < MARVIN_DM_SLOW; i++) {
+        const double v = slow_measured(s, i);
+        if (v != 0)
+            s->retry_learned.deck.other.slow_speed[i] = v > 0 ? v : 0;
+    }
+    marvin_dm_other_t *o = &s->retry_learned.deck.other;
+    if (s->slow_wrong) {
+        s->slow_wrong = 0;
+        memset(&s->slow_try, 0, sizeof(s->slow_try));
+        o->slow_best = 0;
+    } else if (s->slow_try.chosen) {
+        o->slow_best = s->slow_try.chosen;
+    }
+    if (s->slow_start.no_stop)
+        o->slow_from_play = 1;
+    if (s->probe_next >= marvin_deck_probe_count() && !s->probe_inflight) {
+        o->probed = 1;
+        o->eject = s->deck_can_eject == 1;
+        o->slow_play = s->deck_slow_play != 0;
+        o->speed_missing = s->deck_speed_missing;
+    }
     retry_log_learned(s, "learned after this capture");
+    char section[MARVIN_SETTINGS_SECTION_MAX];
+    if (s->cam_loaded && marvin_camid_section(&s->cam_id, section, sizeof(section)) && marvin_camstore_any(&s->retry_learned.deck) &&
+        memcmp(&was, &s->retry_learned.deck, sizeof(was)) != 0) {
+        cam_file_t *c = calloc(1, sizeof(*c));
+        if (c) {
+            c->id = s->cam_id;
+            c->l = s->retry_learned.deck;
+            c->save = 1;
+            off_thread(s, cam_file_fn, c);
+            if (c->failed)
+                marvin_logf(MARVIN_LOG_WARN, "session: could not save how this deck winds (cameras.ini)\n");
+            else
+                s->cam_source = MARVIN_CAMSTORE_OWN;
+            free(c);
+        }
+    }
     marvin_retry_log_totals(s->retry);
     off_thread(s, retry_free_fn, s->retry);
     s->retry = NULL;
@@ -4084,6 +4254,8 @@ static int rescue_open(marvin_session_t *s)
     }
     if (!s->rescue)
         s->rescue_path[0] = 0;
+    else
+        setvbuf(s->rescue, NULL, _IOFBF, 1 << 20);
     return s->rescue ? 0 : -1;
 }
 
@@ -5046,6 +5218,14 @@ static void dv_tick(void *user)
 
     marvin_session_lock(s);
     double tnow = marvin_session_now();
+    cam_look(s);
+    if (!s->cam_loaded && retry_wanted(s))
+        cam_load(s);
+    if (s->slow_try.saved && !retry_wanted(s)) {
+        /* rewind and retry was switched off: slow play finds its speed by itself again */
+        memset(&s->slow_try, 0, sizeof(s->slow_try));
+        s->cam_loaded = 0;
+    }
     log_counters(s, tnow);
 
     dv_signal_expire(s, tnow);
@@ -5181,6 +5361,8 @@ static void dv_tick(void *user)
                                              s->deck_async.resp_len, s->probe_res[i], sizeof(s->probe_res[i]));
                 s->deck_speed_missing = marvin_deck_speeds_answer(s->deck_speed_missing, s->deck_async.cmd,
                                                                   s->deck_async.resp, s->deck_async.resp_len);
+                if (s->slow_try.saved && s->deck_speed_missing >> (marvin_deck_speeds_slow_first() + s->slow_try.chosen - 1) & 1)
+                    memset(&s->slow_try, 0, sizeof(s->slow_try));   /* the mode saved for it is none it has */
                 if (i == MARVIN_DECK_PROBE_SLOW && s->deck_async.resp_len >= 4 &&
                     (s->deck_async.resp[0] == 0x0c || s->deck_async.resp[0] == 0x08)) {
                     s->deck_slow_play = s->deck_async.resp[0] == 0x0c;
@@ -5468,11 +5650,23 @@ static void dv_units_record(void *user, unsigned stream, unsigned rtype, const u
 #define DV_SERVICE_MS 10u     /* one turn of the DV loop: pump, records, tick */
 #define DV_TAKE_RECORDS 500u  /* ... at most so many records: 2 frames, more only wait when it is behind */
 
+/* From a transport command to the first picture: a deck threads the tape and gets up to speed. */
+#define DV_QUIET_S 12.0
+
+/* The deck sends nothing now, and should not: it winds, or a command of ours has not brought pictures yet. No reason for the
+ * IR watchdog to restart the receive. Caller holds the lock. */
+static int dv_quiet(const marvin_session_t *s, double now, double data_t)
+{
+    return s->deck == MARVIN_DECK_REWINDING || s->deck == MARVIN_DECK_FAST_FORWARD || (s->retry && (s->retry_rew_s > 0 || s->retry_fwd_s > 0)) ||
+           (s->tapeend.cmd_t > data_t && now - s->tapeend.cmd_t < DV_QUIET_S);
+}
+
 /* One pass of the DV loop on a running link: records -> units, the bus served, the watchdog, the
  * session's tick (dv_tick: commands, deck, bus watch, stop rules). Returns 0 when loop_stop asked
  * it to end, -1 when the link is gone. */
 static int dv_loop(marvin_session_t *s, dv_ctx_t *ctx)
 {
+    double data_t = 0;      /* the last records (last_data_s goes on while a retry winds) */
     while (!s->loop_stop) {
         /* the bus first: an FCP response the camera wrote waits for our write response (it retries
          * until it gets one), so owed responses go out before the records and the watchdog's I2C
@@ -5482,12 +5676,15 @@ static int dv_loop(marvin_session_t *s, dv_ctx_t *ctx)
         unsigned n = marvin_dvlink_take_iso(s->dvlink, dv_units_record, dv_units_usb_loss, ctx->units, DV_TAKE_RECORDS);
         if (n) {
             marvin_session_lock(s);
-            s->last_data_s = marvin_session_now();
+            s->last_data_s = data_t = marvin_session_now();
             marvin_session_unlock(s);
         } else if (marvin_dvlink_service(s->dvlink, DV_SERVICE_MS) < 0) {
             return -1;
         }
-        int wd = marvin_dvlink_watchdog(s->dvlink);
+        marvin_session_lock(s);
+        const int quiet = dv_quiet(s, marvin_session_now(), data_t);
+        marvin_session_unlock(s);
+        int wd = marvin_dvlink_watchdog(s->dvlink, quiet);
         if (marvin_session_now() - s->devbuf_t >= 1.0) {
             /* the FW3226 IR FIFO's overflows (9b, counted by the IR watchdog's 1 s poll) */
             marvin_dvlink_stats_t ls;
@@ -5582,6 +5779,7 @@ static void do_run_dv(marvin_session_t *s)
         }
         marvin_session_lock(s);
         s->camera_present = s->dev.camera_node ? 1 : 0;
+        s->cam_seen = 0;
         if (!s->camera_present) {
             s->deck = MARVIN_DECK_UNKNOWN;
             s->tape_percent = -1;
@@ -8283,6 +8481,62 @@ marvin_status_t marvin_session_reset_counters(marvin_session_t *s)
     return ok ? MARVIN_OK : MARVIN_ERR_STATE;
 }
 
+/* The status fields about it. Caller holds the lock. */
+static void cam_status(const marvin_session_t *s, marvin_status_snapshot_t *out)
+{
+    if (s->input != MARVIN_INPUT_DV || !s->dev.camera_node)
+        return;
+    for (int i = 0; i < MARVIN_DM_SLOW; i++) {
+        const double v = slow_measured(s, i);
+        out->deck_slow_speeds[i] = v == 0 && s->cam_seen && retry_wanted(s) ? s->retry_learned.deck.other.slow_speed[i] : v;
+    }
+    if (!s->cam_seen || !retry_wanted(s))
+        return;
+    marvin_retry_learned_t live;
+    const marvin_retry_learned_t *l = &s->retry_learned;
+    if (s->retry) {
+        marvin_retry_get_learned(s->retry, &live);
+        l = &live;
+    }
+    marvin_camstore_text(&l->deck, out->deck_learned, sizeof(out->deck_learned));
+    if (!out->deck_learned[0])
+        return;
+    if (!s->retry && s->cam_source == MARVIN_CAMSTORE_MODEL) {
+        const size_t at = strlen(out->deck_learned);
+        snprintf(out->deck_learned + at, sizeof(out->deck_learned) - at, "\n(from another one of this model)");
+    }
+    out->deck_learned_reset = visible_state(s) == MARVIN_STATE_READY && !capture_active(s) && !s->capture_want_start && !s->retry;
+}
+
+marvin_status_t marvin_session_reset_deck_learned(marvin_session_t *s)
+{
+    if (!s) return MARVIN_ERR_ARG;
+    cam_file_t *c = calloc(1, sizeof(*c));
+    if (!c) return MARVIN_ERR_NOMEM;
+    marvin_session_lock(s);
+    marvin_status_snapshot_t st;
+    memset(&st, 0, sizeof(st));
+    cam_status(s, &st);
+    const int ok = st.deck_learned_reset;
+    char section[MARVIN_SETTINGS_SECTION_MAX];
+    if (ok) {
+        memset(&s->retry_learned, 0, sizeof(s->retry_learned));
+        s->cam_source = MARVIN_CAMSTORE_OWN;
+        memset(&s->slow_try, 0, sizeof(s->slow_try));
+        memset(&s->slow_start, 0, sizeof(s->slow_start));
+        memset(s->slow_fixed_speed, 0, sizeof(s->slow_fixed_speed));
+        c->id = s->cam_id;
+        c->save = -1;
+    }
+    marvin_session_unlock(s);
+    const int saved = ok && marvin_camid_section(&c->id, section, sizeof(section));
+    if (saved)
+        cam_file_fn(c);
+    const int failed = c->failed;
+    free(c);
+    return !ok ? MARVIN_ERR_STATE : failed ? MARVIN_ERR_IO : MARVIN_OK;
+}
+
 marvin_status_t marvin_session_capture_start(marvin_session_t *s, const marvin_capture_opts_t *o, int overwrite)
 {
     if (!s || !o) return MARVIN_ERR_ARG;
@@ -8380,6 +8634,7 @@ static void status_fill_locked(marvin_session_t *s, marvin_status_snapshot_t *ou
     out->source_speed = s->input != MARVIN_INPUT_DV && s->analog_stats_valid ? s->analog_stats.speed : 0;
     out->counters_frozen = s->counters_frozen;
     out->counters_reset = s->counters_reset;
+    cam_status(s, out);
     slow_status(s, out);
     out->counters_age_s = s->counters_t0 > 0 ? marvin_session_now() - s->counters_t0 : 0;
     out->capture_end_time = s->capture_end_time;

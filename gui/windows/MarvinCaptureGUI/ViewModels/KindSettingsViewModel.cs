@@ -108,6 +108,10 @@ public sealed partial class KindSettingsViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(SlowSpeedIndex), nameof(SlowSpeedText))]
     private uint _deckSpeedMissing;
 
+    /// <summary>The items of "Speed to use for slow play", a line each: with the deck's speeds as far as they are known.</summary>
+    [ObservableProperty]
+    private string _slowSpeedLabels = string.Join('\n', Enumerable.Range(0, Native.SlowSpeedCount()).Select(Native.SlowSpeedLabel));
+
     /// <summary>"DV error repair" / "HDV error repair".</summary>
     public string RepairLabel => $"{TabHeader} error repair";
     public string RepairModeHeader => $"{RepairLabel} mode";

@@ -172,6 +172,8 @@ frame-error stats) and `marvin_deck` (async AV/C served every 10 ms loop turn) a
   never decrements a count of 0. Basis: IEC 61883-1 (connections restored by their owner within 1 s of a
   reset) and Linux `cmp_connection_update()`. One core function, `p1394_restore_connection` (with
   `p1394_node_guid`), also used by MarvinFpgaTool `fw-dv-capture`.
+- **Pieces of 1 MB and more to the drive:** the muxers write through `marvin_sink_avio_open()` (1 MB), AVI, raw and raw-sample files through
+  a 4 MB buffer, the retry's temporary file in up to 4 MB. A crash loses at most that much of the file's end.
 - **No drive on the session's worker:** it serves the bus, and the image switches its FireWire side off after 2 s
   without I2C. Files are created, written and finished on the writer and closer threads, the retry's temporary file on
   its own (`marvin_spool`), free space comes from `marvin_freeprobe`. What the worker has to wait for (the folder and FAT32

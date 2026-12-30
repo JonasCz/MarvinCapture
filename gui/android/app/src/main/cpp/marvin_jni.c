@@ -545,7 +545,18 @@ MJ_FN(jint, deck)(JNIEnv *env, jclass c, jlong s, jint cmd)
 }
 
 MJ_FN(jint, deckSpeedCount)(JNIEnv *env, jclass c) { (void)env; (void)c; return marvin_deck_speed_count(); }
-MJ_FN(jstring, deckSpeedLabel)(JNIEnv *env, jclass c, jint i) { (void)c; return mj_string(env, marvin_deck_speed_label(i)); }
+/* With what is known of the connected deck: "Slow play 1 (fastest, 0.5x)". */
+MJ_FN(jstring, deckSpeedLabel)(JNIEnv *env, jclass c, jlong s, jint i)
+{
+    (void)c;
+    marvin_status_snapshot_t st;
+    memset(&st, 0, sizeof(st));
+    st.size = sizeof(st);
+    const int have = marvin_get_status(S(s), &st) == MARVIN_OK;
+    char label[64];
+    marvin_format_deck_speed_label(have ? &st : NULL, i, label, sizeof(label));
+    return mj_string(env, label);
+}
 MJ_FN(jboolean, deckSpeedStartsGroup)(JNIEnv *env, jclass c, jint i)
 {
     (void)env; (void)c;

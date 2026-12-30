@@ -976,7 +976,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         int group = 0;
         for (int i = 0; i < Core.deckSpeedCount(); i++) {
             if (Core.deckSpeedStartsGroup(i)) group++;
-            menu.add(group, i, i, Core.deckSpeedLabel(i)).setEnabled(Core.deckSpeedAllowed(
+            menu.add(group, i, i, Core.deckSpeedLabel(svc.session(), i)).setEnabled(Core.deckSpeedAllowed(
                     st.i[Core.ST_STATE], st.i[Core.ST_DECK], st.i[Core.ST_DECK_SPEED_MISSING], i));
         }
         popup.setOnMenuItemClickListener(item -> {

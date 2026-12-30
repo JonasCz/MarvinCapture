@@ -228,8 +228,22 @@ static void check_probe(void)
     CHECK(marvin_slowtry_operand(&t) == 0x34 && play(&t, &d, &sends, &secs) == 0x34, "taken");
 }
 
+/* The best mode known from an earlier session: used without a trial, never over one that ran. */
+static void test_saved(void)
+{
+    marvin_slowtry_t t;
+    memset(&t, 0, sizeof(t));
+    marvin_slowtry_saved(&t, 1, 0.33);
+    CHECK(t.saved && marvin_slowtry_operand(&t) == 0x36 && marvin_slowtry_speed(&t, 1) == 0.33, "saved: taken");
+    marvin_slowtry_sent(&t, 1);
+    CHECK(!t.measuring, "saved: no trial");
+    marvin_slowtry_saved(&t, 3, 0.1);
+    CHECK(marvin_slowtry_operand(&t) == 0x36, "saved: not over another");
+}
+
 int main(void)
 {
+    test_saved();
     check_probe();
     check_from_stop();
     check_choice();

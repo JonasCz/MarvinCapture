@@ -174,6 +174,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     // the speeds the deck does not have (status deck_speed_missing); read when the menu opens
     private uint _deckSpeedMissing;
+    private string[] _deckSpeedLabels = [];
+
+    /// <summary>Item i of the playback speed menu, with the deck's speed where it is known.</summary>
+    public string DeckSpeedLabel(int i) => i < _deckSpeedLabels.Length ? _deckSpeedLabels[i] : Native.DeckSpeedLabel(i);
 
     /// <summary>Whether item i of the playback speed menu can be chosen: not one the deck lacks.</summary>
     public bool DeckSpeedAllowed(int i) =>
@@ -654,7 +658,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             return;
         }
-        var o = BuildCaptureOpts(startDeck: false);
+        // as "Automatic rewind & capture": the core shows what it knows about the deck when that retries
+        var o = BuildCaptureOpts(startDeck: true);
         Native.SetOutputHint(Session, in o);
     }
 
@@ -810,6 +815,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 if (e.PropertyName is nameof(KindSettingsViewModel.SelectedFormat) or nameof(KindSettingsViewModel.AspectIndex))
                 {
                     ApplyPreviewAspect(); // a format without an aspect makes it Auto
+                    PushOutputHint();
+                }
+                if (e.PropertyName is nameof(KindSettingsViewModel.RepairOn) or nameof(KindSettingsViewModel.RepairMode))
+                {
                     PushOutputHint();
                 }
                 if (e.PropertyName == nameof(KindSettingsViewModel.SelectedFormat))
@@ -1177,6 +1186,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>A click on the status bar's deck item: forget what was learned about how this deck winds.</summary>
+    public void UserRequestedDeckLearnedReset()
+    {
+        if (_deckLearnedResettable && Session is { IsInvalid: false })
+        {
+            Report(Native.ResetDeckLearned(Session), "Could not reset the deck's parameters");
+        }
+    }
+
     public void UserRequestedDeckSpeed(int i)
     {
         if (Session is not { IsInvalid: false } || IsCapturing)
@@ -1188,6 +1206,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     // the status snapshot's camera_name ("Vendor Model", "" without one), shown before the deck state
     private string _cameraName = "";
+
+    // the deck tooltip's lines about how the deck winds ("" for none), and whether a click resets them
+    private string _deckLearned = "";
+    private bool _deckLearnedResettable;
 
     private void ApplyDeckStatus(MarvinDeckState state, bool busy)
     {
@@ -1201,7 +1223,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             IsStopChecked = state == MarvinDeckState.Stopped;
             IsFfChecked = state == MarvinDeckState.FastForward;
             DeckStateText = Native.FormatDeckState(state, _cameraName);
-            DeckTip = Native.FormatDeckTip(state, busy);
+            DeckTip = Native.FormatDeckTip(state, busy) + (_deckLearned.Length > 0 ? "\n\n" + _deckLearned : "");
         }
         finally
         {
@@ -1480,6 +1502,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         IsCapturing = capturingState;
 
         _cameraName = st.CameraName;
+        _deckLearned = Native.FormatDeckLearned(in st, out _deckLearnedResettable);
         ApplyDeckStatus(st.Deck, st.DeckBusy != 0);
 
         // One place says why there is no picture: the core's own sentence (bring-up step,
@@ -1515,6 +1538,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _deckSpeedMissing = IsDvInput ? st.DeckSpeedMissing : 0;
         DvSettings.DeckSlowPlay = IsDvInput ? st.DeckSlowPlay : -1;
         DvSettings.DeckSpeedMissing = _deckSpeedMissing;
+        var labels = new string[Native.DeckSpeedCount()];
+        for (int i = 0; i < labels.Length; i++) labels[i] = Native.FormatDeckSpeedLabel(in st, i);
+        _deckSpeedLabels = labels;
+        var slow = new string[Native.SlowSpeedCount()];
+        for (int i = 0; i < slow.Length; i++) slow[i] = Native.FormatSlowSpeedLabel(in st, i);
+        DvSettings.SlowSpeedLabels = string.Join('\n', slow); // (raises only when it changed)
 
         WindowTitle = Native.FormatWindowTitle(in st, SelectedDevice?.DisplayName);
     }

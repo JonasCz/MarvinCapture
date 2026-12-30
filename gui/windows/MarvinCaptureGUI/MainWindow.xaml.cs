@@ -1003,6 +1003,9 @@ public sealed partial class MainWindow : Window
     private void StatusFrames_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e) =>
         VM.UserRequestedCounterReset();
 
+    private void StatusDeck_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e) =>
+        VM.UserRequestedDeckLearnedReset();
+
     private void QueueStatusFit()
     {
         if (_statusFitQueued) return;
@@ -1161,7 +1164,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>Greys out the speeds this deck does not have.</summary>
+    /// <summary>Greys out the speeds this deck does not have, and says how fast the slow ones are.</summary>
     private void SpeedMenu_Opening(object? sender, object e)
     {
         foreach (var entry in SpeedMenu.Items)
@@ -1169,6 +1172,7 @@ public sealed partial class MainWindow : Window
             if (entry is MenuFlyoutItem { Tag: int i } item)
             {
                 item.IsEnabled = VM.DeckSpeedAllowed(i);
+                item.Text = VM.DeckSpeedLabel(i);
             }
         }
     }

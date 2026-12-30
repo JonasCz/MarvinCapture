@@ -211,8 +211,7 @@ typedef struct {
     AVFormatContext *fmt;
     AVStream *vst, *ast;
     int header_written, header_failed;
-    int file_created;         /* avio_open() made (or truncated) the file: it is ours to remove */
-    int fault_io;
+    int file_created;         /* marvin_sink_avio_open() made (or truncated) the file: it is ours to remove */
     int any_written;
 
     /* threads */
@@ -1677,13 +1676,7 @@ static marvin_status_t hdvmux_open(marvin_sink_t *s, const char *path, const mar
     if (!m->fmt)
         return MARVIN_ERR_CODEC;
     int rc;
-    uint64_t budget = marvin_sink_fault_budget();
-    if (budget != UINT64_MAX) {
-        rc = marvin_sink_fault_avio_open(&m->fmt->pb, path, budget);
-        m->fault_io = rc >= 0;
-    } else {
-        rc = avio_open(&m->fmt->pb, path, AVIO_FLAG_WRITE);
-    }
+    rc = marvin_sink_avio_open(&m->fmt->pb, path);
     if (rc < 0)
         return MARVIN_ERR_IO;
     m->file_created = 1;
@@ -1791,12 +1784,7 @@ static marvin_status_t hdvmux_close(marvin_sink_t *s)
                 m->st.bytes_written = b;
             pthread_mutex_unlock(&m->lock);
         }
-        if (m->fault_io) {
-            if (marvin_sink_fault_avio_close(&m->fmt->pb) < 0) {
-                set_error(m, MARVIN_ERR_IO);
-                whole = 0;
-            }
-        } else if (m->fmt->pb && avio_closep(&m->fmt->pb) < 0) {
+        if (marvin_sink_avio_close(&m->fmt->pb) < 0) {
             set_error(m, MARVIN_ERR_IO);
             whole = 0;
         }

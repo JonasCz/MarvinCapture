@@ -664,6 +664,11 @@ typedef struct {
  * out of range the label is "" and the send MARVIN_ERR_ARG. */
 MARVIN_API int marvin_deck_speed_count(void);
 MARVIN_API const char *marvin_deck_speed_label(int i);  /* "Fast forward 2" */
+/* The same with what is known of the deck, for the slow play items while one is connected: "Slow play 1 (fastest, 0.5x)",
+ * "Slow play 2 (0.33x)", "Slow play 3 (not supported)", "Slow play 4 (unknown)". st NULL: as marvin_deck_speed_label(). 64 bytes
+ * are enough. */
+struct marvin_status_snapshot;
+MARVIN_API void marvin_format_deck_speed_label(const struct marvin_status_snapshot *st, int i, char *out, size_t cap);
 MARVIN_API int marvin_deck_speed_starts_group(int i);   /* 1: a separator goes above this item */
 /* Plays the tape at that speed: PLAY with that AV/C operand. A capture with
  * marvin_capture_opts_t.slow_play makes a normal-speed file of a slow play speed chosen here, and its
@@ -1099,6 +1104,8 @@ MARVIN_API void marvin_repair_apply(marvin_capture_opts_t *o, marvin_kind_t kind
  * there is none). allowed: not a speed the deck does not have (missing: the status's deck_speed_missing). */
 MARVIN_API int marvin_slow_speed_count(void);
 MARVIN_API const char *marvin_slow_speed_label(int item);
+/* The same with the deck's speeds, as marvin_format_deck_speed_label(). */
+MARVIN_API void marvin_format_slow_speed_label(const struct marvin_status_snapshot *st, int item, char *out, size_t cap);
 MARVIN_API int marvin_slow_speed_value(int item);
 MARVIN_API int marvin_slow_speed_item(int value);
 MARVIN_API int marvin_slow_speed_allowed(int item, uint32_t missing);
@@ -1153,6 +1160,11 @@ MARVIN_API marvin_status_t marvin_set_output_hint(marvin_session_t *s, const mar
  * counters") while it is allowed, else "" (state, signal: the status snapshot's). Static. */
 MARVIN_API marvin_status_t marvin_reset_counters(marvin_session_t *s);
 MARVIN_API const char *marvin_counters_reset_hint(marvin_state_t state, int signal);
+
+/* Forgets what was learned about how the connected deck winds (the status snapshot's deck_learned), also in cameras.ini:
+ * the next retry measures it afresh. Only while deck_learned_reset is 1, else MARVIN_ERR_STATE; MARVIN_ERR_IO when the file
+ * could not be written. */
+MARVIN_API marvin_status_t marvin_reset_deck_learned(marvin_session_t *s);
 
 /* Non-blocking. Refuses with MARVIN_ERR_EXISTS if a target file exists unless
  * overwrite is set (the GUI asks the user first), and with MARVIN_ERR_CODEC when the
@@ -1210,7 +1222,7 @@ typedef enum {
                                    Appended. */
 } marvin_stop_reason_t;
 
-typedef struct {
+typedef struct marvin_status_snapshot {
     uint32_t size;
     marvin_state_t state;
     marvin_status_t last_error;
@@ -1592,6 +1604,16 @@ typedef struct {
      * 2 while it waits for new tape: nothing is written until then (both kept after the capture ends, until the next starts). */
     uint64_t retry_missing;
     int retry_paused;
+    /* Appended. DV / HDV with rewind and retry on (the running capture's, else marvin_set_output_hint()'s options): what is
+     * known about how this deck winds, a line for each kind ("Rewind 48.5x, lands within 6.1 s"), measured by retries and
+     * kept in cameras.ini by the deck's GUID or model; "" for nothing. deck_learned_reset 1: marvin_reset_deck_learned() is
+     * allowed now. marvin_format_deck_learned() makes the tooltip's text of them. */
+    char deck_learned[MARVIN_TEXT_MAX];
+    int deck_learned_reset;
+    /* Appended. How fast the deck's slow play modes ("Slow play 1" ...) are, x real time (0.5): as measured while they played in a
+     * capture, with rewind and retry on also in earlier ones; 0 not known, -1 the deck does not play slowly in it. For
+     * marvin_format_deck_speed_label() and marvin_format_slow_speed_label(). */
+    double deck_slow_speeds[7];
 } marvin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -2322,6 +2344,10 @@ MARVIN_API void marvin_format_deck_state(marvin_deck_state_t s, const char *came
  * (busy != 0; status snapshot deck_busy) "Deck: Playing — waiting for the deck to respond"
  * (em dash). 80 bytes are enough. */
 MARVIN_API void marvin_format_deck_tip(marvin_deck_state_t s, int busy, char *out, size_t cap);
+/* What follows it in the tooltip, on lines of its own: "Deck performance parameters for error retry:", the status snapshot's
+ * deck_learned and, when a click may reset them (marvin_reset_deck_learned(); the return value is 1 then), "Click to reset".
+ * "" and 0 when nothing is known or rewind and retry is off. MARVIN_TEXT_MAX + 80 bytes are enough. */
+MARVIN_API int marvin_format_deck_learned(const marvin_status_snapshot_t *st, char *out, size_t cap);
 
 /* Whether the deck button for cmd is enabled. Inputs are what the status snapshot
  * has (state, deck; deck_available = the input is DV/HDV with camera_present != 0,

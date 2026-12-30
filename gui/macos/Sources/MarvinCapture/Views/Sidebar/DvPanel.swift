@@ -106,7 +106,7 @@ struct DeckRow: View {
             Menu {
                 ForEach(Marvin.deckSpeeds) { speed in
                     if speed.startsGroup { Divider() }
-                    Button(speed.label) { model.userRequestedDeckSpeed(speed) }
+                    Button(model.deckSpeedLabels[Int(speed.index)]) { model.userRequestedDeckSpeed(speed) }
                         .disabled(!model.deckSpeedAllowed(speed))
                 }
             } label: {

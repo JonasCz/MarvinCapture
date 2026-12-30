@@ -33,7 +33,7 @@ double rt_join_gap(const marvin_retry_t *r)
  * RAM limit without one). */
 static double window_eff(const marvin_retry_t *r)
 {
-    int ram = r->cfg.storage == MARVIN_RETRY_STORE_RAM || r->spool_failed;
+    int ram = r->cfg.storage == MARVIN_RETRY_STORE_RAM || r->spool_failed || r->spool_behind;
     double w = r->cfg.window_s > 0 ? r->cfg.window_s : ram ? MARVIN_RETRY_WINDOW_MAX_RAM
                                                            : MARVIN_RETRY_WINDOW_AUTO;
     return ram && w > MARVIN_RETRY_WINDOW_MAX_RAM ? MARVIN_RETRY_WINDOW_MAX_RAM : w;

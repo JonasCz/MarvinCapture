@@ -100,7 +100,9 @@ void marvin_dvcap_summary_print(FILE *fp, const marvin_dvcap_sum_in_t *in, const
  * restarts only on a desync lasting two polls (revision 3: the first), a dead / stopped context, or a
  * silent one (data came, then for silent_ms neither a record nor a packet (9a) while it runs; the wait
  * doubles after each silent restart, up to 8 s: a source that really stopped sends nothing either).
- * Bounded: one restart per gap_ms, max_restarts in all. */
+ * Bounded: one restart per gap_ms; max_restarts in all for a desync or a dead context, and max_restarts in a row for silence:
+ * once the source sends again they count from 0, and after 10 s of that the wait is back at its shortest, so that an evening
+ * of stopped decks does not use up what a real fault needs. Silence that is expected (quiet) is not looked at. */
 enum { MARVIN_DVCAP_WD_NONE = 0, MARVIN_DVCAP_WD_DESYNC, MARVIN_DVCAP_WD_DEAD, MARVIN_DVCAP_WD_SILENT };
 
 typedef struct {
@@ -125,6 +127,7 @@ typedef struct {
     uint8_t s99, p9a, r9b;
     uint64_t records;              /* marvin_dvrec records so far */
     int had_data;                  /* a record has arrived since IR start */
+    int quiet;                     /* the source is not expected to send now: a deck that winds */
     int ctl_ok;                    /* ContextControl read this poll */
     uint32_t ctl;
 } marvin_dvcap_wd_in_t;
