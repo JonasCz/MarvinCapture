@@ -30,7 +30,7 @@
  *   counters may differ); 675 of 675 pictures read twice were equal (Sony HDR-HC1E). Black, blue or still pictures are alike:
  *   a fingerprint found at more than one place does not count.
  *
- *   Size: about 300 bytes a DV frame (256 of them the fingerprint), about 50 an HDV picture. The arrays grow by doubling: an
+ *   Size: about 310 bytes a DV frame (256 of them the fingerprint), about 50 an HDV picture. The arrays grow by doubling: an
  *   hour of PAL DV takes up to 39 MB, of HDV 7 MB. All of it stays in memory.
  */
 
@@ -67,6 +67,8 @@ typedef struct {
     int64_t key;
     int tc_valid;           /* the deck's TIME CODE for this place (DV: the same as the key) */
     int64_t tc;
+    int clock_valid;        /* DV: the recording date and time, s */
+    int64_t clock;
     pin_print_t print;
 } pin_tapemap_unit_t;
 
@@ -101,6 +103,9 @@ int pin_tapemap_run_at(const pin_tapemap_t *m, double pos);
 int pin_tapemap_key_at(const pin_tapemap_t *m, double pos, int64_t *key);
 /* The fingerprint kept for the unit at pos; 0 none. */
 int pin_tapemap_print_at(const pin_tapemap_t *m, double pos, pin_print_t *out);
+/* Whether what is at pos can have been recorded at clock: 1 yes, 0 no (more than tol s off), -1 not known. A unit without a clock (damage) lies between
+ * the nearest ones of its run that have one. */
+int pin_tapemap_clock_fits(const pin_tapemap_t *m, double pos, int64_t clock, double tol);
 int pin_tapemap_tc_at(const pin_tapemap_t *m, double pos, int64_t *tc);
 
 /* A place the tape map gives. */

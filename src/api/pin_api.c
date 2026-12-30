@@ -1917,6 +1917,9 @@ void pin_format_retry_status(const pin_status_snapshot_t *st, char *out, size_t 
     case PIN_RETRY_PHASE_REWINDING:
         snprintf(out, cap, "%s: rewinding %s%s", att, section, nbad);
         return;
+    case PIN_RETRY_PHASE_FORWARDING:
+        snprintf(out, cap, "%s: winding forward%s", att, nbad);
+        return;
     case PIN_RETRY_PHASE_SEEKING:
         snprintf(out, cap, "%s: finding the section%s", att, slow);
         return;

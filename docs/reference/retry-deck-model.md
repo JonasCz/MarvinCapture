@@ -21,7 +21,7 @@ the tape it passes: the start, and from PLAY to the first good picture.
 | FF: speed once it runs, dead time | about 35x, 8.6 s | about 29x, 9 s | about 30x, 8 s |
 | REW: the same | about 33x, 10 s | about 29x, 9.7 s | about 30x, 8.8 s |
 | Landings off the straight line, forward / back | 0.7 / 0.2 s | 1.3 / 3.8 s | 0.3 / 0.9 s |
-| Pictures in search | own, 44 KB (110 in play), clock runs on | own, clock jumps; none for up to 4 s | blocks of the tape |
+| Pictures in search | own, 44 KB (110 in play), clock runs on from the last picture played | own, clock jumps; none for up to 4 s | blocks of the tape |
 | TIME CODE while it winds | yes | yes | yes |
 | The seven search operands | 1 to 3 play on at 1x; 4 to 7 are one speed | the same | 1 to 3 about 2x; 4 to 7 are one speed |
 
@@ -66,12 +66,12 @@ pictures themselves: none of them was equal to a picture of the tape (HDR-HC1E, 
 
 | Class | Seen | Possible | Shown by |
 |---|---|---|---|
-| Commands | refused; accepted and ignored; not answered while searching; PLAY refused from a wind | must be sent twice; INTERIM for seconds; only valid from one mode | no predicted effect |
-| Transitions | 0 to 6 s until the tape moves, silent or playing on; runs on 0 to 9 s after PLAY; 0.3 to 5 s until a picture | depends on the length of the wind; leaves slow or pause by itself (drum protection); standby | landing off the prediction; a change nobody asked for |
+| Commands | refused; accepted and ignored; not answered while searching; PLAY refused from a wind | must be sent twice; INTERIM for seconds; only valid from one mode; a wind that only STOP or only PAUSE ends | no predicted effect |
+| Transitions | 0 to 6 s until the tape moves, silent or playing on; runs on 0 to 9 s after PLAY; 0.3 to 5 s until a picture | depends on the length of the wind; leaves slow or pause by itself (drum protection); stops just as a section is done; standby | landing off the prediction; a change nobody asked for |
 | Position | none; 1 to 3 s old; silent while winding; the state before the movement; one timecode in several recordings | frozen; a tape counter | comparison with stream keys |
 | Stream clock | runs on, starts at 0, starts at 0 with PLAY; zero GOP timecode; a stale frame after PLAY | wraps; jumps at scenes; no timecode at all | a place outside the limit; units that do not follow |
 | Search and slow pictures | none; the tape's; low resolution; encoded by the deck; one speed for every slow mode; concealed frames at a change | right keys but wrong field order | measured speed; share of damage; repeats |
-| Tape ends, gaps | rewinds or stops by itself; blank after a recording | a blank gap between the deck and the section; stops after minutes of blank | no signal while it plays |
+| Tape ends, gaps | rewinds or stops by itself; blank after a recording | a blank gap between the deck and the section; a wind that ends in the next recording, whose timecodes are those of held tape; stops after minutes of blank | no signal while it plays |
 | Sound | late in slow play, by channel; muted; copied blocks | another sample rate in slow play | the delay search fails |
 | Bus | answers up to 0.8 s late; losses while the mechanism moves | a bus reset during a wind | a reset; a gap in the stream |
 
@@ -79,21 +79,23 @@ pictures themselves: none of them was equal to a picture of the tape (HDR-HC1E, 
 
 The drum turns at the same speed in play, search, slow and pause, so its wear goes with the time the tape is threaded,
 whichever of them it is. That is why the quickest plan is mostly also the gentlest. The rest is the mechanism: motors,
-gears, and most of all threading.
+gears, and most of all threading. A change of direction counts as 10 s, twice what it was first set to: a preference for
+fewer of them (owner), not a measurement.
 
 The formula is in [../retry.md](../retry.md#when-it-goes-back). Its numbers are guesses: nothing measured or published
 stands behind them.
 
 ## When a sweep pays (estimate)
 
-Worked out from the measured times above (1 s of damage; preroll 1.5 to 4 s back and 1.5 to 2 s forward, assumed). Not
+Worked out from the measured times above (1 s of damage; preroll 1.5 to 4 s back and 1.5 to 2 s forward, assumed; the way back by REW). Not
 checked on a deck. A visit goes back to one place; a sweep goes back once for several.
 
 | | A visit | Sweep is quicker up to | with wear counted |
 |---|---|---|---|
-| HDR-HC1E | 7 s | 16 s apart | 49 s |
-| HV10 | 14 s | 55 s | 93 s |
-| MV890 | 11 s | 67 s | 118 s |
-| MV890, slow re-reads | 18 s | 81 s | 132 s |
+| HDR-HC1E | 7 s | 16 s apart | 97 s |
+| HV10 | 14 s | 55 s | 148 s |
+| MV890 | 11 s | 67 s | 192 s |
+| MV890, slow re-reads | 18 s | 81 s | 206 s |
 
-Places further apart than that are quicker one by one. The engine works this out itself from what it has learned.
+Places further apart than that are quicker one by one. The engine works this out itself from what it has learned. How long
+it waits for a next place that has not come yet is another question: [../retry.md](../retry.md#when-it-goes-back).

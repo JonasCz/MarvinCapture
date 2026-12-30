@@ -97,6 +97,8 @@
 #define SLOWEST 15.0          /* a slow mode not known yet may run at 1/15 */
 #define PLAY_ON_MIN_S 0.5     /* back to normal speed: not before this after the command ... */
 #define PLAY_ON_MAX_S 10.0    /* ... and not waited for longer than this */
+#define PLAY_ON_SEEN_S 2.0    /* pictures so long after it: the tape plays (what a deck sent before it stopped has arrived by then) */
+#define LATE_S 1.0           /* a picture is on its way for less than this */
 #define FROZEN_N 3            /* the same picture with the same timecode again so often in a row: the deck has nothing to read */
 #define UNREADABLE_BAD 0.4    /* so much of a section is still bad after its re-reads, ... */
 #define UNREADABLE_MENDED 0.2 /* ... which mended less than this share: the deck cannot read this tape (HDV on a DV deck, a ruined stretch) */
@@ -150,6 +152,8 @@ typedef struct {
     double dur;             /* tape seconds in it */
     uint8_t *map;           /* DV block grades; NULL = all good */
     int grade;              /* DV worst grade */
+    int clock_valid;        /* DV: the recording date and time; not of a frame with damaged video */
+    int64_t clock;
     pin_print_t print;      /* DV: the frame's, HDV: of the GOP's first picture */
     int pics, damaged;      /* HDV pictures, damaged ones */
     int hole;               /* data lost in transit before / in it */
@@ -158,6 +162,7 @@ typedef struct {
     int seam;               /* HDV: from unit seam - 1 on (0: none) it is of another run of the deck: its continuity counters start anew */
     int ldts_valid;         /* HDV: the DTS of its last picture */
     int64_t ldts;
+    int ldts_ago;           /* ... pictures after that one that had none (damage hid it) */
     int retried;            /* part of a section that was retried: never opens one again */
     int edge;               /* near an edge of a recording (cfg.ignore_s): damage here is kept */
     int extra;              /* DV: one more than the tape has there: the deck made it up in a dropout (keys_repair()) */
@@ -302,12 +307,14 @@ struct pin_retry {
     int reseeks;            /* winds more than one in this attempt */
     unsigned sent_op;       /* the operand of the last search handed out */
     int deck_state;         /* pin_retry_deck_state_t, told since the wind command; else UNKNOWN */
+    int says, cmd_played;   /* TRANSPORT STATE as it came last; it did not say when the wind was told that the deck stood or wound back by itself */
     int need;               /* the first bad slot the read must not miss: the section's, or the next one after a forward wind */
     /* what comes while it is not known where the deck is: aside, in order */
     aside_t *as;
     int as_n, as_cap;
     size_t as_bytes;
     int as_lost;            /* some could not be kept: they are read again */
+    int skipped;            /* the deck has played on after the end of what is held, and that was dropped: what comes now does not go on from there */
     /* finding the place: the last unit that told one */
     int at_n;               /* so many in a row that follow each other */
     double at_pos, at_dur;
@@ -325,6 +332,9 @@ struct pin_retry {
     int last_key_valid;
     int64_t old_key;        /* ... of those from before the wind, still arriving after it */
     int old_valid;
+    int64_t clock_key;      /* HDV: the last key the deck played before it wound, at clock_t: search pictures' clock can go on from it (runs_on()) */
+    int clock_valid;
+    double clock_t;
     double still_t;         /* after the wind command the tape still played, last seen then */
     double old_t;           /* the last of them came then */
     int went_on;            /* what came since the wind command was found to be the tape (never_wound()) */
@@ -339,8 +349,12 @@ struct pin_retry {
     uint64_t waited;        /* units let go by while waiting, counted as missing already ... */
     double waited_pos;      /* ... before this place */
     double follow_s;        /* so much of what came last goes on without a jump: it plays */
+    int winds_n;            /* DV: so many pictures in a row since PLAY that go on the way of the wind, faster than play */
+    double unread_s;        /* ... and so much of that shows pictures that are nowhere on the tape read */
+    double after_s;         /* DV: ... or has timecodes that are in the recording after the end of what is held, nearer than in a held one */
     int print_doubt;        /* HDV: pictures at right places that were not the tape's though nothing was wrong with them: this deck does
                                not send the same data twice, fingerprints say nothing */
+    int prints_same;        /* HDV: a picture was the tape's in this capture: this deck does */
     double way_t;           /* it was last seen to come nearer to the section, 0 not in this wind */
     int joining;            /* a section was given up: only the way back to the end of what is held, then on */
     int join_winds;
@@ -348,7 +362,7 @@ struct pin_retry {
     double wait_s;
     unsigned long long wait_units;  /* left out while it waits */
     int join_moved;         /* the deck was seen winding back since the last tape that counted */
-    int stop_first, stopped_first;  /* this deck needs a STOP to end a wind; this wind got one */
+    int stop_first, stopped_first;  /* this deck needs a STOP (1), a PAUSE (2) to end a wind; this wind got one */
     int cand_follows;       /* the last keyed unit went on from the one before */
     pin_retry_action_t after_stop;      /* what follows a STOP or PAUSE */
     double look_t;          /* look then whether an unanswered command worked, 0 not */
@@ -373,12 +387,23 @@ struct pin_retry {
     int64_t tr_key;
     int replay_hits;        /* rt_replays(): pictures in a row that go on through tape held */
     double replay_at;
-    int alien;              /* units in a row of this stream whose timecode is of tape held, but whose picture is nowhere on the tape read */
+    /* DV: a recording after the end of what is held, not read yet, that the deck played on into (after_end()) */
+    int nr_valid;           /* it was last seen there; */
+    int nr_known;           /* ... found so by a wind from the end of what is held: not worked out from where the deck may have been */
+    int nr_sure;            /* ... and what has come since the wind was told begins with its first frame */
+    int nr_left[2];         /* ... the wind has left it since, by the pictures' timecode, by TIME CODE */
+    int64_t nr_last;        /* the highest timecode seen of it, */
+    double nr_pos;          /* ... and where that is, about */
+    int64_t nr_key[2];      /* the last one seen on the way back, */
+    double nr_t[2];         /* ... then */
+    int nr_n;               /* frames in a row that go on forward though it was told to wind back */
+    int alien;              /* units in a row of this stream whose timecode is of tape held, but whose picture is nowhere on the tape read (HDV: not the one there) */
     double ver_t, ver_pos;  /* the deck was last seen at a place of the held tape for certain (its end), then */
     double ver_units;       /* DV: s of units that came since */
     int ver_ok;             /* ... and no wind was told or seen since: it can only be further on */
     aside_t *nw;            /* joining, what comes while ver_ok: it may be new tape */
     int nw_n, nw_cap, nw_lost, nw_from, fresh_n;
+    int nw_cut;             /* HDV: in it, the beginning of a GOP that a jump cut short, the next picture beginning none; -1 none */
     size_t nw_bytes;
     int stray;              /* reread_slot() dropped the unit for a timecode that is nowhere in the section */
     int64_t stray_key;
@@ -387,6 +412,11 @@ struct pin_retry {
     int costly;             /* ... sections in a row that took many times their estimate */
     int alien_n, lost_place;    /* re-reading: frames in a row that are not those held at their timecode; it is another place */
     double prog_t;          /* the re-read last got further */
+    unsigned nowhere;       /* ... and so many frames / pictures came since, which are none of those held after it */
+    double ret_t;           /* for the log: on the way to the end of what is held since then, 0 not ... */
+    double ret_from;        /* ... from this place (< 0: not known) */
+    double ret_land;        /* ... where the last wind on it landed ... */
+    int ret_way, ret_winds; /* ... which way that was, and how many landed */
     int given_up;           /* sections in a row given up for what the deck did */
     int jumped;             /* this attempt wound forward once already for a landing far too early (jump_ahead()) */
     /* one section's tape, by spots of SPOT_S from spot_pos on: how long slow play read it, how often it was read */
@@ -451,6 +481,9 @@ struct pin_retry {
     int slow_missed;        /* that came too late for the damage once in this section */
     int64_t slow_key;       /* slow play was asked for at this timecode ... */
     int slow_key_valid;
+    double on_t;            /* it is to go on after a section since then: until the tape was seen playing. 0 not */
+    int on_told;            /* ... told so, at the tape's speed (after a slow one) */
+    int settle_again;       /* ... it stood still: the seam from settle_pos on is looked at once it is back at the end of what is held */
     double back_pos, back_from_t;   /* PIN_RETRY_ACT_PLAY_ON went out there, then (0: not, or measured) */
     int join_pass;          /* the attempt running reads the seam, at normal speed */
     slot_t *pend;           /* HDV: the re-read GOP being assembled */
@@ -471,6 +504,8 @@ struct pin_retry {
     int gaps_n;
     double place_end;       /* where the last one ended */
     int passed;             /* sweep: the good tape up to this slot was looked at */
+    int leaving;            /* nothing in the section is read again: only on to the end of what is held, at normal speed. 1: how is still to be looked
+                               at, 2: it was */
     int whole;              /* holding from the first damage to the end of the recording */
     /* edges of recordings (cfg.ignore_s): the capture's start, the signal ending or coming back,
      * scene changes */
@@ -512,7 +547,7 @@ double rt_key_seconds(const pin_retry_t *r, int64_t a, int64_t b);
 int rt_key_next(const pin_retry_t *r, int64_t a, int64_t b);
 int rt_key_skips(const pin_retry_t *r, int64_t a, int64_t b);
 int rt_key_near(const pin_retry_t *r, int64_t a, int64_t b);
-int rt_dts_follows(const pin_retry_t *r, int64_t a, int64_t b);
+int rt_dts_follows(const pin_retry_t *r, int64_t a, int64_t b, int between);
 int rt_spool_open(pin_retry_t *r);
 void rt_spool_close(pin_retry_t *r);
 int rt_spool_wanted(const pin_retry_t *r);
@@ -539,6 +574,8 @@ int rt_spot(const pin_retry_t *r, double pos);
 void rt_spots_reset(pin_retry_t *r, double pos);
 unsigned rt_section_bad(const pin_retry_t *r, int *first);
 void rt_settle_check(pin_retry_t *r, double now, int slow);
+void rt_settle_begin(pin_retry_t *r, int seam, double t);
+int rt_stands_still(pin_retry_t *r, double now, const pin_retry_deck_t *d);
 void rt_attempt_end(pin_retry_t *r, double now, int at_end);
 void rt_reread_covered(pin_retry_t *r, double now);
 void rt_judge_slot(pin_retry_t *r, int i, double now);
@@ -591,6 +628,8 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now);
 void rt_plan_deck(const pin_retry_t *r, pin_plan_deck_t *d);
 int rt_pass_on(pin_retry_t *r, int to, double at);
 int rt_replays(pin_retry_t *r, const pin_retry_unit_t *u, double now);
+void rt_return_begin(pin_retry_t *r, double now, double from);
+void rt_return_log(pin_retry_t *r, double now);
 void rt_join_begin(pin_retry_t *r, double now, int playing);
 void rt_pend_flush(pin_retry_t *r, double now);
 void rt_join_tail(pin_retry_t *r);

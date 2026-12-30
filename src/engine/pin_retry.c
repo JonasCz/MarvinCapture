@@ -111,7 +111,7 @@ pin_retry_t *pin_retry_new(const pin_retry_cfg_t *cfg, pin_retry_release_fn rele
     r->fr = pin_flightrec_new();
     r->fps = 25;
     r->st.attempts = r->cfg.attempts;
-    r->cursor = -1;
+    r->cursor = r->nw_cut = -1;
     r->join = JOIN_MIN_S;
     r->edge_until = r->cfg.ignore_s;    /* the capture's start */
     r->slow_found = r->mode = r->mode_best = r->mode_take = r->fr_found = -1;
@@ -307,6 +307,7 @@ void pin_retry_push(pin_retry_t *r, double now, const pin_retry_unit_t *u)
         rt_record(r, u, now, PIN_FR_TAPE);
         break;
     case PIN_RETRY_REWINDING:
+    case PIN_RETRY_FORWARDING:
         rt_wind_push(r, u, now);
         rt_record(r, u, now, pin_dm_moving(&r->dm) ? PIN_FR_DROPPED : PIN_FR_ASIDE);
         break;
@@ -371,6 +372,8 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
     switch (r->phase) {
     case PIN_RETRY_IDLE:
     case PIN_RETRY_HOLDING: {
+        if (rt_stands_still(r, now, d))
+            break;
         if (r->settling) {
             rt_settle_check(r, now, d->slow);
             break;
@@ -391,6 +394,7 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
         break;
     }
     case PIN_RETRY_REWINDING:
+    case PIN_RETRY_FORWARDING:
         rt_wind_tick(r, now, d);
         break;
     case PIN_RETRY_SEEKING:
@@ -449,7 +453,9 @@ static void positions_restart(pin_retry_t *r)
     r->place_end = 0;
     r->last_key_valid = r->joining = r->join_wait = r->join_winds = r->join_moved = r->out_valid = r->live_valid = 0;
     r->wait_units = 0;
-    r->jump_left = r->replay = r->coast = 0;
+    r->jump_left = r->replay = r->coast = r->settle_again = 0;
+    r->on_t = r->ret_t = 0;
+    r->nr_valid = r->skipped = 0;
     r->dm.winding = 0;
     rt_unverified(r);
 }
@@ -512,7 +518,8 @@ void pin_retry_get_stats(const pin_retry_t *r, pin_retry_stats_t *out)
         const pin_dm_way_t *w = &r->dm.l.way[PIN_DM_REW];
         out->rew_rate = w->v.n || w->pairs ? pin_dm_speed(&r->dm, PIN_DM_REW, NULL) : 0;
     }
-    out->phase = r->join_wait ? PIN_RETRY_IDLE : r->phase;      /* (it only looks at what comes) */
+    out->phase = r->join_wait ? PIN_RETRY_IDLE      /* (it only looks at what comes) */
+               : r->phase == PIN_RETRY_REWINDING && pin_dm_dir(r->way) > 0 ? PIN_RETRY_FORWARDING : r->phase;
     out->waiting = r->join_wait;
     out->attempt = r->join_wait || r->phase == PIN_RETRY_IDLE || r->phase == PIN_RETRY_HOLDING ? 0 : r->attempt;
     out->attempts = r->join_pass ? 1 : rt_attempts_max(r);

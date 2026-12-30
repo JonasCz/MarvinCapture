@@ -15,6 +15,14 @@ its own: `git worktree add --detach <path> origin/main`, then rebase on `origin/
 HEAD:main`. If the app made the worktree with a session branch, still push only to `main`. Once the work is on
 `main`, delete the worktree and any such branch.
 
+## CPU-heavy commands
+
+Run anything that uses a lot of CPU (builds, ctest, simulations, random-deck sweeps, benchmarks) at idle priority: the
+machine is in use, also for captures. Child processes inherit it. Tell subagents to do the same.
+
+- Git Bash (gives the Windows priority class Idle), Linux, macOS: `nice -n 19 <command>`
+- PowerShell: `(Get-Process -Id $PID).PriorityClass = 'Idle'` first, in the same call as the command.
+
 ## Where things are
 
 - `src/core` USB, device and protocol layer; `src/engine` capture sessions, deck control, formats, UI texts;

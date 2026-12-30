@@ -30,7 +30,7 @@
  *
  *   test_pin_retry_decks                  the decks of all ctest shards
  *   test_pin_retry_decks N [FIRST]        N decks from seed FIRST (PIN_TEST_LOG=1 with N = 1 shows one deck)
- *   test_pin_retry_decks shard I OF N     the I-th of N shards (I from 0), DECKS_PER_SHARD decks
+ *   test_pin_retry_decks shard I OF N     the I-th of N shards (I from 0), DECKS_PER_SHARD decks and its share of AGAIN
  */
 
 #include "retry_sim.h"
@@ -568,16 +568,27 @@ typedef struct {
     double extra_s;
 } class_t;
 
-/* Decks of the ctest shards that still fail (docs/handoff/open-items.md): told, but no failure of the test. Take one out when it works. */
-static const unsigned LEFT[] = { 51 };
-
-static int is_left(unsigned seed)
-{
-    for (unsigned i = 0; i < sizeof(LEFT) / sizeof(LEFT[0]); i++)
-        if (LEFT[i] == seed)
-            return 1;
-    return 0;
-}
+/* Decks that lost tape once, run besides: at least one for each cause. */
+static const unsigned AGAIN[] = {
+    384,            /* its last frame, that had no timecode, shown again after a wind that did nothing */
+    541, 2263,      /* played, wound forward into the next recording, all from timecode 0: places in it taken for places in the held one */
+    2861, 3025,     /* ... by TIME CODE alone (HDV); by REW, with nothing to show where it is */
+    611, 736,       /* HDV search pictures whose clock runs past the end of what is held; of a deck that says it stands */
+    1169,           /* stopped by itself as a section was done */
+    1320,           /* frames lost in transit while it did not wind: missed at the wrong place */
+    1331,           /* played from before the capture's start, over a recording not read */
+    1997,           /* the last pictures still on their way as the deck says that it stopped */
+    2505,           /* a wind that PLAY does not end, on a deck that does not say what it does: only its pictures show it */
+    2603,           /* a wind that only PAUSE ends; a next recording that begins with still pictures */
+    3366,           /* played on, and what was dropped of that taken for a new recording */
+    3825,           /* blank tape after the end of what is held, then a timecode that is further on */
+    20289,          /* at the tape's start, with a timecode that is on the tape four times */
+    20401,          /* the first frame of the next recording concealed */
+    40065,          /* REW got to before the capture's start unseen: taken for a recording after the held tape */
+    42361,          /* wound back a moment and played on by itself: the same frames twice in what was kept aside */
+    1709065,        /* a source that re-encodes, wound to before the capture's start: another recording with the same timecodes */
+};
+#define AGAIN_N ((int)(sizeof(AGAIN) / sizeof(AGAIN[0])))
 
 static class_t g_class[3][KINDS];   /* quirks there is code for; with new ones; hostile */
 static int g_hostile_lost;
@@ -729,9 +740,7 @@ static void run_deck(unsigned seed, int verbose)
             printf(" check '%s' (%dx);", g_check_msg, g_checks);
         printf(" %llu sections %llu winds, %d dirt left, ended %.0f s -- %s\n", (unsigned long long)st.sections,
                (unsigned long long)st.rewinds, dirt, g_end_s, d.text);
-        g_failures += bits != 0 && !is_left(seed);
-        if (is_left(seed))
-            printf("  (deck %u is known to fail%s)\n", seed, bits ? "" : ", but does not any more: take it out of LEFT");
+        g_failures += bits != 0;
     }
     /* what the retries cost: the run beyond playing the tape once */
     const double extra = g_total_s > 0 ? g_total_s - (t->n - t->start) / FPS : 0;
@@ -784,20 +793,25 @@ static void report(void)
 
 int main(int argc, char **argv)
 {
-    int n = SHARDS * DECKS_PER_SHARD, first = 0;
+    int n = SHARDS * DECKS_PER_SHARD, first = 0, again = 0, step = 1;      /* AGAIN[again], then every step-th */
     if (argc > 3 && !strcmp(argv[1], "shard")) {
         const int i = atoi(argv[2]), of = atoi(argv[3]);
         if (i < 0 || i >= of)
             return 2;
         n = DECKS_PER_SHARD;
         first = i * DECKS_PER_SHARD;
+        again = i;
+        step = of;
     } else if (argc > 1) {
+        again = AGAIN_N;
         n = atoi(argv[1]);
         first = argc > 2 ? atoi(argv[2]) : 0;
     }
     const int verbose = n == 1;
     for (int i = first; i < first + n; i++)
         run_deck((unsigned)i, verbose);
+    for (int i = again; i < AGAIN_N; i += step)
+        run_deck(AGAIN[i], 0);
     report();
     free(g_deck_out.idx);
     free(g_deck_out.bad);

@@ -23,6 +23,7 @@
  *     dropped, when a place further back shows that it did (the re-read brings them again).
  *   - Nothing is taken for the tape from its timecode alone: the place has to be one the deck can have reached (pin_dm_limit()), two units in a
  *     row have to agree, and on tape read before the picture must not be another one (HDV: search pictures with a clock that runs on).
+ *     Where no picture can tell (picture_there()), a timecode that such a clock has by now is not believed until one does (runs_on()).
  *   - Every step has a time by which something must have happened, and another thing to try when it has not. Giving up means: back to the end of what
  *     is held, at normal speed, and on from the first frame that is not held (joining). */
 
@@ -52,6 +53,7 @@
 #define EPS 1e-6
 #define SEARCH_MOST_X 20.0    /* no reverse search is faster than this */
 #define OLD_AFTER_PLAY_S 1.0    /* pictures that go on from those before the wind command so long after PLAY: the deck never wound */
+#define CLOCK_SAME_S 5       /* the recording clock of one place of the tape does not differ by more from read to read */
 #define ALIEN_RUN 3         /* so many units in a row with a timecode of held tape and a picture that is nowhere on it: another recording */
 #define AT_END_S 2.0        /* the deck was at the end of what is held, give or take this */
 #define NEW_PROOF_S 3.0    /* so much tape that is nowhere on the tape read, with no wind since the deck was in the held tape: it is new tape */
@@ -59,9 +61,12 @@
 #define TREND_S 2.0          /* ... over so long, tell the place together */
 #define REPLAY_HITS 5        /* so many pictures in a row (HDV: 2) that go on through tape held: it is played again. (One alone is a frame that a deck repeats in damage.) */
 #define GONE_BY_S 1.0        /* DV: so much tape more than was left of what is held: it is past the end */
+#define OTHER_REC_S 5.0      /* a timecode so far from the one expected is of another recording */
+#define KEY_FROM 25          /* DV: the timecode of a frame that has none, from so many frames before it at most */
+#define NEAR_END_S 2.0       /* the re-read is this near the end of what is held: what comes may be after it */
 #define SEAM_GAP_S 0.3      /* HDV: no unit for so long, then the tape goes on: the deck stood, and its continuity counters may start anew */
 #define JUMP_GAIN 0.6       /* a wind forward after an early landing has to cost less than this share of playing there */
-#define JUMP_BLIND 0.5      /* ... and with a speed not measured yet it aims this share of the way short */
+#define BLIND 0.5           /* a wind forward at a speed not measured yet aims this share of the way short */
 
 unsigned pin_retry_search_op(int i)
 {
@@ -168,7 +173,8 @@ void rt_nw_free(pin_retry_t *r)
         free((void *)(uintptr_t)r->nw[i].u.data);
         free((void *)(uintptr_t)r->nw[i].u.meta);
     }
-    r->nw_n = r->nw_lost = r->nw_from = r->fresh_n = 0;
+    r->nw_n = r->nw_lost = r->nw_from = r->fresh_n = r->stray_valid = 0;
+    r->nw_cut = -1;
     r->nw_bytes = 0;
 }
 
@@ -205,13 +211,40 @@ static void nw_add(pin_retry_t *r, const pin_retry_unit_t *u, double now)
     r->nw_n++;
 }
 
-/* Where the frame / GOP that was just looked at begins: the last unit (DV), or the GOP before the unit that has just come (HDV: that one opens the next). */
+/* HDV: the picture is one of those in the last GOPs held (as many as the re-read can still have before it: rt_reread_push()). The jump may be inside the last
+ * one, too: its first pictures go by its key, its last by their own DTS. */
+static int held_at_end(const pin_retry_t *r, const pin_retry_unit_t *u)
+{
+    for (int i = r->n - 1; u->dts_valid && i >= 0 && r->s[i]->pos > r->pos - NEAR_END_S - r->s[i]->dur; i--) {
+        const slot_t *e = r->s[i];
+        const double first = e->key_valid ? rt_key_seconds(r, u->dts, e->key) : -1, last = e->ldts_valid ? rt_key_seconds(r, u->dts, e->ldts) : 1;
+        if ((first >= 0 && first < e->dur - 0.5 / r->fps) || (last <= 0 && last > -e->dur))
+            return 1;
+    }
+    return 0;
+}
+
+/* HDV: the pictures around a jump that ended one recording and began another inside a GOP (nw_cut): the first of them in it that is not held already;
+ * -1 none. They are tape, though no whole GOP. */
+static int nw_after_cut(const pin_retry_t *r)
+{
+    for (int i = r->nw_cut; r->n && i >= 0 && i < r->nw_n; i++)
+        if (!held_at_end(r, &r->nw[i].u))
+            return i;
+    return -1;
+}
+
+/* Where the frame / GOP that was just looked at begins: the last unit (DV), or the GOP before the unit that has just come (HDV: that one opens the next;
+ * what a cut left of the GOPs just before it belongs to it). */
 static int nw_last(const pin_retry_t *r)
 {
     int at = r->nw_n - 1, opens = 0;
-    if (r->hdv)
-        while (at > 0 && !(r->nw[at].u.opens_gop && ++opens == 2))
-            at--;
+    if (!r->hdv)
+        return at > 0 ? at : 0;
+    while (at > 0 && !(r->nw[at].u.opens_gop && ++opens == 2))
+        at--;
+    const int cut = nw_after_cut(r);
+    at = cut >= 0 && cut < at ? cut : at;
     return at > 0 ? at : 0;
 }
 
@@ -229,6 +262,7 @@ static void nw_restart(pin_retry_t *r)
     }
     memmove(r->nw, r->nw + from, (size_t)(r->nw_n - from) * sizeof(*r->nw));
     r->nw_n -= from;
+    r->nw_cut = r->nw_cut >= from ? r->nw_cut - from : -1;
 }
 
 /* It is new tape, from unit `from` on: takes the buffer out of r (what follows may begin another one). */
@@ -239,6 +273,7 @@ static aside_t *nw_take(pin_retry_t *r, int *from, int *n)
     *n = r->nw_n;
     r->nw = NULL;
     r->nw_n = r->nw_cap = r->nw_from = r->fresh_n = 0;
+    r->nw_cut = -1;
     r->nw_bytes = 0;
     return nw;
 }
@@ -292,6 +327,17 @@ void rt_aside_drop(pin_retry_t *r)
     }
 }
 
+/* Both fingerprints say enough, and they have nothing in common. */
+static int other_picture(const pin_print_t *a, const pin_print_t *b)
+{
+    int both = 0, same = 0;
+    for (int i = 0; i < a->n && a->n == b->n; i++) {
+        both += a->h[i] && b->h[i];
+        same += a->h[i] && a->h[i] == b->h[i];
+    }
+    return both >= 16 && same == 0;
+}
+
 /* What is aside goes on from what is held: without a jump of the timecode, or (DV) with one now and then where a new recording begins, as long as the pictures
  * came in the time they take to play and show nothing that was read already. (Else the deck wound a little and landed near the end of what is held:
  * search pictures, then the tape.) */
@@ -309,9 +355,10 @@ static int aside_goes_on(const pin_retry_t *r, int jumps_max)
     int have = 0, jumps = 0;
     double blank = 0;       /* no pictures for so long where the timecode jumps: blank tape between two recordings */
     int played_on = 0;      /* ... the pictures went on from those held until well after PLAY: the deck was not winding when PLAY came */
-    for (int i = r->n - 1; i >= 0 && i >= r->n - 4 && !have; i--) {
+    for (int i = r->n - 1, after = 0; i >= 0 && i >= r->n - (r->hdv ? 4 : KEY_FROM) && !have; i--) {
         have = r->hdv ? r->s[i]->ldts_valid : r->s[i]->key_valid;
-        last = r->hdv ? r->s[i]->ldts : r->s[i]->key;
+        last = r->hdv ? r->s[i]->ldts : r->s[i]->key + after;   /* (frames without one after it: a deck that shows the last of them again does not go on) */
+        after += !r->s[i]->extra;
     }
     for (int i = 0; i < r->as_n; i++) {
         const pin_retry_unit_t *u = &r->as[i].u;
@@ -328,6 +375,14 @@ static int aside_goes_on(const pin_retry_t *r, int jumps_max)
             pin_print_dv(u->data, u->len, r->reenc == 1, &p);
             if (p.n && r->map && pin_tapemap_by_print(r->map, &p, 1, -1, r->pos, r->pos, &q))
                 return 0;
+            for (int j = 0; j < i && d <= 0; j++) {     /* (nor what came since: it wound a little, and plays that again) */
+                pin_print_t was;
+                if (!r->as[j].u.key_valid || r->as[j].u.key != u->key)
+                    continue;
+                pin_print_dv(r->as[j].u.data, r->as[j].u.len, r->reenc == 1, &was);
+                if (!other_picture(&was, &p))
+                    return 0;
+            }
             /* (a deck that wound in that time plays again only once it is told to; and one whose pictures went on from those before the command
              * until well after PLAY was not winding when PLAY came) */
             if (jumps == 1)     /* (what came up to here went on from what is held, without a break) */
@@ -353,12 +408,16 @@ static int aside_goes_on(const pin_retry_t *r, int jumps_max)
  * and the held tape went by unkept): dropped, and the way back to the end of what is held is still to be made. */
 int rt_aside_commit(pin_retry_t *r, double now)
 {
-    if (r->took_wind && !aside_goes_on(r, INT_MAX)) {      /* (a deck that refused every wind just played on, also into a new recording) */
+    /* (a deck that refused every wind just played on, also into a new recording; where some of what it played was dropped, a jump is that) */
+    if (r->took_wind && !aside_goes_on(r, r->skipped ? 0 : INT_MAX)) {
         rt_aside_drop(r);
+        r->skipped = 1;
         return 0;
     }
     aside_t *as = r->as;
     const int n = r->as_n, lost = r->as_lost;
+    const unsigned long after = r->lost_pending;    /* (lost after the last of them) */
+    r->lost_pending = 0;
     r->as = NULL;
     r->as_n = r->as_cap = r->as_lost = 0;
     r->as_bytes = 0;
@@ -375,8 +434,8 @@ int rt_aside_commit(pin_retry_t *r, double now)
         free((void *)(uintptr_t)as[i].u.meta);
     }
     free(as);
-    if (lost)
-        r->lost_pending++;
+    r->lost_pending += after + (lost != 0);
+    r->nr_valid = r->skipped = 0;       /* (a recording that began meanwhile is held now) */
     if (r->phase != PIN_RETRY_IDLE)
         r->sec_end = r->n - 1;
     return 1;
@@ -408,7 +467,7 @@ static int aside_never_wound(const pin_retry_t *r)
     /* (all that came since the command; told to wind in blank tape, the first thing to come is the beginning of the next recording) */
     if (r->rew_t <= 0 || (r->as[0].t > r->rew_t + 1.0 && !(r->as[0].u.key_valid && rec_start(r, r->as[0].u.key, r->as[0].t - r->rew_t))))
         return 0;
-    return aside_goes_on(r, INT_MAX);
+    return aside_goes_on(r, r->skipped ? 0 : INT_MAX);
 }
 
 /* ---- the tape map ---------------------------------------------------------- */
@@ -429,6 +488,8 @@ static void map_put(pin_retry_t *r, slot_t *s, int insert)
     u.key = s->key;
     u.tc_valid = r->hdv ? s->dtc_valid : s->key_valid;
     u.tc = r->hdv ? s->dtc : s->key;
+    u.clock_valid = s->clock_valid;
+    u.clock = s->clock;
     if (!r->hdv || !s->damaged)
         u.print = s->print;
     s->mapped = (insert ? pin_tapemap_insert(r->map, &u) : pin_tapemap_add(r->map, &u)) == 0;
@@ -487,6 +548,14 @@ static int search_way(const pin_retry_t *r, int first)
         if (r->dm.l.way[first + i].ok >= 0)
             return first + i;
     return -1;
+}
+
+static int guessed(const pin_retry_t *r, int way)
+{
+    int guess = 1;
+    if (way >= 0)
+        pin_dm_speed(&r->dm, way, &guess);
+    return guess;
 }
 
 static void plan_way(const pin_retry_t *r, int way, pin_plan_way_t *w)
@@ -594,6 +663,21 @@ static int target_slot(const pin_retry_t *r)
     return r->need > r->first_bad && r->need < r->n ? rt_anchor_start(r, r->need) : r->sec_start;
 }
 
+/* HDV search pictures can have a clock that goes on from the last picture the deck played: it is where it would be by now had the deck played on from
+ * there. A wind that moved the tape lands further on than that, or behind. */
+static void clock_from(pin_retry_t *r, int valid, int64_t key, double now)
+{
+    r->clock_valid = valid;
+    r->clock_key = key;
+    r->clock_t = now;
+}
+
+static int runs_on(const pin_retry_t *r, int64_t key, double now)
+{
+    const double d = r->clock_valid ? rt_key_seconds(r, key, r->clock_key) : -1;
+    return d > 0 && d < now - r->clock_t + 1.0;
+}
+
 static void way_begin(pin_retry_t *r, double at)
 {
     if (r->snd)
@@ -610,11 +694,14 @@ static void way_begin(pin_retry_t *r, double at)
     r->slow_key_valid = 0;
     r->back_from_t = 0;
     r->at_n = r->prints_n = r->cand_valid = r->at_sure = r->unsure = r->went_n = r->tc_went_n = r->key_jump = 0;
-    r->tr_n = 0;
+    r->tr_n = r->nr_n = 0;
+    r->nr_valid = r->nr_valid && !r->nr_left[r->hdv != 0];
+    r->nr_sure = 0;
     r->alien = 0;
     r->far_winds = r->far_n > 0;
     r->far_n = 0;
-    r->follow_s = 0;
+    r->follow_s = r->unread_s = r->after_s = 0;
+    r->winds_n = 0;
     r->unanswered = 0;
     r->sk_nokey = r->sk_nofollow = r->sk_before = r->sk_nottape = 0;
     r->blind_s = 0;
@@ -629,6 +716,7 @@ static void way_begin(pin_retry_t *r, double at)
     r->before = NULL;
     r->old_key = r->last_key;
     r->old_valid = r->last_key_valid;
+    clock_from(r, r->last_key_valid, r->last_key, r->now);
 }
 
 /* Wind back from where the deck is now (`at` tape seconds) to a preroll before what has to be read. */
@@ -662,7 +750,23 @@ void rt_wind_back(pin_retry_t *r, double now, double at)
     rt_try_begin(r, now, r->way);
 }
 
-/* Forward over good tape to the bad slot `to`, by search or FF. */
+/* The cheapest way over `gap` s of tape that need not be read: what it costs, the way (-1: played) and its preroll. A landing past the place costs a wind
+ * back: the preroll has room for one that is off as far as known, and with a speed not measured yet for a wind of twice that speed. */
+static pin_plan_cost_t choose_forward(pin_retry_t *r, double gap, int *way, double *preroll)
+{
+    const int search = search_way(r, PIN_DM_FWD);
+    pin_plan_deck_t d;
+    pin_plan_how_t how;
+    rt_plan_deck(r, &d);
+    d.fwd.preroll = d.fwd.v > 0 ? fmax(rt_preroll_for(r, search), guessed(r, search) ? BLIND * gap : 0) : 0;
+    d.ff.preroll = d.ff.v > 0 ? fmax(rt_preroll_for(r, PIN_DM_FF), guessed(r, PIN_DM_FF) ? BLIND * gap : 0) : 0;
+    const pin_plan_cost_t c = pin_plan_pass(&d, gap, &how);
+    *way = how == PIN_PLAN_WIND ? PIN_DM_FF : how == PIN_PLAN_SEARCH ? search : -1;
+    *preroll = how == PIN_PLAN_WIND ? d.ff.preroll : d.fwd.preroll;
+    return c;
+}
+
+/* Forward over good tape to slot `to`, by search or FF. */
 static void wind_forward(pin_retry_t *r, int to, int way, double at, double preroll)
 {
     r->need = to;
@@ -686,30 +790,25 @@ static void wind_forward(pin_retry_t *r, int to, int way, double at, double prer
     one.fwd.v = 0;
     const pin_plan_cost_t ff = pin_plan_pass(&one, gap, NULL);
     char w[16];
-    rt_rlog(r, "retry: section %llu attempt %d/%d: forward %.1f s to the next bad place at %.1f s, by %s, %.1fx, preroll %.1f s; "
+    rt_rlog(r, "retry: section %llu attempt %d/%d: forward %.1f s to %s at %.1f s, by %s, %.1fx, preroll %.1f s; "
                "est with wear: playing %.0f, search %.0f, FF %.0f\n",
-            (unsigned long long)r->st.sections, r->attempt, rt_attempts_max(r), r->dist_s, target, rt_way_name(way, w, sizeof(w)),
+            (unsigned long long)r->st.sections, r->attempt, rt_attempts_max(r), r->dist_s,
+            r->leaving || r->joining ? "the end of what is held" : "the next bad place", target, rt_way_name(way, w, sizeof(w)),
             pin_dm_speed(&r->dm, way, NULL), r->preroll, play, d.fwd.v > 0 ? fwd.total : 0.0, d.ff.v > 0 ? ff.total : 0.0);
 }
 
-/* The read is at tape position `at` and the next bad slot is `to`: over the good tape between by search or FF, where that is quicker.
- * Returns 1 when it winds. */
+/* The read is at tape position `at` and slot `to` is the next it has to read (bad, or the end of what is held): over the good tape between by search
+ * or FF, where that is cheaper. Returns 1 when it winds. */
 int rt_pass_on(pin_retry_t *r, int to, double at)
 {
-    pin_plan_deck_t d;
-    pin_plan_how_t how;
+    int way;
+    double preroll;
     if (r->joining || r->join_pass)
         return 0;
-    rt_plan_deck(r, &d);
-    const double gap = r->s[rt_anchor_start(r, to)]->pos - at;
-    /* landings forward that miss cost a wind back: only where there is room for one that is off as far as known */
-    d.fwd.preroll = d.fwd.v > 0 ? rt_preroll_for(r, search_way(r, PIN_DM_FWD)) : 0;
-    d.ff.preroll = d.ff.v > 0 ? rt_preroll_for(r, PIN_DM_FF) : 0;
-    pin_plan_pass(&d, gap, &how);
-    if (how == PIN_PLAN_PLAY)
+    choose_forward(r, r->s[rt_anchor_start(r, to)]->pos - at, &way, &preroll);
+    if (way < 0)
         return 0;
-    wind_forward(r, to, how == PIN_PLAN_WIND ? PIN_DM_FF : search_way(r, PIN_DM_FWD), at,
-                 how == PIN_PLAN_WIND ? d.ff.preroll : d.fwd.preroll);
+    wind_forward(r, to, way, at, preroll);
     return 1;
 }
 
@@ -718,18 +817,28 @@ int rt_pass_on(pin_retry_t *r, int to, double at)
 /* The way back to the end of what is held is over: from here on it is the tape. gap: s of tape missing there (< 0: not known). */
 static void join_accept(pin_retry_t *r, double gap)
 {
+    if (gap == 0 && !r->join_wait)
+        rt_return_log(r, r->now);
+    r->ret_t = 0;
     if (r->join_wait) {
         r->st.missing += r->wait_units;
         r->waited = r->wait_units + 1;      /* (rt_give_up() counted one; the timecodes there may say it better: count_missing()) */
         r->waited_pos = r->pos;
     }
-    r->wait_units = 0;
+    r->wait_units = r->nr_valid = r->skipped = 0;
     r->joining = r->join_winds = r->join_wait = r->join_moved = 0;
     rt_nw_free(r);
     rt_try_end(r, r->now, gap == 0 ? NULL : "the end of what is held was not reached");
     r->phase = PIN_RETRY_IDLE;
     r->at_n = 0;
     r->act = PIN_RETRY_ACT_NONE;
+    if (r->settle_again && gap == 0 && r->n) {
+        int seam = r->n;
+        while (seam > 0 && r->s[seam - 1]->pos >= r->settle_pos - EPS)
+            seam--;
+        rt_settle_begin(r, seam, r->now);
+    }
+    r->settle_again = 0;
     if (gap == 0)
         return;
     /* how much is missing shows when what comes now goes to the file (count_missing()); where the end was never reached and nothing
@@ -823,6 +932,7 @@ int rt_replays(pin_retry_t *r, const pin_retry_unit_t *u, double now_t)
 void rt_join_begin(pin_retry_t *r, double now, int playing)
 {
     const int at_n = r->at_n;
+    rt_return_begin(r, now, -1);
     r->joining = 1;
     r->join_winds = r->jumped = 0;
     r->phase = PIN_RETRY_SEEKING;
@@ -880,6 +990,13 @@ void rt_give_up(pin_retry_t *r, double now, const char *why)
         rt_rlog(r, "retry: the deck does not come back to the end of what was read (%s): waiting for tape that goes on\n", why);
         return;
     }
+    if (r->leaving) {
+        /* the section was done, only the way on failed */
+        rt_aside_drop(r);
+        rt_count_given_up(r);
+        rt_attempt_end(r, now, 0);
+        return;
+    }
     r->tl.fallbacks[FB_GIVEN_UP]++;
     rt_count_failed(r, why);
     rt_count_given_up(r);
@@ -889,6 +1006,58 @@ void rt_give_up(pin_retry_t *r, double now, const char *why)
     if (kept)
         return;
     rt_join_begin(r, now, playing && !was_slow);
+}
+
+/* ---- a recording after the end of what is held ----------------------------------------- */
+
+/* No deck gets further in t s, however it winds (s of tape; with what an answer or a picture may be late). */
+static double reach(double t)
+{
+    return 5 + 60 * t;
+}
+
+/* The deck plays tape after the end of what is held that was not read yet, at timecode `key` and `pos` or so. Its timecodes can be those of held tape
+ * too: until a wind has left it, they are places there. */
+static void after_end(pin_retry_t *r, int64_t key, double pos)
+{
+    /* (before another wind it was told only where the deck may be) */
+    r->nr_known = (!r->reseeks && !r->joining) || (r->nr_valid && r->nr_known);
+    r->nr_valid = 1;
+    r->nr_sure = 0;
+    r->nr_last = r->nr_key[0] = r->nr_key[1] = key;
+    r->nr_left[0] = r->nr_left[1] = 0;
+    r->nr_t[0] = r->nr_t[1] = r->now;
+    r->nr_pos = pos;
+}
+
+/* Told to wind back at the end of what is held, the deck still plays, at timecode (HDV: TIME CODE) tc: is that of another recording than what is held
+ * there? That goes on by no more than the time gone by since (less in blank tape, or in slow play), give or take what an answer is old. */
+static int past_end_by_tc(const pin_retry_t *r, int64_t tc, double now)
+{
+    int64_t end;
+    if (!r->n || !r->map || !r->cmd_played || pin_dm_dir(r->way) > 0 || pin_dm_moving(&r->dm) || r->wind_from < r->pos - AT_END_S ||
+        !pin_tapemap_tc_at(r->map, r->s[r->n - 1]->pos, &end))
+        return 0;
+    const double on = r->wind_from + (now - r->rew_t) - r->s[r->n - 1]->pos;
+    const double d = (tc - end) / rt_key_rate_tc(r);
+    return d < -OTHER_REC_S || d > on + OTHER_REC_S;
+}
+
+/* Whether this timecode, seen while the deck winds back (by_tc: of TIME CODE), is still of that recording: it has come down to it without a jump.
+ * *pos: where. */
+static int still_after_end(pin_retry_t *r, int64_t key, int by_tc, double *pos)
+{
+    if (!r->nr_valid || r->nr_left[by_tc])
+        return 0;
+    const double rate = rt_key_rate_tc(r), up = (key - r->nr_key[by_tc]) / rate;
+    if (key > r->nr_last || up > 1.0 || -up > reach(r->now - r->nr_t[by_tc])) {
+        r->nr_left[by_tc] = 1;
+        return 0;
+    }
+    r->nr_key[by_tc] = key;
+    r->nr_t[by_tc] = r->now;
+    *pos = fmax(r->pos, r->nr_pos - (r->nr_last - key) / rate);
+    return 1;
 }
 
 /* ---- commands ----------------------------------------------------------------------- */
@@ -905,7 +1074,10 @@ static void hand_out(pin_retry_t *r, double now, pin_retry_action_t a)
         rt_unverified(r);
         r->deck_state = PIN_RETRY_DECK_UNKNOWN;
         r->tc_at_cmd = r->deck_tc;
+        r->cmd_played = r->says != PIN_RETRY_DECK_STOPPED && r->says != PIN_RETRY_DECK_BACK;
         pin_dm_wind(&r->dm, now, r->way, r->wind_from);
+        if (r->hdv && !r->nr_valid && r->deck_tc_valid && now - r->deck_tc_t < 1.5 && past_end_by_tc(r, r->deck_tc, now))
+            after_end(r, r->deck_tc, r->wind_from);
         if (!r->sent++) {
             if (forward) {
                 r->st.forwards++;
@@ -931,6 +1103,8 @@ static void hand_out(pin_retry_t *r, double now, pin_retry_action_t a)
         r->probing = r->mode >= 0 && !r->join_pass && !r->joining && r->mode_speed[r->mode] == 0;
         r->lead_in = pin_retry_plays_slow(r) && !r->probing;
     } else if (a == PIN_RETRY_ACT_PLAY_ON) {
+        r->on_t = r->settling ? now : 0;
+        r->on_told = 1;
         rt_rlog(r, "retry: PLAY on at the tape's speed: %s\n", r->no_slow ? "slow play is over" : "the damage is read");
         r->lead_in = 0;
         r->back_from_t = r->cfg.slow && !r->no_slow ? now : 0;
@@ -1082,6 +1256,8 @@ static void way_fails(pin_retry_t *r)
     r->dm.l.way[r->way].ok = -1;
     r->tl.fallbacks[FB_WAY]++;
     rt_try_why(r, "refused, or not answered", "refused, or not answered");
+    if (r->leaving && pin_dm_dir(r->way) > 0)
+        r->leaving = 1;         /* (another way may do better than playing all of it) */
     r->dm.winding = 0;          /* no wind: what follows says nothing about where one lands */
     if (r->sent) {
         if (pin_dm_dir(r->way) > 0) {
@@ -1135,6 +1311,7 @@ void rt_deck_says(pin_retry_t *r, double now, const pin_retry_deck_t *d)
         r->reset_t = now;
     }
     const int st = d->winding ? PIN_RETRY_DECK_BACK : d->state;
+    r->says = st;
     if ((d->winding || d->state_t > r->rew_t + 0.2) && st != r->deck_state) {
         e.kind = PIN_FR_STATE;
         e.a = st;
@@ -1154,8 +1331,8 @@ void rt_deck_says(pin_retry_t *r, double now, const pin_retry_deck_t *d)
         pin_flightrec_add(r->fr, &e);
     }
     /* further in this time than any deck winds: another recording's timecode */
-    if (winding && news && fabs((double)(d->tc_frames - was_tc)) / rt_key_rate_tc(r) > 5 + 60 * (now - fmax(r->deck_tc_new_t, r->rew_t)))
-        r->key_jump = 1;
+    const int jump = winding && news && fabs((double)(d->tc_frames - was_tc)) / rt_key_rate_tc(r) > reach(now - fmax(r->deck_tc_new_t, r->rew_t));
+    r->key_jump |= jump;
     r->deck_tc = d->tc_frames;
     if (news || !r->deck_tc_valid)
         r->deck_tc_new_t = now;
@@ -1163,11 +1340,34 @@ void rt_deck_says(pin_retry_t *r, double now, const pin_retry_deck_t *d)
     r->deck_tc_valid = 1;
     if (!news || !r->map)
         return;
+    if (winding && r->wind_from >= r->pos - AT_END_S) {
+        /* (HDV search pictures have no timecode of the tape: TIME CODE tells where it still plays; the last answer before the command, and any that go on) */
+        const int plays = d->tc_frames > was_tc && !jump && !pin_dm_moving(&r->dm);
+        if (r->hdv)
+            r->nr_n = plays ? r->nr_n + 1 : 0;
+        if (r->nr_valid ? plays && !r->nr_left[1] && d->tc_frames > r->nr_last && (r->hdv || (d->tc_frames - r->nr_last) / rt_key_rate_tc(r) < 1.0)
+                        : r->hdv && r->nr_n >= ALIEN_RUN && past_end_by_tc(r, d->tc_frames, now))
+            after_end(r, d->tc_frames, r->wind_from + (now - r->rew_t));
+    }
     pin_tapemap_place_t p;
+    /* Told to wind back at the end of what is held, not seen to move yet, and the timecode is another recording's: the one before it on the tape, if the
+     * tape has that timecode where a wind can have got to by now; else the deck still played, and the next one began. (Only where TIME CODE told a place
+     * of the held tape until now: some decks answer with a counter of their own.) */
+    const double seen_ago = r->tc_place_t > 0 ? now - r->tc_place_t : 99;
+    const double least = winding ? fmax(r->wind_from - reach(now - r->rew_t), seen_ago < 3 ? r->tc_place - reach(seen_ago) : -NEAR_S) : -NEAR_S;
+    if (winding && !r->nr_valid && seen_ago < 3 && past_end_by_tc(r, d->tc_frames, now) &&
+        !pin_tapemap_by_tc(r->map, d->tc_frames, least, r->pos, r->wind_from, 1, &p))
+        after_end(r, d->tc_frames, r->wind_from + (now - r->rew_t));
+    const int still = winding && !pin_dm_moving(&r->dm);    /* (a wind is not believed from a place that it cannot have got to) */
+    const int playing = r->n && r->phase <= PIN_RETRY_HOLDING;
     /* where this answer is: nearest to where the last one was, in whichever recording that is */
-    const double near_pos = r->tc_place_t > 0 && now - r->tc_place_t < 3 ? r->tc_place : pin_dm_where(&r->dm, now, NULL, NULL);
+    const double near_pos = seen_ago < 3 ? r->tc_place : pin_dm_where(&r->dm, now, NULL, NULL);
     r->tc_place_t = 0;
-    if (pin_tapemap_by_tc(r->map, d->tc_frames, -NEAR_S, r->pos + 60, r->n && r->phase <= PIN_RETRY_HOLDING ? r->pos : near_pos, NEAR_S, &p)) {
+    if (winding && pin_dm_dir(r->way) < 0 && still_after_end(r, d->tc_frames, 1, &p.pos)) {
+        r->tc_place = p.pos;
+        r->tc_place_t = now;
+    } else if (pin_tapemap_by_tc(r->map, d->tc_frames, still && pin_dm_dir(r->way) < 0 ? least : -NEAR_S, r->pos + 60, playing ? r->pos : near_pos, NEAR_S, &p) &&
+               !(playing && fabs(p.pos - r->pos) > reach(0) + r->dm.l.tc_lag.mean)) {     /* (else a recording that has only just begun) */
         r->tc_place = p.pos;
         r->tc_place_t = now;
     }
@@ -1176,7 +1376,7 @@ void rt_deck_says(pin_retry_t *r, double now, const pin_retry_deck_t *d)
     const int goes = pin_dm_dir(r->way > 0 ? r->way : 0) < 0
                          ? d->tc_frames < was_tc
                          : (double)(d->tc_frames - r->tc_at_cmd) / rt_key_rate_tc(r) > 1.5 * (now - r->rew_t) + 1;
-    r->tc_went_n = goes && winding ? r->tc_went_n + 1 : 0;
+    r->tc_went_n = goes && winding && !jump ? r->tc_went_n + 1 : 0;     /* (a jump is a step from one recording to another, whichever way) */
     if (winding && now - lag > r->rew_t && r->tc_went_n >= 2) {
         if (r->tc_place_t == now && !far_fetched(r, p.pos, now)) {
             const int was = pin_dm_moving(&r->dm);
@@ -1276,7 +1476,7 @@ void rt_wind_tick(pin_retry_t *r, double now, const pin_retry_deck_t *d)
             rt_give_up(r, now, "the deck plays on after the wind command");
             return;
         }
-        rt_wind_back(r, now, rt_aside_commit(r, now) ? r->pos : r->pos + t);
+        rt_wind_back(r, now, rt_aside_commit(r, now) ? r->pos : r->wind_from + t);
         return;
     }
     if (r->deck_state == PIN_RETRY_DECK_STOPPED && d->can_send && r->deck_state_t > fmax(r->rew_t, r->answered_t) + 3.0) {
@@ -1309,8 +1509,9 @@ void rt_wind_tick(pin_retry_t *r, double now, const pin_retry_deck_t *d)
     rt_rlog(r, "retry: PLAY after %.1f s of winding, on %s (deck at %.1f s, to land at %.1f s)\n", t,
             go ? pin_dm_source_name(src) : "a wind too long", x, r->aim);
     r->act = PIN_RETRY_ACT_PLAY;
-    if (r->stop_first && next_brake(r))     /* (PLAY alone has not ended a wind on this deck) */
-        r->stopped_first = 1;
+    r->steps = r->stop_first > 1;
+    if (r->stop_first && next_brake(r))     /* (PLAY alone has not ended a wind on this deck, nor STOP where stop_first is 2) */
+        r->stopped_first = r->steps;
     r->phase = PIN_RETRY_SEEKING;
     r->at_start = !go;
     r->seek_s = 0;
@@ -1349,6 +1550,57 @@ static int wind_again(pin_retry_t *r, double now, double at, const char *why)
 
 static void never_wound(pin_retry_t *r, double now);
 
+/* So much tape in a row that is nowhere on the tape read, in one stream, 0 none. HDV search pictures are nowhere on it either, for as long as they can come. */
+static double unread(const pin_retry_t *r)
+{
+    if (!r->hdv)
+        return fmax(r->unread_s, r->after_s);
+    const int plays = r->deck_state == PIN_RETRY_DECK_UNKNOWN || r->deck_state == PIN_RETRY_DECK_PLAYING;
+    return plays && r->prints_same && !r->print_doubt && r->now - r->play_t > UNWOUND_MAX_S / 2 ? r->unread_s : 0;
+}
+
+/* Where this wind can have ended, tape that was not read yet is after the end of what is held: it went forward, or back from the end for less time than any
+ * search takes to the capture's start. (REW may have.) */
+static int after_wind(const pin_retry_t *r)
+{
+    if (!r->dm.winding || r->at_start)
+        return 0;
+    return pin_dm_dir(r->way) > 0 || r->after_s > 0 ||
+           (r->way < PIN_DM_REW && r->wind_from > r->pos - AT_END_S && (r->play_t - r->rew_t) * SEARCH_MOST_X < r->wind_from);
+}
+
+/* The tape that plays is after the end of what is held: where, at least. */
+static double found_after_end(pin_retry_t *r)
+{
+    const double at = r->after_s > 0 ? r->nr_pos + rt_key_seconds(r, r->cand_key, r->nr_last)
+                                     : fmax(r->pos + r->follow_s, pin_dm_where(&r->dm, r->now, NULL, NULL));
+    rt_rlog(r, "retry: %.1f s of another recording, not read yet: the deck is after the end of what is held\n", fmax(r->unread_s, r->after_s));
+    if (!r->hdv)
+        after_end(r, r->cand_key, at);
+    else if (r->deck_tc_valid && r->now - r->deck_tc_t < 3)     /* (its search pictures have no timecode of the tape, TIME CODE may) */
+        after_end(r, r->deck_tc, at);
+    r->landed_past = 1;
+    return at;
+}
+
+/* No place before this one for what comes after the last wind (s of tape). */
+static double nearest(const pin_retry_t *r)
+{
+    return r->dm.way >= 0 && pin_dm_dir(r->dm.way) > 0 ? r->wind_from - 5 : -NEAR_S;
+}
+
+/* Where the deck is, for a timecode that is on the tape more than once: a wind that ended at the tape's start has only been played on from since. */
+static double about(const pin_retry_t *r, double now)
+{
+    return r->at_start && r->dm.winding ? now - r->play_t : pin_dm_where(&r->dm, now, NULL, NULL);
+}
+
+/* A place before the capture's start, worked out from a timecode while the deck is known to be in a recording after the end of what is held. */
+static int not_before(const pin_retry_t *r, double pos)
+{
+    return r->nr_valid && !r->nr_left[r->hdv != 0] && !r->at_start && pos < -1.0;
+}
+
 /* SEEKING, each tick. */
 void rt_seek_tick(pin_retry_t *r, double now, const pin_retry_deck_t *d)
 {
@@ -1381,11 +1633,17 @@ void rt_seek_tick(pin_retry_t *r, double now, const pin_retry_deck_t *d)
     if (!d->can_send)
         return;     /* PLAY (or what came before it) is not answered yet */
     const double from = fmax(r->seek_t, r->answered_t);
-    const double since = now - fmax(r->way_t, from);
+    double since = now - fmax(r->way_t, from);
+    /* (between a place before the capture's start and that start nothing that plays is known) */
+    if (r->way_t > 0 && !r->dm.winding)
+        since = fmin(since, fmax(0, pin_dm_where(&r->dm, now, NULL, NULL)));
     const double blank = now - fmax(r->last_push, from);
-    if ((r->deck_state == PIN_RETRY_DECK_BACK || r->deck_state == PIN_RETRY_DECK_FORWARD) && now - from > STILL_WINDS_S && r->at_n < 2 && r->steps < 2) {
+    /* (a deck that does not say so shows it: DV pictures that go on the way of the wind, faster than play) */
+    const int winds = r->deck_state == PIN_RETRY_DECK_BACK || r->deck_state == PIN_RETRY_DECK_FORWARD || r->winds_n > r->fps * STILL_WINDS_S / 2;
+    if (winds && now - from > STILL_WINDS_S && r->at_n < 2 && r->steps < 2) {
         rt_surprise(r, now, "the deck still winds %.1f s after PLAY", now - r->play_t);
         next_brake(r);
+        r->winds_n = 0;
         r->deck_state = PIN_RETRY_DECK_UNKNOWN;     /* (until it says so again) */
         return;
     }
@@ -1395,13 +1653,7 @@ void rt_seek_tick(pin_retry_t *r, double now, const pin_retry_deck_t *d)
         const int stopped = r->deck_state == PIN_RETRY_DECK_STOPPED || r->deck_state == PIN_RETRY_DECK_PAUSED ||
                             r->deck_state == PIN_RETRY_DECK_BACK || r->reset_t > r->play_t;
         /* (a deck that does not say what it does may wind on: STOP once, before this is taken for blank tape) */
-        const int silent = r->deck_state == PIN_RETRY_DECK_UNKNOWN && r->steps <= r->stopped_first && !(r->joining && r->at_n >= 2);
-        if ((stopped && r->steps < 2) || silent) {
-            rt_surprise(r, now, "no picture %.1f s after PLAY", now - r->play_t);
-            next_brake(r);
-            r->reset_t = 0;
-            return;
-        }
+        const int silent = r->deck_state == PIN_RETRY_DECK_UNKNOWN && r->steps <= r->stopped_first && r->steps < 2 && !(r->joining && r->at_n >= 2);
         if (r->joining && r->at_n >= 2 && r->way_t > 0 && r->at_pos + r->at_dur > r->pos - 2.0) {
             /* a deck that stopped by itself just before the end says the same: unless the recording ended there, it is told to
              * play once more before the tape is taken to end */
@@ -1410,6 +1662,12 @@ void rt_seek_tick(pin_retry_t *r, double now, const pin_retry_deck_t *d)
             rt_join_tail(r);
             rt_aside_drop(r);       /* it played up to the end of what is held, and there is no more */
             join_accept(r, 0);
+            return;
+        }
+        if ((stopped && r->steps < 2) || silent) {
+            rt_surprise(r, now, "no picture %.1f s after PLAY", now - r->play_t);
+            next_brake(r);
+            r->reset_t = 0;
             return;
         }
         if (aside_is_tape(r) || aside_never_wound(r)) {
@@ -1452,7 +1710,13 @@ void rt_seek_tick(pin_retry_t *r, double now, const pin_retry_deck_t *d)
         }
         rt_surprise(r, now, "the place is not known: %u unit(s) without a timecode, %u not following, %u not the tape", r->sk_nokey,
                     r->sk_nofollow, r->sk_nottape);
-        wind_again(r, now, pin_dm_where(&r->dm, now, NULL, NULL), why);
+        double at = pin_dm_where(&r->dm, now, NULL, NULL);
+        if (unread(r) > 0 && (after_wind(r) || (r->dm.winding && r->cmd_played && !pin_dm_moving(&r->dm) && r->deck_state != PIN_RETRY_DECK_BACK && !r->at_start &&
+                                                r->wind_from > r->pos - AT_END_S)))
+            at = found_after_end(r);    /* (nothing showed that it wound: it played on) */
+        if (r->way == PIN_DM_REW)
+            r->nr_valid = 0;            /* (REW can as well have got to tape before the capture's start unseen: no place there is ruled out) */
+        wind_again(r, now, at, why);
     }
 }
 
@@ -1485,8 +1749,8 @@ void rt_reread_tick(pin_retry_t *r, double now, const pin_retry_deck_t *d)
     if (!d->can_send)
         return;
     const int gone = now - r->last_push > REREAD_NOSIG_S;
-    /* it stopped, paused or winds by itself; or pictures come that never get the read further */
-    const int other = !r->coast && r->act == PIN_RETRY_ACT_NONE && r->deck_state_t > r->seek_t + UNASKED_S &&
+    /* it stopped, paused or winds by itself (what it played before that may still be on its way); or pictures come that never get the read further */
+    const int other = !r->coast && r->act == PIN_RETRY_ACT_NONE && r->deck_state_t > r->seek_t + UNASKED_S && now - r->prog_t > LATE_S &&
                       (r->deck_state == PIN_RETRY_DECK_STOPPED || r->deck_state == PIN_RETRY_DECK_PAUSED ||
                        r->deck_state == PIN_RETRY_DECK_BACK || r->deck_state == PIN_RETRY_DECK_FORWARD);
     const int stuck = !gone && !r->ext && !r->coast && now - fmax(r->prog_t, r->answered_t) > STUCK_S;
@@ -1503,7 +1767,10 @@ void rt_reread_tick(pin_retry_t *r, double now, const pin_retry_deck_t *d)
         r->slow_play = 0;       /* whatever it does, it is not playing slowly */
     /* Silence, or a deck that says it does something else, is the tape's end only where the section was re-read because the
      * recording ended. Else it may have stopped by itself just before the held tape's end: it is brought there. */
-    rt_attempt_end(r, now, covered && (r->sec_last || (!gone && !other && !stuck)));
+    const int at_end = covered && (r->sec_last || (!gone && !other && !stuck));
+    if (at_end && stuck)
+        r->st.missing += r->nowhere;        /* (what came was no part of what is held, and is taken for nothing) */
+    rt_attempt_end(r, now, at_end);
 }
 
 /* ---- arriving units -------------------------------------------------------------------- */
@@ -1516,6 +1783,9 @@ static int from_before(pin_retry_t *r, int64_t key, double now)
         return 0;
     r->old_key = key;
     r->old_t = now;
+    /* (not where TIME CODE is in that recording already, and the pictures still on their way are not) */
+    if (!r->hdv && r->nr_valid && !r->nr_left[0] && key > r->nr_last && rt_key_seconds(r, key, r->nr_last) < 1.0)
+        after_end(r, key, r->nr_pos + rt_key_seconds(r, key, r->nr_last));
     return 1;
 }
 
@@ -1525,10 +1795,29 @@ void rt_wind_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
     const int moving = pin_dm_moving(&r->dm);
     if (!moving)
         aside_add(r, u, now);
-    if (u->key_valid && from_before(r, u->key, now))
-        return;
+    /* (it can play on for a while, also at a place nothing was seen of before: the clock goes on from there) */
+    if (r->hdv && u->key_valid && !runs_on(r, u->key, now))
+        clock_from(r, 1, u->key, now);
+    /* DV pictures that go on forward are the tape, still played */
+    const int before = u->key_valid && from_before(r, u->key, now);
     if (r->hdv || !u->key_valid || r->rew_t <= 0 || !r->map)
         return;
+    const double on = r->cand_valid ? rt_key_seconds(r, u->key, r->cand_key) : -1;
+    r->nr_n = before || (on > 0 && on <= 2.5 / r->fps) ? r->nr_n + 1 : 0;
+    if (!before && r->nr_n >= ALIEN_RUN && past_end_by_tc(r, u->key, now)) {
+        /* (TIME CODE may have told so already, and be further on: pictures are late) */
+        if (!r->nr_valid || r->nr_left[1] || u->key > r->nr_last)
+            after_end(r, u->key, r->wind_from + (now - r->rew_t));
+        r->old_key = u->key;
+        r->old_valid = 1;
+        r->old_t = now;
+        return;
+    }
+    if (before) {
+        if (!r->nr_valid && r->nr_n >= ALIEN_RUN && past_end_by_tc(r, u->key, now))
+            after_end(r, u->key, r->wind_from + (now - r->rew_t));
+        return;
+    }
     const int dir = pin_dm_dir(r->way);
     /* twice in a row: once only, it can be a new recording that starts at 0, played */
     r->went_n = r->cand_valid && (dir < 0 ? u->key < r->cand_key : u->key > r->cand_key + 1) ? r->went_n + 1 : 0;
@@ -1536,11 +1825,15 @@ void rt_wind_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
     r->cand_key = u->key;
     r->cand_valid = 1;
     pin_tapemap_place_t p;
-    if (!went || !pin_tapemap_by_key(r->map, u->key, -NEAR_S, dir < 0 ? r->wind_from + 5 : r->pos + 60,
-                                     moving ? pin_dm_where(&r->dm, now, NULL, NULL) : r->wind_from, NEAR_S, &p))
+    if (!went)
         return;
-    if (far_fetched(r, p.pos, now))
-        return;
+    if (!still_after_end(r, u->key, 0, &p.pos)) {
+        if (!pin_tapemap_by_key(r->map, u->key, dir < 0 && !moving ? r->wind_from - reach(now - r->rew_t) : -NEAR_S, dir < 0 ? r->wind_from + 5 : r->pos + 60,
+                                moving ? pin_dm_where(&r->dm, now, NULL, NULL) : r->wind_from, NEAR_S, &p))
+            return;
+        if (far_fetched(r, p.pos, now))
+            return;
+    }
     pin_dm_seen(&r->dm, now, now, p.pos, PIN_DM_BY_PICTURE);
     if (!moving && pin_dm_moving(&r->dm)) {
         r->prev_len = 0;
@@ -1548,18 +1841,53 @@ void rt_wind_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
     }
 }
 
-/* Both fingerprints say enough, and they have nothing in common. */
-static int other_picture(const pin_print_t *a, const pin_print_t *b)
+/* DV: the tape at pos was recorded at another time than n: another recording. Unlike the picture this also tells on a source that re-encodes. (Where the
+ * picture is the one read there it is that place: what the deck sends as the recording clock is not the tape's then.) */
+static int other_time_at(const pin_retry_t *r, const slot_t *n, double pos)
 {
-    int both = 0, same = 0;
-    for (int i = 0; i < a->n && a->n == b->n; i++) {
-        both += a->h[i] && b->h[i];
-        same += a->h[i] && a->h[i] == b->h[i];
-    }
-    return both >= 16 && same == 0;
+    pin_print_t was;
+    return !r->hdv && n->clock_valid && r->map && pin_tapemap_clock_fits(r->map, pos, n->clock, CLOCK_SAME_S) == 0 &&
+           !(pin_tapemap_print_at(r->map, pos, &was) && pin_print_match(&was, &n->print) >= 0.25);
+}
+
+/* How many places in lo..hi with n's timecode were recorded when n was; out: the one nearest to near_pos. (Several where the camera's clock starts again
+ * whenever it is switched on: they are as good as each other then.) */
+static int by_clock(const pin_retry_t *r, const slot_t *n, double lo, double hi, double near_pos, pin_tapemap_place_t *out)
+{
+    pin_tapemap_place_t p;
+    int found = 0;
+    for (int left = 1000; left-- && pin_tapemap_by_key(r->map, n->key, lo, hi, lo, NEAR_S, &p); lo = p.pos + 0.5)
+        if (pin_tapemap_clock_fits(r->map, p.pos, n->clock, CLOCK_SAME_S) == 1 &&
+            (!found++ || fabs(p.pos - near_pos) < fabs(out->pos - near_pos)))
+            *out = p;
+    if (found)
+        out->places = found;
+    return found;
+}
+
+/* HDV: the picture of n against the one read at pos before. */
+typedef enum { PIC_NONE, PIC_SAME, PIC_OTHER } pic_t;   /* PIC_NONE: one of them is damaged, or no GOP begins there (halfway between two) */
+
+static pic_t picture_there(const pin_retry_t *r, const slot_t *n, double pos)
+{
+    pin_print_t was;
+    if (!n->print.n || n->damaged || pos < 0 || !pin_tapemap_print_at(r->map, pos, &was) || !was.n)
+        return PIC_NONE;
+    return pin_print_match(&was, &n->print) >= 1 ? PIC_SAME : PIC_OTHER;
 }
 
 typedef enum { PLACE_NONE, PLACE_KNOWN, PLACE_NOT_TAPE } place_t;
+
+/* DV: the first picture since the deck was told to wind back, at the end of what is held (in blank tape: there was none before it), is the first frame of
+ * a recording, and nothing showed that it wound: it played on into the next one. A wind does not end at a recording's first frame by chance, but for the
+ * tape's start; where that can be it, this is believed once only: another wind costs nothing but time, tape taken for other tape is lost. */
+static int begins_next(const pin_retry_t *r, const slot_t *n, double now)
+{
+    const double wound = (r->play_t > 0 ? r->play_t : now) - r->rew_t;
+    return !r->hdv && r->dm.winding && r->rew_t > 0 && !r->as_lost && n->key >= 0 && n->key <= 2 && pin_dm_dir(r->way) < 0 && r->cmd_played &&
+           !pin_dm_moving(&r->dm) && !r->at_start && r->deck_state != PIN_RETRY_DECK_BACK && r->wind_from >= r->pos - AT_END_S &&
+           (reach(wound) < r->wind_from || (!r->reseeks && !r->joining));
+}
 
 /* Where the unit that has just come (a DV frame, a whole HDV GOP) is on the tape: r->at_pos. */
 static place_t locate(pin_retry_t *r, const slot_t *n, double now)
@@ -1587,25 +1915,40 @@ static place_t locate(pin_retry_t *r, const slot_t *n, double now)
         }
         return PLACE_NONE;
     }
-    const double gap = r->cand_valid ? rt_key_seconds(r, n->key, r->cand_key) : -1;
+    const int had = r->cand_valid;
+    const double gap = had ? rt_key_seconds(r, n->key, r->cand_key) : -1;
+    if (!had && begins_next(r, n, now)) {
+        after_end(r, n->key, r->wind_from + (now - r->rew_t));
+        r->nr_sure = r->nr_known = 1;
+    }
     const int follows = r->cand_valid && gap > 0 && gap <= step, back = r->cand_valid && gap < 0;
     r->cand_key = n->key;
     r->cand_valid = 1;
     r->cand_follows = follows;
     r->follow_s = follows ? r->follow_s + n->dur : 0;
+    r->winds_n = !r->hdv && !follows && had && gap != 0 && (gap < 0) == (r->way >= 0 && pin_dm_dir(r->way) < 0) ? r->winds_n + 1 : 0;
+    if (!follows)
+        r->unread_s = r->after_s = 0;
     if (!follows) {
         /* a stale frame (the one shown before the wind, sent again as PLAY starts) must not move anything: two in a row */
         r->sk_nofollow++;
         r->alien = 0;
         r->at_n = r->at_sure = r->unsure = 0;
-        if (back)
-            r->seek_s = n->dur;     /* late pictures of a search: the tape read since PLAY starts here */
+        /* late pictures of a search: the tape read since PLAY starts here. (Those of an HDV deck can have a clock of their own, from 0: then the tape's
+         * is far ahead of it.) */
+        if (back || gap > BREAK_JUMP_S)
+            r->seek_s = n->dur;
         return PLACE_NONE;
     }
     /* An unmistakable picture tells the place, whatever the timecode and what TIME CODE said on the way (the same timecode is on the tape again and
      * again where recordings start at 0). */
-    if (!r->at_sure && n->print.n && !r->print_doubt && pin_tapemap_by_print(r->map, &n->print, 1, -1, r->pos, r->pos, &q) && q.places == 1) {
-        r->at_sure = 1;
+    const int tells = !r->at_sure && n->print.n && !r->print_doubt, seen = tells && pin_tapemap_by_print(r->map, &n->print, 1, -1, r->pos, r->pos, &q);
+    if (seen)
+        r->unread_s = 0;
+    else if (tells && (r->hdv ? !n->damaged : !rt_video_bad(n) && r->reenc != 1))
+        r->unread_s += n->dur;
+    if (seen && q.places == 1) {
+        r->at_sure = r->prints_same = 1;
         r->alien = 0;
         r->at_n = r->at_n ? r->at_n + 1 : 2;
         r->at_pos = q.pos;
@@ -1614,13 +1957,26 @@ static place_t locate(pin_retry_t *r, const slot_t *n, double now)
     }
     const int forward = r->dm.way >= 0 && pin_dm_dir(r->dm.way) > 0;
     const double hi = forward ? r->pos + NEAR_S : pin_dm_limit(&r->dm, now) + n->dur;
-    double lo = forward ? r->wind_from - 5 : -NEAR_S;
+    double lo = nearest(r);
     /* No wind since the deck was at a place known for certain: it is not before it */
     if (r->ver_ok && r->joining && lo < r->ver_pos - 1.0)
         lo = r->ver_pos - 1.0;
-    if (!pin_tapemap_by_key(r->map, n->key, lo, hi, r->at_n ? r->at_pos + r->at_dur : pin_dm_where(&r->dm, now, NULL, NULL), NEAR_S, &p))
+    const double near_pos = r->at_n ? r->at_pos + r->at_dur : about(r, now);
+    if (!pin_tapemap_by_key(r->map, n->key, lo, hi, near_pos, NEAR_S, &p))
         return PLACE_NOT_TAPE;      /* no such place, or one the deck cannot be at */
-    if (!r->at_sure && far_fetched(r, p.pos, now)) {
+    /* ... or in the recording after the end of what is held, that the deck was in when the wind was told: whichever is nearer to where it can be */
+    if (!r->hdv && !r->at_sure && !r->at_n && r->nr_valid && r->nr_known && !r->nr_left[0] && !r->nr_left[1] && !r->at_start) {
+        const double after = r->nr_pos - rt_key_seconds(r, r->nr_last, n->key);
+        if (after > r->pos - n->dur && after < r->nr_pos + (now - r->rew_t) && (r->nr_sure || fabs(after - near_pos) < fabs(p.pos - near_pos))) {
+            r->after_s += n->dur;
+            return PLACE_NOT_TAPE;
+        }
+    }
+    /* The same timecode, but recorded at another time: another recording too, maybe one that was read as well */
+    int other_time = !r->at_sure && p.pos >= 0 && p.pos < r->pos - n->dur / 2 && other_time_at(r, n, p.pos);
+    if (other_time && p.places > 1 && by_clock(r, n, lo, hi, near_pos, &p))
+        other_time = r->alien = 0;
+    if (!r->at_sure && (far_fetched(r, p.pos, now) || not_before(r, p.pos))) {
         r->far_n++;
         return PLACE_NOT_TAPE;
     }
@@ -1635,35 +1991,53 @@ static place_t locate(pin_retry_t *r, const slot_t *n, double now)
                 r->alien = 0;
         }
     }
-    if (r->alien >= ALIEN_RUN && !r->at_sure)
+    if (other_time)
+        r->alien++;
+    if (!r->hdv && r->alien >= ALIEN_RUN && !r->at_sure)
         return PLACE_NOT_TAPE;
     if (p.places > 1 && !r->at_sure && !r->hdv && r->unsure++ < UNSURE_DV)
         return PLACE_NONE;          /* the same timecode in several recordings: read on, a picture will tell */
+    if (other_time)
+        return PLACE_NOT_TAPE;
     if (!r->hdv && !r->at_sure && r->reenc != 1 && n->print.n && p.pos < r->pos - n->dur / 2) {
         /* the timecode of tape that was read, but another picture: the same timecode in another recording */
         pin_print_t was;
         if (pin_tapemap_print_at(r->map, p.pos, &was) && other_picture(&was, &n->print))
             return PLACE_NOT_TAPE;
     }
-    if (r->hdv && n->print.n && !n->damaged && !r->print_doubt && p.pos >= 0 && p.pos < r->pos - n->dur / 2) {
-        pin_print_t was;
-        if (pin_tapemap_print_at(r->map, p.pos, &was) && was.n && pin_print_match(&was, &n->print) < 1) {
-            if (now - r->play_t < UNWOUND_MAX_S / 2)
+    if (r->hdv && p.pos < r->pos - n->dur / 2) {
+        const pic_t pic = picture_there(r, n, p.pos);
+        if (pic == PIC_SAME) {
+            r->at_sure = r->prints_same = 1;
+            r->print_doubt = r->alien = 0;
+        } else if (pic == PIC_OTHER && !r->print_doubt) {
+            /* Not the tape (or, where a picture has told the place already, one that the first read got wrong without a sign). No reason to doubt
+             * the pictures of a deck that has sent one twice, nor of one that says it does not play. */
+            const int plays = r->deck_state == PIN_RETRY_DECK_UNKNOWN || r->deck_state == PIN_RETRY_DECK_PLAYING;
+            if (now - r->play_t < UNWOUND_MAX_S / 2 || (!r->at_sure && (r->prints_same || !plays))) {
+                r->unsure = 0;
+                r->alien++;
                 return PLACE_NOT_TAPE;
-            r->print_doubt = 1;
-            rt_rlog(r, "retry: this deck does not send the same data twice for the same tape: places by timecode only\n");
+            }
+            if (!r->at_sure) {
+                r->print_doubt = 1;
+                rt_rlog(r, "retry: this deck does not send the same data twice for the same tape (no picture was the same so far): places by "
+                           "timecode only\n");
+            }
         }
     }
+    /* (pictures that were not the tape's do not become it where their clock runs past the end of what is held) */
+    if (r->hdv && r->alien && !r->at_sure && !r->print_doubt && p.pos >= r->pos - n->dur / 2)
+        return PLACE_NOT_TAPE;
     /* (from places on tape that was read up to its end: no clock that merely runs on does that) */
     if (r->hdv && !r->at_sure && r->unsure >= 2 && p.pos >= r->pos - n->dur / 2 && p.pos < r->pos + n->dur)
         r->at_sure = 1;
-    if (r->hdv && !r->at_sure && !r->print_doubt && p.pos < r->pos - n->dur / 2 && n->key < OWN_CLOCK_S * 90000) {
-        /* a clock of the deck's own starts at 0 and can be at a place of the tape: a picture has to be the tape's once. (One that runs on from the last
-         * picture played is past the end of what is held.) */
-        pin_print_t was;
-        if (pin_tapemap_print_at(r->map, p.pos, &was) && was.n && n->print.n && pin_print_match(&was, &n->print) >= 1)
-            r->at_sure = 1;
-        else if (r->unsure++ < UNSURE_MAX)
+    /* A timecode of tape that was read, and no picture to compare with. Search pictures have such a timecode too, where their
+     * clock runs on from inside the held tape, or starts at 0: there a picture has to be the tape's once. */
+    if (r->hdv && !r->at_sure && p.pos < r->pos - n->dur / 2) {
+        if (runs_on(r, n->key, now) && now - r->play_t < UNWOUND_MAX_S / 2)
+            return PLACE_NONE;
+        if (!r->print_doubt && n->key < OWN_CLOCK_S * 90000 && r->unsure++ < UNSURE_MAX)
             return PLACE_NONE;
     }
     r->at_n = r->at_n ? r->at_n + 1 : 2;
@@ -1700,9 +2074,12 @@ static void landed(pin_retry_t *r, double now)
                  dead = pin_dm_dead(&r->dm, r->way);
     const pin_dm_way_t was = *w;
     const double miss = pin_dm_landed(&r->dm, fwd_t, landing, !r->at_start && r->steps == r->stopped_first && !r->slow_measured);
-    if (r->steps == 1 && !r->stopped_first && !r->at_start)
-        r->stop_first = 1;
+    if (r->steps > r->stopped_first && !r->at_start)
+        r->stop_first = r->steps;
     r->tl.fwd_t = now;
+    r->ret_land = landing;
+    r->ret_way = r->way;
+    r->ret_winds++;
     rt_landing_note(r, aim_miss, 0);
     rt_rlog(r, "retry: landed at %.1f s of tape, %.1f s %s the aim, %.1f s off what was expected; %.1f s wound in %.1f s by %s%s, playing "
                "%.1f s after PLAY: speed %.1fx, runs on %.1f s, off by up to %.1f s -> preroll %.1f s next\n", landing, fabs(aim_miss),
@@ -1723,14 +2100,6 @@ static void landed(pin_retry_t *r, double now)
     r->at_start = 0;
 }
 
-static int guessed(const pin_retry_t *r, int way)
-{
-    int guess = 1;
-    if (way >= 0)
-        pin_dm_speed(&r->dm, way, &guess);
-    return guess;
-}
-
 /* Landed far short of where it has to go: over the tape between by search or FF, where that is clearly cheaper than playing on. Once in
  * an attempt; while joining only over more than a minute (a wind can lose the place), in the join pass never. Returns 1 when it winds. */
 static int jump_ahead(pin_retry_t *r)
@@ -1741,26 +2110,19 @@ static int jump_ahead(pin_retry_t *r)
     const double gap = r->s[rt_anchor_start(r, to)]->pos - r->at_pos;
     if (gap <= (r->joining ? 60.0 : PASS_MIN_S))
         return 0;
+    int way;
+    double preroll;
     pin_plan_deck_t d;
-    pin_plan_how_t how;
     rt_plan_deck(r, &d);
-    d.fwd.preroll = d.fwd.v > 0 ? rt_preroll_for(r, search_way(r, PIN_DM_FWD)) : 0;
-    d.ff.preroll = d.ff.v > 0 ? rt_preroll_for(r, PIN_DM_FF) : 0;
-    /* a speed that is a guess so far: aimed so that a wind of twice that speed still lands before */
-    if (d.fwd.v > 0 && guessed(r, search_way(r, PIN_DM_FWD)))
-        d.fwd.preroll = fmax(d.fwd.preroll, JUMP_BLIND * gap);
-    if (d.ff.v > 0 && guessed(r, PIN_DM_FF))
-        d.ff.preroll = fmax(d.ff.preroll, JUMP_BLIND * gap);
-    const pin_plan_cost_t c = pin_plan_pass(&d, gap, &how);
-    if (how == PIN_PLAN_PLAY || c.total > JUMP_GAIN * gap * (1 + d.wear * PIN_PLAN_WEAR_HEADS))
+    const pin_plan_cost_t c = choose_forward(r, gap, &way, &preroll);
+    if (way < 0 || c.total > JUMP_GAIN * gap * (1 + d.wear * PIN_PLAN_WEAR_HEADS))
         return 0;
     r->jumped = 1;
     r->tl.fallbacks[FB_JUMP]++;
     rt_try_why(r, "landed far too early", "landed far too early");
     const int need = r->need;
     rt_rlog(r, "retry: landed far too early: %.1f s to go; winding there is est %.0f s, playing %.0f s\n", gap, c.time, gap);
-    wind_forward(r, to, how == PIN_PLAN_WIND ? PIN_DM_FF : search_way(r, PIN_DM_FWD), r->at_pos,
-                 how == PIN_PLAN_WIND ? d.ff.preroll : d.fwd.preroll);
+    wind_forward(r, to, way, r->at_pos, preroll);
     if (r->joining)
         r->need = need;
     return 1;
@@ -1784,7 +2146,8 @@ static int trend(pin_retry_t *r, const slot_t *n, double now, double *pos)
     pin_tapemap_place_t p;
     if (n->key_valid && (!r->tr_n || n->key != r->tr_key)) {
         r->tr_key = n->key;
-        if (pin_tapemap_by_key(r->map, n->key, -NEAR_S, r->pos + 5, pin_dm_where(&r->dm, now, NULL, NULL), NEAR_S, &p) && p.places == 1) {
+        if (pin_tapemap_by_key(r->map, n->key, nearest(r), r->pos + 5, about(r, now), NEAR_S, &p) && p.places == 1 &&
+            !not_before(r, p.pos)) {
             if (r->tr_n == TREND_MAX) {
                 memmove(r->tr_off, r->tr_off + 1, (TREND_MAX - 1) * sizeof(*r->tr_off));
                 memmove(r->tr_t, r->tr_t + 1, (TREND_MAX - 1) * sizeof(*r->tr_t));
@@ -1849,6 +2212,14 @@ static int seek_slot(pin_retry_t *r, slot_t *n, double now)
     }
     if (pl == PLACE_NOT_TAPE)
         r->sk_nottape++;
+    if (pl != PLACE_KNOWN && !r->join_wait && after_wind(r) && unread(r) >= NEW_PROOF_S) {
+        rt_slot_free(n);
+        rt_aside_drop(r);
+        at = found_after_end(r);
+        rt_try_why(r, "landed after the end of what is held", "landed after the end of what is held");
+        wind_again(r, now, at, "every wind landed after it");
+        return 0;
+    }
     if (r->joining && !r->join_wait && r->ver_ok && r->nw_n && !r->nw_lost) {
         /* The deck was in the held tape and was not told to wind since. Pictures that follow each other and are nowhere on the tape read
          * can then only be from after its end: new tape, whatever their timecode says (another recording may begin there). */
@@ -1947,6 +2318,11 @@ static int seek_slot(pin_retry_t *r, slot_t *n, double now)
             r->unwound = 1;
             return 2;
         }
+        /* It was in the held tape and was not told to wind since: blank tape and then new tape, whose pictures are to show that (above) */
+        if (r->joining && !r->join_wait && r->ver_ok && r->at_n * r->at_dur < 3 * PAST_PROOF_S) {
+            rt_slot_free(n);
+            return 2;
+        }
         /* That it is further on than all that was read cannot be checked against anything: a few pictures that follow each other are not
          * enough (a deck's search pictures may have any clock), and what follows from here on would go to the file as new tape. */
         /* (going on from there for good, with a loss, takes longer to prove than another wind does) */
@@ -1971,11 +2347,14 @@ static int seek_slot(pin_retry_t *r, slot_t *n, double now)
         return 0;
     }
     const double landing = r->at_pos - fmax(0, r->seek_s - n->dur);
+    r->nr_valid = r->skipped = 0;
     if (r->dm.winding)
         landed(r, now);
     rt_aside_drop(r);
     r->way_t = now;
     if (r->joining) {
+        if (r->at_sure)
+            rt_verified(r, now, r->at_pos + n->dur);
         rt_slot_free(n);
         jump_ahead(r);
         return 0;
@@ -2020,6 +2399,7 @@ static int seek_slot(pin_retry_t *r, slot_t *n, double now)
     if (r->need > r->first_bad)
         r->reseeks = 0;         /* (they count for each place of a sweep) */
     r->prog_t = now;
+    r->nowhere = 0;
     r->read_key_valid = 0;
     /* (a long way to the next bad place: slow play only from the lead before it, rt_reread_covered()) */
     if (!(r->lead_in && rt_ahead(r, &far) && far > rt_lead_len(r) + ANCHOR_S))
@@ -2027,6 +2407,7 @@ static int seek_slot(pin_retry_t *r, slot_t *n, double now)
     r->probing = 0;
     r->phase = PIN_RETRY_REREADING;
     r->cursor = i;
+    rt_verified(r, now, r->s[i]->pos + r->s[i]->dur);       /* (it may have landed just before the end of what is held) */
     if (two)
         rt_merge_into(r, i - 1, b);
     rt_slot_free(b);
@@ -2060,6 +2441,15 @@ static int64_t section_last_key(const pin_retry_t *r, int *valid)
     return 0;
 }
 
+/* The last slot read that has a timecode (DV: damage can hide it for a few frames). */
+static int keyed_before(const pin_retry_t *r)
+{
+    int i = r->cursor;
+    while (!r->hdv && i > r->sec_start && i > r->cursor - KEY_FROM && !r->s[i]->key_valid)
+        i--;
+    return i;
+}
+
 /* A re-read slot, lined up with what is held. Returns 1 when it is past the section (new tape): the caller appends it live. Takes ownership
  * of n otherwise. */
 static int reread_slot(pin_retry_t *r, slot_t *n)
@@ -2071,27 +2461,34 @@ static int reread_slot(pin_retry_t *r, slot_t *n)
         /* a damaged frame whose timecode does not go on from the one before: the deck shows an old one in a dropout, and
          * what is in the frame is as old */
         const slot_t *c = r->s[r->cursor];
-        const int on = (c->key_valid && rt_key_next(r, c->key, n->key)) || (r->read_key_valid && rt_key_next(r, r->read_key, n->key));
+        const int at = keyed_before(r);
+        const int on = (c->key_valid && rt_key_next(r, c->key, n->key)) || (r->read_key_valid && rt_key_next(r, r->read_key, n->key)) ||
+                       (at < r->cursor && r->s[at]->key_valid && rt_key_next(r, r->s[at]->key + r->cursor - at, n->key));
         r->read_key = n->key;
         r->read_key_valid = 1;
         if (!on && rt_video_bad(n)) {
+            r->stray = 1;   /* (unless another recording begins with it: stray_is_new()) */
             rt_slot_free(n);
             return 0;
         }
     }
     if (n->key_valid) {
         i = find_key(r, n->key, r->cursor + 1);
-        if (i >= 0 && !r->hdv && fabs(r->s[i]->pos - r->s[r->cursor]->pos) > 1.0 && other_picture(&r->s[i]->print, &n->print))
-            i = -1;             /* the same timecode in another recording */
-        if (i < 0 && r->s[r->cursor]->key_valid) {
+        /* the same timecode in another recording: another picture, or (tape that plays does not go back) none that says it is the same */
+        if (i >= 0 && !r->hdv && fabs(r->s[i]->pos - r->s[r->cursor]->pos) > 1.0 &&
+            (other_picture(&r->s[i]->print, &n->print) || other_time_at(r, n, r->s[i]->pos) ||
+             (i < r->cursor && pin_print_match(&r->s[i]->print, &n->print) < 0.25)))
+            i = -1;
+        const int from = keyed_before(r);
+        if (i < 0 && r->s[from]->key_valid) {
             /* held slots without a key of their own (damage hid it): by the distance from the
              * last keyed one */
-            const slot_t *c = r->s[r->cursor];
+            const slot_t *c = r->s[from];
             double d = rt_key_seconds(r, n->key, c->key);
             double step = c->dur > 0 ? c->dur : 1.0 / r->fps;
-            int j = (int)floor(d / step + 0.5);
-            if (j >= 1 && r->cursor + j <= r->sec_end && !r->s[r->cursor + j]->key_valid && !r->s[r->cursor + j]->extra) {
-                i = r->cursor + j;
+            int j = from + (int)floor(d / step + 0.5);
+            if (j > r->cursor && j <= r->sec_end && !r->s[j]->key_valid && !r->s[j]->extra) {
+                i = j;
                 r->s[i]->key = n->key;
                 r->s[i]->key_valid = 1;
             }
@@ -2169,7 +2566,7 @@ static int reread_slot(pin_retry_t *r, slot_t *n)
         rt_slot_free(n);
         return 0;
     }
-    if (!r->hdv && n->key_valid && r->reenc != 1 && other_picture(&r->s[i]->print, &n->print)) {
+    if (!r->hdv && n->key_valid && ((r->reenc != 1 && other_picture(&r->s[i]->print, &n->print)) || other_time_at(r, n, r->s[i]->pos))) {
         /* What is read is not what is held there: never merged. Several in a row: this is another place, with the same timecodes. */
         rt_slot_free(n);
         if (++r->alien_n >= ALIEN_UNITS)
@@ -2240,24 +2637,35 @@ static int stray_is_new(pin_retry_t *r, int key_valid, int64_t key, const pin_pr
     pin_tapemap_place_t q;
     const double d = r->stray_valid && key_valid ? rt_key_seconds(r, key, r->stray_key) : -1;
     const int follows = d > 0 && d <= (r->hdv ? 1.0 : 2.5 / r->fps);
-    const int fresh = usable && key_valid && print->n && !r->print_doubt && r->map && !pin_tapemap_by_print(r->map, print, 1, -1, r->pos, r->pos, &q);
+    const int tells = usable && key_valid && print->n && !r->print_doubt && r->map;
+    const int seen = tells && pin_tapemap_by_print(r->map, print, 1, -1, r->pos, r->pos, &q);
     r->stray_key = key;
-    r->stray_valid = key_valid;
-    if (!fresh || !r->nw_n || r->nw_lost) {
-        r->fresh_n = 0;
+    r->stray_valid = key_valid && !(seen && q.places == 1);
+    if (!r->stray_valid || !r->nw_n || r->nw_lost) {
+        r->stray_valid = r->fresh_n = 0;
         return 0;
     }
-    if (!follows || !r->fresh_n) {
+    if (!follows) {
         r->nw_from = nw_last(r);
-        r->fresh_n = 1;
-        return 0;
+        r->fresh_n = 0;
     }
+    if (!tells || seen)     /* (says nothing, a still or black picture: what comes after it without a break does) */
+        return 0;
     if (++r->fresh_n * dur < 0.9)
         return 0;
     rt_rlog(r, "retry: the re-read is at the end of what is held, and another recording begins there: new tape from its first %s on\n",
             r->hdv ? "GOP" : "frame");
     reread_past(r, now);
     return 1;
+}
+
+/* The first unit after the way back, or after a section: new tape. Unless the deck jumped just there, to tape read before (one that rewound by itself at the
+ * tape's end): rt_replays() looks at what comes from here on. */
+static void append_first(pin_retry_t *r, const pin_retry_unit_t *u, double now)
+{
+    r->replay_hits = 0;
+    rt_replays(r, u, now);
+    rt_append_live(r, u, now);
 }
 
 void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
@@ -2272,7 +2680,7 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
     if (seeking && r->joining && !r->join_wait && r->ver_ok)
         nw_add(r, u, now);
     const int at_end = !seeking && r->phase == PIN_RETRY_REREADING && r->matched && r->ver_ok && !r->ext && !r->join_pass && r->cursor >= 0 &&
-                       r->cursor < r->n && r->sec_end == r->n - 1 && r->s[r->sec_end]->pos - r->s[r->cursor]->pos < 2.0;
+                       r->cursor < r->n && r->sec_end == r->n - 1 && r->s[r->sec_end]->pos - r->s[r->cursor]->pos < NEAR_END_S;
     /* Where the tape is hardly readable the re-read loses its place before the end. But the deck plays on: after as much tape as is left of what is held,
      * it is past it. */
     if (!r->hdv && !seeking)
@@ -2298,7 +2706,7 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
                 if (past == 1)
                     rt_slot_free(n);
                 r->prev_len = 0;
-                rt_append_live(r, u, now);
+                append_first(r, u, now);
             } else if (r->phase == PIN_RETRY_REREADING) {
                 rt_reread_covered(r, now);
             }
@@ -2312,6 +2720,9 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
         past = reread_slot(r, n);
         if (at_end && !past && r->stray && stray_is_new(r, kv, key, &print, usable, dur, now))
             return;
+        /* the first frame after what is held goes on from one that was dropped, for not going on from there: both are new tape */
+        const double on = r->stray_valid && kv ? rt_key_seconds(r, key, r->stray_key) : -1;
+        const int begun = at_end && past && on > 0 && on <= 2.5 / r->fps && r->nw_n && !r->nw_lost;
         if (!r->stray)
             r->fresh_n = r->stray_valid = 0;
         if (r->lost_place) {
@@ -2320,6 +2731,7 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
             wind_again(r, now, pin_dm_where(&r->dm, now, NULL, NULL), "the place cannot be told from another with the same timecodes");
             return;
         }
+        r->nowhere = r->cursor > was ? 0 : r->nowhere + !past;
         if (r->cursor > was) {
             r->prog_t = now;
             rt_verified(r, now, r->s[r->cursor]->pos + r->s[r->cursor]->dur);
@@ -2348,6 +2760,10 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
             r->sec_end = r->cursor = r->n - 1;
             return;
         }
+        if (begun && !rt_sound_wants_more(r)) {
+            reread_past(r, now);
+            return;
+        }
         if (rt_sound_wants_more(r)) {
             /* new tape, after the section: it goes live, and its sound is that of the section's end */
             r->run_on++;
@@ -2359,7 +2775,7 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
         if (r->phase == PIN_RETRY_REWINDING) {
             aside_add(r, u, now);
         } else {
-            rt_append_live(r, u, now);
+            append_first(r, u, now);
             rt_holding_check(r, now, 0.0);
         }
         return;
@@ -2385,10 +2801,11 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
         } else {
             const int was = r->cursor;
             const pin_print_t print = g->print;
-            const int kv = g->key_valid, usable = !g->damaged;
+            const int kv = g->key_valid, usable = !g->damaged, pics = g->pics;
             const int64_t key = g->key;
             const double dur = g->dur;
             past = reread_slot(r, g);
+            r->nowhere = r->cursor > was ? 0 : r->nowhere + (past ? 0 : (unsigned)pics);
             if (r->cursor > was) {
                 r->prog_t = now;
                 rt_verified(r, now, r->s[r->cursor]->pos + r->s[r->cursor]->dur);
@@ -2401,6 +2818,14 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
                 r->fresh_n = r->stray_valid = 0;
         }
         if (past) {
+            const int cut = at_end && !r->nw_lost ? nw_after_cut(r) : -1;
+            if (cut >= 0) {
+                /* the recording after the held one began in the middle of a GOP: from there on */
+                r->nw_from = cut;
+                rt_slot_free(g);
+                reread_past(r, now);
+                return;
+            }
             if (r->phase == PIN_RETRY_REREADING)
                 rt_attempt_end(r, now, 1);
             if (r->phase == PIN_RETRY_REWINDING) {
@@ -2419,10 +2844,12 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
                 else
                     rt_judge_slot(r, r->n - 1, now);
             }
-            rt_append_live(r, u, now);
+            append_first(r, u, now);
             rt_holding_check(r, now, 0.0);
             return;
         }
+        if (!r->fresh_n)
+            r->nw_cut = -1;     /* (that GOP was not the first of new tape) */
         if (r->phase == PIN_RETRY_REREADING)
             rt_reread_covered(r, now);
         if (r->phase == PIN_RETRY_REWINDING)
@@ -2431,13 +2858,18 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
     /* (pictures lost in transit just before this one: the GOP is the same, with a hole) */
     const double on = r->pend && u->dts_valid && r->pend->ldts_valid ? rt_key_seconds(r, u->dts, r->pend->ldts) : 0;
     const int hole = u->lost_before && !u->opens_gop && on > 0 && on < 1.0;
-    if (r->pend && u->dts_valid && r->pend->ldts_valid && !hole && !rt_dts_follows(r, r->pend->ldts, u->dts)) {
+    if (r->pend && u->dts_valid && r->pend->ldts_valid && !hole && !rt_dts_follows(r, r->pend->ldts, u->dts, r->pend->ldts_ago)) {
         /* the deck jumped (a stale picture, the wind taking effect): what was assembled is not
          * one stretch of tape */
         rt_slot_free(r->pend);
         r->pend = NULL;
-        if (!u->opens_gop)
+        if (!u->opens_gop) {
+            int i = r->nw_n - 2;        /* (with what came of the GOP before the jump) */
+            while (i > 0 && !r->nw[i].u.opens_gop)
+                i--;
+            r->nw_cut = i >= 0 ? i : r->nw_n - 1;
             return;
+        }
     }
     if (!r->pend) {
         if (!u->opens_gop)
@@ -2458,6 +2890,9 @@ void rt_reread_push(pin_retry_t *r, const pin_retry_unit_t *u, double now)
     if (u->dts_valid) {
         r->pend->ldts_valid = 1;
         r->pend->ldts = u->dts;
+        r->pend->ldts_ago = 0;
+    } else if (u->picture) {
+        r->pend->ldts_ago++;
     }
 }
 

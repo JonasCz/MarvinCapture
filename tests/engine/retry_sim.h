@@ -89,6 +89,9 @@ typedef struct {
                                    searches on (the NV-GS17 of 2026-12-18) */
     /* edges of recordings */
     int key_jump_at, key_jump;  /* from this frame on the timecode jumps by key_jump frames */
+    enum { CLOCK_RUNS, CLOCK_NOW, CLOCK_STUCK, CLOCK_RESETS, CLOCK_NONE } clock;    /* the DV recording clock: the camera's; the time of day, not the
+                                   tape's; always the same; the same again at the start of every recording (its battery is empty); none */
+    int clock_reset_at;         /* ... it starts again at this frame, while the timecode goes on */
     int clock_jump_at;          /* from this frame on the DV recording clock is an hour later */
     int garble_at;              /* this frame's timecode is garbage on its first read */
     int grow;                   /* the end of the recording: partial frames after the last one,
@@ -126,14 +129,18 @@ typedef struct {
     int trick_dts;              /* the DTS of search pictures: 0 runs on, 1 starts at 0, 2 starts at 0 with PLAY (HV10) */
     int trick;                  /* HDV: while it winds back, and until it plays again, the deck sends search pictures whose
                                    DTS runs on from the last one played (Sony HDR-HC1E) */
+    int fresh;                  /* HDV: the data of a picture are others on every read */
+    int misread_at;             /* HDV: the first read has other data in the GOP from this picture on, and no sign of damage (0: none) */
     int no_tc;                  /* never answers TIME CODE */
     int play_unanswered;        /* PLAY after a wind works, but its answer never comes: told 3 s later */
     int tc_session;             /* TIME CODE as the session asks for it: every 0.4 s while a retry winds, else only for HDV without gop_tc */
     int gop_tc;                 /* HDV: the stream has the tape's timecode */
     int says_winding;           /* its TRANSPORT STATE says that it winds back, a second late */
+    int says_stopped;           /* its TRANSPORT STATE says that it is stopped while it plays (NV-GS17) */
     int stuck_play;             /* so many PLAYs are taken but the deck shows search pictures for 60 s more */
 
     int quit_at;                /* it stops by itself, once, as it reads this frame for the second time */
+    double slow_pause_s;        /* it pauses by itself, once, after so long in slow play (0: never) */
 
     /* ---- the knobs of the random decks (test_pin_retry_decks.c); all 0: off, and the deck behaves as above ---- */
     int strict;                 /* stricter physics and checks: DV search pictures are put together from several frames, the
@@ -189,6 +196,16 @@ static int64_t tape_key(const tape_t *t, int k)
     if (t->nrec)
         return k - t->rec_at[tape_rec(t, k)];
     return KEY_BASE + k + (t->key_jump_at && k >= t->key_jump_at ? t->key_jump : 0);
+}
+
+static int64_t tape_clock(const tape_t *t, int k, double now)
+{
+    const int rec = tape_rec(t, k), reset = t->clock_reset_at && k >= t->clock_reset_at;
+    if (t->clock == CLOCK_STUCK)
+        return 1000000;
+    if (t->clock == CLOCK_RESETS || reset)
+        return 1000000 + (k - (reset ? t->clock_reset_at : t->nrec ? t->rec_at[rec] : 0)) / 25;
+    return 1000000 + (t->clock == CLOCK_NOW ? (int)now : k / 25) + (t->clock_jump_at && k >= t->clock_jump_at ? 3600 : 0) + (int64_t)rec * 86400;
 }
 
 #define DTS_BASE (INT64_C(90000) * 5000)   /* the camera's clock at the tape's start */
@@ -546,6 +563,7 @@ static pin_retry_learned_t g_learned;
 static int g_stops;                 /* STOPs the engine sent in the last run() */
 static int g_found;                 /* the slow mode found, at the end of the last run() */
 static double g_total_s;            /* how long the last run() took, s */
+static unsigned g_phases;            /* the phases the last run() reported, 1 << pin_retry_phase_t */
 static double g_idle_held;          /* the most tape held in the last run() with no section open */
 static double g_stop_play_gap;      /* the shortest time from such a STOP to the PLAY after it */
 static int g_unfinished;            /* the last run() did not come to an end (tape_t.max_s) */
@@ -622,7 +640,7 @@ static void deck_cmd(const tape_t *t, deck_t *d, const cmd_t *c, double now, inf
         }
     }
     if (a == PIN_RETRY_ACT_PLAY_ON) {
-        if (!t->self_p && !t->ignore_p && !t->late_p && !t->reset_p)
+        if (!t->self_p && !t->ignore_p && !t->late_p && !t->reset_p && !(t->slow_pause_s < 0))
             CHECK(d->slow || d->slow_at > 0 || d->slow_wait, "back to normal speed only from slow play");
         if (t->slow_tape) {
             d->slow_at = now + 0.3;
@@ -807,6 +825,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     int winds_now = 0;
     g_stops = 0;
     g_idle_held = 0;
+    g_phases = 0;
     g_stop_play_gap = 1e9;
     t->extra = t->grow;
     static inflight_t q[4096];
@@ -871,6 +890,11 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         if (d.state == 1) {
             if (d.slow && d.trial_left > 0)
                 d.trial_left -= dt;
+            if (t->slow_pause_s > 0 && d.slow && now - d.slow_t > t->slow_pause_s) {
+                t->slow_pause_s = -1;
+                d.state = d.want = DECK_PAUSE;
+                d.slow = 0;
+            }
             d.mode_t += dt;
             d.p += FPS * dt * (!d.slow ? 1.0 : t->modes ? t->mode_rate[d.mode] : t->slow_rate);
             while (d.next <= (int)floor(d.p)) {
@@ -1062,9 +1086,8 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                     }
                     if (k == t->garble_at && t->garble_at && t->reads[k] <= 1)
                         u.key = KEY_BASE + 77777;
-                    u.clock_valid = 1;
-                    u.clock = 1000000 + k / 25 + (t->clock_jump_at && k >= t->clock_jump_at ? 3600 : 0) +
-                              (int64_t)tape_rec(t, k) * 86400;
+                    u.clock_valid = t->clock != CLOCK_NONE;
+                    u.clock = tape_clock(t, k, now);
                 } else {
                     memset(frame, 0xFF, 188);
                     frame[0] = 0x47;
@@ -1080,7 +1103,9 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                     const int still = k != JUNK && t->still[k];
                     make_hdv(frame, still ? STILL_NUMBER : k,
                              k == JUNK ? 0x80000000u + (uint32_t)(f->dts / 3600) + (uint32_t)(f->cc * 7919)
-                                       : still ? 0x40000000u + (uint32_t)(k % GOP) : (uint32_t)k);
+                                       : still ? 0x40000000u + (uint32_t)(k % GOP)
+                                       : (uint32_t)k + (t->fresh ? (uint32_t)t->reads[k] << 20 : 0) +
+                                         (t->misread_at && k / GOP == t->misread_at / GOP && t->reads[k] == 1 ? 1u << 18 : 0));
                     u.hdv = 1;
                     u.data = frame;
                     u.len = 188;
@@ -1175,7 +1200,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         if (now >= d.poll_t) {      /* TRANSPORT STATE, once a second */
             d.poll_t += 1.0;
             const int m = t->early_state && is_wind(d.want) && now - d.rew_t > 0.5 ? d.want : d.state;
-            d.state_said = m == DECK_STOP ? PIN_RETRY_DECK_STOPPED : m == DECK_PLAY ? PIN_RETRY_DECK_PLAYING
+            d.state_said = m == DECK_STOP ? PIN_RETRY_DECK_STOPPED : m == DECK_PLAY ? (t->says_stopped ? PIN_RETRY_DECK_STOPPED : PIN_RETRY_DECK_PLAYING)
                          : is_back(m) ? PIN_RETRY_DECK_BACK : is_fwd(m) ? PIN_RETRY_DECK_FORWARD : PIN_RETRY_DECK_PAUSED;
             d.state_t = now;
         }
@@ -1255,6 +1280,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         {
             pin_retry_stats_t hs;
             pin_retry_get_stats(r, &hs);
+            g_phases |= 1u << hs.phase;
             if (hs.phase == PIN_RETRY_IDLE && !hs.waiting && hs.held_s > g_idle_held)
                 g_idle_held = hs.held_s;
         }

@@ -28,8 +28,9 @@
 #define TC_TOL_S 3.0       /* the TIME CODE answer lags */
 #define LOST_S 10.0        /* so far ahead a key may be where units were lost */
 #define RUN_UNITS 3
+#define CLOCK_NEAR_S 30.0  /* so far from a unit without a clock its neighbours' are looked for */
 
-enum { F_KEY = 1, F_KEYOK = 2, F_TC = 4, F_TCOK = 8, F_PRINT = 16 };
+enum { F_KEY = 1, F_KEYOK = 2, F_TC = 4, F_TCOK = 8, F_PRINT = 16, F_CLOCK = 32 };
 enum { LANE_KEY, LANE_TC, LANES };
 
 /* The run state of one of the two values (key, TIME CODE). */
@@ -51,6 +52,7 @@ struct pin_tapemap {
     int stale;              /* the runs are to be worked out again (settle()) */
     double *pos, *dur;
     uint8_t *flags;
+    int64_t *clock;
     lane_t lane[LANES];
     uint32_t *prints;       /* cap * print_n */
     int print_n;
@@ -256,6 +258,7 @@ void pin_tapemap_free(pin_tapemap_t *m)
     free(m->pos);
     free(m->dur);
     free(m->flags);
+    free(m->clock);
     free(m->prints);
     for (int k = 0; k < LANES; k++) {
         free(m->lane[k].val);
@@ -266,7 +269,7 @@ void pin_tapemap_free(pin_tapemap_t *m)
 
 size_t pin_tapemap_bytes(const pin_tapemap_t *m)
 {
-    size_t unit = sizeof(*m->pos) + sizeof(*m->dur) + sizeof(*m->flags) +
+    size_t unit = sizeof(*m->pos) + sizeof(*m->dur) + sizeof(*m->flags) + sizeof(*m->clock) +
                   LANES * (sizeof(int64_t) + sizeof(int32_t)) + (size_t)m->print_n * sizeof(uint32_t);
     return sizeof(*m) + (size_t)m->cap * unit;
 }
@@ -296,7 +299,7 @@ static int reserve(pin_tapemap_t *m)
         return 0;
     size_t cap = m->cap ? (size_t)m->cap * 2 : 1024;
     if (grow(&m->pos, cap, sizeof(*m->pos)) || grow(&m->dur, cap, sizeof(*m->dur)) ||
-        grow(&m->flags, cap, sizeof(*m->flags)))
+        grow(&m->flags, cap, sizeof(*m->flags)) || grow(&m->clock, cap, sizeof(*m->clock)))
         return -1;
     for (int k = 0; k < LANES; k++)
         if (grow(&m->lane[k].val, cap, sizeof(int64_t)) || grow(&m->lane[k].run, cap, sizeof(int32_t)))
@@ -347,6 +350,7 @@ int pin_tapemap_insert(pin_tapemap_t *m, const pin_tapemap_unit_t *u)
         OPEN_GAP(m->pos, 1);
         OPEN_GAP(m->dur, 1);
         OPEN_GAP(m->flags, 1);
+        OPEN_GAP(m->clock, 1);
         for (int k = 0; k < LANES; k++)
             OPEN_GAP(m->lane[k].val, 1);
         if (m->print_n)
@@ -355,7 +359,8 @@ int pin_tapemap_insert(pin_tapemap_t *m, const pin_tapemap_unit_t *u)
     m->count++;
     m->pos[i] = u->pos;
     m->dur[i] = u->dur;
-    m->flags[i] = (uint8_t)((u->key_valid ? F_KEY : 0) | (u->tc_valid ? F_TC : 0));
+    m->flags[i] = (uint8_t)((u->key_valid ? F_KEY : 0) | (u->tc_valid ? F_TC : 0) | (u->clock_valid ? F_CLOCK : 0));
+    m->clock[i] = u->clock;
     m->lane[LANE_KEY].val[i] = u->key;
     m->lane[LANE_TC].val[i] = u->tc;
     if (m->print_n) {
@@ -435,6 +440,7 @@ void pin_tapemap_remove(pin_tapemap_t *m, double from, double to)
     CLOSE_GAP(m->pos, 1);
     CLOSE_GAP(m->dur, 1);
     CLOSE_GAP(m->flags, 1);
+    CLOSE_GAP(m->clock, 1);
     for (int k = 0; k < LANES; k++)
         CLOSE_GAP(m->lane[k].val, 1);
     if (m->print_n)
@@ -494,6 +500,31 @@ int pin_tapemap_print_at(const pin_tapemap_t *m, double pos, pin_print_t *out)
     out->n = m->print_n;
     memcpy(out->h, m->prints + (size_t)i * (size_t)m->print_n, (size_t)m->print_n * sizeof(uint32_t));
     return 1;
+}
+
+int pin_tapemap_clock_fits(const pin_tapemap_t *m, double pos, int64_t clock, double tol)
+{
+    settle(m);
+    const int i = unit_at(m, pos);
+    if (i < 0)
+        return -1;
+    if (m->flags[i] & F_CLOCK)
+        return dist((double)m->clock[i], (double)clock) <= tol;
+    const int32_t *run = m->lane[LANE_KEY].run;
+    int a = i - 1, b = i + 1;
+    while (a >= 0 && run[a] == run[i] && !(m->flags[a] & F_CLOCK) && pos - m->pos[a] < CLOCK_NEAR_S)
+        a--;
+    while (b < m->count && run[b] == run[i] && !(m->flags[b] & F_CLOCK) && m->pos[b] - pos < CLOCK_NEAR_S)
+        b++;
+    const int before = a >= 0 && run[a] == run[i] && (m->flags[a] & F_CLOCK), after = b < m->count && run[b] == run[i] && (m->flags[b] & F_CLOCK);
+    if (!before && !after)
+        return -1;
+    /* (between two of them the camera may have been off: any time between; else it ran on) */
+    const double lo = before ? (double)m->clock[a] : (double)m->clock[b] - (m->pos[b] - pos),
+                 hi = after ? (double)m->clock[b] : (double)m->clock[a] + (pos - m->pos[a]);
+    if (hi < lo)
+        return -1;      /* (the camera's clock started again somewhere between them) */
+    return (double)clock >= lo - tol && (double)clock <= hi + tol;
 }
 
 int pin_tapemap_tc_at(const pin_tapemap_t *m, double pos, int64_t *tc)

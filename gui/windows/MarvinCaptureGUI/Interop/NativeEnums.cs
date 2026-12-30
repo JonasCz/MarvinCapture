@@ -272,6 +272,7 @@ public enum PinRetryPhase : int
     Idle = 0,
     Holding,
     Rewinding,
+    Forwarding,
     Seeking,
     Rereading,
 }

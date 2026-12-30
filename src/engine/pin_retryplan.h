@@ -26,7 +26,7 @@
  *
  *   Tape that plays while places are held costs nothing: it has to play anyway.
  *
- *   cost = time + wear, wear = 0.2 x seconds the heads touch tape in retries + 5 x changes of direction + 2 x other changes +
+ *   cost = time + wear, wear = 0.2 x seconds the heads touch tape in retries + 10 x changes of direction + 2 x other changes +
  *   30 x unthreading (STOP, REW, FF). The numbers are guesses: they only decide between plans that take about the same time.
  */
 
@@ -38,7 +38,7 @@ extern "C" {
 #endif
 
 #define PIN_PLAN_WEAR_HEADS 0.2
-#define PIN_PLAN_WEAR_TURN 5.0
+#define PIN_PLAN_WEAR_TURN 10.0
 #define PIN_PLAN_WEAR_OTHER 2.0
 #define PIN_PLAN_WEAR_THREAD 30.0
 
@@ -73,10 +73,17 @@ pin_plan_cost_t pin_plan_visit(const pin_plan_deck_t *d, double bad);
 /* A sweep over n places with n - 1 gaps between them, `bad` seconds of damage each. */
 pin_plan_cost_t pin_plan_sweep(const pin_plan_deck_t *d, const double *gaps, int n, double bad);
 
-/* How much clean tape after the last damaged place to wait for the next one, before going back: the wait (between lo and hi) for
- * which the mean cost of a place is least, if the distances to come are like the last n (gaps[]; the newest last). Tape waited for in vain has to be
- * passed twice more. With fewer than 3 known: lo (one bad spot is re-read at once). */
+/* How much clean tape after the last damaged place to wait for the next one, before going back: the wait (between lo and hi) with the least expected
+ * cost. How far off the next place is, is taken to be like the last n distances (gaps[]; the newest last), but not quite; the fewer are known, the
+ * more it can be anything from half a second to an hour. A place that comes while it waits is read in the same sweep; tape waited for in vain has
+ * to be passed twice more. lo where there is no way back. */
 double pin_plan_hold(const pin_plan_deck_t *d, const double *gaps, int n, double bad, double lo, double hi);
+
+/* The same, and what it was chosen for: the expected cost of the wait, and of going back after lo. Both 0 where there was nothing to choose. */
+typedef struct {
+    double cost, at_once;
+} pin_plan_wait_t;
+double pin_plan_hold_why(const pin_plan_deck_t *d, const double *gaps, int n, double bad, double lo, double hi, pin_plan_wait_t *why);
 
 #ifdef __cplusplus
 }

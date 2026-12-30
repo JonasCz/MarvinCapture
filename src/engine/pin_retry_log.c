@@ -367,6 +367,31 @@ void pin_retry_log_totals(const pin_retry_t *r)
                  q->by_way[i].mended);
 }
 
+/* The section needs no more reading, or gets none: the way to the end of what is held begins, from tape position `from` (< 0: not known). */
+void rt_return_begin(pin_retry_t *r, double now, double from)
+{
+    if (r->ret_t > 0)
+        return;     /* (another way there) */
+    r->ret_t = now;
+    r->ret_from = from;
+    r->ret_winds = 0;
+}
+
+/* ... and is over: the deck plays there. */
+void rt_return_log(pin_retry_t *r, double now)
+{
+    if (r->ret_t <= 0)
+        return;
+    char from[40] = "", how[120] = "played", w[16];
+    if (r->ret_from >= 0)
+        snprintf(from, sizeof(from), " from %.1f s", r->ret_from);
+    if (r->ret_winds)
+        snprintf(how, sizeof(how), "%d wind(s), by %s, landed %.1f s %s it", r->ret_winds, rt_way_name(r->ret_way, w, sizeof(w)),
+                 fabs(r->pos - r->ret_land), r->ret_land <= r->pos ? "before" : "after");
+    rt_rlog(r, "retry: at the end of what is held, %.1f s of tape,%s in %.1f s: %s\n", r->pos, from, now - r->ret_t, how);
+    r->ret_t = 0;
+}
+
 /* A landing measured, for the totals (err as in learn_spread()). */
 void rt_landing_note(pin_retry_t *r, double err, int late)
 {

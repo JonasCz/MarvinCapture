@@ -167,8 +167,14 @@ static void test_remove_and_at(void)
         pin_tapemap_unit_t u = unit(i, i == 50 ? -1 : i == 60 ? 9000 : i < 200 ? i : i - 200);
         if (i == 250)
             u.print = pr;
+        u.clock_valid = i != 251;
+        u.clock = 1000 + i;
         pin_tapemap_add(m, &u);
     }
+    CHECK(pin_tapemap_clock_fits(m, AT(250), 1253, 5) == 1 && pin_tapemap_clock_fits(m, AT(250), 1244, 5) == 0 &&
+          pin_tapemap_clock_fits(m, AT(500), 1250, 5) == -1, "clock_fits");
+    CHECK(pin_tapemap_clock_fits(m, AT(251), 1251, 1) == 1 && pin_tapemap_clock_fits(m, AT(251), 1254, 1) == 0 &&
+          pin_tapemap_clock_fits(m, AT(251), 1248, 1) == 0, "... of a unit without one: between its neighbours");
     CHECK(pin_tapemap_run_at(m, AT(10)) == 0 && pin_tapemap_run_at(m, AT(250)) == 1, "run_at");
     CHECK(pin_tapemap_run_at(m, AT(400)) == -1 && pin_tapemap_run_at(m, -1) == -1, "run_at outside");
     CHECK(pin_tapemap_key_at(m, AT(10), &v) && v == 10, "key_at");
@@ -181,6 +187,17 @@ static void test_remove_and_at(void)
     CHECK(pin_tapemap_run_at(m, AT(110)) == 0 && pin_tapemap_key_at(m, AT(110), &v) && v == 110, "in the hole");
     CHECK(pin_tapemap_by_key(m, 130, 0, AT(199), 0, 0, &at) && near_to(at.pos, AT(130)), "positions stay");
     CHECK(pin_tapemap_by_print(m, &pr, 1, 0, 1e9, 0, &at) && near_to(at.pos, AT(250)), "prints move along");
+    CHECK(pin_tapemap_clock_fits(m, AT(250), 1250, 1) == 1 && pin_tapemap_clock_fits(m, AT(110), 1110, 1) == -1, "clocks too");
+    {   /* the camera's clock started again between two units, the timecode went on: nothing is known of the damaged one there */
+        pin_tapemap_t *c = pin_tapemap_new(FPS, 0, FPS);
+        for (int i = 0; i < 3; i++) {
+            pin_tapemap_unit_t v2 = { .pos = AT(i), .dur = 0.04, .key_valid = 1, .key = i, .clock_valid = i != 1, .clock = i ? 1000 : 5000 };
+            pin_tapemap_add(c, &v2);
+        }
+        CHECK(pin_tapemap_clock_fits(c, AT(1), 5000, 5) == -1 && pin_tapemap_clock_fits(c, AT(1), 1000, 5) == -1, "a clock that started again");
+        CHECK(pin_tapemap_clock_fits(c, AT(2), 1000, 5) == 1 && pin_tapemap_clock_fits(c, AT(2), 5000, 5) == 0, "... after it");
+        pin_tapemap_free(c);
+    }
     pin_tapemap_remove(m, AT(200) - 0.001, 1e9);
     CHECK(pin_tapemap_runs(m) == 1 && near_to(pin_tapemap_end(m), AT(200)), "a whole run removed");
     add(m, 200, 0);

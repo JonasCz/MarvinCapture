@@ -74,27 +74,48 @@ The retry of bad sections was rebuilt after [retry-deck-model.md](retry-deck-mod
 - **On a real deck** (Sony DSR on the 700-USB, 2026-12-29, one short tape with DV and unreadable HDV recordings): reverse
   search, landing, joining, unreadable stretches and the end of the recording work. The last run: 4 winds, all found by the
   first, 2:52 of tape, 16 frames missing. Damage that a re-read mends completely was not on that tape. **Not tried on any
-  deck:** REW with the new engine, forward search and FF, the pauses, most fallbacks, giving up and waiting, HDV. The wear
-  numbers are guesses. Picture fingerprints on the HV10: whether two HDV reads are bit-identical there is not known.
+  deck:** REW with the new engine, FF, the pauses, most fallbacks, giving up and waiting, HDV. Forward search: 5 landings on a ZR85
+  (2026-12-29), at most 0.5 s off. Picture fingerprints on the HV10: whether two HDV reads are bit-identical there is not known.
+- **Before a release, on real decks:** the wait by expected cost, the return by search or FF
+  ([retry.md](../retry.md#when-it-goes-back)), the HDV clock rule and the way back out of the next recording
+  ([retry.md](../retry.md#finding-the-place)) ran only on the simulated deck. One dirty tape each on the ZR85 or MV890 with slow re-reads
+  (`--retry-slow`) and on the HDR-HC1E (HDV): every frame once, landings of the return, no search pictures in the file.
+  In the log: `grep -E "bad place at|at the end of what is held|landed"`. More: [retry-hold-plan.md](retry-hold-plan.md).
+- The wear numbers are guesses, the 10 for a change of direction a preference. No source for real ones is known.
+- Periodic errors with slow re-reads: less time in retries (-21 % with the prototype), but about twice the winds back (67 for 31).
+  Accepted for now (owner, 2026-12-30).
 - `--seek 00:02:20:00` from that tape's start failed ("the tape ends at 00:00:19:13"): FF in the damaged part. Not looked into.
 - HDV: where another recording begins whose clock is up to 10 minutes ahead, right after a re-read, the difference is
   reported as missing though nothing is.
 - `pin_retry_cfg_t.gentle` (wear counts three times) is in the engine; no option offers it.
 - The deck model is kept per session, not stored per camera.
-- Random decks that still fail (`test_pin_retry_decks`, `LEFT` has the ones of the ctest shards):
-  Measured 2026-12-29 (`test_pin_retry_decks 80 S`, S = first seed + 0, 1000 .. 13000; 1120 decks each), failures with
-  quirks the code knew / one or two new ones / hostile decks (they must only end):
+- **Random decks that still fail** (`test_pin_retry_decks 1 SEED` shows one), of the seeds 0-3999 and 20000-20799: 26, where the
+  engine of before 2026-12-30 had 61 (0-1023: 13 -> 7, 1024-3999: 38 -> 15, 20000-20799: 10 -> 4).
+  - 177 (DV slow, does things by itself): 2 frames missing at a cut between two recordings that both start at 00:00:00:00. Not reported.
+  - 664, 689 (HDV): 2 and 4 pictures missing at a recording change inside a GOP.
+  - 757 (DV, whole tape: 175 frames doubled or out of order), 795 (DV slow, whole tape: the run does not end): diagnosed at least in part, not fixed.
+  - Decks that die or cannot rewind, with dropouts: 217, 487, 1495, 2365, 2994, 3127, 3433, and 3991, which failed only
+    after the change (dies in the middle of a sweep, the dropouts are not re-read).
+  - Not looked into: 1273, 1481, 1490, 1833, 1954, 2931, 3471, 3846, 3918, 20223, 20701, 20771, 20780.
+  - Tape missing, but the engine says 0: 177, 1954, 2365, 2994, 3127, 3433, 3918.
+- Other random decks, measured 2026-12-29 and not again as a whole since (`test_pin_retry_decks 80 S`, S = first seed + 0, 1000 .. 13000;
+  1120 decks each), failures with quirks the code knew / one or two new ones / hostile decks (they must only end):
 
-  | First seed | Before the rebuild | After the review | Now |
+  | First seed | Before the rebuild | After the review | 2026-12-29 |
   |---|---|---|---|
   | 100000 (tuned with) | 104 / 139 / 6 | 5 / 7 / 0 | 2 / 2 / 0 |
   | 900000 | 116 / 107 / 3 | 8 / 15 / 1 | 6 / 6 / 0 |
   | 1600000 | | 2 / 18 / 0 | 1 / 11 / 0 |
   | 1700000 | | 6 / 14 / 0 | 5 / 11 / 0 |
 
-  Left, large: 1712021 (HDV, 6192 pictures missing, reported), 1303057 (a deck without TRANSPORT STATE that ignores a search
-  before blank tape), 1709053 and 1709065 (black or re-encoded pictures and recordings that all start at 00:00:00:00:
-  nothing tells the places apart). In the shards: 51.
+  Of the large ones 1712021, 1303057, 1709053 and 1709065 pass now.
+- Of 3000 random decks not used for tuning (40000-42999) 23 fail, where the engine of before 2026-12-30 had 41. Failing only after the
+  change: 40691, 40817 (HDV search pictures in the file: the deck goes dead, or ignores commands), 41097, 41843, 42411, 42509, 42925 (tape
+  missing). Fewer reported than missing: 41097 (0 of 1), 42411 (135 of 1210), 42509 (9 of 31).
+- A re-encoding camera and recordings with the same timecodes: tape of another recording can still be appended past the end of what is
+  held, where there is no date to compare with (45411, 35859). Without a usable date (none, always the same, or starting
+  again at every power-on) only the timecode and what a wind can reach tell recordings apart; 6048 such and other tapes with a retry
+  at a recording change lost nothing.
 - Tried and measured, not taken: a time limit on every step of the way back (gives up what would have been found), one
   blind wind only, keeping what was seen after a wind command in the tape map (more doubled frames on fresh decks), STOP
   after 2.5 s instead of 5 s when a deck winds on after PLAY (no gain).
@@ -108,7 +129,7 @@ The retry of bad sections was rebuilt after [retry-deck-model.md](retry-deck-mod
   the tape's real end; that costs a few seconds there.
 - From the review of 2026-12-29 (Fable), left as they are:
   - `reread_slot()` takes a key later than the section's last as "past the section" even in the middle of one that
-    spans recordings; `rt_replays()` decides on one picture (the design asked for 3). Neither was seen to go wrong.
+    spans recordings. Not seen to go wrong.
   - A wind command that waits for the answer to another is planned from where the deck was when it was asked for.
   - For DV `tc_lag` is never learned (TIME CODE is not asked while it plays); the lag ends up in the run-on.
   - A deck that takes all 7 searches and plays on costs 7 x 7 s at the first section of every capture.

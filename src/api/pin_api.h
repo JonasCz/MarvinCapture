@@ -1028,6 +1028,7 @@ typedef enum {
     PIN_RETRY_PHASE_IDLE = 0,       /* passing frames through (held about a second) */
     PIN_RETRY_PHASE_HOLDING,        /* damage seen: holding the section until it ends */
     PIN_RETRY_PHASE_REWINDING,      /* winding back to the section */
+    PIN_RETRY_PHASE_FORWARDING,     /* winding forward over good tape */
     PIN_RETRY_PHASE_SEEKING,        /* playing toward the section */
     PIN_RETRY_PHASE_REREADING,      /* reading the section again, mending it */
 } pin_retry_state_t;
@@ -2405,6 +2406,7 @@ PIN_API int pin_format_status_short(const pin_status_snapshot_t *st, int behind_
  *   holding:    "Errors found: keeping 8s to re-read, 5 bad frames" (HDV, which counts GOPs, just "5 bad")
  *               (whole tape: "Errors found: keeping 12m30s to re-read at the end, 5 bad frames")
  *   rewinding:  "Retry 1/3: rewinding 14s, 5 bad frames"
+ *   forwarding: "Retry 1/3: winding forward, 5 bad frames"
  *   seeking:    "Retry 1/3: finding the section", and with slow play ", then slow 2 (0.33x)" (at normal
  *               speed until there) / " at slow 2 (0.33x)" / ", trying slow 2"
  *   re-reading: "Retry 2/3: re-reading 14s at slow 2 (0.33x), 5 bad frames left" / "... 14s, trying slow 2, ..."

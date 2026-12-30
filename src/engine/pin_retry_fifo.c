@@ -80,14 +80,14 @@ int rt_key_near(const pin_retry_t *r, int64_t a, int64_t b)
     return d > -NEAR_S && d < NEAR_S;
 }
 
-/* HDV: picture b decodes right after picture a (one picture's DTS step, 90 kHz). */
-int rt_dts_follows(const pin_retry_t *r, int64_t a, int64_t b)
+/* HDV: picture b decodes right after picture a (one picture's DTS step, 90 kHz), but for `between` pictures whose DTS is not known. */
+int rt_dts_follows(const pin_retry_t *r, int64_t a, int64_t b, int between)
 {
     int64_t d = b - a;
     d %= DTS_WRAP;
     if (d < 0) d += DTS_WRAP;
     double step = 90000.0 / (r->fps > 1 ? r->fps : 25.0);
-    return d > 0 && d <= 1.6 * step;
+    return d > 0 && d <= (between + 1.6) * step;
 }
 
 /* ---- the temporary file ----------------------------------------------- */

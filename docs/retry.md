@@ -68,11 +68,10 @@ The measurements behind the deck model are in [reference/retry-deck-model.md](re
      than a second, confirmed by 3 DV frames / 2 HDV GOPs in a row that follow each other (a frame
      with a garbled timecode is no scene change), N seconds before and after it.
 
-   Independent of the setting, a recording's end is retried once: a section that opens there
-   again when the signal ends (within 10 s of the end that was retried, e.g. the frames a re-read
-   brought after the section, a little different on every read) is kept as read. Before this, the
-   end of a recording could be retried over and over, each time as a new section with attempts of
-   its own.
+   Independent of the setting, a recording's end is retried once: when the signal ends within 10 s
+   of tape of an end that was retried (e.g. after the frames a re-read brought after the section, a
+   little different on every read), the damage held is kept as read. What counts is where the tape
+   ends, not where the damage is: damage in the first seconds of the next recording is retried.
 
    **The end of the tape.** Many camcorders rewind by themselves when the tape runs out, sending
    reverse search pictures (timecode going back) and then, stopped, one still frame again and
@@ -118,8 +117,8 @@ The measurements behind the deck model are in [reference/retry-deck-model.md](re
    Without this, 39 % of such frames stayed bad.
    A frame with half of its picture damaged or more has no say in scene changes either (scene split, "ignore damage").
 6. **Again, or go on.** When the re-read passed a bad place and a long stretch of good tape lies before the next one
-   in the section, the deck may skip over it (forward search or FF, see "When it goes back"). When the re-read runs
-   past the section, the section is done if it is clean. Otherwise, with **attempts** left (default 2, 1-10), it winds
+   in the section, or before the end of what is held, the deck may skip over it (forward search or FF, see "When it goes
+   back"). When the re-read passed the last damage, the section is done if it is clean. Otherwise, with **attempts** left (default 2, 1-10), it winds
    back again, now to the first slot still bad, also after an attempt that mended nothing (a head clog can take
    several passes to clear). Then the section leaves the FIFO and the capture simply goes on: what the deck plays now
    is the tape after the section, so nothing is read twice into the file and nothing is skipped.
@@ -179,22 +178,33 @@ Tape that plays while a section is held costs nothing. A wind costs time and wea
 what it knows of the deck (`pin_retryplan.h`), all in seconds:
 
     cost = time + wear
-    wear = 0.2 x seconds the heads touch tape in retries + 5 x changes of direction + 2 x other changes
+    wear = 0.2 x seconds the heads touch tape in retries + 10 x changes of direction + 2 x other changes
          + 30 x unthreading (STOP, REW, FF)
 
 **The wear numbers are guesses.** Nothing measured or published stands behind them. They only decide between plans
-that take about the same time.
+that take about the same time. A change of direction counts high on purpose: slightly more time for fewer of them.
 
-- **Waiting for the next bad place.** After each new bad place it looks at the last 16 distances between bad places
-  and picks the wait with the least mean cost per place (`pin_plan_hold()`). Waiting in vain costs: that tape is
-  passed twice more. With fewer than 3 distances it waits 1 s (slow re-reads: 2.5 s or more), so a lone bad spot is
-  re-read at once. It never waits more than 180 s, and by itself a section holds 1200 s at most: what a stop by the
+- **Waiting for the next bad place.** At each new bad place the wait with the least expected cost is chosen
+  (`pin_plan_hold()`). A place that comes while it waits is read in the same sweep. If none comes, the tape waited for
+  is passed twice more, and the next place gets a wind back of its own. How far off the next one is, is taken to be like
+  the last 16 distances, each blurred (about times or divided by 2.2), newer ones weighing more, plus the weight of one
+  distance spread over everything from 0.5 s to an hour: what is not known of the tape. So with nothing known the wait is
+  a few seconds, it can be longer than the longest distance seen, and far apart places are not waited for. It is at least
+  1 s (slow re-reads: 2.5 s or more) and at most 180 s, and by itself a section holds 1200 s at most: what a stop by the
   user would leave unmended (`--retry-window` may set more).
 - **A visit or a sweep.** A visit goes back to one place. A sweep holds several places, goes back once and then
   forward over all of them. Longer waits give sweeps.
 - **Good tape in a sweep** (4 s or more) is played, searched over forward or wound over with FF, whichever is
   cheapest. In a slow re-read it is played at normal speed when that saves 8 s or more.
 - **Back** by reverse search or REW, whichever is cheaper.
+- **Again, with damage left and attempts too:** as soon as the last bad place and 1 s of good tape after it are read
+  (slow re-reads: without that second, but with the late sound), from there. The tape held after it is not played first.
+- **The return.** When nothing in the section is to be read again, the rest of what is held is played, searched over
+  or wound over with FF, whichever is cheapest, as between two places. The aim is the end of what is held less the preroll.
+  Frames the deck damaged itself as it left PLAY are read on the way, at normal speed. A slow re-read that winds
+  needs no command for normal speed; one that plays on gets it. A landing past the end winds back again. If the way
+  forward fails, the deck is brought back as after giving up (see "When the deck misbehaves"); the section stays mended.
+- **A forward speed not measured yet** is a guess: the wind aims half the way short.
 
 ### Preroll
 
@@ -299,11 +309,28 @@ A place is tape seconds since the capture's start. A timecode alone is never a p
 
 Two units in a row that follow each other must agree, at a place the deck can have reached (told to wind back, it is
 not further on than if it had played on). A place past what is held counts only after 1.5 s of pictures that follow.
-An HDV deck that does not send the same data twice for the same tape is noticed, and then only timecodes count.
+
+**Search pictures with a clock that runs on** (HDV) can have timecodes of held tape after a wind forward. So a timecode
+that such a clock would have by now, counted from the last picture the deck played (up to 1 s more), is no place until a
+picture there is the one read before, or 15 s have passed since PLAY. The same goes for the first 8 GOPs with a clock below
+5 minutes, which may be one the deck started at 0. A picture that differs from the one read at its timecode is not
+tape. An HDV deck that does not send the same data twice for the same tape is noticed (still another picture 15 s after PLAY, and none
+was ever the same in this capture; not while it says that it does not play), and then only timecodes count.
 
 Three frames in a row or more whose timecode is of held tape but whose picture is nowhere on it (DV) are another
 recording with the same timecodes. That stays so until the stream breaks, also where it runs past the end of what is
-held and there is no picture to compare with.
+held and there is no picture to compare with. On HDV one such picture is enough for the part past the end.
+
+The recording date and time say it as well (DV): more than 5 s off from what was read at that timecode is another recording,
+and of several places with the same timecode the one with the right time is meant. For a camera that re-encodes this is the only
+sign, since a picture that differs says nothing there. A tape without a date has none, and a date that is always the same (the camera's
+backup battery is empty) says as little. One that starts again whenever the camera is switched on counts where it differs; next to a
+restart in the middle of a recording it is not known. Where the
+picture is the one read there before, the place is right whatever the date says.
+
+**A timecode that is on the tape several times** (DV) counts only after 50 frames, if no picture has told the place by then. It is
+then the place nearest to where the deck should be; after a wind that ended at the tape's start, to the time played since.
+After a wind forward no place more than 5 s before where it began counts.
 
 **Badly damaged DV** has no two units that follow each other: the deck shows old frames and the timecode stands still
 and jumps. There the timecodes since PLAY tell the place together: at least 10 of them over 2 s that agree on where the
@@ -311,18 +338,51 @@ tape must be, played at normal speed. An old frame is late and none is early, so
 
 **Without a wind the deck can only be further on.** After a re-read has confirmed a place, and until a wind is told or
 seen, timecodes of tape before it do not count, blank tape is the blank after the recording, and 3 s of pictures that
-are nowhere on the held tape are new tape, taken from their first frame on.
+are nowhere on the held tape are new tape, taken from their first frame on. A timecode that is further on, after such a
+blank, is not enough by itself for 4.5 s.
 
 **What came after a wind command is the tape, unless something showed a wind** (DV): a deck that ignores the command
-near a recording's end plays over blank tape into the next recording. Nothing of that is dropped.
+near a recording's end plays over blank tape into the next recording. Nothing of that is dropped. Once some of what it
+played there was dropped, what follows is the tape only if its timecode goes on without a jump.
 
 A landing after the start of the damage winds back again (at most three times per attempt). A deck that played from
 before the section, but whose re-read lines up by timecode only after the first bad frame (the timecode unreadable
 there on this read), is not late.
 
 After retries have driven the deck, tape that was read already and plays again (a camera that rewound by itself) is
-recognized by its picture and left out. That takes 5 pictures in a row that go on (HDV: 2): in damage a deck shows a
-single old frame again.
+recognized by its picture and left out, from the first unit after the re-read or the way back on. That
+takes 5 pictures in a row that go on (HDV: 2): in damage a deck shows a single old frame again.
+
+#### In the next recording, not read yet
+
+A wind forward can land past the end of what is held, and a deck told to wind back there can play on first. If another
+recording begins there, and its timecode starts at 0 too, its timecodes are those of held tape. The deck is taken to be
+in it when one of these holds:
+
+- **After a wind:** 3 s of undamaged pictures that follow each other are nowhere on the tape read. Only after a wind that can have
+  ended there: one forward, or a reverse search from the end that was too short to reach the capture's start. After any other
+  command given at the end (REW too), if nothing showed that the deck wound, such pictures count once nothing has told the
+  place for 30 s or more. HDV search pictures are nowhere on the tape either. So on HDV this counts from 15 s after
+  PLAY on, if a picture was the same before in this capture and TRANSPORT STATE does not say that the deck does something else.
+- **After the command to wind back from the end:** the deck still plays (3 units or TIME CODE answers in a row that go
+  on), at a timecode more than 5 s off what the held recording would have there. DV goes by the pictures' timecode, HDV by TIME CODE.
+  For DV, TIME CODE counts too: it told a held place until now, and no held place with the new timecode can have been
+  reached since the command (at most 60x real time, plus 5 s).
+- **DV, told to wind back in blank tape:** the first picture is a recording's first frame, and nothing showed that the deck wound.
+
+A timecode that jumps further than any wind gets in that time is a change of recording, not a sign that the tape moves back. A DV landing
+that fits both the next recording and a held place is the one nearer to where the deck can be.
+
+It then winds back again, from there. On the way back a timecode that comes down without a jump is still in that recording. After a
+jump the wind has left it, and timecodes are places on held tape again. Until then, no timecode is taken for a place before the
+capture's start. What was read of the new recording meanwhile is dropped, and read when the capture gets there.
+
+#### At the end of a re-read
+
+Within 2 s of the end of what is held, and with no wind since, the next recording may begin in the middle of the re-read.
+Units that do not fit what is held are kept. When 0.9 s of undamaged pictures among them are nowhere on the tape read,
+they are new tape from the first unit of that stream on, also where it begins with still, black or damaged pictures. If the
+first frame after what is held goes on from such a unit (DV), both are new tape.
 
 ### When the deck misbehaves
 
@@ -335,7 +395,7 @@ for. It is logged with what every source said, and the next fallback follows:
 | Command refused | next search operand, then REW; forward: plays over the good tape |
 | Accepted, the deck plays on | search: next way. REW: STOP, then once more. Forward: plays over the good tape |
 | Deck stops winding by itself | PLAY, and finds the place |
-| PLAY does not end the wind, or is refused | STOP then PLAY, then PAUSE then PLAY; a needed STOP is remembered for the capture |
+| PLAY does not end the wind, or is refused | STOP then PLAY, then PAUSE then PLAY; which of them it took is remembered for the capture. That it still winds is seen in TRANSPORT STATE, or (DV) in 2.5 s of pictures in a row whose timecode goes the way of the wind, faster than play |
 | No picture after PLAY | STOP and PLAY if it stands; else blank tape: winds back further |
 | Pictures, but the place is not known | reads on; then winds back again |
 | Landed too late | winds again, further |
@@ -343,7 +403,8 @@ for. It is logged with what every source said, and the next fallback follows:
 | Landed past everything read | drops it and winds again |
 | The deck did not wind | counts against that way; winds again |
 | The same picture with the same timecode for more than 3 frames (DV) | that is no picture: the deck has nothing to read. A Sony DSR sends the last frame for as long as it is stopped, and for seconds in tape it cannot read |
-| Re-read stops, gets stuck, or the deck changes mode by itself | ends the attempt; brings the deck back |
+| Re-read stops, gets stuck, or the deck changes mode by itself | ends the attempt; brings the deck back. Pictures sent before a change of mode are still read (up to 1 s) |
+| Paused or stopped by itself just as a section was done | brings it back to the end of what is held |
 | A slow or search mode does nothing or is refused | another one; at last normal speed |
 
 Each attempt has a time budget (400 s plus 6 s per second of tape held), looked at before each further wind. Two
@@ -363,7 +424,10 @@ the end of what is held are enough.) The status says so ("Not
 recording: ... waiting for new tape", `retry_paused` 2), and the no-signal and tape-end stops work as in any capture.
 
 Frames of the tape known to be left out are counted as **missing**: in the status, the retry tooltip, the log and
-the sentence at the end of the capture. After **3 sections in a row** given up for what the deck did (not for damage
+the sentence at the end of the capture. They are found by a jump of the timecode where two reads meet, or counted as
+they are let go. That includes the last re-read at a recording's end: if it comes within 2 s of the end of what is held and then gets
+no further for 10 s, though pictures come, those pictures are left out and counted. A loss at the change to a recording whose
+timecode starts again cannot be seen in the timecode. After **3 sections in a row** given up for what the deck did (not for damage
 that stays), retry **pauses**: no more sections in this capture, which goes on. The status and a warning in the log
 say so. The next capture tries again.
 
@@ -388,8 +452,8 @@ If the temporary file cannot be written (drive full, no permission), the engine 
 with sections only (`retry_stats.spool_failed`).
 
 While it winds back and re-reads, the no-signal timeout and the time limit stand still, the status
-says what it does (`retry_phase`, `pin_format_retry_status()`: "Retry 2/3: re-reading 14s at
-slow 2 (0.33x), 5 bad frames left", or "trying slow 2" while that speed is being measured), and a `PIN_EVT_RETRY` reports each change. The status keeps the counts (`retry_sections`,
+says what it does (`retry_phase`, `pin_format_retry_status()`: "Retry 2/3: rewinding 14s, 5 bad frames", "winding forward",
+"re-reading 14s at slow 2 (0.33x), 5 bad frames left", or "trying slow 2" while that speed is being measured), and a `PIN_EVT_RETRY` reports each change. The status keeps the counts (`retry_sections`,
 `retry_fixed`, `retry_partly`, `retry_failed`, `retry_mended`, `retry_rewinds`, `retry_missing`, `retry_paused`, the learned
 `retry_wind_speed`, `retry_whole_tape`, `retry_spool_bytes`) after the capture, and `pin_format_retry_tooltip()` has them as text. Frame
 counts are those of what reached the file: a mended frame is counted once, as it is now; a frame a
@@ -408,6 +472,8 @@ The log (the GUIs' [log file](usage.md#the-guis-log-file), `MarvinCaptureCLI --d
 tune the automatic choices:
 
 - **Start and end:** the settings, and what is known of the deck's winding.
+- **Per bad place** (`retry: bad place at`): how long it waits for the next one, the expected cost of that and of going back
+  at once (with wear), and the distances known. Not with a wait that was set (`pin_retry_cfg_t.join_s`), nor in the mode `whole`.
 - **Per command:** why. A wind back has its estimated cost and that of the other way (search or REW) and, at a section's
   first, one sweep against a visit for each place; a wind forward what playing, search and FF would cost.
 - **Per section:** where it is (tape seconds, timecodes), why it is re-read now, bad frames, damaged video and sound
@@ -422,6 +488,8 @@ tune the automatic choices:
 - **More than one try** (`retry: tries:`): when a place (a section, or the end of the held tape) was not found by the
   first wind, one line for each wind with its time and why it did not do. At the end of the capture: places found by the
   first wind, winds and seconds lost, by reason. `grep -E "tries:|model off|surprise"` on a log gives what to improve.
+- **The way to the end of what is held** (`retry: at the end of what is held`): from where, how long it took, played or by
+  which wind, and where that landed.
 - **Surprises and fallbacks:** what was expected, what the sources said, what follows.
 - **At a section's end:** what is still bad, by timecode; why it was given up, if it was.
 - **At the capture's end** (`in all`): mended by which attempt, the time by phase, how far landings were off, and per
@@ -459,6 +527,8 @@ retry: in all: 3 section(s): 3 mended, 0 partly, 0 unchanged; 14 bad frame(s) at
 Other lines, from other decks:
 
 ```
+retry: bad place at 11.2 s of tape: wait 27.0 s for the next one, est with wear 12; going back after 1.0 s 23; distances known (s): 1.5, 1.5
+retry: at the end of what is held, 80.2 s of tape, from 20.2 s in 35.8 s: 1 wind(s), by search 3f, landed 30.7 s before it
 retry: section 3 attempt 2/2: forward 18.4 s to the next bad place at 101.2 s, by search 3f, speed 15.0x, preroll 3.8 s
 retry: surprise: the deck still winds 5.0 s after PLAY. By search 4f, 8.3 s after the command, 5.0 s after PLAY; the deck should be at 130.0 s of tape (give or take 2.0), TRANSPORT STATE says winding back, TIME CODE shows no movement, last unit 0.0 s ago
 retry: section 2: given up (the deck refused or did not answer PLAY) after 2 attempt(s), 2 of 2 bad left; damaged blocks: video 360 -> 360; 3 wind(s) back, 69.8 s (winding 9.3, finding it 56.4, reading 4.2); still bad: 01:03:36:02-01:03:36:03 (2)
@@ -521,8 +591,8 @@ is the same; it is not stored per model.
 
 | Test | What it does |
 |---|---|
-| `test_pin_retry` | cases of its own on the simulated tape and deck. ctest: 9 shards (`shard I 9`); `decks N [FIRST]`: N random HDV decks |
-| `test_pin_retry_decks` | random decks, DV, DV slow and HDV. ctest: 16 shards of 4 decks (seeds 0-63) |
+| `test_pin_retry` | cases of its own on the simulated tape and deck. ctest: 9 shards (`shard I 9`); `decks N [FIRST [WAIT [1]]]`: N random HDV decks, with a set wait in s, 1: none sends the same data twice |
+| `test_pin_retry_decks` | random decks, DV, DV slow and HDV. ctest: 16 shards of 4 decks (seeds 0-63), and between them the seeds in `AGAIN` (in the test): decks that once lost tape, at least one for each cause |
 | `test_pin_deckmodel`, `test_pin_tapemap`, `test_pin_retryplan`, `test_pin_flightrec` | the parts on their own |
 
 `test_pin_retry_decks N [FIRST]` runs N decks from seed FIRST; `PIN_TEST_LOG=1` with N = 1 shows one deck. Classes:
@@ -534,7 +604,7 @@ is the same; it is not stored per model.
 | hostile | odd, one of four | all of them by chance and often: it must only end and hold nothing; the report counts how many cost tape |
 
 A frame lost in transit that never came again, or that a dead deck did not play, may be missing when the engine says
-so. Seeds listed in `LEFT` (in the test) are known to fail: reported, not a failure. Open ones:
+so. Seeds that still fail:
 [handoff/open-items.md](handoff/open-items.md#retry).
 
 ### Without a dirty tape

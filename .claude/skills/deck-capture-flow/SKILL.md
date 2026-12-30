@@ -32,7 +32,9 @@ session engine"). The traps:
 - Retry of bad sections (`docs/retry.md`, `pin_retry*.c`): the state stays CAPTURING; the
   engine asks in `retry_tick()` (dv_tick) for a reverse / forward search (PIN_RETRY_ACT_SEARCH /
   SEARCH_FWD, operand `pin_retry_search_operand()`, sent as bytes with `deck_send_bytes()`),
-  REW, FF, PLAY, PLAY_ON, STOP or PAUSE. The session marks them `retry_cmd_inflight`, reports a
+  REW, FF, PLAY, PLAY_ON, STOP or PAUSE. Forward winds go over good tape between bad places and to the end of
+  what is held once the section is done; the stats and the status then say `FORWARDING` (inside the engine the phase
+  is `REWINDING` for every wind: ask `pin_dm_dir(r->way)`). PLAY_ON goes out only in slow play, not after a wind. The session marks them `retry_cmd_inflight`, reports a
   refusal back (`retry_cmd_failed`) and passes TRANSPORT STATE, TIME CODE and the free disk
   space in. What the deck does is learned per way of winding (`pin_deckmodel.h`,
   `pin_retry_learned_t`, kept in `s->retry_learned` per camera for the session). Units go through

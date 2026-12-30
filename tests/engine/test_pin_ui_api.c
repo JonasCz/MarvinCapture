@@ -161,6 +161,13 @@ static void test_state_and_short(void)
     st.retry_attempt = 1;
     pin_format_retry_status(&st, b, sizeof(b));
     CHECK_STR(b, "Retry 1/3: rewinding 14s, 5 bad frames", "retry: rewinding");
+    st.retry_phase = PIN_RETRY_PHASE_FORWARDING;
+    pin_format_retry_status(&st, b, sizeof(b));
+    CHECK_STR(b, "Retry 1/3: winding forward, 5 bad frames", "retry: winding forward");
+    st.retry_bad = 0;
+    pin_format_retry_status(&st, b, sizeof(b));
+    CHECK_STR(b, "Retry 1/3: winding forward", "retry: winding forward, all mended");
+    st.retry_bad = 5;
     st.retry_phase = PIN_RETRY_PHASE_IDLE;
     st.retry_attempt = 0;
     pin_format_retry_status(&st, b, sizeof(b));
@@ -447,6 +454,9 @@ static void test_counters(void)
         ns.retry_phase = PIN_RETRY_PHASE_REWINDING;
         pin_format_status_line(&ns, b, sizeof(b));
         CHECK(strstr(b, "no signal") == NULL, "a retry winding back: no \"no signal\"");
+        ns.retry_phase = PIN_RETRY_PHASE_FORWARDING;
+        pin_format_status_line(&ns, b, sizeof(b));
+        CHECK(strstr(b, "no signal") == NULL && strstr(b, "winding forward"), "a retry winding forward: no \"no signal\"");
     }
     {
         /* analog: frames written while the decoder was unlocked (no signal, tape snow) */

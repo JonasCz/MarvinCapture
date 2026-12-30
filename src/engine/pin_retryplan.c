@@ -26,7 +26,8 @@
 #define BIG 1e9             /* no way back */
 #define MOST 1e7            /* inputs are cut here, so nothing overflows */
 #define AGE 0.85            /* weight of a distance, per step of age */
-#define MARGIN 0.5          /* wait this much longer than a known distance */
+#define BLUR 0.8            /* how far the next distance is from a known one, on a log scale: times or divided by 2.2 */
+#define UNKNOWN 1.0         /* weight of what is not known of the tape, in distances */
 
 static double num(double x) { return x > 0 ? (x < MOST ? x : MOST) : 0; }     /* NaN and negative: 0 */
 
@@ -148,51 +149,75 @@ pin_plan_cost_t pin_plan_sweep(const pin_plan_deck_t *d, const double *gaps, int
     return add(c, pin_plan_back(d, span, NULL));
 }
 
-/* what one more second of tape in a long wind back costs; < 0: there is no way back */
-static double back_rate(const pin_plan_deck_t *d)
+/* The distance from one bad place to the next, as shares of FAR scales from FAR_MIN_S to FAR_MAX_S, evenly spaced on a log scale. */
+#define FAR 60
+#define FAR_MIN_S 0.5
+#define FAR_MAX_S 3600.0
+
+static double far_log(double i) { return log(FAR_MIN_S) + i * log(FAR_MAX_S / FAR_MIN_S) / (FAR - 1); }
+
+/* p[]: how likely the next place is at each scale. Each known distance is spread over those around it, for the next one is never quite the same; newer
+ * ones weigh more. The weight of one distance goes evenly to all scales: what is assumed of a tape not known yet, and what keeps a wait from ever
+ * being certain. */
+static void next_place(const double *gaps, int n, double p[FAR])
 {
-    double r = -1;
-    if (usable(&d->back))
-        r = (1 + num(d->wear) * PIN_PLAN_WEAR_HEADS) / num(d->back.v);
-    if (usable(&d->rew) && (r < 0 || 1 / num(d->rew.v) < r))
-        r = 1 / num(d->rew.v);
-    return r;
+    double all = UNKNOWN, weight = 1;
+    for (int i = 0; i < FAR; i++)
+        p[i] = UNKNOWN / FAR;
+    for (int k = gaps ? n - 1 : -1; k >= 0; k--) {
+        if (!(gaps[k] >= 0 && isfinite(gaps[k])))
+            continue;
+        const double at = log(fmin(FAR_MAX_S, fmax(FAR_MIN_S, gaps[k])));
+        double q[FAR], sum = 0;
+        for (int i = 0; i < FAR; i++) {
+            const double z = (far_log(i) - at) / BLUR;
+            sum += q[i] = exp(-0.5 * z * z);
+        }
+        for (int i = 0; i < FAR; i++)
+            p[i] += weight * q[i] / sum;
+        all += weight;
+        weight *= AGE;
+    }
+    for (int i = 0; i < FAR; i++)
+        p[i] /= all;
+}
+
+double pin_plan_hold_why(const pin_plan_deck_t *d, const double *gaps, int n, double bad, double lo, double hi, pin_plan_wait_t *why)
+{
+    why->cost = why->at_once = 0;
+    lo = num(lo);
+    hi = num(hi);
+    if (hi <= lo || (!usable(&d->back) && !usable(&d->rew)))
+        return lo;
+    double p[FAR];
+    next_place(gaps, n, p);
+    const double read = damage(d, bad).total, held = num(d->after) + num(bad), back = pin_plan_back(d, held, NULL).total;
+    /* the next place comes while it waits: read in the same sweep, which goes back that much further. Else the way back is made for the places held
+     * alone, over the tape waited for as well, and the next one has its own. */
+    double best_w = lo, best = -1, joined = 0, comes = 0;
+    int k = 0;
+    for (int i = -1; i < FAR; i++) {        /* the waits: lo, and to halfway between two scales, so that a place at the first comes in time */
+        const double w = i < 0 ? lo : fmin(hi, exp(far_log(i + 0.5)));
+        if (w < lo || (i >= 0 && exp(far_log(i)) > hi))
+            continue;
+        for (double g; k < FAR && (g = exp(far_log(k))) <= w; k++) {
+            joined += p[k] * (pin_plan_back(d, held + g + num(bad), NULL).total - back + onward(d, g).total + read);
+            comes += p[k];
+        }
+        const double c = joined + (1 - comes) * (pin_plan_back(d, w + num(bad), NULL).total + onward(d, w).total + read);
+        if (i < 0)
+            why->at_once = c;
+        if (best < 0 || c < best - 1e-9) {
+            best = c;
+            best_w = w;
+        }
+    }
+    why->cost = best;
+    return best_w;
 }
 
 double pin_plan_hold(const pin_plan_deck_t *d, const double *gaps, int n, double bad, double lo, double hi)
 {
-    lo = num(lo);
-    hi = num(hi);
-    double rate = back_rate(d);
-    int known = 0;
-    for (int i = 0; gaps && i < n; i++)
-        known += gaps[i] >= 0 && isfinite(gaps[i]);
-    if (hi <= lo || rate < 0 || known < 3)
-        return lo;
-
-    double visit = pin_plan_visit(d, bad).total, read = damage(d, bad).total;
-    double best_w = lo, best = -1;
-    /* candidates: lo (i = -2), hi (-1), just past each known distance */
-    for (int i = -2; i < n; i++) {
-        double w = i == -2 ? lo : i == -1 ? hi : num(gaps[i]) + MARGIN;
-        if (!(w >= lo && w <= hi))
-            continue;
-        double vain = visit + rate * w + pin_plan_pass(d, w, NULL).total;
-        double sum = 0, weights = 0, weight = 1;
-        for (int k = n - 1; k >= 0; k--) {
-            if (!(gaps[k] >= 0 && isfinite(gaps[k])))
-                continue;
-            double g = num(gaps[k]);
-            double c = g <= w ? rate * (g + num(bad)) + onward(d, g).total + read : vain;
-            sum += weight * c;
-            weights += weight;
-            weight *= AGE;
-        }
-        double mean = sum / weights;
-        if (best < 0 || mean < best - 1e-9 || (mean <= best + 1e-9 && w < best_w)) {
-            best = mean;
-            best_w = w;
-        }
-    }
-    return best_w;
+    pin_plan_wait_t why;
+    return pin_plan_hold_why(d, gaps, n, bad, lo, hi, &why);
 }

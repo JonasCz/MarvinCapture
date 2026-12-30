@@ -364,6 +364,8 @@ slot_t *rt_make_slot(pin_retry_t *r, const pin_retry_unit_t *u, double now, int 
         s->dur = 1.0 / r->fps;
         pin_print_dv(u->data, u->len, r->reenc == 1, &s->print);
         dv_grade(r, s, u->data, u->len);
+        s->clock_valid = u->clock_valid && !rt_video_bad(s);
+        s->clock = u->clock;
         if (r->slow_asked) {
             s->snd_sure = pin_snd_layout(u->data, u->len, &s->snd) && u->sound == PIN_RETRY_SOUND_TAPE;
             s->late = u->sound != PIN_RETRY_SOUND_TAPE;

@@ -3033,6 +3033,8 @@ static int test_damage(uint64_t unit, double fps)
 }
 
 _Static_assert(PIN_RETRY_SLOW_MODES == PIN_SLOWTRY_MODES, "the same slow modes");
+_Static_assert((int)PIN_RETRY_PHASE_FORWARDING == (int)PIN_RETRY_FORWARDING &&
+               (int)PIN_RETRY_PHASE_REREADING == (int)PIN_RETRY_REREADING, "the same phases");
 
 static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, void *user)
 {
@@ -4891,7 +4893,7 @@ static void log_counters(pin_session_t *s, double now)
         return;
     char rt[96] = "";
     if (s->retry) {
-        static const char *const ph[] = { "passing through", "holding a section", "winding back",
+        static const char *const ph[] = { "passing through", "holding a section", "winding back", "winding forward",
                                            "finding the section", "re-reading" };
         pin_retry_stats_t rs;
         pin_retry_get_stats(s->retry, &rs);

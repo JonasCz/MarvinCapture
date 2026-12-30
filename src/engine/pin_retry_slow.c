@@ -38,7 +38,7 @@ double rt_after_len(const pin_retry_t *r)
 
 int pin_retry_plays_slow(const pin_retry_t *r)
 {
-    return r && r->cfg.slow && !r->hdv && !r->join_pass && !r->joining && !r->no_slow;
+    return r && r->cfg.slow && !r->hdv && !r->join_pass && !r->joining && !r->no_slow && !r->leaving;
 }
 
 void pin_retry_set_slow(pin_retry_t *r, int on, int trying, double speed)

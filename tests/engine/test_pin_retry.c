@@ -162,6 +162,7 @@ static void test_search(void)
     t->search_from = 2;
     t->search_pics = 1;
     pin_retry_cfg_t c; cfg_def(&c);
+    c.join_s = 1;       /* a section for each spot */
     pin_retry_stats_t st;
     g_learned_in = NULL;
     run(t, &c, &g_out, &st);
@@ -305,6 +306,7 @@ static void test_equal_modes_once(void)
 {
     pin_retry_cfg_t c; cfg_def(&c);
     c.slow = 1;
+    c.join_s = 2.5;     /* a section for each spot */
     pin_retry_stats_t st;
     tape_t *t = mode_tape(4000);
     for (int k = 0; k < 5; k++)
@@ -360,7 +362,7 @@ static void test_playback(void)
         t->search_rate = 8;
         t->search_pics = !hdv;
         t->search_plays = 1;        /* the fastest search is taken and plays on: a surprise */
-        t->quit_at = again + 8;     /* and it stops by itself while the second section is read again */
+        t->quit_at = again + 2;     /* and it stops by itself while the second section is read again (past its damage the deck may wind on) */
         pin_retry_cfg_t c; cfg_def(&c);
         pin_retry_stats_t st;
         run(t, &c, &g_out, &st);
@@ -398,6 +400,214 @@ static void test_search_play_unanswered(void)
     tape_free(t);
 }
 
+/* ---- the return to the end of what is held ---- */
+
+/* A spot, then clean tape up to a wait of `wait` s, and a deck that searches both ways. */
+static tape_t *return_tape(int hdv, double wait, pin_retry_cfg_t *c)
+{
+    tape_t *t = tape_new((int)(FPS * (60 + 2 * wait)), hdv);
+    for (int k = 500; k < 504; k++) t->trans[k] = 1;
+    t->search_rate = 8;
+    t->fwd_rate = 8;
+    t->search_pics = !hdv;
+    cfg_def(c);
+    c->join_s = wait;
+    g_learned_in = NULL;
+    return t;
+}
+
+/* Once the damage is mended, the tape held after it is not played again where a search over it is cheaper. */
+static void test_return(void)
+{
+    for (int hdv = 0; hdv < 2; hdv++) {
+        pin_retry_cfg_t c;
+        pin_retry_stats_t st;
+        double took[2];
+        for (int fwd = 0; fwd < 2; fwd++) {
+            tape_t *t = return_tape(hdv, 60, &c);
+            t->no_fwd = t->no_ff = !fwd;
+            run(t, &c, &g_out, &st);
+            CHECK(check_complete(t, &g_out, "return") == 0, "return: mended");
+            CHECK(st.sections == 1 && st.sections_fixed == 1 && st.rewinds == 1, "return: one wind back");
+            CHECK(fwd ? st.forwards >= 1 && logged(" to the end of what is held at ") : st.forwards == 0,
+                  "return: by search, or played by a deck that has none");
+            CHECK((g_phases >> PIN_RETRY_REWINDING & 1) && (!fwd || (g_phases >> PIN_RETRY_FORWARDING & 1)),
+                  "return: says that it winds forward, and back");
+            const char *l = strstr(g_log, "retry: at the end of what is held, ");
+            double end = 0, from = 0, s = 0;
+            CHECK(l && sscanf(l, "retry: at the end of what is held, %lf s of tape, from %lf s in %lf s", &end, &from, &s) == 3 && from > 19 &&
+                      from < 25 && end > from + 50 && (fwd ? s < 40 : s > 50), "return: logged, with its time");
+            CHECK(l && (fwd ? strstr(l, " wind(s), by search 3") : strstr(l, " s: played\n")), "return: logged, with its way");
+            CHECK(!logged("retry: bad place at"), "return: a wait that was set is not explained");
+            took[fwd] = g_total_s - t->n / FPS;
+            tape_free(t);
+        }
+        printf("return%s: %.0f s, played %.0f s\n", hdv ? ", HDV" : "", took[1], took[0]);
+        CHECK(took[1] < took[0] - 20, "return: quicker than playing");
+
+        /* a few seconds: no wind forward is worth it */
+        tape_t *t = return_tape(hdv, 5, &c);
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "return, short") == 0 && st.rewinds == 1 && st.forwards == 0, "return, short: played");
+        tape_free(t);
+    }
+}
+
+/* Damage that is left, and attempts too: back from where the read is, not from the end of what is held. */
+static void test_return_with_damage_left(void)
+{
+    pin_retry_cfg_t c;
+    pin_retry_stats_t st;
+    tape_t *t = return_tape(0, 60, &c);
+    for (int k = 500; k < 504; k++) t->trans[k] = 2;
+    c.attempts = 2;
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "return, damage left") == 0 && st.rewinds == 2, "return, damage left: mended by the second read");
+    const char *s = strstr(g_log, "attempt 2/2: wind back ");
+    double back = 0, at = 0;
+    CHECK(s && sscanf(s, "attempt 2/2: wind back %lf s (deck at %lf", &back, &at) == 2 && at < 25 && back < 15,
+          "return, damage left: the second wind begins just after the damage");
+    CHECK(st.forwards >= 1, "return, damage left: over the tape held only once");
+    tape_free(t);
+}
+
+/* A slow re-read goes on at normal speed after the wind (the simulated deck checks that it is not told to leave slow play then). Frames the deck
+ * damaged itself as it left PLAY are at the end of what is held: they are read, not wound over. */
+static void test_return_slow(void)
+{
+    pin_retry_cfg_t c;
+    pin_retry_stats_t st;
+    for (int tail = 0; tail < 2; tail++) {
+        tape_t *t = return_tape(0, 60, &c);
+        for (int k = 500; k < 504; k++) {
+            t->trans[k] = 0;
+            t->slow_only[k] = 1;
+        }
+        t->slow_rate = 1.0 / 3;
+        c.slow = 1;
+        if (tail) {
+            t->search_plays = 1;    /* (the first search, either way, only makes it stumble and play on: those frames are of the tape) */
+            t->conceal = 4;
+        }
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "return, slow") == 0 && st.sections == 1 && st.sections_fixed == 1, "return, slow: mended, the end too");
+        CHECK(st.forwards >= 1, "return, slow: by a wind");
+        CHECK(!logged("PLAY on at the tape's speed"), "return, slow: no change of speed on the way");
+        tape_free(t);
+    }
+}
+
+/* A deck that runs on far after PLAY, forward too, and one that searches much faster than decks do: a landing after the end of what is held loses
+ * nothing. */
+static void test_return_too_far(void)
+{
+    pin_retry_cfg_t c;
+    pin_retry_stats_t st;
+    int past = 0;
+    for (int i = 0; i < 6; i++) {
+        tape_t *t = return_tape(i & 1, 60, &c);
+        t->run_on = t->run_on_young = i < 2 ? 9 : i < 4 ? 40 : 0;
+        t->fwd_rate = i < 4 ? 8 : 60;
+        t->no_tc = i >= 4;
+        t->search_pics = 0;
+        t->max_s = 3000;
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "return, too far") == 0, "return, too far: every frame once");
+        CHECK(st.sections_fixed == 1 && !st.missing && st.forwards >= 1, "return, too far: mended, nothing missing");
+        past += logged("past the end of what is held") || logged("no picture");
+        tape_free(t);
+    }
+    CHECK(past >= 1, "return, too far: it was, at least once");
+}
+
+/* The deck pauses by itself while its slow mode is looked for past the section, and then is only told to go on at normal speed: it is not left there. */
+static void test_stands_still(void)
+{
+    pin_retry_cfg_t c; cfg_def(&c);
+    pin_retry_stats_t st;
+    c.slow = 1;
+    c.preroll_s = 15;
+    for (int i = 0; i < 4; i++) {
+        tape_t *t = tape_new(2500, 0);
+        for (int k = 800; k < 804; k++) t->slow_only[k] = 1;
+        t->search_rate = 8;
+        t->slow_rate = 0.5;
+        t->trial_s = 50;                    /* (the half that reads badly is over before the damage: the section is mended) */
+        t->slow_pause_s = 38 + 3.3 * i;     /* (the read is past what was held then, and the search still on) */
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "stands still") == 0, "stands still: the tape after it is not lost");
+        CHECK(logged("the deck stands still"), "stands still: noticed");
+        tape_free(t);
+    }
+}
+
+/* A deck that says that it is stopped while it plays: it is not wound back after its sections. */
+static void test_says_stopped(void)
+{
+    pin_retry_stats_t st;
+    for (int i = 0; i < 4; i++) {
+        pin_retry_cfg_t c; cfg_def(&c);
+        tape_t *t = tape_new(3000, i & 1);
+        for (int k = 600; k < 604; k++) t->trans[k] = t->trans[k + 1200] = 1;
+        t->search_rate = i & 2 ? 8 : 0;
+        t->says_stopped = 1;
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "says stopped") == 0 && st.sections_fixed == st.sections, "says stopped: every frame once, mended");
+        CHECK(!logged("the deck stands still"), "says stopped: it plays");
+        tape_free(t);
+    }
+}
+
+/* A re-read that runs past the end of what is held into a recording that begins in the middle of a GOP: its first pictures are tape too. */
+static void test_hdv_recording_mid_gop(void)
+{
+    pin_retry_cfg_t c; cfg_def(&c);
+    pin_retry_stats_t st;
+    c.ignore_s = 0;
+    for (int i = 0; i < 24; i++) {  /* (the wind has to begin near the end of the recording, so that what is held ends there) */
+        const int gap = i & 1;
+        tape_t *t = tape_new(1500, 1);
+        for (int k = 850; k < 854; k++) t->trans[k] = 1;
+        t->nrec = 2;
+        t->rec_at[1] = 878 + 7 * (i / 2);
+        t->rec_dts[0] = DTS_BASE;
+        t->rec_dts[1] = DTS_BASE / 3;
+        t->strict = 1;              /* (the DTS of the recordings) */
+        if (gap)
+            memset(t->blank + t->rec_at[1] - 15, 1, 15);
+        t->search_rate = 8;
+        t->no_tc = 1;               /* (its 00:00:00:00 at the new recording would be a place at the capture's start) */
+        run(t, &c, &g_out, &st);
+        int missing = 0, at = 0;
+        for (int k = 0; k < t->n; k++) {
+            if (t->blank[k])
+                continue;
+            missing += !(at < g_out.n && g_out.idx[at] == k);
+            at += at < g_out.n && g_out.idx[at] == k;
+        }
+        if (missing || at != g_out.n)
+            printf("HDV, recording from picture %d%s: %d missing, %d of %d in order\n", t->rec_at[1], gap ? " after a gap" : "", missing, at, g_out.n);
+        CHECK(!missing && at == g_out.n && st.rewinds >= 1, "HDV, a recording that begins inside a GOP: every picture once, in order");
+        tape_free(t);
+    }
+}
+
+/* Damage that hides the DTS of some pictures in a row, in the GOP that the wind cuts short: the re-read has to take that GOP for one stretch of tape. */
+static void test_hdv_no_dts_in_cut_gop(void)
+{
+    pin_retry_cfg_t c; cfg_def(&c);
+    pin_retry_stats_t st;
+    for (int at = 516; at < 588; at += 3) {
+        tape_t *t = tape_new(1200, 1);
+        for (int k = 500; k < 503; k++) t->trans[k] = 1;
+        for (int k = at; k < at + 4; k++) t->perm[k] = t->notc[k] = 1;
+        t->search_rate = 8;
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "hdv, no DTS in the cut GOP") == 4, "HDV, damage without a DTS where the wind began: kept, nothing lost");
+        tape_free(t);
+    }
+}
+
 /* A deck that takes 3 s to go from play to searching back (the Canon ZR85): PLAY waits until it is
  * seen moving, so it does not land after the section and the preroll stays small. */
 static void test_search_slow_start(void)
@@ -409,6 +619,7 @@ static void test_search_slow_start(void)
     t->search_pics = 1;
     t->search_delay_s = 3.0;
     pin_retry_cfg_t c; cfg_def(&c);
+    c.join_s = 1;       /* a section for each spot */
     pin_retry_stats_t st;
     g_learned_in = NULL;
     run(t, &c, &g_out, &st);
@@ -573,6 +784,139 @@ static void test_ignored_into_next_recording(void)
         if (gone || dbl)
             printf("  search ignored, damage at %d: %d frame(s) missing, %d doubled\n", k0, gone, dbl);
         CHECK(!gone && !dbl, "search ignored, the next recording begins: all the tape is in the file, once");
+        tape_free(t);
+    }
+}
+
+/* A source that re-encodes: no picture says what is another recording. A wind that ends before the capture's start, in recordings with the timecodes of the
+ * one with the damage: only the recording date and time tell them apart. */
+static void test_reencoded_same_timecodes(void)
+{
+    for (int v = 0; v < 12; v++) {
+        tape_t *t = tape_new(5000, 0);
+        t->strict = 1;
+        t->reenc = 1;
+        t->nrec = 4;
+        for (int i = 1; i < 4; i++) t->rec_at[i] = 1000 * i;
+        t->start = 1400;        /* (the first recording is not read, nor the start of the second) */
+        const int k0 = 2850 + 5 * v;
+        if (v & 1) t->lost1[k0] = 1;
+        else for (int k = k0; k < k0 + 3; k++) t->trans[k] = 1;
+        t->rate = 16;
+        t->run_on = t->run_on_young = 76 + v / 2;       /* it winds on that far after PLAY: up to 26 s before the start (after 36 s the place is given up) */
+        pin_retry_cfg_t c; cfg_def(&c);
+        c.ignore_s = 0;
+        pin_retry_stats_t st;
+        run(t, &c, &g_out, &st);
+        int wrong = g_out.n != t->n - t->start, bad = 0;
+        for (int i = 0; i < g_out.n; i++) {
+            wrong += g_out.idx[i] != t->start + i;
+            bad += g_out.bad[i];
+        }
+        if (wrong || bad)
+            printf("  re-encoded, same timecodes, damage at %d: %d of %d frames, %d not in their place, %d damaged\n", k0, g_out.n, t->n - t->start,
+                   wrong, bad);
+        CHECK(!wrong, "re-encoded, same timecodes: the tape from the start on, once, in order");
+        CHECK(!bad && !g_foreign, "... and mended with its own frames");
+        tape_free(t);
+    }
+}
+
+/* A deck that sends the time of day as the recording clock: the pictures are the tape's, so its re-reads count. */
+static void test_clock_not_tapes(void)
+{
+    for (int i = 0; i < 4; i++) {
+        pin_retry_cfg_t c; cfg_def(&c);
+        pin_retry_stats_t st;
+        tape_t *t = tape_new(3000, 0);
+        for (int k = 600; k < 604; k++) t->trans[k] = t->trans[k + 1200] = 1;
+        t->search_rate = i & 1 ? 8 : 0;
+        t->clock = CLOCK_NOW;
+        c.slow = i >> 1;
+        t->slow_rate = 0.5;
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "clock not the tape's") == 0 && !st.missing, "clock not the tape's: every frame once");
+        CHECK(st.sections && st.sections_fixed == st.sections, "clock not the tape's: mended");
+        tape_free(t);
+    }
+}
+
+/* A camera whose clock starts again whenever it is switched on (its battery is empty): it starts again within the tape while the timecode goes on, and the
+ * damage is right there. The date says nothing then, and does no harm. */
+static void test_clock_resets(void)
+{
+    for (int i = 0; i < 6; i++) {
+        pin_retry_cfg_t c; cfg_def(&c);
+        pin_retry_stats_t st;
+        tape_t *t = tape_new(3000, 0);
+        t->reenc = i & 1;
+        t->search_rate = i & 2 ? 8 : 0;
+        t->clock_reset_at = 1500;
+        const int from = i % 3 == 0 ? 1490 : i % 3 == 1 ? 1500 : 1480;  /* (on both sides, only after it, and right up to it) */
+        for (int k = from; k < from + 20; k++) t->trans[k] = 1;
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "clock starts again") == 0 && !st.missing, "clock starts again: every frame once");
+        CHECK(st.sections && st.sections_fixed == st.sections, "clock starts again: mended");
+        CHECK(!g_foreign, "clock starts again: with its own frames");
+        tape_free(t);
+    }
+}
+
+/* Recordings that all start at timecode 0, and a date that says nothing (none, always the same one, or from the same one on whenever the camera is switched
+ * on). The deck winds back from around the change to the next recording: it plays on into that one before it winds, and is not to be taken for being at the
+ * start of the one held. On a source that re-encodes no picture tells either. */
+static void test_same_timecodes_no_date(void)
+{
+    static const struct {
+        int reenc, search, gap, start, off;     /* off: the damage, so many frames after the place where the wait for the next ends just at the change */
+        double starts, run_on, tc_lag;
+    } CASE[] = {
+        { 1, 0, 0, 0, -15, 0, 0, 0 },           /* TIME CODE jumps to 0 just before it winds, and back */
+        { 1, 0, 0, 0, -12, 0, 0, 0 },           /* ... just as it is told to */
+        { 1, 0, 0, 0, 1, 0, 0, 0 },             /* the next recording has begun already */
+        { 1, 0, 0, 0, -45, 1.2, 0, 0 },         /* it takes long to begin */
+        { 1, 0, 60, 0, -10, 1.2, 0, 0 },        /* told so in blank tape, it plays on into the next recording */
+        { 1, 1, 60, 0, -30, 2.5, 6, 1.5 },
+        { 1, 0, 0, 1400, 30, 0, 3, 0 },         /* the capture began within a recording */
+        { 0, 0, 0, 1400, -45, 1.2, 0, 0 },
+    };
+    for (int i = 0; i < 12; i++) {
+        const int n = i < 8 ? i : 2 * (i - 8);  /* (some with another date again) */
+        pin_retry_cfg_t c; cfg_def(&c);
+        pin_retry_stats_t st;
+        tape_t *t = tape_new(4300, 0);
+        t->strict = 1;
+        t->clock = i % 3 == 0 ? CLOCK_NONE : i % 3 == 1 ? CLOCK_STUCK : CLOCK_RESETS;
+        t->reenc = CASE[n].reenc;
+        t->nrec = 4;
+        for (int k = 1; k < 4; k++) {
+            t->rec_at[k] = 1000 * k;
+            memset(t->blank + 1000 * k - CASE[n].gap, 1, (size_t)CASE[n].gap);
+        }
+        t->start = CASE[n].start;
+        for (int k = 0; k < 3; k++) t->trans[3000 - CASE[n].gap - 72 + CASE[n].off + k] = 1;
+        t->rate = 16;
+        t->search_rate = t->fwd_rate = CASE[n].search ? 8 : 0;
+        t->search_delay_s = CASE[n].search ? CASE[n].starts : 0;
+        t->plays_on = 1;
+        for (int m = 0; m < DECK_MODES; m++) t->tdelay[m][DECK_REW] = CASE[n].starts;
+        t->run_on = t->run_on_young = CASE[n].run_on;
+        t->tc_lag = CASE[n].tc_lag;
+        c.ignore_s = 0;
+        run(t, &c, &g_out, &st);
+        int wrong = 0, bad = 0, at = 0;
+        for (int k = t->start; k < t->n; k++)
+            if (!t->blank[k]) {
+                wrong += at >= g_out.n || g_out.idx[at] != k;
+                bad += at < g_out.n && g_out.bad[at];
+                at++;
+            }
+        wrong += g_out.n != at;
+        if (wrong || bad || g_foreign)
+            printf("  same timecodes %d, clock %d: %d of %d frames, %d not in their place, %d damaged, %d of others\n", n, i % 3, g_out.n, at, wrong, bad,
+                   g_foreign);
+        CHECK(!wrong && !st.missing, "same timecodes, no date: every frame once, in order");
+        CHECK(!bad && !g_foreign, "same timecodes, no date: mended with its own frames");
         tape_free(t);
     }
 }
@@ -762,8 +1106,8 @@ static void test_search_off(void)
 
 static void test_cluster(void)
 {
-    /* the first spot is retried at once; the next one comes soon after: the join gap grows and
-     * the third joins the second's section */
+    /* nothing is known of the tape at first, and on a deck with REW only going back is dear: the wait is long enough for the spots 1.5 s apart to
+     * come together, and grows with each */
     tape_t *t = tape_new(900, 0);
     for (int k = 200; k < 203; k++) t->trans[k] = 1;
     for (int k = 240; k < 243; k++) t->trans[k] = 1;
@@ -774,27 +1118,29 @@ static void test_cluster(void)
     CHECK(check_complete(t, &g_out, "cluster") == 0, "cluster: mended");
     printf("cluster: %llu sections, %llu rewinds, join %.1f s\n", (unsigned long long)st.sections,
            (unsigned long long)st.rewinds, st.join_s);
-    CHECK(st.sections == 2 && st.rewinds == 2, "cluster: first spot alone, the next two together");
+    CHECK(st.sections == 1 && st.rewinds == 1, "cluster: all three together");
+    CHECK(st.join_s > 1.6 && st.join_s < 60, "cluster: the wait is longer than the distances seen, but not without end");
     tape_free(t);
 }
 
 static void test_lone_spot_quick(void)
 {
-    /* one bad spot: re-read at once, a short section (the join gap starts at about a second) */
+    /* one bad spot: re-read soon, a short section (what a wait of some seconds could save of the next way back, as long as nothing is known of the tape) */
     tape_t *t = tape_new(900, 0);
     for (int k = 300; k < 302; k++) t->trans[k] = 1;
     pin_retry_cfg_t c; cfg_def(&c);
     pin_retry_stats_t st;
     run(t, &c, &g_out, &st);
     CHECK(check_complete(t, &g_out, "lone") == 0, "lone spot: mended");
-    CHECK(st.rewinds == 1 && st.join_s <= 1.01, "lone spot: one rewind, short join gap");
+    CHECK(st.rewinds == 1 && st.join_s >= 1 && st.join_s < 10, "lone spot: one rewind, short join gap");
+    CHECK(logged("retry: bad place at ") && logged("; no distance known yet\n"), "lone spot: the wait is logged, with why");
     tape_free(t);
 }
 
 static void test_dense_then_sparse(void)
 {
     /* a badly damaged minute (a spot every 2 s), then clean tape with two lone spots far apart:
-     * the dense stretch takes far fewer rewinds than spots, and the join gap comes back down */
+     * the dense stretch is one sweep, and is not held until the first of the lone spots */
     tape_t *t = tape_new(25 * 180, 0);
     int spots = 0;
     for (int k = 500; k < 500 + 25 * 60; k += 50) { t->trans[k] = 1; spots++; }
@@ -808,8 +1154,11 @@ static void test_dense_then_sparse(void)
     printf("dense: %d spots, %llu sections, %llu rewinds, join at the end %.1f s\n", spots + 2,
            (unsigned long long)st.sections, (unsigned long long)st.rewinds, st.join_s);
     CHECK(st.rewinds < (uint64_t)spots / 2, "dense: many spots per rewind");
-    /* (the join gap at the end is the plan's, from the distances between the places seen: the lone spots are not waited for) */
-    CHECK(st.sections >= 3, "sparse again: the lone spots are re-read on their own");
+    /* (the lone spots, 55 s apart, may come together: on this deck, REW only, a way back costs more than holding so long) */
+    const char *s = strstr(g_log, "retry: section 1: ");
+    double from = 0, to = 0;
+    CHECK(s && sscanf(s, "retry: section 1: %lf-%lf", &from, &to) == 2 && to < 110 && st.sections >= 2,
+          "sparse again: the dense stretch does not wait for the lone spots");
     tape_free(t);
 }
 
@@ -1025,6 +1374,7 @@ static void test_slow_modes(void)
     pin_retry_stats_t st;
     cfg_def(&c);
     c.slow = 1;
+    c.join_s = 2.5;     /* a section for each spot */
     c.attempts = 1;
     for (int sound = 0; sound < 2; sound++) {
         tape_t *t = mode_tape(3000);
@@ -1594,19 +1944,165 @@ static void test_hdv_trick_play(void)
     tape_free(t);
 }
 
+/* Search pictures with a clock of their own that still come seconds after PLAY are no tape that was read: where the deck landed is told without them.
+ * Counted as tape, every landing seemed that much earlier than it was, so it was aimed that much too late: onto the damage itself, whose first GOP then
+ * was never read again. */
+static void test_hdv_late_search_pictures(void)
+{
+    for (int i = 0; i < 14; i++) {
+        tape_t *t = tape_new(2000, 1);
+        const int at = 648 + i / 2 * 6;
+        for (int k = 501; k < 503; k++) t->trans[k] = 2;    /* (what the deck does is learned here) */
+        for (int k = 568; k < 572; k++) t->trans[k] = 1;
+        for (int k = at; k < at + 100; k++) t->trans[k] = t->notc[k] = 1;       /* a clogged head */
+        for (int k = 1700; k < 1702; k++) t->trans[k] = 2;
+        t->strict = t->tc_session = 1;
+        t->max_s = 3000;
+        t->trick = 1;
+        t->trick_dts = 1 + i % 2;
+        t->search_rate = 8.55;
+        t->fwd_rate = 9;
+        t->rate = 26;
+        t->search_delay_s = 1.13;
+        t->play_delay_s = 3.2;
+        t->run_on = 1.34;
+        t->run_on_young = 0.67;
+        t->says_winding = 1;
+        t->tc_wind = 0;
+        pin_retry_cfg_t c; cfg_def(&c);
+        pin_retry_stats_t st;
+        run(t, &c, &g_out, &st);
+        char what[60];
+        snprintf(what, sizeof(what), "hdv late search pictures, from %d, clock %d", at, t->trick_dts);
+        CHECK(check_complete(t, &g_out, what) == 0, "HDV, search pictures long after PLAY: all mended");
+        tape_free(t);
+    }
+}
+
+/* One GOP that the first read got wrong without a sign, just before the damage, and a landing so early that the re-read comes there late after PLAY:
+ * that is no deck that sends other data on every read (as one is that never sent a picture twice). */
+static void test_hdv_misread_gop(void)
+{
+    for (int fresh = 0; fresh < 2; fresh++) {
+        tape_t *t = tape_new(3600, 1);
+        for (int k = 2004; k < 2006; k++) t->trans[k] = 1;
+        t->trick = 1;
+        t->search_rate = 7.8;
+        t->search_delay_s = 1.8;
+        t->run_on = t->run_on_young = 14;
+        t->play_delay_s = 2.7;
+        t->says_winding = 1;
+        t->fresh = fresh;
+        t->misread_at = 1980;
+        pin_retry_cfg_t c; cfg_def(&c);
+        pin_retry_stats_t st;
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "hdv misread gop") == 0, "HDV, a GOP misread without a sign: all mended");
+        CHECK(logged("does not send the same data twice") == fresh, "HDV: a deck is known not to repeat its data only when it never did");
+        tape_free(t);
+    }
+}
+
 static double pick(unsigned *seed, double a, double b)
 {
     *seed = *seed * 1103515245u + 12345u;
     return a + (b - a) * ((*seed >> 8 & 0xffff) / 65536.0);
 }
 
+/* The output is the tape in order, but for the blank stretches between its recordings; returns the damaged units. */
+static int check_in_order(const tape_t *t, const char *what)
+{
+    int i = 0, bad = 0;
+    for (int k = 0; k < t->n; k++) {
+        if (t->blank[k])
+            continue;
+        if (i >= g_out.n || g_out.idx[i] != k) {
+            printf("FAIL %s: unit %d of the output is %d, not %d (of %d)\n", what, i, i < g_out.n ? g_out.idx[i] : -1, k, t->n);
+            g_failures++;
+            return -1;
+        }
+        bad += g_out.bad[i++];
+    }
+    return bad;
+}
+
+/* A second recording, whose timecode starts at 0 as the first one's did, begins just after what is held (or a little before the wait is over), and the way
+ * forward to the end of what is held overshoots into it by chance: the way back from there is found, and the rest of the tape is not lost. */
+static void test_return_into_next_recording(void)
+{
+    unsigned seed = 101;
+    int over = 0;
+    for (int i = 0; i < 50; i++) {
+        pin_retry_cfg_t c;
+        pin_retry_stats_t st;
+        const int hdv = i & 1;
+        const double len = pick(&seed, 12, 60);
+        tape_t *t = return_tape(hdv, pick(&seed, 0, 1) < 0.5 ? len + 20 : len - 1, &c);
+        const int at = 504 + (int)(FPS * len), gap = pick(&seed, 0, 1) < 0.7 ? (int)(FPS * pick(&seed, 1, 8)) : 0;
+        t->strict = t->tc_session = 1;
+        t->max_s = 3000;
+        t->nrec = 2;
+        t->rec_at[1] = at;
+        t->rec_dts[0] = DTS_BASE;
+        t->rec_dts[1] = DTS_BASE / 3;
+        memset(t->blank + at - gap, 1, (size_t)gap);
+        t->search_rate = pick(&seed, 5, 14);
+        t->fwd_rate = t->search_rate * pick(&seed, 0.8, 1.3);
+        t->search_pics = !hdv && pick(&seed, 0, 1) < 0.5;
+        t->trick = hdv && pick(&seed, 0, 1) < 0.7;
+        t->trick_dts = (int)pick(&seed, 0, 2.99);
+        t->run_on = pick(&seed, 0, 1) < 0.5 ? pick(&seed, 0, 3) : pick(&seed, 3, 9);
+        t->run_on_young = t->run_on * pick(&seed, 0.2, 1);
+        t->play_delay_s = pick(&seed, 0.5, 3);
+        t->no_tc = pick(&seed, 0, 1) < 0.2;
+        t->says_winding = pick(&seed, 0, 1) < 0.6;
+        t->tc_lag = pick(&seed, 0, 1) < 0.3 ? pick(&seed, 1, 3) : 0;
+        run(t, &c, &g_out, &st);
+        char what[60];
+        snprintf(what, sizeof(what), "return into the next recording, tape %d", i);
+        CHECK(check_in_order(t, what) == 0 && !st.missing, "return into the next recording: all of the tape, mended");
+        over += logged("the deck is after the end of what is held");
+        tape_free(t);
+    }
+    CHECK(over > 0, "return into the next recording: it came to that");
+}
+
+/* Damage in one recording, then in the next one from its first seconds on: a section that begins soon after the end of a recording is not that end again. */
+static void test_next_recording_mended(void)
+{
+    static const int AT[] = { 10, 20, 32, 48, 60, 75 };
+    for (int i = 0; i < 8; i++) {
+        pin_retry_cfg_t c; cfg_def(&c);
+        pin_retry_stats_t st;
+        const int hdv = i & 1;
+        c.ignore_s = i & 2 ? 2 : 0;
+        tape_t *t = tape_new((int)(FPS * 150), hdv);
+        t->strict = 1;
+        t->max_s = 3000;
+        if (i & 4) {
+            t->search_rate = t->fwd_rate = 8;
+            t->search_pics = !hdv;
+        }
+        for (size_t p = 0; p < sizeof(AT) / sizeof(AT[0]); p++)
+            for (int k = 0; k < 3; k++)
+                t->trans[(int)(AT[p] * FPS) + k] = 1;
+        memset(t->blank + (int)(40 * FPS), 1, (size_t)(4 * FPS));
+        memset(t->blank + (int)(90 * FPS), 1, (size_t)(4 * FPS));
+        run(t, &c, &g_out, &st);
+        CHECK(check_in_order(t, "the next recording") == 0, "the next recording: its damage is mended too");
+        tape_free(t);
+    }
+}
+
 /* Decks of all kinds, by chance: how fast they wind, how long they take for it, how far they run on, what they say meanwhile
  * and how late, what their search pictures' clock does. Whatever the deck, no picture of the tape is missing. A deck that answers
  * TIME CODE: every picture once, in order. (Left, 2026-12-28, of 4000 decks: 13 get some tape twice, 1 in 40 some dirt not
- * mended.) */
-static void test_hdv_any_deck(int from, int n, int verbose)
+ * mended.) join_s > 0: so far apart bad places are read in one sweep, with winds forward over the good tape between them; there every deck has to
+ * give every picture once, in order. fresh: decks that do not send the same data twice. */
+static void test_hdv_any_deck(int from, int n, int verbose, double join_s, int fresh)
 {
     pin_retry_cfg_t c; cfg_def(&c);
+    c.join_s = join_s;
     pin_retry_stats_t st;
     unsigned long long winds = 0, sections = 0;
     double over = 0;
@@ -1632,6 +2128,7 @@ static void test_hdv_any_deck(int from, int n, int verbose)
         t->run_on_young = t->run_on / 4;
         t->play_delay_s = pick(&seed, 0.3, 5);
         t->plays_on = pick(&seed, 0, 1) < 0.5;
+        t->fresh = fresh;
         run(t, &c, &g_out, &st);
         char what[200];
         snprintf(what, sizeof(what), "deck %d: search %.0fx rew %.0fx delay %.1f early %d state %d tc lag %.1f no_tc %d tc_wind %d "
@@ -1650,7 +2147,7 @@ static void test_hdv_any_deck(int from, int n, int verbose)
         if (missing)
             printf("FAIL %s: %d picture(s) of the tape missing\n", what, missing);
         CHECK(!missing, "any deck: nothing of the tape is lost");
-        if (!t->no_tc || verbose)
+        if (!t->no_tc || verbose || join_s > 0)
             check_complete(t, &g_out, what);
         const int extra = (int)(st.rewinds - st.sections);
         if (bad || (verbose && extra > 1))
@@ -1706,7 +2203,16 @@ static void test_budget(void)
 static void test_dropout_0(void) { g_part = 0; g_parts = 3; test_dropout(); g_part = 0; g_parts = 1; }
 static void test_dropout_1(void) { g_part = 1; g_parts = 3; test_dropout(); g_part = 0; g_parts = 1; }
 static void test_dropout_2(void) { g_part = 2; g_parts = 3; test_dropout(); g_part = 0; g_parts = 1; }
-static void test_hdv_any_decks(void) { test_hdv_any_deck(0, 200, 0); }
+static void test_hdv_any_decks(void) { test_hdv_any_deck(0, 200, 0, 0, 0); }
+/* Long sweeps on the same decks: winds forward that start inside the held tape, where search pictures with a clock that runs on have timecodes of it.
+ * (Before the clock was watched, runs_on() in pin_retry_travel.c, each of the six parts had search pictures in the file.) */
+static void test_hdv_sweeps_0(void) { test_hdv_any_deck(0, 200, 0, 40, 0); }
+static void test_hdv_sweeps_1(void) { test_hdv_any_deck(200, 200, 0, 40, 0); }
+static void test_hdv_sweeps_2(void) { test_hdv_any_deck(400, 200, 0, 40, 0); }
+static void test_hdv_sweeps_3(void) { test_hdv_any_deck(600, 200, 0, 40, 0); }
+static void test_hdv_sweeps_4(void) { test_hdv_any_deck(800, 200, 0, 40, 0); }
+static void test_hdv_sweeps_5(void) { test_hdv_any_deck(1000, 200, 0, 40, 0); }
+static void test_hdv_sweeps_fresh(void) { test_hdv_any_deck(0, 200, 0, 40, 1); }
 
 /* The tests and about how long each takes (s): for the shards. */
 static const struct { void (*fn)(void); double cost; } TESTS[] = {
@@ -1723,6 +2229,14 @@ static const struct { void (*fn)(void); double cost; } TESTS[] = {
     { test_search_play_unanswered, 0.2 },
     { test_stops_in_reread, 0.4 },
     { test_forward_refused_slow, 1.5 },
+    { test_return, 1.5 },
+    { test_return_with_damage_left, 0.5 },
+    { test_return_slow, 1.5 },
+    { test_return_too_far, 1 },
+    { test_stands_still, 1 },
+    { test_says_stopped, 1 },
+    { test_hdv_recording_mid_gop, 1 },
+    { test_hdv_no_dts_in_cut_gop, 2 },
     { test_far_too_early, 1 },
     { test_spot_limits, 2 },
     { test_long_window, 3 },
@@ -1736,6 +2250,10 @@ static const struct { void (*fn)(void); double cost; } TESTS[] = {
     { test_play_unanswered, 0.8 },
     { test_all_refused, 0.8 },
     { test_ignored_into_next_recording, 2.0 },
+    { test_reencoded_same_timecodes, 3.0 },
+    { test_clock_not_tapes, 1 },
+    { test_clock_resets, 1 },
+    { test_same_timecodes_no_date, 3 },
     { test_costly, 2.0 },
     { test_unreadable_stretch, 1.5 },
     { test_no_timecode_after_seam, 0.3 },
@@ -1777,7 +2295,18 @@ static const struct { void (*fn)(void); double cost; } TESTS[] = {
     { test_rew_refused, 0.2 },
     { test_hdv_lost_gop, 0.2 },
     { test_hdv_trick_play, 0.2 },
+    { test_hdv_misread_gop, 0.2 },
+    { test_hdv_late_search_pictures, 0.5 },
+    { test_return_into_next_recording, 8 },
+    { test_next_recording_mended, 2 },
     { test_hdv_any_decks, 1.4 },
+    { test_hdv_sweeps_0, 3 },
+    { test_hdv_sweeps_1, 3 },
+    { test_hdv_sweeps_2, 3 },
+    { test_hdv_sweeps_3, 3 },
+    { test_hdv_sweeps_4, 3 },
+    { test_hdv_sweeps_5, 3 },
+    { test_hdv_sweeps_fresh, 3 },
 };
 #define N_TESTS ((int)(sizeof(TESTS) / sizeof(TESTS[0])))
 
@@ -1815,8 +2344,8 @@ int main(int argc, char **argv)
     }
     if (argc > 2 && !strcmp(argv[1], "play"))       /* a flight recorder dump from the field */
         return retry_play_file(argv[2]);
-    if (argc > 1 && !strcmp(argv[1], "decks")) {
-        test_hdv_any_deck(argc > 3 ? atoi(argv[3]) : 0, argc > 2 ? atoi(argv[2]) : 300, 1);
+    if (argc > 1 && !strcmp(argv[1], "decks")) {    /* decks N FROM JOIN_S FRESH */
+        test_hdv_any_deck(argc > 3 ? atoi(argv[3]) : 0, argc > 2 ? atoi(argv[2]) : 300, 1, argc > 4 ? atof(argv[4]) : 0, argc > 5 && atoi(argv[5]));
         return g_failures != 0;
     }
     if (argc > 1 && !strcmp(argv[1], "auto")) {
@@ -1847,6 +2376,14 @@ int main(int argc, char **argv)
     test_search_play_unanswered();
     test_stops_in_reread();
     test_forward_refused_slow();
+    test_return();
+    test_return_with_damage_left();
+    test_return_slow();
+    test_return_too_far();
+    test_stands_still();
+    test_says_stopped();
+    test_hdv_recording_mid_gop();
+    test_hdv_no_dts_in_cut_gop();
     test_far_too_early();
     test_spot_limits();
     test_long_window();
@@ -1860,6 +2397,10 @@ int main(int argc, char **argv)
     test_play_unanswered();
     test_all_refused();
     test_ignored_into_next_recording();
+    test_reencoded_same_timecodes();
+    test_clock_not_tapes();
+    test_clock_resets();
+    test_same_timecodes_no_date();
     test_costly();
     test_unreadable_stretch();
     test_no_timecode_after_seam();
@@ -1898,7 +2439,13 @@ int main(int argc, char **argv)
     test_rew_refused();
     test_hdv_lost_gop();
     test_hdv_trick_play();
-    test_hdv_any_deck(0, 200, 0);
+    test_hdv_misread_gop();
+    test_hdv_late_search_pictures();
+    test_return_into_next_recording();
+    test_next_recording_mended();
+    test_hdv_any_deck(0, 200, 0, 0, 0);
+    test_hdv_any_deck(0, 1200, 0, 40, 0);
+    test_hdv_any_deck(0, 200, 0, 40, 1);
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

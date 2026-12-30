@@ -53,15 +53,26 @@ static void hold_plan(pin_retry_t *r, const slot_t *s)
     if (s->pos + s->dur <= r->place_end)
         return;
     r->place_end = s->pos + s->dur;
-    if (first || gap < ANCHOR_S)
+    if (!first && gap < ANCHOR_S)
         return;
-    memmove(r->gaps, r->gaps + 1, sizeof(r->gaps) - sizeof(r->gaps[0]));
-    r->gaps[GAPS - 1] = gap;
-    r->gaps_n += r->gaps_n < GAPS;
+    if (!first) {
+        memmove(r->gaps, r->gaps + 1, sizeof(r->gaps) - sizeof(r->gaps[0]));
+        r->gaps[GAPS - 1] = gap;
+        r->gaps_n += r->gaps_n < GAPS;
+    }
     pin_plan_deck_t d;
     rt_plan_deck(r, &d);
     const double lo = r->cfg.slow && !r->hdv ? rt_after_len(r) : JOIN_MIN_S;
-    r->join = pin_plan_hold(&d, r->gaps + GAPS - r->gaps_n, r->gaps_n, 0.5, lo, fmin(rt_join_max(r), HOLD_WAIT_MAX_S));
+    pin_plan_wait_t w;
+    r->join = pin_plan_hold_why(&d, r->gaps + GAPS - r->gaps_n, r->gaps_n, 0.5, lo, fmin(rt_join_max(r), HOLD_WAIT_MAX_S), &w);
+    if (r->cfg.join_s > 0 || r->whole)
+        return;     /* (it does not go by that) */
+    char known[160] = "";
+    size_t o = 0;
+    for (int i = GAPS - r->gaps_n; i < GAPS && o < sizeof(known); i++)
+        o += (size_t)snprintf(known + o, sizeof(known) - o, "%s%.1f", o ? ", " : "distances known (s): ", r->gaps[i]);
+    rt_rlog(r, "retry: bad place at %.1f s of tape: wait %.1f s for the next one, est with wear %.0f; going back after %.1f s %.0f; %s\n", s->pos, r->join,
+            w.cost, lo, w.at_once, o ? known : "no distance known yet");
 }
 
 /* Damaged by the deck as it left PLAY: no slow read for that, it is read at normal speed after the damage (or with the
@@ -112,38 +123,46 @@ static void section_reset(pin_retry_t *r)
     r->need = 0;
     r->cursor = -1;
     r->ext = r->bonus = r->join_pass = r->settling = r->coast = r->from_cursor = 0;
-    r->lead_in = r->probing = r->no_slow = 0;
+    r->lead_in = r->probing = r->no_slow = r->leaving = 0;
     r->mode = -1;
     rt_slot_free(r->pend);
     r->pend = NULL;
 }
 
+/* From slot `seam` on (r->n: only what comes now) the tape is held until it is seen that the change of speed at time t (0: not told yet) cost nothing
+ * there. */
+void rt_settle_begin(pin_retry_t *r, int seam, double t)
+{
+    r->phase = PIN_RETRY_HOLDING;
+    r->settling = 1;
+    r->settle_pos = seam < r->n ? r->s[seam]->pos : r->pos;
+    r->settle_t = t;
+    r->last_bad = r->sec_end = r->n - 1;
+    r->first_bad = seam < r->n ? seam : r->n - 1;
+    r->sec_start = rt_anchor_start(r, r->first_bad);
+}
+
 void rt_section_close(pin_retry_t *r)
 {
     /* what has only a slow read's late sound is read at normal speed with the seam */
-    int seam_coast = r->coast;
+    int seam_coast = r->coast, seam_left = 0;
     int seam = r->sec_end + 1 < r->n ? r->sec_end + 1 : r->n;
     if (seam < 0)
         seam = 0;
     for (int i = r->sec_start > 0 ? r->sec_start : 0; i < seam; i++)
-        if (r->s[i]->late || rt_tail_bad(r, r->s[i]))
+        if (r->s[i]->late || rt_tail_bad(r, r->s[i])) {
             seam = i;
+            seam_left = r->leaving;     /* (it went on from the slow read with a wind, not told to play faster) */
+        }
     for (int i = r->sec_start; i <= r->sec_end && i < r->n; i++)
         if (i >= 0) r->s[i]->retried = 1;
     section_reset(r);
-    if (r->slow_play || seam_coast) {
+    if (r->slow_play || seam_coast || seam_left) {
         /* back to the tape's speed, or told so already; what comes until then is held (rt_settle_check()) */
         if (r->slow_play)
             r->act = PIN_RETRY_ACT_PLAY_ON;
-        if (r->n) {
-            r->phase = PIN_RETRY_HOLDING;
-            r->settling = 1;
-            r->settle_pos = seam < r->n ? r->s[seam]->pos : r->pos;
-            r->settle_t = r->slow_play ? 0 : r->coast_t;
-            r->last_bad = r->sec_end = r->n - 1;
-            r->first_bad = seam < r->n ? seam : r->n - 1;
-            r->sec_start = rt_anchor_start(r, r->first_bad);
-        }
+        if (r->n)
+            rt_settle_begin(r, seam, r->slow_play ? 0 : seam_coast ? r->coast_t : r->now);
     }
 }
 
@@ -200,6 +219,8 @@ static void attempt_begin(pin_retry_t *r, double now)
     r->reseeks = r->jumped = r->took_wind = 0;
     r->need = r->first_bad;
     r->passed = -1;
+    r->leaving = r->nr_valid = r->skipped = 0;
+    r->ret_t = 0;
     r->sec_end = r->n - 1;
     rt_keys_repair(r);
     r->coast = 0;
@@ -273,6 +294,33 @@ void rt_settle_check(pin_retry_t *r, double now, int slow)
     attempt_begin(r, now);
 }
 
+/* After a section the deck is to go on (after a slow one it was told to, at the tape's speed). One that had paused or stopped by itself just before does
+ * not, and nothing more would come: it is brought to the end of what is held. Returns 1 then. */
+int rt_stands_still(pin_retry_t *r, double now, const pin_retry_deck_t *d)
+{
+    if (r->on_t <= 0 || now - r->on_t < PLAY_ON_MIN_S)
+        return 0;
+    if (r->last_push > r->on_t + PLAY_ON_SEEN_S || (!r->on_told && (d->winding || d->state == PIN_RETRY_DECK_BACK))) {    /* (it rewinds at the tape's end) */
+        r->on_t = 0;
+        return 0;
+    }
+    if (now - r->last_push < LATE_S)
+        return 0;       /* (pictures come: it plays, whatever it says) */
+    if (d->state_t < r->on_t + PLAY_ON_MIN_S || (d->state != PIN_RETRY_DECK_PAUSED && d->state != PIN_RETRY_DECK_STOPPED))
+        return 0;
+    rt_surprise(r, now, "the deck stands still after the section");
+    r->on_t = 0;
+    section_reset(r);
+    r->settle_again = r->on_told;
+    rt_join_begin(r, now, 0);
+    if (!r->on_told) {      /* (it stands somewhere in a frame or GOP: what is held there is read again) */
+        rt_aside_drop(r);
+        r->join_winds = 1;
+        rt_wind_back(r, now, r->pos);
+    }
+    return 1;
+}
+
 /* The section is complete (join gap, window, signal end): retry it or let it go. */
 static void section_trigger(pin_retry_t *r, double now, const char *why)
 {
@@ -341,7 +389,6 @@ static int attempt_again(const pin_retry_t *r, int *mode)
     return (m >= 0 && (!same || (left && r->bonus))) || (left && (r->bonus || !same));
 }
 
-/* After a re-read passed the section: again, or let it go. */
 /* The section is over. at_end: the read went on to the end of what is held, so what comes now is new tape; else the deck has to be brought there. */
 static void section_leave(pin_retry_t *r, double now, int at_end)
 {
@@ -358,17 +405,50 @@ static void section_leave(pin_retry_t *r, double now, int at_end)
     }
     if (at_end) {
         rt_section_close(r);
+        r->on_t = r->sec_last ? 0 : now;
+        r->on_told = 0;
         return;
     }
-    r->slow_play = r->coast = 0;
+    r->slow_play = r->coast = r->leaving = 0;
     rt_section_close(r);
     r->settling = 0;
     rt_join_begin(r, now, playing);
 }
 
-void rt_attempt_end(pin_retry_t *r, double now, int at_end)
+/* An attempt has read all it was to read. With damage left and attempts too: again, from the first slot still bad (from_cursor: the deck is where the
+ * read is, else at the end of what is held). Returns 1 then; 0: the section is as good as it gets. */
+static int attempt_over(pin_retry_t *r, double now, int from_cursor)
 {
     int first, mode;
+    rt_sound_finish(r);
+    rt_slow_late(r);
+    const unsigned bad = rt_section_bad(r, &first);
+    r->st.bad_slots = bad;
+    rt_attempt_log(r);
+    rt_mode_judge(r);
+    /* Dirt can take more than one more read to come off (a clog that clears on the third pass):
+     * every attempt is used while damage is left, and every slow mode. */
+    if (!bad || !attempt_again(r, &mode)) {
+        rt_modes_done(r);
+        return 0;
+    }
+    r->from_cursor = from_cursor;
+    r->mode = mode;
+    r->repeated |= rt_next_mode(r, r->mode_mask) < 0;
+    /* what is before it is done */
+    r->sec_start = rt_anchor_start(r, first);
+    r->first_bad = first;
+    r->trigger_t = now;
+    attempt_begin(r, now);
+    return 1;
+}
+
+/* The read is over: at the end of what is held (at_end), or the deck has to be brought there. */
+void rt_attempt_end(pin_retry_t *r, double now, int at_end)
+{
+    int first;
+    if (r->leaving && at_end)
+        rt_return_log(r, now);
     rt_extras_drop(r);
     if (r->join_pass) {
         rt_attempt_log(r);
@@ -377,41 +457,26 @@ void rt_attempt_end(pin_retry_t *r, double now, int at_end)
             rt_join_begin(r, now, 0);
         return;
     }
-    if (r->ext)
-        rt_mark_gaps(r, r->ext_pos);
-    r->ext = 0;
-    rt_sound_finish(r);
-    /* the last frames of a stretch only the slow read has: their sound comes after its end. No damage to wind back
-     * for slowly, the join pass reads them at normal speed */
-    if (r->slow_play)
-        while (r->sec_end > r->sec_start && r->sec_end < r->n && r->s[r->sec_end]->late &&
-               !r->s[r->sec_end]->hole && !rt_video_bad(r->s[r->sec_end]))
-            r->sec_end--;
-    rt_slow_late(r);
-    unsigned bad = rt_section_bad(r, &first);
-    r->st.bad_slots = bad;
-    rt_attempt_log(r);
-    rt_mode_judge(r);
-    if (bad == 0) {
-        rt_modes_done(r);
+    if (!r->leaving) {
+        if (r->ext)
+            rt_mark_gaps(r, r->ext_pos);
+        r->ext = 0;
+        rt_sound_finish(r);
+        /* the last frames of a stretch only the slow read has: their sound comes after its end. No damage to wind back
+         * for slowly, the join pass reads them at normal speed */
+        if (r->slow_play)
+            while (r->sec_end > r->sec_start && r->sec_end < r->n && r->s[r->sec_end]->late &&
+                   !r->s[r->sec_end]->hole && !rt_video_bad(r->s[r->sec_end]))
+                r->sec_end--;
+        if (attempt_over(r, now, 0))
+            return;
+    }
+    if (rt_section_bad(r, &first) == 0) {
         r->st.sections_fixed++;
         rt_section_log(r, "all mended");
         section_leave(r, now, at_end);
         return;
     }
-    /* Dirt can take more than one more read to come off (a clog that clears on the third pass):
-     * every attempt is used while damage is left, and every slow mode. */
-    if (attempt_again(r, &mode)) {
-        r->mode = mode;
-        r->repeated |= rt_next_mode(r, r->mode_mask) < 0;
-        /* again, from the first slot still bad; what is before it is done */
-        r->sec_start = rt_anchor_start(r, first);
-        r->first_bad = first;
-        r->trigger_t = now;
-        attempt_begin(r, now);
-        return;
-    }
-    rt_modes_done(r);
     if (r->mended_sec + r->mended_now > 0)
         r->st.sections_partly++;
     else
@@ -432,6 +497,24 @@ void rt_attempt_end(pin_retry_t *r, double now, int at_end)
     section_leave(r, now, at_end);
 }
 
+/* The re-read is past the damage, on good tape for long enough to line another read up on. */
+static int anchor_read(const pin_retry_t *r)
+{
+    double since = 0;
+    for (int i = r->cursor; i >= r->sec_start && since < ANCHOR_S && !rt_slot_bad(r, r->s[i]); i--)
+        since += r->s[i]->dur;
+    return since >= ANCHOR_S;
+}
+
+/* The last frames read have damaged sound: a slow read sends theirs with the next ones. */
+static int sound_to_come(const pin_retry_t *r)
+{
+    for (int i = r->cursor; r->heard && i >= r->sec_start && i > r->cursor - SND_RUN_ON; i--)
+        if (rt_audio_bad(r->s[i], 0) || rt_audio_bad(r->s[i], 1))
+            return 1;
+    return 0;
+}
+
 /* The re-read has passed a bad place: is there a long way of good tape to the next one? Then over it by search or FF, or (a slow re-read) at
  * normal speed. Looked at once for each place. Returns 1 when the deck was told something. */
 static int pass_good_tape(pin_retry_t *r)
@@ -444,16 +527,7 @@ static int pass_good_tape(pin_retry_t *r)
     if (next > r->sec_end || next >= r->n)
         return 0;
     const double at = r->s[r->cursor]->pos + r->s[r->cursor]->dur, gap = r->s[next]->pos - at;
-    double since = 0;       /* good tape read since the last bad slot */
-    for (int i = r->cursor; i >= r->sec_start && since < ANCHOR_S; i--) {
-        if (rt_slot_bad(r, r->s[i]))
-            break;
-        since += r->s[i]->dur;
-    }
-    for (int i = r->cursor; r->heard && i >= r->sec_start && i > r->cursor - SND_RUN_ON; i--)
-        if (rt_audio_bad(r->s[i], 0) || rt_audio_bad(r->s[i], 1))
-            return 0;
-    if (since < ANCHOR_S || gap < PASS_MIN_S)
+    if (gap < PASS_MIN_S || !anchor_read(r) || sound_to_come(r))
         return 0;
     r->passed = next - 1;
     rt_sound_finish(r);
@@ -469,11 +543,22 @@ static int pass_good_tape(pin_retry_t *r)
     return 1;
 }
 
-/* A frame of a slow re-read was merged. Once all the damage is passed, and its sound measured: wind back from here if it
- * is to be read again, else back to the tape's speed, over the rest of the held tape. */
+/* The section needs no more reading: over the rest of what is held to its end, by search or FF where that is cheaper than playing there. What the deck
+ * damaged itself as it left PLAY is still to be read, at normal speed. */
+static void leave_quickly(pin_retry_t *r)
+{
+    int to = r->cursor + 1;
+    while (to < r->n - 1 && !rt_tail_bad(r, r->s[to]))
+        to++;
+    r->leaving = 2;
+    if (to < r->n && rt_pass_on(r, to, r->s[r->cursor]->pos + r->s[r->cursor]->dur))
+        r->slow_play = 0;
+}
+
+/* A frame / GOP of a re-read was merged. Once all the damage is passed, and its sound measured: wind back from here if it
+ * is to be read again, else on to the end of what is held, at the tape's speed. */
 void rt_reread_covered(pin_retry_t *r, double now)
 {
-    int first, mode;
     if (r->phase != PIN_RETRY_REREADING || !r->matched || r->cursor < 0 || r->cursor >= r->n)
         return;
     const int spot = rt_spot(r, r->s[r->cursor]->pos);
@@ -488,29 +573,29 @@ void rt_reread_covered(pin_retry_t *r, double now)
     }
     if (pass_good_tape(r))
         return;
-    if (!r->slow_play || r->join_pass || r->slow_trying || r->ext ||
-        r->coast || r->cursor < 0 || r->cursor >= r->sec_end)
+    if (r->join_pass || r->slow_trying || r->ext || r->act != PIN_RETRY_ACT_NONE || r->cursor >= r->sec_end)
         return;
-    for (int i = r->cursor + 1; i <= r->sec_end && i < r->n; i++)
-        if (rt_slot_bad(r, r->s[i]) && !rt_tail_bad(r, r->s[i]))
+    if (!r->leaving) {
+        for (int i = r->cursor + 1; i <= r->sec_end && i < r->n; i++)
+            if (rt_slot_bad(r, r->s[i]) && !rt_tail_bad(r, r->s[i]))
+                return;
+        /* (in slow play every frame more costs several times its length) */
+        if (sound_to_come(r) || (!r->slow_play && !anchor_read(r)))
             return;
-    for (int i = r->cursor; r->heard && i >= r->sec_start && i > r->cursor - SND_RUN_ON; i--)
-        if (rt_audio_bad(r->s[i], 0) || rt_audio_bad(r->s[i], 1))
+        rt_extras_drop(r);
+        if (attempt_over(r, now, 1))
             return;
-    rt_sound_finish(r);
-    rt_slow_late(r);
-    unsigned bad = rt_section_bad(r, &first);
-    if (bad && attempt_again(r, &mode)) {
-        r->from_cursor = 1;
-        rt_attempt_end(r, now, 0);
-        return;
+        r->leaving = 1;
+        rt_return_begin(r, now, r->s[r->cursor]->pos + r->s[r->cursor]->dur);
+        r->mode = -1;
+        r->jumped = 0;
     }
-    rt_mode_judge(r);
-    rt_modes_done(r);
-    if (!r->slow_play)
-        return;
-    r->coast = 1;
-    r->act = PIN_RETRY_ACT_PLAY_ON;
+    if (r->leaving == 1 && anchor_read(r))
+        leave_quickly(r);
+    if (r->slow_play) {
+        r->coast = 1;
+        r->act = PIN_RETRY_ACT_PLAY_ON;
+    }
 }
 
 /* A slot was completed while passing through or holding. */
@@ -574,7 +659,7 @@ void rt_holding_check(pin_retry_t *r, double now, double nosig)
         /* The end of the recording. A re-read that ran past a section there brings the frames
          * after it again (partial frames into blank tape, each read a little different): that is
          * the same end, retried already, not a new section with attempts of its own. */
-        if (r->end_sec_valid && fabs(r->s[r->first_bad]->pos - r->end_sec_pos) < END_AGAIN_S) {
+        if (r->end_sec_valid && fabs(r->pos - r->end_sec_pos) < END_AGAIN_S) {
             rt_rlog(r, "retry: damage at the end of the recording again (%.1f s of tape), retried "
                      "already: kept as read\n", r->s[r->first_bad]->pos);
             rt_section_close(r);

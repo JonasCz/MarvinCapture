@@ -132,7 +132,7 @@ own console window (or by closing that window).
 
 While capturing, the CLI rewrites one status line on stderr, e.g.
 `REC 00:01:02:03  scene 1  12.5 MB  4 s  err 2  missed 0` (and while `--retry` works on a
-section, e.g. `Retry 1/2: rewinding to a 14 s section`). While the signal is gone it says for
+section, e.g. `Retry 1/2: rewinding 14s, 5 bad frames`). While the signal is gone it says for
 how long (counted from the capture's start or its last frame), e.g.
 `REC 00:01:02:03  (no signal 0:42)  scene 1 ...`, so a `nosignal=` wait can be
 seen counting. `err` counts frames

@@ -184,6 +184,7 @@ typedef enum {
     PIN_RETRY_IDLE = 0,     /* passing through (anchor margin only) */
     PIN_RETRY_HOLDING,      /* a section is open: damage seen, waiting for it to end */
     PIN_RETRY_REWINDING,    /* winding back to the section */
+    PIN_RETRY_FORWARDING,   /* (pin_retry_stats_t only) winding forward: to the next bad place, or the end of what is held */
     PIN_RETRY_SEEKING,      /* playing toward the section, nothing lined up yet */
     PIN_RETRY_REREADING,    /* reading the section again, mending it */
 } pin_retry_phase_t;
@@ -321,7 +322,7 @@ typedef struct {
     unsigned search_op;     /* the search operand in use (works or being tried), 0 = REW only */
     double search_rate;     /* its learned speed, 0 = not known */
     double preroll_s;       /* the preroll of the last wind (learned or set) */
-    uint64_t forwards;      /* good tape between bad places passed by forward search or FF */
+    uint64_t forwards;      /* good tape passed by forward search or FF, to the next bad place or the end of what is held */
     uint64_t surprises;     /* the deck did something else than expected */
     uint64_t missing;       /* frames of the tape known to be missing from the output: the deck could not be brought back to them */
     int waiting;            /* the deck could not be brought back: nothing goes to the file until tape comes that was not read yet */
