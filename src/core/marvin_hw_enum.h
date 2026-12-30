@@ -79,7 +79,7 @@ typedef enum {
 
 typedef struct {
     char id[MARVIN_HW_ENUM_ID_MAX];    /* "usb:<bus>-<port>[.<port>...]"; stable while plugged into this port */
-    char name[MARVIN_HW_ENUM_NAME_MAX]; /* "Pinnacle Studio 500-USB" */
+    char name[MARVIN_HW_ENUM_NAME_MAX]; /* "Pinnacle 500-USB" */
     uint16_t vid, pid;
     marvin_hw_enum_state_t state;
     uint32_t owner_pid;                /* MARVIN_HW_ENUM_IN_USE: the other process; else 0 */

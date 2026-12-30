@@ -55,7 +55,7 @@ static int g_failures = 0;
  * (labelled "MV890"), usb:2-1 = 03502862. Serials as the core lists them (stored order). */
 #define SER_18 "6463E804128D3000"
 #define SER_21 "0E733500128D3000"
-#define NAME "Pinnacle Studio 510-USB"
+#define NAME "Pinnacle 510-USB"
 
 static marvin_device_info_t unit(const char *id, const char *serial, marvin_dev_state_t st, uint32_t pid)
 {
@@ -289,6 +289,12 @@ static void test_recent(void)
     CHECK(marvin_device_recent(4, v, sizeof(v), t, sizeof(t)) == 1, "five kept");
     CHECK_STR(t, "a b c (usb:3-3)", "separators in a name");
     CHECK(marvin_device_recent(5, v, sizeof(v), t, sizeof(t)) == 0, "no more than five");
+
+    /* an entry an older version stored */
+    snprintf(a.name, sizeof(a.name), "Pinnacle Studio 510-USB");
+    marvin_device_recent_add(&a);
+    CHECK(marvin_device_recent(0, v, sizeof(v), t, sizeof(t)) == 1, "old name listed");
+    CHECK_STR(t, "Pinnacle 510-USB (MV890)", "old name without Studio");
 }
 
 /* -d / marvin_open(): the unit a serial or a user label names (the lookup of marvin_session.c), and the

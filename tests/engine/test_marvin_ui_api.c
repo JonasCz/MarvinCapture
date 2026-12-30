@@ -610,10 +610,10 @@ static void test_counters(void)
     marvin_format_frames_detail(&st, b, sizeof(b));
     CHECK(strstr(b, "too slow\n  Device buffer 62 % peak, 18 % average (last 5 min)\n\nThis file") != NULL,
           "DV tooltip: the device buffer, with the computer's lines");
-    snprintf(st.device_name, sizeof(st.device_name), "Pinnacle Studio 500-USB");
+    snprintf(st.device_name, sizeof(st.device_name), "Pinnacle 500-USB");
     st.usb_bytes_per_s = 3.74e6;
     marvin_format_frames_detail(&st, b, sizeof(b));
-    CHECK(strstr(b, "\n\nComputer and USB (Pinnacle Studio 500-USB)\n  3 frames not written: the disk was too slow\n"
+    CHECK(strstr(b, "\n\nComputer and USB (Pinnacle 500-USB)\n  3 frames not written: the disk was too slow\n"
                     "  Device buffer 62 % peak, 18 % average \xc2\xb7 3.7 MB/s (last 5 min)\n\n") != NULL,
           "DV tooltip: the device's name and its data rate");
     /* the bad blocks per drum head, and the warning from 1 percentage point apart */
@@ -652,7 +652,7 @@ static void test_counters(void)
         h.frames_dropped = h.frames_lost_transfer = 11;
         marvin_format_frames_detail(&h, b, sizeof(b));
         CHECK(strstr(b, "\n  11 frames missed (computer didn't read from USB in time)\n  (\xe2\x9a\xa0\xef\xb8\x8e Check that the "
-                        "Pinnacle Studio 500-USB is not sharing USB bandwidth") != NULL, "more: the hint");
+                        "Pinnacle 500-USB is not sharing USB bandwidth") != NULL, "more: the hint");
         h.window_valid = 0;
         marvin_format_frames_detail(&h, b, sizeof(b));
         CHECK(strstr(b, "sharing USB bandwidth") != NULL, "a file that counts its own errors: the hint too");
@@ -759,7 +759,7 @@ static void test_counters(void)
     marvin_format_frames_detail(&st, b, sizeof(b));
     CHECK_STR(b, "Last capture (41m12s long, 3 files): good\n45 of 61.8k frames have errors (0.07 %)\n\n"
                  "Tape and deck\n  Picture errors: 45 frames \xc2\xb7 Sound errors: 30 frames\n\n"
-                 "Computer and USB (Pinnacle Studio 500-USB)\n  Nothing missed", "DV tooltip, frozen");
+                 "Computer and USB (Pinnacle 500-USB)\n  Nothing missed", "DV tooltip, frozen");
     st.capture_end_time = 1766000000;
     marvin_format_frames_detail(&st, b, sizeof(b));
     CHECK(strncmp(b, "Last capture (ended ", 20) == 0 && strstr(b, ", 41m12s long, 3 files): good\n"), "frozen: the end time");
@@ -982,13 +982,13 @@ static void test_devices(void)
     marvin_device_info_t d;
     memset(&d, 0, sizeof(d));
     d.size = sizeof(d);
-    snprintf(d.name, sizeof(d.name), "Pinnacle Studio 500-USB");
+    snprintf(d.name, sizeof(d.name), "Pinnacle 500-USB");
 
     marvin_device_display_name(&d, b, sizeof(b));
-    CHECK_STR(b, "Pinnacle Studio 500-USB", "display name");
+    CHECK_STR(b, "Pinnacle 500-USB", "display name");
     d.state = MARVIN_DEV_UNSUPPORTED;
     marvin_device_display_name(&d, b, sizeof(b));
-    CHECK_STR(b, "Pinnacle Studio 500-USB", "unsupported: same name");
+    CHECK_STR(b, "Pinnacle 500-USB", "unsupported: same name");
 
     const struct { marvin_dev_state_t s; const char *text; } badge[] = {
         { MARVIN_DEV_READY, "Ready" }, { MARVIN_DEV_OPEN_HERE, "Ready" },

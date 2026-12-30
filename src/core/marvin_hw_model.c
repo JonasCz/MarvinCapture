@@ -25,9 +25,9 @@
  * docs/reference/hardware.md, "Models". */
 const marvin_hw_model_t marvin_hw_model_table[] = {
     /* pid     name                                 sup  FX2 board                    analog out */
-    { 0x0213, "Pinnacle Studio 500-USB",          1, MARVIN_HW_MODEL_FX2_MARVIN56, 0 }, /* Marvin-Lite */
-    { 0x0223, "Pinnacle Studio 510-USB",          1, MARVIN_HW_MODEL_FX2_MARVIN56, 0 }, /* Marvin-510 (first contact 2026-12-19, round 13; boot EEPROM = the 500's code) */
-    { 0x0212, "Pinnacle Studio 700-USB",          1, MARVIN_HW_MODEL_FX2_MARVIN56, 1 }, /* Marvin-CR */
+    { 0x0213, "Pinnacle 500-USB",                 1, MARVIN_HW_MODEL_FX2_MARVIN56, 0 }, /* Marvin-Lite */
+    { 0x0223, "Pinnacle 510-USB",                 1, MARVIN_HW_MODEL_FX2_MARVIN56, 0 }, /* Marvin-510 (first contact 2026-12-19, round 13; boot EEPROM = the 500's code) */
+    { 0x0212, "Pinnacle 700-USB",                 1, MARVIN_HW_MODEL_FX2_MARVIN56, 1 }, /* Marvin-CR */
     { 0x0224, "Pinnacle MovieBox Plus / 710-USB", 1, MARVIN_HW_MODEL_FX2_MARVIN56, 1 }, /* Marvin-710: a 700 on another board layout (owner); untested, no EEPROM dump yet */
     { 0x0206, "Pinnacle MovieBox Deluxe",         1, MARVIN_HW_MODEL_FX2_DELUXE,  1 }, /* Marvin-classic */
 };

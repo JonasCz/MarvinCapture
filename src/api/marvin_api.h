@@ -152,7 +152,7 @@ typedef struct {
     uint32_t size;
     char id[MARVIN_NAME_MAX];   /* stable while plugged in: USB port path, e.g. "usb:1-4.2";
                                    "replay:<file>" for the virtual device */
-    char name[MARVIN_NAME_MAX];   /* "Pinnacle Studio 500-USB" */
+    char name[MARVIN_NAME_MAX];   /* "Pinnacle 500-USB" */
     char serial[MARVIN_NAME_MAX]; /* 1394 GUID as 16 hex once known (cached by the core), else "":
                                    the key for -d / settings / matching; show it to the user only
                                    through marvin_format_serial() */
@@ -1584,7 +1584,7 @@ typedef struct marvin_status_snapshot {
     /* Appended. Bytes per second read from the unit over USB, the average of the last 5 minutes (all it
      * sends, headers included); -1 not known (no stream yet). */
     double usb_bytes_per_s;
-    /* Appended. The open unit's name as in the device list ("Pinnacle Studio 500-USB"); "" for a replay. */
+    /* Appended. The open unit's name as in the device list ("Pinnacle 500-USB"); "" for a replay. */
     char device_name[MARVIN_NAME_MAX];
     /* Appended. The last file the last capture saved, whole path: from the capture's end until the next
      * capture, an input switch or marvin_reset_counters(). "" when it saved none (or wrote to standard
@@ -2557,7 +2557,7 @@ MARVIN_API const char *marvin_devices_list_text(int count);
  * Rule: the wanted unit if listed and usable (READY / OPEN_HERE), else the remembered one if
  * listed and usable, else the first usable one. A different unit than the one asked for or used
  * last time is never taken silently: note (may be NULL) is then one or two sentences for the
- * user ("The device used last time (NV-GS17E) is not connected. Opened Pinnacle Studio 510-USB
+ * user ("The device used last time (NV-GS17E) is not connected. Opened Pinnacle 510-USB
  * (MV890) instead."), else "". A remembered value this version does not write (a key of an older
  * version, a replay file) is ignored: forgotten without a word. */
 MARVIN_API int marvin_device_pick_initial(const marvin_device_info_t *devs, int n, const char *wanted,

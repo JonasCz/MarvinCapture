@@ -227,7 +227,7 @@ fn blank_stretch_and_noise_are_unlocked_then_locks_again() {
     }
 }
 
-/// A VHS deck's playback (measured from a Studio 510-USB's composite): no equalizing pulses
+/// A VHS deck's playback (measured from a 510-USB's composite): no equalizing pulses
 /// before the vertical sync, the broad pulses one block at sync level without serrations (6.3
 /// lines from a third of a line into the field's first line), two equalizing pulses after it, then
 /// the hsyncs. The SAA7113 locks to it; the picture must come out where a standard sync puts it.

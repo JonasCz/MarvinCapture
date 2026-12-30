@@ -2765,7 +2765,7 @@ const char *marvin_devices_list_text(int count)
     return count < 0 ? "Looking for devices\u2026" : count == 0 ? "No device connected" : "No device open";
 }
 
-/* "Pinnacle Studio 510-USB (NV-GS17E)": the name and the label, as the GUIs' lists show a unit. */
+/* "Pinnacle 510-USB (NV-GS17E)": the name and the label, as the GUIs' lists show a unit. */
 static void pick_unit_text(const marvin_device_info_t *d, char *out, size_t cap)
 {
     char label[256];
@@ -2906,7 +2906,11 @@ int marvin_device_recent(int index, char *value, size_t value_cap, char *text, s
     char label[256];
     marvin_device_label(is_id ? "" : v, is_id ? v : "", label, sizeof(label));
     snprintf(value, value_cap, "%s", v);
-    if (name[0])
+    /* the list keeps the names it was stored with: older versions wrote "Pinnacle Studio 500-USB" */
+    static const char old_brand[] = "Pinnacle Studio ";
+    if (strncmp(name, old_brand, sizeof(old_brand) - 1) == 0)
+        snprintf(text, text_cap, "Pinnacle %s (%s)", name + sizeof(old_brand) - 1, label);
+    else if (name[0])
         snprintf(text, text_cap, "%s (%s)", name, label);
     else
         snprintf(text, text_cap, "%s", label);

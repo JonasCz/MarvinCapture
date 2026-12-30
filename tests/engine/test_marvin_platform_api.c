@@ -98,7 +98,7 @@ static void test_usb_model(void)
     marvin_device_info_t d = info();
     char b[512];
     CHECK(marvin_usb_model(0x2304, 0x0213, &d) == MARVIN_OK, "500-USB known");
-    CHECK(strcmp(d.name, "Pinnacle Studio 500-USB") == 0, "500-USB name");
+    CHECK(strcmp(d.name, "Pinnacle 500-USB") == 0, "500-USB name");
     CHECK(d.vid == 0x2304 && d.pid == 0x0213, "vid/pid");
     CHECK(d.state == MARVIN_DEV_READY, "500-USB ready");
     CHECK(d.hub_depth == -1, "hub depth unknown");
@@ -128,7 +128,7 @@ static void test_usb_model(void)
     for (size_t i = offsetof(marvin_device_info_t, hub_depth); i < sizeof(buf); i++)
         if (buf[i] != 0xAA)
             untouched = 0;
-    CHECK(untouched && strcmp(old->name, "Pinnacle Studio 500-USB") == 0, "old layout respected");
+    CHECK(untouched && strcmp(old->name, "Pinnacle 500-USB") == 0, "old layout respected");
 }
 
 static void test_open_fd(void)

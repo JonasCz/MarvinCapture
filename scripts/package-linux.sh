@@ -200,7 +200,7 @@ Recommends: libcurl4t64 | libcurl4, rtkit, libdbus-1-3
 Homepage: https://github.com/JonasCz/MarvinCapture
 Description: capture driver and command-line tool for Pinnacle Marvin USB DV boxes
  MarvinCapture is a user-space (libusb) driver and command-line program for
- the Pinnacle Studio 500-USB, 510-USB, 700-USB and 710-USB and the MovieBox
+ the Pinnacle 500-USB, 510-USB, 700-USB and 710-USB and the MovieBox
  Deluxe capture boxes.
  .
  It captures DV and HDV over FireWire, with deck control, and composite or

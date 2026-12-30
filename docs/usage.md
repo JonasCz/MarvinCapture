@@ -378,7 +378,7 @@ Tape and deck
   Picture errors: 11 frames · Sound errors: 1 frame
   Unreadable picture data: head A 0.02 %, head B 0.02 %
 
-Computer and USB (Pinnacle Studio 510-USB)
+Computer and USB (Pinnacle 510-USB)
   Nothing missed
   Device buffer 7 % peak, 7 % average · 3.7 MB/s (last 5 min)
 ```

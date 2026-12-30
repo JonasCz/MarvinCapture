@@ -100,7 +100,7 @@ more; a true power-up state (nothing loaded) needs a replug. `-i` may be repeate
 environment variables any more. What it shows:
 
 ```
-debug: pinnacle: opened Pinnacle Studio 510-USB (2304:0223, usb:2-1), interface 0 claimed
+debug: pinnacle: opened Pinnacle 510-USB (2304:0223, usb:2-1), interface 0 claimed
 debug: pinnacle: step "Uploading FPGA firmware" (the previous step took 2836 ms)
 debug: pinnacle: FPGA bitstream uploaded in 1006 ms
 debug: p1394: NodeID 0x8000ffc0 SelfIDCount 0x00010014 -> node 0 of 2

@@ -222,9 +222,9 @@ Section "USB driver (WinUSB) for all supported devices" SecDriver
 
   StrCpy $DriverFailures 0
   DetailPrint "Driver log: $DriverLog"
-  !insertmacro InstallDriver "0213" "Pinnacle Studio 500-USB"
-  !insertmacro InstallDriver "0223" "Pinnacle Studio 510-USB"
-  !insertmacro InstallDriver "0212" "Pinnacle Studio 700-USB"
+  !insertmacro InstallDriver "0213" "Pinnacle 500-USB"
+  !insertmacro InstallDriver "0223" "Pinnacle 510-USB"
+  !insertmacro InstallDriver "0212" "Pinnacle 700-USB"
   !insertmacro InstallDriver "0224" "Pinnacle MovieBox Plus 710-USB"
   !insertmacro InstallDriver "0206" "Pinnacle MovieBox Deluxe"
 

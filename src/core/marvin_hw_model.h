@@ -43,7 +43,7 @@ extern "C" {
 
 typedef struct {
     uint16_t pid;               /* under VID 0x2304 */
-    const char *name;           /* "Pinnacle Studio 500-USB" */
+    const char *name;           /* "Pinnacle 500-USB" */
     int supported;              /* 1 = the core opens and drives it */
     /* MARVIN_HW_MODEL_FX2_*. Also where the GUID comes from before our firmware runs: the 500/510/700/710
      * vendor firmware's "80 03 08", the Deluxe's ID EEPROM (marvin_hw_read_guid). */

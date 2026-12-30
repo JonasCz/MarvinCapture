@@ -1540,7 +1540,7 @@ impl Decoder {
                 && near(pulses[i + 2].0 - pulses[i + 1].0, half)
         });
         // else one block, 2-9 lines at sync level without serrations (a VHS tape's: no equalizing
-        // pulses before it, two after; measured on a Studio 510-USB's composite; vhs-decode needs
+        // pulses before it, two after; measured on a 510-USB's composite; vhs-decode needs
         // --fallback_vsync for the same tape's RF)
         let block = if first.is_none() {
             (0..n).find(|&i| kind(pulses[i].1) == 4)

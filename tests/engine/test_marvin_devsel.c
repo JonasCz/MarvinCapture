@@ -62,7 +62,7 @@ static marvin_hw_enum_entry_t entry(const char *id, marvin_hw_enum_state_t st)
     marvin_hw_enum_entry_t e;
     memset(&e, 0, sizeof(e));
     snprintf(e.id, sizeof(e.id), "%s", id);
-    snprintf(e.name, sizeof(e.name), "Pinnacle Studio 510-USB");
+    snprintf(e.name, sizeof(e.name), "Pinnacle 510-USB");
     e.vid = 0x2304;
     e.pid = 0x0223;
     e.state = st;

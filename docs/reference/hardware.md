@@ -1,6 +1,6 @@
 # The hardware, as reverse-engineered
 
-The Pinnacle Studio 500-USB (`USB\VID_2304&PID_0213`, codename **Marvin-Lite**)
+The Pinnacle 500-USB (`USB\VID_2304&PID_0213`, codename **Marvin-Lite**)
 is a ~2005 USB 2.0 box with a FireWire port and analog inputs. It contains a
 Cypress **CY7C68013A (FX2LP)** USB controller and an **Altera Cyclone EP1C3
 FPGA**, plus an SAA7113H video decoder and an AC'97 audio codec on the analog
@@ -23,9 +23,9 @@ it treats two PIDs alike they share a row's behaviour here.
 
 |  | PID | internal name | product | status |
 |---|---|---|---|---|
-| <a href="images/500-usb.jpg"><img src="images/500-usb.jpg" width="80" alt="Studio 500-USB"></a> | `0213` | Marvin-Lite | Studio **500-USB** | supported, tested |
-| <a href="images/510-usb.jpg"><img src="images/510-usb.jpg" width="80" alt="Studio 510-USB"></a> | `0223` | Marvin-510 | Studio **510-USB** | supported; tested with the vendor firmware (Windows: bring-up, DV capture, deck control, stdout streaming) and with ours |
-| <a href="images/700-usb.jpg"><img src="images/700-usb.jpg" width="80" alt="Studio 700-USB"></a> | `0212` | Marvin-CR | Studio **700-USB** | supported, tested |
+| <a href="images/500-usb.jpg"><img src="images/500-usb.jpg" width="80" alt="500-USB"></a> | `0213` | Marvin-Lite | **500-USB** | supported, tested |
+| <a href="images/510-usb.jpg"><img src="images/510-usb.jpg" width="80" alt="510-USB"></a> | `0223` | Marvin-510 | **510-USB** | supported; tested with the vendor firmware (Windows: bring-up, DV capture, deck control, stdout streaming) and with ours |
+| <a href="images/700-usb.jpg"><img src="images/700-usb.jpg" width="80" alt="700-USB"></a> | `0212` | Marvin-CR | **700-USB** | supported, tested |
 | <a href="images/710-usb.jpg"><img src="images/710-usb.jpg" width="80" alt="MovieBox Plus 710-USB"></a> | `0224` | Marvin-710 | **MovieBox Plus / 710-USB** | supported; tested with the vendor firmware; ours untested, but the board is the 510's with video out populated (same chips: [iXBT review, 2007](https://www.ixbt.com/divideo/movie-box.shtml)) |
 | <a href="images/moviebox-deluxe.jpg"><img src="images/moviebox-deluxe.jpg" width="80" alt="MovieBox Deluxe"></a> | `0206` | Marvin-classic | **MovieBox Deluxe** | supported, tested; it boots blank and the host loads our FX2 firmware into RAM (see below) |
 
