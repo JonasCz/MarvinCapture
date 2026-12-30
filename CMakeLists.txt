@@ -250,6 +250,12 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         target_link_libraries(test_pin_preview_seq PRIVATE pinnacle_engine)
         add_test(NAME test_pin_preview_seq COMMAND test_pin_preview_seq)
 
+        # the HDV preview starts again at a GOP after pictures were lost (window minimised)
+        add_executable(test_pin_preview_hdv tests/engine/test_pin_preview_hdv.c src/api/pin_api.c)
+        target_link_libraries(test_pin_preview_hdv PRIVATE pinnacle_engine)
+        add_test(NAME test_pin_preview_hdv COMMAND test_pin_preview_hdv)
+        set_tests_properties(test_pin_preview_hdv PROPERTIES TIMEOUT 60)
+
         # the ready-made texts / enable rules that read a status snapshot or device info (pin_api.c)
         add_executable(test_pin_ui_api tests/engine/test_pin_ui_api.c src/api/pin_api.c)
         target_link_libraries(test_pin_ui_api PRIVATE pinnacle_engine)

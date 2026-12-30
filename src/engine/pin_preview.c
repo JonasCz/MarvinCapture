@@ -64,6 +64,16 @@ typedef struct {
 #define PV_NBUF 12
 #define PV_LAG_STEP 0.002 /* most the sound lag changes by per frame, so no frame is held visibly */
 
+/* HDV pictures build on the ones before, so they wait in order instead of replacing each other:
+ * enough to ride out a slow I picture or a burst from the bus (about a quarter of a second). */
+#define PV_HDV_QUEUE 8
+
+typedef struct {
+    uint8_t *buf;
+    size_t len, cap;
+    int video_pid;
+} pv_hdv_pic_t;
+
 struct pin_preview {
     pthread_t thread;
     int started;
@@ -77,7 +87,9 @@ struct pin_preview {
     size_t pending_len, pending_cap;
     unsigned pending_w, pending_h;
     int pending_is_pal;
-    int pending_video_pid;
+    pv_hdv_pic_t hdv_q[PV_HDV_QUEUE];
+    int hdv_q_head, hdv_q_n;
+    int hdv_resync;        /* pictures were lost: the decoder starts again at the next sequence header */
     int pending_skipped;   /* pushes the drop-if-busy slot discarded since the decoder last took one */
 
     pthread_mutex_t out_mtx;
@@ -98,7 +110,8 @@ struct pin_preview {
     AVCodecContext *dv_ctx, *hdv_ctx;
     uint8_t *hdv_es;
     size_t hdv_es_cap;
-    int hdv_have_seq;   /* a sequence header (00 00 01 B3) has gone into the HDV decoder */
+    int hdv_have_seq;   /* a sequence header (00 00 01 B3) has gone into the HDV decoder since
+                         * it was opened or last flushed */
 };
 
 pin_preview_t *pin_previewer_create(void)
@@ -151,6 +164,8 @@ void pin_previewer_destroy(pin_preview_t *p)
     if (p->dv_ctx) avcodec_free_context(&p->dv_ctx);
     if (p->hdv_ctx) avcodec_free_context(&p->hdv_ctx);
     free(p->pending_buf);
+    for (int i = 0; i < PV_HDV_QUEUE; i++)
+        free(p->hdv_q[i].buf);
     free(p->hdv_es);
     for (int i = 0; i < PV_NBUF; i++)
         free_buf(&p->bufs[i]);
@@ -166,6 +181,14 @@ void pin_previewer_enable(pin_preview_t *p, int enabled)
     if (!p)
         return;
     pthread_mutex_lock(&p->in_mtx);
+    if (p->enabled && !enabled) {
+        /* what is pushed from here on is lost: nothing waiting is worth decoding later, and the
+         * HDV decoder's reference pictures will not fit what comes next */
+        p->pending_kind = PV_IN_NONE;
+        p->pending_skipped = 0;
+        p->hdv_q_n = 0;
+        p->hdv_resync = 1;
+    }
     p->enabled = enabled != 0;
     pthread_mutex_unlock(&p->in_mtx);
 }
@@ -188,8 +211,20 @@ void pin_previewer_set_aspect_override(pin_preview_t *p, pin_aspect_t aspect)
     pthread_mutex_unlock(&p->out_mtx);
 }
 
+static int ensure_cap(uint8_t **buf, size_t *cap, size_t need)
+{
+    if (*cap >= need)
+        return 1;
+    uint8_t *nb = realloc(*buf, need);
+    if (!nb)
+        return 0;
+    *buf = nb;
+    *cap = need;
+    return 1;
+}
+
 static void push_pending(pin_preview_t *p, pv_in_kind_t kind, const uint8_t *data, size_t len,
-                          unsigned w, unsigned h, int is_pal, int video_pid)
+                          unsigned w, unsigned h, int is_pal)
 {
     if (ensure_started(p) != PIN_OK)
         return;
@@ -215,7 +250,6 @@ static void push_pending(pin_preview_t *p, pv_in_kind_t kind, const uint8_t *dat
     p->pending_w = w;
     p->pending_h = h;
     p->pending_is_pal = is_pal;
-    p->pending_video_pid = video_pid;
     pthread_cond_signal(&p->in_cond);
     pthread_mutex_unlock(&p->in_mtx);
 }
@@ -224,20 +258,42 @@ void pin_previewer_push_analog(pin_preview_t *p, const uint8_t *yuyv, unsigned w
                               unsigned height, int is_pal)
 {
     if (!p) return;
-    push_pending(p, PV_IN_ANALOG, yuyv, (size_t)width * height * 2, width, height, is_pal, 0);
+    push_pending(p, PV_IN_ANALOG, yuyv, (size_t)width * height * 2, width, height, is_pal);
 }
 
 void pin_previewer_push_dv(pin_preview_t *p, const uint8_t *frame, size_t len, int is_pal)
 {
     if (!p) return;
-    push_pending(p, PV_IN_DV, frame, len, 0, 0, is_pal, 0);
+    push_pending(p, PV_IN_DV, frame, len, 0, 0, is_pal);
 }
 
 void pin_previewer_push_hdv(pin_preview_t *p, const uint8_t *ts_packets, size_t n_packets,
                            int video_pid)
 {
-    if (!p) return;
-    push_pending(p, PV_IN_HDV, ts_packets, n_packets * 188, 0, 0, 0, video_pid);
+    if (!p || ensure_started(p) != PIN_OK)
+        return;
+    size_t len = n_packets * 188;
+    pthread_mutex_lock(&p->in_mtx);
+    if (!p->enabled) {
+        pthread_mutex_unlock(&p->in_mtx);
+        return;
+    }
+    if (p->hdv_q_n == PV_HDV_QUEUE) {
+        /* the decoder cannot keep up: skip to the newest rather than fall behind */
+        p->hdv_q_n = 0;
+        p->hdv_resync = 1;
+    }
+    pv_hdv_pic_t *q = &p->hdv_q[(p->hdv_q_head + p->hdv_q_n) % PV_HDV_QUEUE];
+    if (ensure_cap(&q->buf, &q->cap, len)) {
+        memcpy(q->buf, ts_packets, len);
+        q->len = len;
+        q->video_pid = video_pid;
+        p->hdv_q_n++;
+        pthread_cond_signal(&p->in_cond);
+    } else {
+        p->hdv_resync = 1;
+    }
+    pthread_mutex_unlock(&p->in_mtx);
 }
 
 /* --- output side ----------------------------------------------------------
@@ -321,18 +377,6 @@ static void publish_slot(pin_preview_t *p, int idx, double period)
 
 /* nominal frame period of a 50 / 60 Hz analog or DV source */
 static double source_period(int is_pal) { return is_pal ? 1.0 / 25 : 1001.0 / 30000; }
-
-static int ensure_cap(uint8_t **buf, size_t *cap, size_t need)
-{
-    if (*cap >= need)
-        return 1;
-    uint8_t *nb = realloc(*buf, need);
-    if (!nb)
-        return 0;
-    *buf = nb;
-    *cap = need;
-    return 1;
-}
 
 static void publish_from_avframe(pin_preview_t *p, const AVFrame *f, pin_matrix_t matrix,
                                   int dar_num, int dar_den, int interlaced, int tff,
@@ -502,6 +546,13 @@ static void decode_hdv(pin_preview_t *p, const uint8_t *ts_packets, size_t len, 
         if (!p->hdv_codec)
             return;
         p->hdv_ctx = avcodec_alloc_context3(p->hdv_codec);
+        if (p->hdv_ctx) {
+            /* one thread per core, on the slices of one picture (HDV has one per macroblock
+             * row): 1440x1080 is too much for one core of a slower or busy computer. Frame
+             * threads would add a picture of delay per thread. */
+            p->hdv_ctx->thread_count = 0;
+            p->hdv_ctx->thread_type = FF_THREAD_SLICE;
+        }
         if (!p->hdv_ctx || avcodec_open2(p->hdv_ctx, p->hdv_codec, NULL) < 0)
             return;
     }
@@ -553,7 +604,7 @@ static void *pv_thread(void *arg)
 
     for (;;) {
         pthread_mutex_lock(&p->in_mtx);
-        while (!p->stop && (p->pending_kind == PV_IN_NONE || !p->enabled)) {
+        while (!p->stop && ((p->pending_kind == PV_IN_NONE && !p->hdv_q_n) || !p->enabled)) {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_nsec += 100000000L; /* 100 ms: also re-checks `enabled` promptly */
@@ -565,9 +616,19 @@ static void *pv_thread(void *arg)
             break;
         }
         pv_in_kind_t kind = p->pending_kind;
+        const uint8_t *src = p->pending_buf;
         size_t len = p->pending_len;
         unsigned w = p->pending_w, h = p->pending_h;
-        int is_pal = p->pending_is_pal, pid = p->pending_video_pid;
+        int is_pal = p->pending_is_pal, pid = 0, resync = 0;
+        if (p->hdv_q_n) {
+            const pv_hdv_pic_t *q = &p->hdv_q[p->hdv_q_head];
+            kind = PV_IN_HDV;
+            src = q->buf;
+            len = q->len;
+            pid = q->video_pid;
+            resync = p->hdv_resync;
+            p->hdv_resync = 0;
+        }
         /* The decoders may read a few bytes past the end of their input (FFmpeg's contract), so the
          * copy has zeroed padding. A failed allocation skips this picture. */
         int have_copy = 0;
@@ -576,17 +637,32 @@ static void *pv_thread(void *arg)
             if (nb) { work = nb; work_cap = len + AV_INPUT_BUFFER_PADDING_SIZE; }
         }
         if (work && len + AV_INPUT_BUFFER_PADDING_SIZE <= work_cap) {
-            memcpy(work, p->pending_buf, len);
+            memcpy(work, src, len);
             memset(work + len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
             have_copy = 1;
         }
-        p->pending_kind = PV_IN_NONE; /* consumed: drop-if-busy applies to the NEXT push */
-        int skipped = p->pending_skipped;
-        p->pending_skipped = 0;
+        int skipped = 0;
+        if (kind == PV_IN_HDV) {
+            p->hdv_q_head = (p->hdv_q_head + 1) % PV_HDV_QUEUE;
+            p->hdv_q_n--;
+            if (!have_copy)
+                p->hdv_resync = 1;
+        } else {
+            p->pending_kind = PV_IN_NONE; /* consumed: drop-if-busy applies to the NEXT push */
+            skipped = p->pending_skipped;
+            p->pending_skipped = 0;
+        }
         pthread_mutex_unlock(&p->in_mtx);
 
+        /* The pictures the decoder holds do not fit what follows: forget them. Nothing new is
+         * shown (the last frame stays up) until a sequence header starts the next GOP. */
+        if (resync && p->hdv_ctx) {
+            avcodec_flush_buffers(p->hdv_ctx);
+            p->hdv_have_seq = 0;
+        }
+
         /* one analog / DV push is one source frame; an HDV push is not one picture */
-        if (kind != PV_IN_HDV && skipped) {
+        if (skipped) {
             pthread_mutex_lock(&p->out_mtx);
             p->out_skipped += skipped;
             pthread_mutex_unlock(&p->out_mtx);

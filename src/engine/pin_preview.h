@@ -21,7 +21,9 @@
  * frames, HDV pictures) into planar YUV in a short queue a render thread
  * can lock/unlock without ever blocking the capture path; each frame carries
  * the time to show it at (a jitter buffer, see pin_pace.h). Runs on its own
- * low-priority thread; drops a frame rather than fall behind.
+ * low-priority thread; drops a frame rather than fall behind. After
+ * pictures were lost (dropped, or pushed while disabled) HDV starts again
+ * at the next GOP; the last frame stays up until then.
  *
  *   - Analog: YUYV 4:2:2 -> planar Y/Cb/Cr, a straight byte shuffle, no
  *     decode needed.
@@ -54,10 +56,11 @@ typedef struct pin_preview pin_preview_t;
 pin_preview_t *pin_previewer_create(void);
 void pin_previewer_destroy(pin_preview_t *p);
 
-/* Called from the capture/streaming path with new raw data. Never blocks:
- * queues at most one pending unit (drop-if-busy -- a unit arriving while
+/* Called from the capture/streaming path with new raw data. Never blocks.
+ * Analog and DV queue at most one pending unit (drop-if-busy -- a unit arriving while
  * the decode thread is still busy on the previous one replaces it, so the
- * preview is always decoding the newest data, never backing up). */
+ * preview is always decoding the newest data, never backing up). HDV
+ * pictures depend on each other and wait in a short queue instead. */
 void pin_previewer_push_analog(pin_preview_t *p, const uint8_t *yuyv, unsigned width,
                               unsigned height, int is_pal);
 void pin_previewer_push_dv(pin_preview_t *p, const uint8_t *frame, size_t len, int is_pal);
