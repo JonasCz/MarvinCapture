@@ -343,7 +343,7 @@ void marvin_camstore_text(const marvin_dm_learned_t *l, char *out, size_t cap)
         }
     const int best = l->other.slow_best;
     if (best > 0 && best <= MARVIN_DM_SLOW && l->other.slow_speed[best - 1] > 0) {
-        const int len = snprintf(out + at, cap - at, "%sSlow play %d reads best, %.2gx", at ? "\n" : "", best, l->other.slow_speed[best - 1]);
+        const int len = snprintf(out + at, cap - at, "%sSlow play %d read best last, %.2gx", at ? "\n" : "", best, l->other.slow_speed[best - 1]);
         if (len < 0 || (size_t)len >= cap - at)
             out[at] = 0;
     }

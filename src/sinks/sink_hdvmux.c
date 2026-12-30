@@ -594,8 +594,7 @@ static int write_header(hdvmux_t *m, const hdv_seq_t *si)
         if (!make_silence(m, sr, ch, kbps))
             return -2;
     }
-    if (m->params.title[0])
-        av_dict_set(&m->fmt->metadata, "title", m->params.title, 0);
+    marvin_sink_set_metadata(m->fmt, &m->params);
     if (m->params.timecode_track &&
         (!m->tc_known || marvin_sink_set_timecode(v, m->tc_h, m->tc_m, m->tc_s, m->tc_f, m->tc_drop, m->tc_back) != 0))
         marvin_logf(MARVIN_LOG_INFO, "sink_hdvmux: no timecode at the start, the file gets none\n");

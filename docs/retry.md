@@ -247,9 +247,10 @@ belongs to the deck, not to the capture unit:
   wind, REW and FF by 15 s and 35 %, each plus the scatter; or a search at under 0.6 or over 1.7 times the speed) drops all of it, and
   everything is measured afresh (`retry: this deck does not wind as the saved values say`). What was not known yet is
   added by whichever capture finds it out.
-- Also in it: the slow play mode that read best, which the next session uses without a trial (played at another speed than saved, by a
-  quarter, or not there on this deck: looked for afresh); whether slow play starts only from PLAY; whether a wind ends only after a STOP or
-  PAUSE; and what the deck said it can do (eject, slow play, the speeds missing), shown at once and asked again all the same.
+- Also in it: the slow play mode that read best last. Which one does depends on the tape too, so it is only the first one tried, in the next
+  session and in each further capture: without damage, only faster ones are tried after it; with damage, all as usual
+  (`marvin_slowtry_start()`). And whether slow play starts only from PLAY; whether a wind ends only after a STOP or PAUSE; and what the deck
+  said it can do (eject, slow play, the speeds missing), shown at once and asked again all the same.
 - The measured speeds of the slow play modes are in it too. They are shown in the slow play entries of the playback speed menu and of
   "Speed to use for slow play": `Slow play 1 (fastest, 0.5x)`, `(not supported)`, `(unknown)` (`marvin_format_deck_speed_label()`).
 - The deck item of the status bar has the values in its tooltip; a click there resets them while no capture runs

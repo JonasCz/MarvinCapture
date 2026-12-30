@@ -485,8 +485,7 @@ static marvin_status_t dv_open_call(marvin_sink_t *s, const char *path, const ma
     p->vst->time_base = (AVRational){ params->fps_den, params->fps_num };
     p->vst->avg_frame_rate = (AVRational){ params->fps_num, params->fps_den };
 
-    if (params->title[0])
-        av_dict_set(&p->fmt->metadata, "title", params->title, 0);
+    marvin_sink_set_metadata(p->fmt, params);
 
     rc = marvin_sink_avio_open(&p->fmt->pb, path);
     if (rc < 0)

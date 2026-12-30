@@ -228,22 +228,34 @@ static void check_probe(void)
     CHECK(marvin_slowtry_operand(&t) == 0x34 && play(&t, &d, &sends, &secs) == 0x34, "taken");
 }
 
-/* The best mode known from an earlier session: used without a trial, never over one that ran. */
-static void test_saved(void)
+/* The mode that read best before is tried first, and no more than that. */
+static void check_start(void)
 {
-    marvin_slowtry_t t;
-    memset(&t, 0, sizeof(t));
-    marvin_slowtry_saved(&t, 1, 0.33);
-    CHECK(t.saved && marvin_slowtry_operand(&t) == 0x36 && marvin_slowtry_speed(&t, 1) == 0.33, "saved: taken");
-    marvin_slowtry_sent(&t, 1);
-    CHECK(!t.measuring, "saved: no trial");
-    marvin_slowtry_saved(&t, 3, 0.1);
-    CHECK(marvin_slowtry_operand(&t) == 0x36, "saved: not over another");
+    static const struct { const char *name; deck_t d; int first; unsigned want; int sends; } C[] = {
+        { "slow 4 clean again, slow 1 to 3 still not", { .copies = { 3, 3, 3, 10, 10, 10, 10 }, .audio = { 9, 9, 9 } }, 3, 0x34, 5 },
+        { "another tape: slow 1 is clean, too", { .copies = { 3, 3, 3, 10, 10, 10, 10 } }, 3, 0x37, 2 },
+        { "slow 1 first, clean", { .copies = ALL(3) }, 0, 0x37, 1 },
+        { "slow 2 reads badly now, slow 1 is clean", { .copies = { 3, 5, 5, 5, 5, 5, 5 }, .video = { 0, 90 } }, 1, 0x37, 2 },
+        { "slow 3 is refused: another deck", { .copies = { 3, 3, 0, 3, 3, 3, 3 } }, 2, 0x37, 2 },
+    };
+    for (size_t k = 0; k < sizeof(C) / sizeof(C[0]); k++) {
+        marvin_slowtry_t t;
+        int sends = 0, seen = 0;
+        double secs = 0;
+        marvin_slowtry_start(&t, C[k].first);
+        CHECK(marvin_slowtry_operand(&t) == 0x37u - (unsigned)C[k].first, "begins with it");
+        for (int i = 0; i < MARVIN_SLOWTRY_MODES; i++)
+            seen |= 1 << marvin_slowtry_mode(&t, i);
+        CHECK(seen == 0x7f, "every mode once");
+        const unsigned op = play(&t, &C[k].d, &sends, &secs);
+        printf("%-44s PLAY %02x after %d command(s), %.1f s\n", C[k].name, op, sends, secs);
+        CHECK(op == C[k].want && sends == C[k].sends, C[k].name);
+    }
 }
 
 int main(void)
 {
-    test_saved();
+    check_start();
     check_probe();
     check_from_stop();
     check_choice();

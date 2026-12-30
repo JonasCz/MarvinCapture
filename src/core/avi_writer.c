@@ -147,7 +147,7 @@ static void write_super_index(avi_writer_t *w, int s)
     end(w->f, at);
 }
 
-static void write_headers(avi_writer_t *w)
+static void write_headers(avi_writer_t *w, const char *comment)
 {
     FILE *f = w->f;
     uint32_t frame_bytes = w->width * w->height * 2;
@@ -279,16 +279,22 @@ static void write_headers(avi_writer_t *w)
     end(f, odml);
     end(f, hdrl);
 
-    if (w->title[0]) {
-        /* LIST INFO/INAM: the conventional place a title lives in a RIFF
-         * file (Explorer/VLC/ffprobe all read it from here). Placed after
+    if (w->title[0] || (comment && comment[0])) {
+        /* LIST INFO/INAM and ICMT: the conventional place a title and a comment live in a RIFF
+         * file (Explorer/VLC/ffprobe all read them from here). Placed after
          * hdrl and before movi, so it is file-level metadata rather than
          * per-frame data. */
         off_t info = begin(f, "LIST", "INFO");
-        size_t len = strlen(w->title) + 1;   /* NUL included, per RIFF text chunks */
-        off_t inam = begin(f, "INAM", NULL);
-        fwrite(w->title, 1, len, f);
-        end(f, inam);
+        if (w->title[0]) {
+            off_t inam = begin(f, "INAM", NULL);
+            fwrite(w->title, 1, strlen(w->title) + 1, f);   /* NUL included, per RIFF text chunks */
+            end(f, inam);
+        }
+        if (comment && comment[0]) {
+            off_t icmt = begin(f, "ICMT", NULL);
+            fwrite(comment, 1, strlen(comment) + 1, f);
+            end(f, icmt);
+        }
         end(f, info);
     }
 
@@ -416,7 +422,7 @@ static int write_chunk(avi_writer_t *w, int s, const uint8_t *data, size_t len)
 avi_writer_t *avi_open_titled(const char *path, unsigned width, unsigned height,
                               unsigned fps_num, unsigned fps_den, unsigned aspect_num,
                               unsigned aspect_den, unsigned audio_rate, unsigned audio_channels,
-                              const char *title_utf8)
+                              const char *title_utf8, const char *comment_utf8)
 {
     avi_writer_t *w = calloc(1, sizeof(*w));
     if (!w)
@@ -443,7 +449,7 @@ avi_writer_t *avi_open_titled(const char *path, unsigned width, unsigned height,
         memcpy(w->title, title_utf8, n);
         w->title[n] = '\0';
     }
-    write_headers(w);
+    write_headers(w, comment_utf8);
     return w;
 }
 

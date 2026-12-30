@@ -490,7 +490,6 @@ struct marvin_session {
     double slow_tick_s;           /* slow_clock(): its last call, 0 none */
     int retry_trace;              /* units after a retry's PLAY still to log (debug) */
     marvin_retry_learned_t retry_learned; /* learned on this deck (the model and what the log tells of it), kept across captures */
-    int slow_wrong;               /* the slow play mode known from before plays at another speed now: found afresh in the next capture */
     double slow_fixed_speed[MARVIN_DM_SLOW]; /* measured while the user's own choice of slow play ran, 0 not */
     marvin_camid_t cam_id;        /* the camera it was learned on */
     int cam_seen;                 /* the source was looked at since the last look at the bus */

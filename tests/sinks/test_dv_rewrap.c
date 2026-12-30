@@ -246,6 +246,9 @@ static int64_t verify_container(const char *path, int expect_avi_tag, int width,
     AVDictionaryEntry *t = av_dict_get(fc->metadata, "title", NULL, 0);
     CHECK(t != NULL);
     CHECK(strcmp(t->value, title) == 0);
+    /* AVI: in the comment; MOV: by its name */
+    t = av_dict_get(fc->metadata, expect_avi_tag ? "comment" : "MARVINCAPTURE_DECK_GUID", NULL, 0);
+    CHECK(t && strcmp(t->value, expect_avi_tag ? "MARVINCAPTURE_DECK_GUID=0000850000123456" : "0000850000123456") == 0);
 
     int64_t vframes = 0, asamples = 0;
     AVPacket *pkt = av_packet_alloc();
@@ -447,6 +450,8 @@ static void run_one(const char *trace_path, const char *tag)
         .colour_matrix = MARVIN_MATRIX_BT601,
     };
     snprintf(params.title, sizeof(params.title), "marvin-core sink test (%s)", tag);
+    marvin_sink_tag_add(&params, "MARVINCAPTURE_DECK_GUID", "0000850000123456");
+    marvin_sink_tag_add(&params, "MARVINCAPTURE_DECK_MODEL_NO", "");    /* (a deck without one: no field) */
 
     write_via_sink(MARVIN_FMT_DV_AVI, avi_path, &params, &frames);
     params.timecode_track = 1;

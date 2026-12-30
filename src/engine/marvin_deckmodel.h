@@ -75,7 +75,7 @@ const char *marvin_dm_source_name(marvin_dm_source_t s);
 /* What else is known of a deck: not for the model, but kept and dropped with the rest. 0: not known. */
 typedef struct {
     double slow_speed[MARVIN_DM_SLOW];  /* slow forward 1 .. 6 and slowest, x real time */
-    int slow_best;              /* the one that read best, 1 .. MARVIN_DM_SLOW */
+    int slow_best;              /* the one that read best last (which one does depends on the tape: only the first to try), 1 .. MARVIN_DM_SLOW */
     int slow_from_play;         /* it starts slow play only from PLAY, not from stop */
     int stop_first;             /* PLAY alone does not end a wind: STOP (1) or PAUSE (2) has to go before */
     int probed;                 /* what it said it can do: */

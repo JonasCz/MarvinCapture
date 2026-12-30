@@ -280,8 +280,8 @@ static marvin_playout_status_t wait_end(marvin_playout_t *p, int ms)
 static int write_avi(const char *path, int ntsc, int frames, int video_first)
 {
     const unsigned h = ntsc ? 480 : 576, spf = ntsc ? 1602 : 1920;
-    avi_writer_t *w = ntsc ? avi_open_titled(path, 720, h, 30000, 1001, 4, 3, 48000, 2, NULL)
-                           : avi_open_titled(path, 720, h, 25, 1, 4, 3, 48000, 2, NULL);
+    avi_writer_t *w = ntsc ? avi_open_titled(path, 720, h, 30000, 1001, 4, 3, 48000, 2, NULL, NULL)
+                           : avi_open_titled(path, 720, h, 25, 1, 4, 3, 48000, 2, NULL, NULL);
     if (!w)
         return -1;
     static uint8_t frame[720 * 576 * 2];
@@ -783,7 +783,7 @@ static void test_file(int video_first, double seconds)
         return;
 
     /* another size: refused with the reason */
-    w = avi_open_titled(path, 640, 480, 25, 1, 4, 3, 48000, 2, NULL);
+    w = avi_open_titled(path, 640, 480, 25, 1, 4, 3, 48000, 2, NULL, NULL);
     if (w) {
         avi_write_video(w, frame, 640 * 480 * 2);
         avi_close(w);

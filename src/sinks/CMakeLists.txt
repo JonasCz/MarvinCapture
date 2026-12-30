@@ -95,6 +95,7 @@ add_library(marvin_sinks STATIC
     sink_hdvmux.c
     mov_rap.c
     sink_timecode.c
+    sink_tags.c
     hdv_demux.c
     hdv_tsfix.c
     hdv_decode.c

@@ -2849,7 +2849,7 @@ static int fw_acap_capture(devctx_t *d, marvin_hw_fx2fw_t *c, opts_t *o)
             snprintf(path, sizeof(path), "%s.avi", o->out);
             x->conv = malloc((size_t)pc.line_len * height);
             x->avi = x->conv ? avi_open_titled(path, pc.line_len / 2, height, ntsc ? 30000 : 25, ntsc ? 1001 : 1, 4, 3,
-                                               48000, 2, NULL) : NULL;
+                                               48000, 2, NULL, NULL) : NULL;
             if (!x->avi) {
                 printf("error: cannot create %s\n", path);
                 code = EXIT_USAGE;

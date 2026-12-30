@@ -191,6 +191,8 @@ and NTSC composite. "In code" = covered by ctest on synthetic data only.
 
 ### App open path and FireWire
 
+- 2026-12-30, neither built nor tested when written: the `MARVINCAPTURE_*` fields (`sink_tags.c`; MOV now has QuickTime's `mdta` metadata
+  instead of `(c)nam`: see whether Explorer, VLC and QuickTime still show the title and the HDV date).
 - 2026-12-30, neither built nor tested when written: `cameras.ini` (`marvin_camstore`: learned winding per deck, dropped when the deck
   winds otherwise; the deck tooltip and its reset; slow play speeds in the menus), the retry's temporary file with reads and writes in
   turns (a long section going to the output while the tape plays on), the muxers' own 1 MB output (`marvin_sink_avio_open()`), and the

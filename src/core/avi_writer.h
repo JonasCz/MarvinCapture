@@ -40,11 +40,11 @@ typedef struct avi_writer avi_writer_t;
  * derive the pixel aspect. Also takes a UTF-8 title written as a "LIST INFO"/"INAM"
  * chunk in the header list (so it appears in the first RIFF, ahead of any
  * frame data, exactly where the OpenDML spec expects file-level metadata).
- * title may be NULL or "" for no title. */
+ * title may be NULL or "" for no title; comment_utf8 the same, as "ICMT". */
 avi_writer_t *avi_open_titled(const char *path, unsigned width, unsigned height,
                               unsigned fps_num, unsigned fps_den, unsigned aspect_num,
                               unsigned aspect_den, unsigned audio_rate, unsigned audio_channels,
-                              const char *title_utf8);
+                              const char *title_utf8, const char *comment_utf8);
 /* 0, or -1 if the write failed or the file is full (its super index lists 1024 segments of
  * 1000 MiB; what was written before stays indexed and the file can still be closed). */
 /* The fields' order in the OpenDML vprp box (VideoYValidStartLine: the smaller one is the first

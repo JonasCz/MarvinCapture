@@ -23,7 +23,7 @@
  * So they are tried from the fastest on, while the tape plays (what arrives is good for the
  * capture at any speed): one that is refused, does not move the tape or plays it at normal speed is out. So is one in which
  * the deck re-encodes the picture: it is another one than the tape's, and nothing tells its damaged blocks from good ones.
- * One without any damage ends the trial: the slower ones cannot beat it. One that is already worse than another,
+ * One without any damage ends the trial, once the faster ones were tried: the slower ones cannot beat it. One that is already worse than another,
  * even if the rest of its sample were clean, is left at once (it spoils what the capture gets meanwhile). Then the best
  * is taken, or the fastest of those similar to it.
  *
@@ -70,7 +70,8 @@ typedef struct {
 typedef struct {
     int tried;              /* modes done with */
     int chosen;             /* index + 1, 0 none yet */
-    int saved;              /* it was not found now but is known from before (marvin_slowtry_saved()) */
+    int first;              /* index + 1 of the mode tried first (marvin_slowtry_start()), 0 the fastest */
+    int first_clean;        /* that one had no damage: only faster ones can still be better */
     int probe;              /* index + 1 of another mode in use for one re-read, 0 none */
     int measuring;
     double sent_t;
@@ -85,7 +86,7 @@ typedef struct {
     double share[MARVIN_SLOWTRY_MODES][MARVIN_SLOWTRY_KINDS]; /* damaged, without the worst frame */
 } marvin_slowtry_t;
 
-/* A zeroed marvin_slowtry_t begins; it is kept for as long as the deck is the same. */
+/* A zeroed marvin_slowtry_t begins; it is kept for as long as the deck is the same, and each capture starts a trial again. */
 
 /* The PLAY operand to use now (0x37 .. 0x31), 0 when none is left: the probe's, the one chosen, the next to try. */
 unsigned marvin_slowtry_operand(const marvin_slowtry_t *t);
@@ -102,8 +103,11 @@ marvin_slowtry_action_t marvin_slowtry_frame(marvin_slowtry_t *t, double now, in
 void marvin_slowtry_probe(marvin_slowtry_t *t, int i);
 /* Mode i is the one chosen from now on. */
 void marvin_slowtry_take(marvin_slowtry_t *t, int i);
-/* Mode i is known to be the best from an earlier session, at that speed: taken without a trial. Only before one began. */
-void marvin_slowtry_saved(marvin_slowtry_t *t, int i, double speed);
+/* A trial from the start again, with mode i first (it read best before; -1: none did). Which one reads best depends on the tape, so it is
+ * only where to begin: the capture has a good mode at once most likely, and the trial still finds a better or a faster one. */
+void marvin_slowtry_start(marvin_slowtry_t *t, int i);
+/* The k-th mode of the trial (0 .. tried - 1 are done with). */
+int marvin_slowtry_mode(const marvin_slowtry_t *t, int k);
 /* How fast mode i plays: 0.33 ..., 0 not known, -1 not usable. */
 double marvin_slowtry_speed(const marvin_slowtry_t *t, int i);
 /* "slow-fwd-1" ... of an operand. */

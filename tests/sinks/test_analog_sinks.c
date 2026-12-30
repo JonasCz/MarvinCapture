@@ -89,6 +89,28 @@ static void common_params(marvin_sink_params_t *p, const char *title)
     p->audio_rate = ARATE;
     p->audio_channels = ACHAN;
     snprintf(p->title, sizeof(p->title), "%s", title);
+    marvin_sink_tag_add(p, "MARVINCAPTURE_DEVICE", "a box");
+    marvin_sink_tag_add(p, "MARVINCAPTURE_INPUT", " S-Video\n");
+}
+
+/* What goes into a field: one line, cut between characters, nothing for nothing. */
+static void test_tags(void)
+{
+    marvin_sink_params_t p;
+    memset(&p, 0, sizeof(p));
+    marvin_sink_tag_add(&p, "A", NULL);
+    marvin_sink_tag_add(&p, "A", " \n");
+    CHECK_EQ_I(p.ntags, 0);
+    char longer[400];
+    for (int i = 0; i + 2 < (int)sizeof(longer); i += 2)
+        memcpy(longer + i, "\xc3\xa9", 3);     /* an e with an accent: two bytes */
+    marvin_sink_tag_add(&p, "LONG", longer);
+    CHECK_EQ_I((int)strlen(p.tags[0].value), 126);
+    marvin_sink_tag_add(&p, "LINES", "a\r\nb");
+    CHECK(strcmp(p.tags[1].value, "a  b") == 0);
+    for (int i = 0; i < 2 * MARVIN_SINK_TAGS; i++)
+        marvin_sink_tag_add(&p, "MORE", "x");
+    CHECK_EQ_I(p.ntags, MARVIN_SINK_TAGS);
 }
 
 /* A non-AUTO aspect override (MARVIN_ASPECT_16_9, e.g. from marvin_set_aspect()
@@ -151,6 +173,8 @@ static void test_aspect_override(void)
     CHECK_EQ_I(fc->streams[aidx]->codecpar->ch_layout.nb_channels, ACHAN);
     AVDictionaryEntry *t = av_dict_get(fc->metadata, "title", NULL, 0);
     CHECK(t && strcmp(t->value, p.title) == 0);
+    t = av_dict_get(fc->metadata, "comment", NULL, 0);
+    CHECK(t && strcmp(t->value, "MARVINCAPTURE_DEVICE=a box; MARVINCAPTURE_INPUT=S-Video") == 0);
     int64_t vframes = 0;
     AVPacket *pkt = av_packet_alloc();
     while (av_read_frame(fc, pkt) >= 0) {
@@ -252,6 +276,8 @@ static void test_ffv1_correctness(void)
     CHECK_EQ_I(fc->streams[aidx]->codecpar->sample_rate, ARATE);
     AVDictionaryEntry *t = av_dict_get(fc->metadata, "title", NULL, 0);
     CHECK(t && strcmp(t->value, p.title) == 0);
+    t = av_dict_get(fc->metadata, "MARVINCAPTURE_INPUT", NULL, 0);
+    CHECK(t && strcmp(t->value, "S-Video") == 0);
 
     int64_t vframes = 0;
     AVPacket *pkt = av_packet_alloc();
@@ -661,6 +687,7 @@ static void test_ffv1_skipped_frame_keeps_pts(void)
 
 int main(void)
 {
+    test_tags();
     test_aspect_override();
     test_field_order_bff();
     test_ffv1_correctness();

@@ -2085,6 +2085,37 @@ static void sink_open_fn(void *arg)
     o->st = o->sink->open(o->sink, o->path, o->params);
 }
 
+/* What the file says about where it is from, for an archive. Caller holds the lock. */
+static void add_tags(const marvin_session_t *s, marvin_kind_t kind, marvin_sink_params_t *p)
+{
+    char v[64];
+    marvin_sink_tag_add(p, "MARVINCAPTURE_VERSION", MARVIN_APP_VERSION);
+    marvin_sink_tag_add(p, "MARVINCAPTURE_INPUT", kind == MARVIN_KIND_HDV ? "HDV" : kind == MARVIN_KIND_DV ? "DV"
+                                                 : s->input == MARVIN_INPUT_SVIDEO ? "S-Video" : "Composite");
+    if (s->is_replay)
+        return;                 /* no capture: no device, no deck, and the same file every time */
+    const time_t t = time(NULL);
+    const struct tm *tm = localtime(&t);
+    if (tm && strftime(v, sizeof(v), "%Y-%m-%dT%H:%M:%S%z", tm) > 0)
+        marvin_sink_tag_add(p, "MARVINCAPTURE_CAPTURE_DATE", v);
+    if (s->dev.model && s->dev.model->name)
+        marvin_sink_tag_add(p, "MARVINCAPTURE_DEVICE", s->dev.model->name);
+    if (s->dev.have_guid) {
+        snprintf(v, sizeof(v), "%08X%08X", (unsigned)s->dev.guid_hi, (unsigned)s->dev.guid_lo);
+        marvin_sink_tag_add(p, "MARVINCAPTURE_DEVICE_SERIAL", v);
+    }
+    if (kind == MARVIN_KIND_ANALOG || !s->dev.camera_node)
+        return;
+    if (s->dev.camera_guid_hi || s->dev.camera_guid_lo) {
+        snprintf(v, sizeof(v), "%08X%08X", (unsigned)s->dev.camera_guid_hi, (unsigned)s->dev.camera_guid_lo);
+        marvin_sink_tag_add(p, "MARVINCAPTURE_DECK_GUID", v);
+    }
+    const char *vendor = s->dev.camera_vendor[0] ? s->dev.camera_vendor : marvin_ui_camera_vendor_name(s->dev.camera_vendor_id);
+    marvin_sink_tag_add(p, "MARVINCAPTURE_DECK_MANUFACTURER", vendor);
+    marvin_sink_tag_add(p, "MARVINCAPTURE_DECK_MODEL_NO", s->dev.camera_model);
+    marvin_sink_tag_add(p, "MARVINCAPTURE_ERROR_RETRY", s->capture_opts.retry ? "on" : "off");
+}
+
 static void open_sink_for_scene(marvin_session_t *s)
 {
     /* numbered: scene split, a first number, or the files after a format change */
@@ -2176,6 +2207,8 @@ static void open_sink_for_scene(marvin_session_t *s)
     params.pcm_audio = marvin_fmt_pcm_audio(s->active_format, s->capture_opts.pcm_audio);
     params.timecode_track = s->capture_opts.timecode_track;
     params.ffv1_compression = MARVIN_FFV1_SMALLEST;  /* always; marvin_capture_opts_t.ffv1_compression is ignored */
+
+    add_tags(s, kind, &params);
 
     sink_open_t so = { s->sink, path, &params, MARVIN_OK };
     off_thread(s, sink_open_fn, &so);
@@ -3492,16 +3525,6 @@ static void dv_on_unit(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_t len
         s->slow_speed = v;
         if (s->slow_fixed_sent > 0x37 - MARVIN_DM_SLOW && s->slow_fixed_sent <= 0x37)
             s->slow_fixed_speed[0x37 - s->slow_fixed_sent] = v;
-        /* the mode an earlier session found: does it still play like that? */
-        if (s->slow_try.saved && !s->slow_try.probe && s->slow_play_sent == 0x38 - (unsigned)s->slow_try.chosen && s->slow.nruns >= 12) {
-            double *known = &s->slow_try.speed[s->slow_try.chosen - 1];
-            s->slow_try.saved = 0;
-            s->slow_wrong = v < 0.75 * *known || v > *known / 0.75;
-            if (s->slow_wrong)
-                marvin_logf(MARVIN_LOG_INFO, "session: slow motion: %s plays at %.2fx, not at the %.2fx saved: the best one is looked for again in the "
-                            "next capture\n", marvin_slowtry_name(s->slow_play_sent), v, *known);
-            *known = v;
-        }
     }
     if (s->retry)
         marvin_retry_set_audio_whole(s->retry, s->capture_opts.slow_play && s->slow.audio == DV_SLOW_AUDIO_SLOWED);
@@ -3615,6 +3638,15 @@ static void deck_send(marvin_session_t *s, uint16_t node, marvin_deck_cmd_t cmd)
 }
 
 /* A camera not seen before: what is known of the deck starts afresh. Caller holds the lock. */
+/* The slow play modes are tried again, mode i first; what was measured of their speeds stays known. Caller holds the lock. */
+static void slow_trial_from(marvin_session_t *s, int i)
+{
+    for (int k = 0; k < MARVIN_DM_SLOW; k++)
+        if (s->slow_try.speed[k] > 0)
+            s->slow_fixed_speed[k] = s->slow_try.speed[k];
+    marvin_slowtry_start(&s->slow_try, i);
+}
+
 /* What cameras.ini has about the deck besides its winding, into where the session learns it: known at once, and corrected by what the
  * deck does and answers from now on. Caller holds the lock. */
 static void cam_apply(marvin_session_t *s)
@@ -3627,8 +3659,9 @@ static void cam_apply(marvin_session_t *s)
         s->deck_slow_play = o->slow_play;
         s->deck_speed_missing = o->speed_missing;
     }
-    if (o->slow_best > 0 && o->slow_best <= MARVIN_DM_SLOW)
-        marvin_slowtry_saved(&s->slow_try, o->slow_best - 1, o->slow_speed[o->slow_best - 1]);
+    /* (only where the trial begins: another tape may read better in another mode) */
+    if (o->slow_best > 0 && o->slow_best <= MARVIN_DM_SLOW && !s->slow_try.first && !s->slow_try.tried && !s->slow_try.chosen && !s->slow_try.measuring)
+        slow_trial_from(s, o->slow_best - 1);
     if (o->slow_from_play)
         s->slow_start.no_stop = 1;
 }
@@ -3646,7 +3679,6 @@ static void deck_new_camera(marvin_session_t *s, uint16_t node)
     memset(s->slow_fixed_speed, 0, sizeof(s->slow_fixed_speed));
     memset(&s->slow_start, 0, sizeof(s->slow_start));
     s->slow_speed = 0;
-    s->slow_wrong = 0;
     s->probe_next = 0;
     cam_apply(s);
 }
@@ -3778,7 +3810,8 @@ static void slow_try_act(marvin_session_t *s, marvin_slowtry_action_t a)
         deck_play_mode(s, s->dev.camera_node, 1, s->retry ? marvin_retry_slow_refused(s->retry) : -1);
         return;
     }
-    for (int i = 0; i < t->tried; i++) {
+    for (int k = 0; k < t->tried; k++) {
+        const int i = marvin_slowtry_mode(t, k);
         char what[96];
         snprintf(what, sizeof(what), "%s", t->out[i] == MARVIN_SLOWTRY_REENCODES ? SLOW_REENC_TEXT : "refused, or no slow motion");
         if (t->speed[i] > 0)
@@ -4192,13 +4225,8 @@ static void retry_end(marvin_session_t *s)
             s->retry_learned.deck.other.slow_speed[i] = v > 0 ? v : 0;
     }
     marvin_dm_other_t *o = &s->retry_learned.deck.other;
-    if (s->slow_wrong) {
-        s->slow_wrong = 0;
-        memset(&s->slow_try, 0, sizeof(s->slow_try));
-        o->slow_best = 0;
-    } else if (s->slow_try.chosen) {
+    if (s->slow_try.chosen)
         o->slow_best = s->slow_try.chosen;
-    }
     if (s->slow_start.no_stop)
         o->slow_from_play = 1;
     if (s->probe_next >= marvin_deck_probe_count() && !s->probe_inflight) {
@@ -4893,6 +4921,8 @@ static int handle_inline_commands(marvin_session_t *s, uint16_t camera_node)
         s->rewind_before_capture = 0;
         s->rewind_done = 0;
         s->start_play_sent = 0;
+        if (s->slow_try.chosen)
+            slow_trial_from(s, s->slow_try.chosen - 1);     /* perhaps another tape */
         maybe_begin_capture(s, camera_node);
     } else if (kind == MARVIN_CMD_CAPTURE_STOP) {
         /* AS_STARTED: only a capture that drives the deck stops it. */
@@ -5221,7 +5251,7 @@ static void dv_tick(void *user)
     cam_look(s);
     if (!s->cam_loaded && retry_wanted(s))
         cam_load(s);
-    if (s->slow_try.saved && !retry_wanted(s)) {
+    if (s->cam_loaded && s->slow_try.first && !s->slow_try.tried && !s->slow_try.measuring && !retry_wanted(s)) {
         /* rewind and retry was switched off: slow play finds its speed by itself again */
         memset(&s->slow_try, 0, sizeof(s->slow_try));
         s->cam_loaded = 0;
@@ -5361,8 +5391,6 @@ static void dv_tick(void *user)
                                              s->deck_async.resp_len, s->probe_res[i], sizeof(s->probe_res[i]));
                 s->deck_speed_missing = marvin_deck_speeds_answer(s->deck_speed_missing, s->deck_async.cmd,
                                                                   s->deck_async.resp, s->deck_async.resp_len);
-                if (s->slow_try.saved && s->deck_speed_missing >> (marvin_deck_speeds_slow_first() + s->slow_try.chosen - 1) & 1)
-                    memset(&s->slow_try, 0, sizeof(s->slow_try));   /* the mode saved for it is none it has */
                 if (i == MARVIN_DECK_PROBE_SLOW && s->deck_async.resp_len >= 4 &&
                     (s->deck_async.resp[0] == 0x0c || s->deck_async.resp[0] == 0x08)) {
                     s->deck_slow_play = s->deck_async.resp[0] == 0x0c;

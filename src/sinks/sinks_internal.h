@@ -62,6 +62,12 @@ long long mov_add_rap_group(const char *path);
 struct AVStream;
 int marvin_sink_set_timecode(struct AVStream *v, int hh, int mm, int ss, int ff, int drop, int64_t back);
 
+/* The title and the fields of params (sink_tags.c), before avformat_write_header(), into a muxer; as one comment. */
+#define MARVIN_SINK_COMMENT_MAX (MARVIN_SINK_TAGS * (int)(sizeof(marvin_sink_tag_t) + 4))
+struct AVFormatContext;
+void marvin_sink_set_metadata(struct AVFormatContext *fmt, const marvin_sink_params_t *p);
+void marvin_sink_tags_comment(const marvin_sink_params_t *p, char *out, size_t cap);
+
 /* Tests only (marvin_sink_fault.c): the seam MARVIN_TEST_WRITE_FAIL_AFTER=<bytes>, a file that takes
  * that many bytes and refuses the rest, as a full drive would. marvin_sink_fault_budget() is a new
  * file's budget (UINT64_MAX: the seam is off); marvin_sink_fault_fwrite() is fwrite() within

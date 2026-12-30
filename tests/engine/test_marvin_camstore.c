@@ -158,7 +158,7 @@ static void test_text(void)
     l.other.slow_best = 1;
     l.other.slow_speed[0] = 1.0 / 3;
     marvin_camstore_text(&l, t, sizeof(t));
-    CHECK(!strcmp(t, "Rewind 48.5x\nReverse search 11.9x, lands within 0.7 s\nSlow play 1 reads best, 0.33x"), t);
+    CHECK(!strcmp(t, "Rewind 48.5x\nReverse search 11.9x, lands within 0.7 s\nSlow play 1 read best last, 0.33x"), t);
     marvin_camstore_text(&l, t, 20);
     CHECK(!strcmp(t, "Rewind 48.5x"), "whole lines only");
 }

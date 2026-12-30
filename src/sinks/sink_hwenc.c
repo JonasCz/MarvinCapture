@@ -1264,8 +1264,7 @@ static marvin_status_t hwenc_open(marvin_sink_t *s, const char *path, const marv
     int needs_ps = p->venc->codec_id == AV_CODEC_ID_H264 || p->venc->codec_id == AV_CODEC_ID_HEVC;
     p->vparams_ready = !needs_ps || p->venc->extradata_size > 0;
 
-    if (params->title[0])
-        av_dict_set(&p->fmt->metadata, "title", params->title, 0);
+    marvin_sink_set_metadata(p->fmt, params);
 
     if (!p->dv) {
         marvin_status_t st = track_start(p, 0, params->audio_rate, params->audio_channels);

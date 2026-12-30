@@ -54,11 +54,13 @@ static marvin_status_t avi_sink_open_call(marvin_sink_t *s, const char *path, co
     int dar_num = (params->aspect == MARVIN_ASPECT_16_9) ? 16 : 4;
     int dar_den = (params->aspect == MARVIN_ASPECT_16_9) ? 9 : 3;
 
+    char comment[MARVIN_SINK_COMMENT_MAX];
+    marvin_sink_tags_comment(params, comment, sizeof(comment));
     p->w = avi_open_titled(path, (unsigned)params->width, (unsigned)params->height,
                            (unsigned)params->fps_num, (unsigned)params->fps_den,
                            (unsigned)dar_num, (unsigned)dar_den,
                            (unsigned)params->audio_rate, (unsigned)params->audio_channels,
-                           params->title);
+                           params->title, comment);
     if (!p->w) {
         p->st.last_error = MARVIN_ERR_IO;
         return MARVIN_ERR_IO;

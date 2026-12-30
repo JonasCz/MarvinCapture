@@ -156,6 +156,7 @@ static void run(const char *cap_path, marvin_format_t fmt, const char *out_path,
     params.pcm_audio = pcm;
     params.timecode_track = tc != NULL;
     snprintf(params.title, sizeof(params.title), "marvin-core HDV rewrap test");
+    marvin_sink_tag_add(&params, "MARVINCAPTURE_DECK_GUID", "0000850000123456");
 
     marvin_sink_t *s = marvin_sink_create(fmt);
     CHECK(s);
@@ -236,6 +237,8 @@ static void run(const char *cap_path, marvin_format_t fmt, const char *out_path,
 
     AVDictionaryEntry *t = av_dict_get(fc->metadata, "title", NULL, 0);
     CHECK(t && strcmp(t->value, params.title) == 0);
+    t = av_dict_get(fc->metadata, "MARVINCAPTURE_DECK_GUID", NULL, 0);
+    CHECK(t && strcmp(t->value, "0000850000123456") == 0);
 
     int64_t vframes = 0;
     static uint8_t key[4096];       /* picture i (in file order) is an I picture, by its own header */

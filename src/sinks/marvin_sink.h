@@ -41,6 +41,12 @@
 extern "C" {
 #endif
 
+/* A field of the file's metadata, by its own name ("MARVINCAPTURE_DECK_GUID"). */
+#define MARVIN_SINK_TAGS 16
+typedef struct {
+    char key[40], value[128];
+} marvin_sink_tag_t;
+
 typedef struct {
     marvin_kind_t kind;          /* MARVIN_KIND_ANALOG / _DV / _HDV */
     int width, height;
@@ -55,6 +61,9 @@ typedef struct {
     int audio_rate;                /* 48000, 44100 or 32000 */
     int audio_channels;            /* 2, or 4 for the 32 kHz 12-bit DV mode (two stereo pairs) */
     char title[MARVIN_TEXT_MAX];   /* UTF-8, "" for none */
+    /* marvin_sink_tag_add(). MOV and MKV: fields by these names. AVI, which knows only its own: all in the comment, "NAME=value; ...". */
+    marvin_sink_tag_t tags[MARVIN_SINK_TAGS];
+    int ntags;
     /* The format settings of marvin_capture_opts_t (marvin_format_options()); a sink ignores the
      * ones that are not its own. A zeroed struct is FFV1 "fast" and keep-fields, but quality
      * 0 = the best (largest) H.264 / HEVC: set video_quality. */
@@ -64,6 +73,10 @@ typedef struct {
     int pcm_audio;               /* sink_hdvmux: the MP2 audio decoded to 16-bit PCM; 0: copied */
     int timecode_track;          /* sink_rewrap (MOV), sink_hdvmux: the tape's timecode, MOV a track, MKV a tag */
 } marvin_sink_params_t;
+
+/* Adds a field; NULL or an empty value: nothing. The value (UTF-8) becomes one line without blanks at its ends, and is cut on a
+ * character boundary to 127 bytes. */
+void marvin_sink_tag_add(marvin_sink_params_t *p, const char *key, const char *value);
 
 typedef struct {
     uint64_t bytes_written;

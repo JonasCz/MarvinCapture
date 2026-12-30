@@ -34,13 +34,21 @@
 
 static const unsigned OPS[MARVIN_SLOWTRY_MODES] = { 0x37, 0x36, 0x35, 0x34, 0x33, 0x32, 0x31 };
 
+int marvin_slowtry_mode(const marvin_slowtry_t *t, int k)
+{
+    if (!t->first)
+        return k;
+    /* the others after it, from the fastest on */
+    return k == 0 ? t->first - 1 : k < t->first ? k - 1 : k;
+}
+
 unsigned marvin_slowtry_operand(const marvin_slowtry_t *t)
 {
     if (t->probe)
         return OPS[t->probe - 1];
     if (t->chosen)
         return OPS[t->chosen - 1];
-    return t->tried < MARVIN_SLOWTRY_MODES ? OPS[t->tried] : 0;
+    return t->tried < MARVIN_SLOWTRY_MODES ? OPS[marvin_slowtry_mode(t, t->tried)] : 0;
 }
 
 void marvin_slowtry_sent(marvin_slowtry_t *t, double now)
@@ -74,13 +82,10 @@ void marvin_slowtry_take(marvin_slowtry_t *t, int i)
     t->chosen = i + 1;
 }
 
-void marvin_slowtry_saved(marvin_slowtry_t *t, int i, double speed)
+void marvin_slowtry_start(marvin_slowtry_t *t, int i)
 {
-    if (t->chosen || t->tried || t->measuring || i < 0 || i >= MARVIN_SLOWTRY_MODES || !(speed > 0))
-        return;
-    t->chosen = i + 1;
-    t->speed[i] = speed;
-    t->saved = 1;
+    memset(t, 0, sizeof(*t));
+    t->first = i >= 0 && i < MARVIN_SLOWTRY_MODES ? i + 1 : 0;
 }
 
 double marvin_slowtry_speed(const marvin_slowtry_t *t, int i)
@@ -93,14 +98,16 @@ static int choose(const marvin_slowtry_t *t)
 {
     int best = -1, pick = -1;
     double least = 0;
-    for (int i = 0; i < t->tried; i++) {
+    for (int k = 0; k < t->tried; k++) {
+        const int i = marvin_slowtry_mode(t, k);
         double sum = t->share[i][MARVIN_SLOWTRY_VIDEO] + t->share[i][MARVIN_SLOWTRY_AUDIO];
         if (t->speed[i] > 0 && (best < 0 || sum < least)) {
             best = i;
             least = sum;
         }
     }
-    for (int i = 0; i < t->tried; i++) {
+    for (int j = 0; j < t->tried; j++) {
+        const int i = marvin_slowtry_mode(t, j);
         int similar = t->speed[i] > 0;
         for (int k = 0; k < MARVIN_SLOWTRY_KINDS; k++) {
             double b = t->share[best < 0 ? 0 : best][k];
@@ -120,7 +127,7 @@ static int beaten(const marvin_slowtry_t *t)
     for (int k = 0; k < MARVIN_SLOWTRY_KINDS; k++)
         if (t->blocks[k] > 0)
             sum += (t->bad[k] - t->worst[k]) / (t->blocks[k] / t->judged * MOST_TAPE);
-    for (int i = 0; i < t->tried; i++)
+    for (int j = 0, i; j < t->tried && ((i = marvin_slowtry_mode(t, j)), 1); j++)
         if (t->speed[i] > 0 && sum > t->share[i][MARVIN_SLOWTRY_VIDEO] + t->share[i][MARVIN_SLOWTRY_AUDIO])
             return 1;
     return 0;
@@ -132,7 +139,7 @@ static marvin_slowtry_action_t next(marvin_slowtry_t *t, double speed)
     const int reenc = t->judged >= REENC_MIN && t->reenc == t->judged;
     if (reenc)
         speed = 0;
-    int clean = speed > 0, at = t->probe ? t->probe - 1 : t->tried;
+    int clean = speed > 0, at = t->probe ? t->probe - 1 : marvin_slowtry_mode(t, t->tried);
     t->measuring = 0;
     t->speed[at] = speed;
     t->out[at] = reenc ? MARVIN_SLOWTRY_REENCODES : !(speed > 0);
@@ -143,11 +150,15 @@ static marvin_slowtry_action_t next(marvin_slowtry_t *t, double speed)
     }
     if (t->probe)
         return speed > 0 ? MARVIN_SLOWTRY_NONE : MARVIN_SLOWTRY_OUT;
+    if (t->tried == 0 && clean && at > 0)
+        t->first_clean = 1;
     t->tried++;
-    if (!clean && t->tried < MARVIN_SLOWTRY_MODES)
+    /* the one begun with is clean: on through the faster ones, whichever is clean is it */
+    const int more = t->first_clean ? marvin_slowtry_mode(t, t->tried) < t->first - 1 && (!clean || t->tried == 1) : !clean;
+    if (more && t->tried < MARVIN_SLOWTRY_MODES)
         return MARVIN_SLOWTRY_SEND;
     t->chosen = choose(t) + 1;
-    return !t->chosen ? MARVIN_SLOWTRY_NORMAL : t->chosen == t->tried && speed > 0 ? MARVIN_SLOWTRY_TAKEN : MARVIN_SLOWTRY_SEND;
+    return !t->chosen ? MARVIN_SLOWTRY_NORMAL : t->chosen == at + 1 && speed > 0 ? MARVIN_SLOWTRY_TAKEN : MARVIN_SLOWTRY_SEND;
 }
 
 marvin_slowtry_action_t marvin_slowtry_refused(marvin_slowtry_t *t)

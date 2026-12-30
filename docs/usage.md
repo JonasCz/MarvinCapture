@@ -128,6 +128,23 @@ Both run on the same core library:
 On Windows the device needs the WinUSB driver, which the setup installs:
 [windows-driver.md](windows-driver.md).
 
+## Metadata in the files
+
+Besides the title, AVI, MOV and MKV files say where they are from. MOV and MKV have fields by these names; AVI has no names of one's own, so all
+of them are in its comment (`ICMT`, "MARVINCAPTURE_DECK_GUID=...; ..."). Raw `.dv` and `.m2t` have none.
+
+| Field | What it is |
+|---|---|
+| `MARVINCAPTURE_DECK_GUID` | DV / HDV: the camera's or deck's FireWire GUID, as read |
+| `MARVINCAPTURE_DECK_MANUFACTURER`, `MARVINCAPTURE_DECK_MODEL_NO` | DV / HDV: what it calls itself; left out where it does not say |
+| `MARVINCAPTURE_ERROR_RETRY` | DV / HDV: `on` or `off` |
+| `MARVINCAPTURE_DEVICE`, `MARVINCAPTURE_DEVICE_SERIAL` | the capture unit |
+| `MARVINCAPTURE_INPUT` | `DV`, `HDV`, `S-Video` or `Composite` |
+| `MARVINCAPTURE_CAPTURE_DATE` | when the file was begun, local time with the zone: not when the tape was recorded |
+| `MARVINCAPTURE_VERSION` | the program's version |
+
+A value is cut to 127 bytes. `ffprobe -show_entries format_tags FILE` lists them.
+
 ## Running a capture
 
 ```

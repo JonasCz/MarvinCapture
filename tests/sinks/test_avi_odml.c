@@ -73,7 +73,7 @@ static long write_avi(const char *path, uint32_t segment, int rate, long max_fra
 {
     const int spf = rate / 25;
     avi_writer_set_segment_limit(segment);
-    avi_writer_t *w = avi_open_titled(path, W, H, 25, 1, 4, 3, (unsigned)rate, 2, "OpenDML test");
+    avi_writer_t *w = avi_open_titled(path, W, H, 25, 1, 4, 3, (unsigned)rate, 2, "OpenDML test", NULL);
     CHECK(w);
     uint8_t frame[FRAME_BYTES];
     int16_t *pcm = malloc((size_t)spf * 4);
