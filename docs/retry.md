@@ -211,28 +211,49 @@ that take about the same time. A change of direction counts high on purpose: sli
 ### Preroll
 
 How far before the section PLAY goes out is learned per way of winding (`--retry-preroll 0`, the default; 1-30 s sets
-one). Until a landing was measured it is 3 s for a search and 6 s for REW and FF. Then it is 1 s (for the deck to
-settle after PLAY) plus twice the **scatter**: how far landings fall from where they were expected. A landing further
+one). Until a landing was measured it is 3 s for a search and 6 s for REW and FF. Then it is the **lead-in** plus twice
+the **scatter**: how far landings fall from where they were expected. A landing further
 off than the scatter widens it at once, a closer one narrows it by 30 %. A second wind of the same attempt goes
 further back, so the same plan is never tried twice.
+
+**The lead-in** is how much tape this deck has to play before its reading is good enough to mend. It starts at 1.5 s and is
+learned per deck (`marvin_dm_lead_mended()`), by the first bad place of each re-read:
+
+- Mended three times with about that much: a quarter less, down to 0.5 s.
+- Not mended with less than 1.5 s before it: read again with 1.5 s or twice as much, one attempt more than set if need be.
+  Mended then: the shorter one was too short, the lead-in stays above it (tried again only after 8 good ones, a little lower).
+  Not mended then either: it is damage on the tape, and the lead-in stays as it was.
 
 ### The deck model
 
 Nothing about a camera is built in. Every command is a prediction (when the tape moves, how fast, how far it runs on,
 when pictures come), and what comes is compared with it (`marvin_deckmodel.h`). Learned per way of winding: each of the
-7 reverse and 7 forward search operands, REW and FF.
+7 reverse and 7 forward search operands, REW, FF, and the deck's own search to a place.
 
 | Value | What it is |
 |---|---|
 | works | a way that was refused or did not wind is not used again in this capture, and is tried once more in the next |
 | speed | times real time, from search pictures, TIME CODE, and from blind winds (time and tape wound) |
 | start | seconds from the command until the tape moves |
-| run-on | tape from PLAY until it plays |
+| run-on | tape from PLAY until it plays, by the speed the deck had at PLAY (the last 8) |
 | play | seconds from PLAY to the first picture of the tape |
 | miss | landing against what was expected; its spread makes the preroll |
 
 Also learned: the age of a TIME CODE answer, and how far the tape moves until slow play begins and ends. A source of
 positions that two landings contradict is not used any more.
+
+**REW and FF have no one speed** ([tested-players.md](tested-players.md#winding-ff--rew)): they take seconds to get up to it, slow
+down towards the end of the tape they are winding to (a DSR-1500 from 128x to 7x), and run on after PLAY as far as they were fast
+(60 s of tape, or 2). So:
+
+- Where places are seen on the way, the speed is that of the last half second, and the run-on that of winds that ended at such a speed.
+- What was seen is kept as a **profile**: shares of the full speed by the time since the tape moved (5 steps), and by the distance to
+  the end ahead (8 steps, 10 to 1280 s of tape). One stands in for the other direction until that is measured. It tells where a wind is that
+  shows no places, and when it is about to slow down.
+- Where the tape starts is known when the capture began with a rewind, when a REW ran into it, or from track numbers that say
+  they were never broken. What was seen on the way to an end not known yet is put in once it is.
+- All of it counts in tape length, not timecode: an LP tape passes 1.5 times as fast by its timecode, a DVCAM one 0.67 times. The track
+  numbers say which it is.
 
 **Kept in `cameras.ini`** (`marvin_camstore.h`), beside `settings.ini`, written at the end of each capture with a retry and
 read when a deck is connected and rewind and retry is on; without it, it is neither read, used, shown nor written. It
@@ -244,8 +265,8 @@ belongs to the deck, not to the capture unit:
 - A deck not seen before begins with the values of the one of its model that was used last.
 - The 100 used last stay (`used`), for a camera that has another GUID at every power-up.
 - It is a start, not the truth: until two landings agreed with it, one far off (a search by more than 8 s and 30 % of the
-  wind, REW and FF by 15 s and 35 %, each plus the scatter; or a search at under 0.6 or over 1.7 times the speed) drops all of it, and
-  everything is measured afresh (`retry: this deck does not wind as the saved values say`). What was not known yet is
+  wind, plus the scatter, or at under 0.6 or over 1.7 times the speed; REW and FF only when much faster, or 4 times slower, for they are
+  slower near the tape's ends) drops what is known of that kind of wind, searches or REW and FF, and it is measured afresh (`retry: this deck does not wind as the saved values say`). What was not known yet is
   added by whichever capture finds it out.
 - Also in it: the slow play mode that read best last. Which one does depends on the tape too, so it is only the first one tried, in the next
   session and in each further capture: without damage, only faster ones are tried after it; with damage, all as usual
@@ -285,13 +306,19 @@ automatic):
 - **Rewind** (WIND rewind, `c4 65`).
 - **Automatic** (default): the cheaper of the two by time and wear. REW wins on long ways only.
 
+**A deck that can search to a place by itself** (AV/C TIME CODE or ABSOLUTE TRACK NUMBER search; of the decks tested the DSR-1500) is
+told the place, where that costs less: it winds there, pauses on that very frame, and PLAY follows. Back and forward. The
+preroll is then the lead-in alone. It is told a track number, else a timecode, and only one that was read at a single place. Its command is
+answered on arrival, so after 10 s without an answer it is not taken for lost; TRANSPORT STATE says "paused" when it is there. One that ends
+over 2 s off, or does not arrive, twice, is not used any more in this capture. Only with `--retry-wind auto`.
+
 Which search the deck has is found by trying: the operands are sent fastest first (4F FASTEST
 REVERSE, then FAST REVERSE 6 .. 1: 4E .. 49), each with one NOT_IMPLEMENTED retry instead of
 five. One the deck refuses (NOT_IMPLEMENTED, REJECTED, no answer) is marked and the next goes out
 at once; one it accepts but does not wind with (it plays on) is marked too; with none left it is
 REW. The forward operands (3F, 3E .. 39) are found the same way, when there is good tape to skip.
 
-While a retry winds, the deck's TIME CODE is asked every 0.4 s, in turn with TRANSPORT STATE. What it is compared with is the timecode of the tape read: DV's own, for
+While a retry winds, TRANSPORT STATE, TIME CODE and ABSOLUTE TRACK NUMBER are asked in turn, one every 0.13 s. What it is compared with is the timecode of the tape read: DV's own, for
 HDV that of the stream (Sony), or where the stream has none (Canon) TIME CODE asked for while the tape plays. PLAY goes out when the tape will be
 a preroll before the section: by the positions seen (search pictures, TIME CODE), else by the wind
 time at the speed learned so far. Not before the deck can be moving: a deck plays on for a moment
@@ -330,6 +357,9 @@ A place is tape seconds since the capture's start. A timecode alone is never a p
   tells the place, whatever the timecode says. A picture that differs from what was read at its timecode is another
   place, and is never merged.
 
+- **Track number** (ABSOLUTE TRACK NUMBER: in every DV frame; for HDV the deck is asked every 2 s while it plays). It counts the tracks
+  from the tape's start on and goes on over recordings whose timecodes all begin at 0. See below.
+
 Two units in a row that follow each other must agree, at a place the deck can have reached (told to wind back, it is
 not further on than if it had played on). A place past what is held counts only after 1.5 s of pictures that follow.
 
@@ -354,6 +384,23 @@ picture is the one read there before, the place is right whatever the date says.
 **A timecode that is on the tape several times** (DV) counts only after 50 frames, if no picture has told the place by then. It is
 then the place nearest to where the deck should be; after a wind that ended at the tape's start, to the time played since.
 After a wind forward no place more than 5 s before where it began counts.
+
+**The track number** is never taken for absolute: a break can start it again, blank tape makes a camera guess, and some tapes have it constant or not at
+all. The map keeps stretches where it goes on at the rate of a recording mode (300, 200 or 450 a second). Then it tells which of several places with a
+timecode is meant, the place while winding when TIME CODE is silent or says something else, and, most of all, that what plays is **before the capture's start**
+or after the end of what is held: such tape never goes to the file. While winding only numbers that go the way of the wind count, at a speed
+that a deck can have: in blank tape they stand still (DSR-1500), are 0 (HDR-HC1E) or run on by a guess (MV890). A place that a picture contradicts twice ends
+their use for the capture.
+
+**Before the capture's start.** A deck that was seen winding back from the held tape, and then plays nothing, or tape that is nowhere on it, can only
+be before the capture's start. It plays on until the capture's tape comes, for as long as it can have wound too far (30 minutes at most), and is
+not wound back again.
+
+**From the tape's start.** When nothing tells the place any more, and the capture began within 5 minutes of the tape's start ("Automatic
+rewind & capture", or known from a REW that ran into it), the deck is wound all the way to the start, and goes on from there: the one place that
+needs no telling. That is done after a minute of blank tape, after two winds that did not find the end of what is held, instead of giving
+a section up after three, and where the deck played nothing for 20 s and then stopped by itself: that is the tape's end. Once in a section, and once on
+the way back after it.
 
 **Badly damaged DV** has no two units that follow each other: the deck shows old frames and the timecode stands still
 and jumps. There the timecodes since PLAY tell the place together: at least 10 of them over 2 s that agree on where the
@@ -419,7 +466,7 @@ for. It is logged with what every source said, and the next fallback follows:
 | Accepted, the deck plays on | search: next way. REW: STOP, then once more. Forward: plays over the good tape |
 | Deck stops winding by itself | PLAY, and finds the place |
 | PLAY does not end the wind, or is refused | STOP then PLAY, then PAUSE then PLAY; which of them it took is remembered for the capture. That it still winds is seen in TRANSPORT STATE, or (DV) in 2.5 s of pictures in a row whose timecode goes the way of the wind, faster than play |
-| No picture after PLAY | STOP and PLAY if it stands; else blank tape: winds back further |
+| No picture after PLAY | STOP and PLAY if it stands; else blank tape: before the capture's start it plays on, after the recording it winds back further |
 | Pictures, but the place is not known | reads on; then winds back again |
 | Landed too late | winds again, further |
 | Landed far too early | forward search or FF to a preroll before the section, where that costs under 0.6 of playing there; with a speed not measured yet, aimed half the way short. Once in an attempt; while going back after giving up only over more than 60 s; never in the pass over the seam |
@@ -439,7 +486,7 @@ is still bad after its re-reads, and they mended less than a fifth, the damage t
 tape were good, sections are retried again.
 
 **Giving up without loss.** The first read stays as it is, with its damage. The deck is brought back to the end of
-what is held, at normal speed (at most 5 winds), and the capture goes on from the first frame that is not held.
+what is held, at normal speed (at most 6 winds; on blank tape each goes twice as far as the last), and the capture goes on from the first frame that is not held.
 
 If the deck cannot be brought back, the engine sends no more commands and **waits for tape that goes on**. Nothing
 goes to the file until it is clearly new tape, or known tape shows where the deck is. (On HDV, 30 s with a clock past
@@ -641,17 +688,16 @@ so. Seeds that still fail:
 ### Random decks on a whole cassette
 
 `test_marvin_retry_decks place N [FIRST]` runs the same random decks with the capture somewhere on a 60 or 80 min cassette, SP or
-LP. On top of the deck's quirks: winds slower near both ends (ramp or steps), a slope along the tape, a slow start of every
-wind, run-on that grows with the speed, recorded or blank tape before the capture, and the ABSOLUTE TRACK NUMBER in
-the frames, from the deck, or neither, with restarts, guessed values, zeros and blanks. `series` plays three tapes per deck and
-carries the learned values on. The engine does not use track numbers yet. How often each of these occurs is a guess;
-only the slow start (about 12x for 3 s, then 30x) was measured, on the MV890 and HV10. Neither mode is in ctest, as some
-decks fail.
+LP. On top of the deck's quirks: winds slower near the end they go to, a slow start of every wind, a run-on that grows with the speed, recorded
+or blank tape before the capture, the ABSOLUTE TRACK NUMBER in the frames, from the deck, or neither, with restarts, guessed values and
+blanks, a deck that can search to a place by itself, and one that needs some tape before it reads well. `series` plays three tapes per deck and carries the learned
+values on. `real dsr1500|mv890|hc1e N [FIRST]` are the three decks as measured ([tested-players.md](tested-players.md)), without other quirks. How often
+each quirk occurs is a guess. None of these modes is in ctest, as some decks fail.
 
 `scripts/retry-decks.py` runs many of them in parallel at idle priority and compares two builds on the same seeds:
 
 ```
-python scripts/retry-decks.py run build/windows-x86_64/core/src/engine/test_marvin_retry_decks.exe a.csv --variant place --count 4000
+python scripts/retry-decks.py run build/windows-x86_64/core/src/engine/test_marvin_retry_decks.exe a.csv --variant place --count 800
 python scripts/retry-decks.py compare a.csv b.csv
 ```
 

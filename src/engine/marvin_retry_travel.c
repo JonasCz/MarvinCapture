@@ -30,13 +30,17 @@
 #include "marvin_retry_priv.h"
 
 #define UNWOUND_S 3.0       /* after PLAY, the tape still going on from where the wind was asked for: it did not wind */
+#define CUES_TRIED 3          /* so many cues before their cost is known */
+#define CUE_OFF_S 2.0         /* a cue that ends further off than this did not go where it was told */
 #define UNWOUND_HDV_S 10.0  /* HDV: search pictures can look the same for so long (Canon HV10: up to 6 s) ... */
 #define UNWOUND_MAX_S 30.0  /* ... where TRANSPORT STATE says that it wound */
 #define NO_PICTURE_S 6.0    /* nothing since PLAY */
 #define PROGRESS_S 30.0     /* pictures since PLAY, but no place */
 #define MAX_WIND_S 180.0
 #define PAST_PROOF_S 1.5    /* pictures must follow each other for so long before they count as past what is held */
-#define JOIN_WINDS 5        /* back to the end of what is held at most so often */
+#define RAN_OUT_S 20.0        /* a deck that stops by itself after so long without a picture is at the tape's end */
+#define TO_START_S 300.0      /* the tape's start is a place to begin again from where the capture began so close to it */
+#define JOIN_WINDS 6        /* back to the end of what is held at most so often */
 #define ASIDE_MAX ((size_t)400 << 20)
 #define FURTHER_MAX_S 40.0   /* ... another wind goes further back than the last by at most this */
 #define UNSURE_DV 50         /* DV: frames whose timecode is in several recordings, the same */
@@ -50,8 +54,16 @@
 #define OWN_CLOCK_S 300     /* HDV: a DTS from 0 to here can be of a clock that the deck started for its search pictures */
 #define STILL_WINDS_S 5.0   /* TRANSPORT STATE says so long after PLAY that it winds: PLAY did not end it */
 #define UNANSWERED_S 3.0    /* no answer to PLAY, and no tape that plays so long after it: STOP next */
+#define BEFORE_MAX_S 1800.0 /* tape before the capture's start is played for so long */
+#define BLANK_LIKELY_S 60.0 /* ... blank tape so long, where it is only likely that it is before the start */
+#define UNTOLD_S 300.0      /* ... where nothing told that it wound back */
+#define TRACK_WRONG 2       /* the track number was wrong about so many places: not used any more in this capture */
+#define TRACK_ALIEN 25       /* DV: ... at once where so many frames in a row show another picture than the tape has at their track number */
+#define TRACK_OLD_S 2.5     /* the deck's last number tells nothing any more */
+#define TRACK_POLL_S 2.0    /* how well a number the deck was asked for belongs to the place the tape was at */
 #define EPS 1e-6
 #define SEARCH_MOST_X 20.0    /* no reverse search is faster than this */
+#define REW_MOST_X 150.0      /* ... nor REW and FF than this (Sony DSR-1500: 128) */
 #define OLD_AFTER_PLAY_S 1.0    /* pictures that go on from those before the wind command so long after PLAY: the deck never wound */
 #define CLOCK_SAME_S 5       /* the recording clock of one place of the tape does not differ by more from read to read */
 #define ALIEN_RUN 3         /* so many units in a row with a timecode of held tape and a picture that is nowhere on it: another recording */
@@ -82,6 +94,8 @@ const char *rt_way_name(int way, char *buf, size_t cap)
 {
     if (way == MARVIN_DM_REW || way == MARVIN_DM_FF)
         snprintf(buf, cap, way == MARVIN_DM_REW ? "REW" : "FF");
+    else if (marvin_dm_is_cue(way))
+        snprintf(buf, cap, way == MARVIN_DM_CUE_BACK ? "cue" : "cue on");
     else
         snprintf(buf, cap, "search %02x", way < MARVIN_DM_FWD ? marvin_retry_search_op(way) : marvin_retry_search_fwd_op(way - MARVIN_DM_FWD));
     return buf;
@@ -295,6 +309,7 @@ static void nw_append(marvin_retry_t *r, aside_t *nw, int from, int n, double no
 void rt_verified(marvin_retry_t *r, double now, double pos)
 {
     r->ver_ok = 1;
+    r->low_valid = r->low_seen = 0;
     r->ver_t = now;
     r->ver_pos = pos;
     r->ver_units = 0;
@@ -490,6 +505,9 @@ static void map_put(marvin_retry_t *r, slot_t *s, int insert)
     u.tc = r->hdv ? s->dtc : s->key;
     u.clock_valid = s->clock_valid;
     u.clock = s->clock;
+    u.atn_valid = s->atn_valid;
+    u.atn = s->atn;
+    u.atn_bf = s->atn_bf;
     if (!r->hdv || !s->damaged)
         u.print = s->print;
     s->mapped = (insert ? marvin_tapemap_insert(r->map, &u) : marvin_tapemap_add(r->map, &u)) == 0;
@@ -515,6 +533,181 @@ int rt_ahead(const marvin_retry_t *r, double *far)
     return 1;
 }
 
+/* ---- track numbers ------------------------------------------------------------- */
+
+/* No deck gets further in t s, however it winds (s of tape; with what an answer or a picture may be late). */
+static double reach(double t)
+{
+    return 5 + REW_MOST_X * t;
+}
+
+/* How far back the deck can be at most, over all winds since its place was known for certain. A wind of this way went on until now. */
+static void low_wound(marvin_retry_t *r, double now)
+{
+    const int first = r->low_wind != r->read;
+    const double from = first ? r->rew_t : r->low_t;
+    double low = first && !r->low_valid ? r->wind_from : r->low + (first ? r->rew_t - r->low_t : 0);
+    if (marvin_dm_dir(r->way) < 0) {
+        const marvin_dm_est_t *v = &r->dm.l.way[r->way].v;
+        low = fmin(low, first ? r->wind_from : low) - (r->way >= MARVIN_DM_REW ? fmax(2 * v->mean + 5, REW_MOST_X) : v->n > 1 ? 2 * v->mean + 5 : SEARCH_MOST_X) * (now - from);
+        /* (or this way has wound before, and the deck does not say that it plays: a weak sign) */
+        if (marvin_dm_moving(&r->dm) || r->said_back || r->at_start)
+            r->low_seen = 2;
+        else if (!r->low_seen)
+            r->low_seen = r->dm.l.way[r->way].ok > 0 && !r->said_not;
+    } else {
+        r->low_fwd = 1;         /* (and how far on, nobody knows: up to the tape's end) */
+    }
+    r->low = low;
+    r->low_t = now;
+    r->low_wind = r->read;
+    r->low_valid = 1;
+}
+
+/* The deck was seen winding back, long enough to get to before the capture's start: so long it can take from now on, at most, until tape comes that is
+ * known. 0: that is not so. */
+static double before_most(const marvin_retry_t *r, double now)
+{
+    if (!r->low_valid || !(r->low_seen || r->at_start) || marvin_dm_dir(r->way) > 0 || r->low > 0 || (r->low_fwd && !r->at_start))
+        return 0;
+    /* told to wind in blank tape after the held tape, it may still be there as well: whichever takes the smaller error in how far it wound */
+    const double end = r->wind_from - r->pos, wound = r->wind_from - r->dm.expect;
+    if (!r->low_live && end > 0 && r->dm.winding && wound * wound < r->wind_from * end)
+        return 0;
+    const double v = r->slow_play && rt_reread_speed(r) > 0 ? rt_reread_speed(r) : r->slow_play ? 1.0 / SLOWEST : 1.0;
+    return fmax(0, fmin(BEFORE_MAX_S, 15 - r->low) / v - (now - r->low_t));
+}
+
+static void track_feed(marvin_retry_t *r, int which, int32_t atn, int bf, double now)
+{
+    tracks_t *k = &r->trk[which];
+    const double rate = r->map && r->trk_wrong < TRACK_WRONG ? marvin_tapemap_track_rate(r->map) : 0;
+    if (rate <= 0) {
+        memset(k, 0, sizeof(*k));
+        return;
+    }
+    const double dt = now - k->t, d = (atn - k->atn) / rate;
+    const int on = k->n && bf == k->bf && dt < TRACK_OLD_S, dir = marvin_dm_dir(r->way > 0 ? r->way : 0);
+    const double least = which == TRACKS_FRAME ? 0.02 : 0.3;
+    k->went = on && dir * d > least && fabs(d) < 5 + REW_MOST_X * dt && (dir < 0 || d > 1.5 * dt + least) ? k->went + 1 : 0;
+    const int plays = on && d > 0 && d < 1.3 * dt + 0.5;
+    if ((plays || k->went) ? (k->odd = 0) : (k->n > 2 && k->odd++ < 2))
+        return;             /* (junk now and then: the next one tells) */
+    if (plays) {
+        k->n++;
+    } else {
+        k->n = 1;
+        k->t0 = now;
+        k->atn0 = atn;
+    }
+    k->t = now;
+    k->atn = atn;
+    k->bf = bf;
+    k->at = marvin_tapemap_by_track(r->map, atn, bf, &k->pos);
+    if (k->at == MARVIN_TRACK_PAST && which == TRACKS_DECK)
+        k->at = MARVIN_TRACK_NONE;
+}
+
+/* What it tells is a place, not a guess. */
+static int track_tells(const tracks_t *k)
+{
+    return k->at == MARVIN_TRACK_AT || k->at == MARVIN_TRACK_BEFORE || k->at == MARVIN_TRACK_AFTER;
+}
+
+static double track_lag(const marvin_retry_t *r)
+{
+    return r->hdv ? 0 : r->trk_lag.n ? r->trk_lag.mean : r->dm.l.tc_lag.mean;
+}
+
+/* Where the tape plays by its track numbers, give or take *tol. Only numbers that go on as a playing tape's do count, and only for a place that the
+ * deck can have reached. */
+static marvin_track_t track_plays(const marvin_retry_t *r, double now, double *pos, double *tol)
+{
+    for (int i = 0; i < 2; i++) {
+        const tracks_t *k = &r->trk[i];
+        const int frame = i == TRACKS_FRAME;
+        const double rate = r->map ? marvin_tapemap_track_rate(r->map) : 0;
+        if (rate <= 0 || r->trk_wrong >= TRACK_WRONG || k->at == MARVIN_TRACK_NONE || k->n < (frame ? 5 : 3) || now - k->t > (frame ? 0.5 : TRACK_OLD_S) ||
+            (k->atn - k->atn0) / rate < (frame ? 0.15 : 0.5))
+            continue;
+        if ((k->atn - k->atn0) / rate > 1.25 * (k->t - k->t0) + 0.5)
+            continue;       /* (faster than it plays: a deck that guesses, Canon MV890) */
+        *pos = k->pos + (frame ? 0 : now - k->t + track_lag(r));
+        *tol = frame ? 0.5 : TRACK_POLL_S + 1;
+        if (r->ver_ok && *pos < r->ver_pos - 2 * *tol)
+            continue;       /* (no wind since: it began anew with another recording) */
+        if (r->dm.winding && marvin_dm_dir(r->way) < 0 &&
+            (*pos > marvin_dm_limit(&r->dm, now) + *tol || *pos < r->wind_from - 5 - REW_MOST_X * (r->seek_t - r->rew_t)) && k->at != MARVIN_TRACK_AWAY)
+            continue;
+        if (r->dm.winding && marvin_dm_dir(r->way) > 0 && *pos < r->wind_from - 5)
+            continue;
+        if (r->dm.winding && r->said_not && !r->said_back && !marvin_dm_moving(&r->dm) && *pos < 0)
+            continue;       /* (nor did it wind: another recording whose numbers begin anew) */
+        return k->at;
+    }
+    return MARVIN_TRACK_NONE;
+}
+
+static void track_wrong(marvin_retry_t *r, int by, double at)
+{
+    if (r->trk_wrong >= TRACK_WRONG)
+        return;
+    r->trk_wrong += by;
+    r->trk_other = 0;
+    rt_rlog(r, "retry: the track number told %.1f s of tape, but the tape there is another%s\n", at,
+            r->trk_wrong >= TRACK_WRONG ? ": track numbers are not used any more" : "");
+}
+
+/* A picture showed for certain that the tape plays at pos: was the track number right? */
+static void track_judge(marvin_retry_t *r, double now, double pos)
+{
+    double at, tol;
+    const marvin_track_t t = r->trk_judged == r->read + 1 ? MARVIN_TRACK_NONE : track_plays(r, now, &at, &tol);
+    if (t == MARVIN_TRACK_NONE)
+        return;
+    r->trk_judged = r->read + 1;
+    if (t != MARVIN_TRACK_AWAY && t != MARVIN_TRACK_PAST && fabs(at - pos) < 2 * tol) {
+        r->trk_wrong = 0;
+        return;
+    }
+    track_wrong(r, 1, at);
+}
+
+/* The deck's answer. */
+static void deck_track(marvin_retry_t *r, double now, const marvin_retry_deck_t *d, int winding)
+{
+    if (!d->atn_valid)
+        return;
+    const int32_t atn = dv_subcode_track_signed((uint32_t)d->atn);
+    if (r->deck_atn_valid && atn == r->deck_atn)
+        return;             /* (one that stands still is no news: a deck in blank tape says the last one again and again) */
+    r->deck_atn_valid = 1;
+    r->deck_atn = atn;
+    rt_record_add(r, MARVIN_FR_ATN, atn, d->atn_bf, 0);
+    tracks_t *k = &r->trk[TRACKS_DECK];
+    const int plays = (r->phase == MARVIN_RETRY_IDLE || r->phase == MARVIN_RETRY_HOLDING) && !r->settling && r->n && now - r->last_push < 0.2;
+    if (plays && r->map && !r->trk_frames)
+        marvin_tapemap_track(r->map, r->pos, atn, d->atn_bf, TRACK_POLL_S);
+    track_feed(r, TRACKS_DECK, atn, d->atn_bf, now);
+    if (plays && r->trk_frames && k->n > 2 && (k->at == MARVIN_TRACK_AT || k->at == MARVIN_TRACK_AFTER) && r->pos - k->pos >= 0 && r->pos - k->pos < 10)
+        marvin_dm_learn(&r->trk_lag, r->pos - k->pos);
+    const double lag = track_lag(r);
+    if (!winding || now - lag <= r->rew_t || k->went < 2 || !track_tells(k))
+        return;
+    /* TIME CODE tells the same: that is enough. Another place: its timecode is on the tape again there, the track number is not. */
+    if (now - r->tc_fed_t < 1.5) {
+        if (fabs(r->tc_place - k->pos) < 15 + 1.5 * marvin_dm_speed(&r->dm, r->way, NULL))
+            return;
+        if (!r->trk_tc_off)
+            rt_rlog(r, "retry: TIME CODE is on the tape several times: %.1f s, by the track number %.1f s of tape\n", r->tc_place, k->pos);
+        r->trk_tc_off = 1;
+    }
+    const int was = marvin_dm_moving(&r->dm);
+    marvin_dm_seen(&r->dm, now, now - lag, k->pos, MARVIN_DM_BY_TRACK);
+    if (!was && marvin_dm_moving(&r->dm))
+        rt_aside_drop(r);
+}
+
 /* ---- the way ----------------------------------------------------------------- */
 
 static double reread_found(const marvin_retry_t *r)
@@ -528,6 +721,9 @@ double rt_preroll_for(marvin_retry_t *r, int way)
     if (r->cfg.preroll_s > 0)
         return r->cfg.preroll_s;
     double p = marvin_dm_preroll(&r->dm, way);
+    /* the lead-in may have been too short for this deck */
+    if (r->lead_failed > 0 && !r->joining)
+        p += fmax(0, fmax(MARVIN_DM_LEAD_S, 2 * r->lead_failed) - marvin_dm_lead(&r->dm.l));
     if (!marvin_retry_plays_slow(r))
         return p;
     p += PREROLL_SLOW_S + rt_lead_len(r) - MARVIN_RETRY_SLOW_LEAD_S;
@@ -641,6 +837,44 @@ static const char *sweep_why(const marvin_retry_t *r, char *out, size_t cap)
     return out;
 }
 
+/* ---- the deck's own search to a place (a cue) */
+
+int marvin_retry_cue(const marvin_retry_t *r, int64_t *to)
+{
+    *to = r->cue_value;
+    return r->cue_kind;
+}
+
+/* What to tell a deck that can search by itself, for it to stand at pos. Only a number or timecode that no other tape read has: which of its places it
+ * goes to is not known. 0: there is none. */
+static int cue_for(const marvin_retry_t *r, double pos, int64_t *value)
+{
+    int32_t atn;
+    int bf;
+    if (!r->cues || !r->map || pos < 0 || r->cfg.wind != MARVIN_RETRY_WIND_AUTO)
+        return 0;
+    if ((r->cues & MARVIN_RETRY_CUE_TRACK) && r->trk_wrong < TRACK_WRONG && marvin_tapemap_track_at(r->map, pos, &atn, &bf)) {
+        *value = atn;
+        return MARVIN_RETRY_CUE_TRACK;
+    }
+    marvin_tapemap_place_t p;
+    if ((r->cues & MARVIN_RETRY_CUE_TC) && marvin_tapemap_tc_at(r->map, pos, value) &&
+        marvin_tapemap_by_tc(r->map, *value, -1, r->pos + 1, pos, 0, &p) && p.places == 1 && fabs(p.pos - pos) < 1.0)
+        return MARVIN_RETRY_CUE_TC;
+    return 0;
+}
+
+/* What a cue over dist s of tape costs, with the preroll; the time a deck is not known to take is a guess, so that it is tried. */
+static marvin_plan_cost_t cue_cost(const marvin_retry_t *r, int way, double dist)
+{
+    marvin_plan_deck_t d;
+    memset(&d, 0, sizeof(d));
+    plan_way(r, way, &d.back);
+    d.speed = 1;
+    d.wear = r->cfg.gentle ? 3 : 1;
+    return marvin_plan_back(&d, dist, NULL);
+}
+
 static int choose_back(const marvin_retry_t *r, double dist)
 {
     marvin_plan_deck_t d;
@@ -653,6 +887,31 @@ static int choose_back(const marvin_retry_t *r, double dist)
         return s;
     marvin_plan_back(&d, dist, &how);
     return how == MARVIN_PLAN_WIND ? MARVIN_DM_REW : s;
+}
+
+/* A cue back to the preroll before `target`, from `at`: 1 when that is possible, and cheaper than the way chosen. The capture's start is as far back
+ * as it goes: no place before it has a number that was read. */
+static int cue_back(marvin_retry_t *r, double at, double target)
+{
+    const int way = MARVIN_DM_CUE_BACK;
+    if (r->dm.l.way[way].ok < 0 || at - target < -1.0)
+        return 0;
+    const double preroll = rt_preroll_for(r, way), pos = fmax(target - preroll, fmin(target, 0.1));
+    int64_t value;
+    const int kind = cue_for(r, pos, &value);
+    if (!kind)
+        return 0;
+    marvin_plan_deck_t d;
+    rt_plan_deck(r, &d);
+    /* (what the others cost is without the winds that miss; and a short one says little about how fast it can be) */
+    if (r->dm.l.way[way].pairs >= CUES_TRIED && cue_cost(r, way, at - target).total > 1.3 * marvin_plan_back(&d, at - target, NULL).total)
+        return 0;
+    r->way = way;
+    r->cue_kind = kind;
+    r->cue_value = value;
+    r->cue_pos = pos;
+    r->preroll = target - pos;
+    return 1;
 }
 
 /* The slot a read has to begin before. */
@@ -678,8 +937,23 @@ static int runs_on(const marvin_retry_t *r, int64_t key, double now)
     return d > 0 && d < now - r->clock_t + 1.0;
 }
 
+/* What the track numbers say about the tape: how fast it was recorded, and, where they were never broken (bf 1), where it starts. */
+static void tape_from_tracks(marvin_retry_t *r)
+{
+    const double rate = marvin_tapemap_track_rate(r->map);
+    if (!(rate > 0) || r->trk_wrong >= TRACK_WRONG)
+        return;
+    marvin_dm_tape(&r->dm, rate / 300);
+    double start;
+    if (!r->dm.end_known[0] && marvin_tapemap_by_track(r->map, 0, 1, &start) == MARVIN_TRACK_BEFORE && start <= 0)
+        marvin_dm_tape_end(&r->dm, 0, start);
+}
+
 static void way_begin(marvin_retry_t *r, double at)
 {
+    if (r->map)
+        tape_from_tracks(r);
+    r->bot = 0;
     if (r->snd)
         rt_sound_forget(r->snd, r->snd->n);
     r->run_on = r->lead_in = r->probing = r->replay = 0;
@@ -710,6 +984,9 @@ static void way_begin(marvin_retry_t *r, double at)
     r->cursor = -1;
     r->seek_s = 0;
     r->deck_state = MARVIN_RETRY_DECK_UNKNOWN;
+    memset(r->trk, 0, sizeof(r->trk));
+    r->trk_tc_off = r->trk_told = r->said_back = r->said_not = r->trk_other = 0;
+    r->tc_fed_t = r->wait_from = 0;
     rt_slot_free(r->pend);
     r->pend = NULL;
     rt_slot_free(r->before);
@@ -730,12 +1007,13 @@ void rt_wind_back(marvin_retry_t *r, double now, double at)
     r->way = choose_back(r, base);
     r->preroll = rt_preroll_for(r, r->way);
     /* never the same plan twice: what the last wind taught is in the model, and what it did not teach is made up for by going further */
-    if (r->reseeks > 0 || r->join_winds > 0)
+    const int cue = r->reseeks + r->join_winds < 2 && cue_back(r, at, target);
+    if (!cue && (r->reseeks > 0 || r->join_winds > 0))
         r->preroll += fmin(FURTHER_MAX_S, (r->reseeks + r->join_winds) * marvin_dm_speed(&r->dm, r->way, NULL));
     r->aim = target - r->preroll;
     r->dist_s = base + r->preroll;
     r->st.preroll_s = r->preroll;
-    r->act = r->way == MARVIN_DM_REW ? MARVIN_RETRY_ACT_REW : MARVIN_RETRY_ACT_SEARCH;
+    r->act = cue ? MARVIN_RETRY_ACT_CUE : r->way == MARVIN_DM_REW ? MARVIN_RETRY_ACT_REW : MARVIN_RETRY_ACT_SEARCH;
     char w[16], why[120], sweep[100];
     int guess;
     const double v = marvin_dm_speed(&r->dm, r->way, &guess);
@@ -760,9 +1038,23 @@ static marvin_plan_cost_t choose_forward(marvin_retry_t *r, double gap, int *way
     rt_plan_deck(r, &d);
     d.fwd.preroll = d.fwd.v > 0 ? fmax(rt_preroll_for(r, search), guessed(r, search) ? BLIND * gap : 0) : 0;
     d.ff.preroll = d.ff.v > 0 ? fmax(rt_preroll_for(r, MARVIN_DM_FF), guessed(r, MARVIN_DM_FF) ? BLIND * gap : 0) : 0;
-    const marvin_plan_cost_t c = marvin_plan_pass(&d, gap, &how);
+    /* a way that cannot stop before the place is none */
+    if (d.fwd.v > 0 && marvin_dm_least(&r->dm, search) > gap - marvin_dm_lead(&r->dm.l))
+        d.fwd.v = 0;
+    if (d.ff.v > 0 && marvin_dm_least(&r->dm, MARVIN_DM_FF) > gap - marvin_dm_lead(&r->dm.l))
+        d.ff.v = 0;
+    marvin_plan_cost_t c = marvin_plan_pass(&d, gap, &how);
     *way = how == MARVIN_PLAN_WIND ? MARVIN_DM_FF : how == MARVIN_PLAN_SEARCH ? search : -1;
     *preroll = how == MARVIN_PLAN_WIND ? d.ff.preroll : d.fwd.preroll;
+    if (r->cues && r->dm.l.way[MARVIN_DM_CUE_FWD].ok >= 0) {
+        const double pre = rt_preroll_for(r, MARVIN_DM_CUE_FWD);
+        const marvin_plan_cost_t q = cue_cost(r, MARVIN_DM_CUE_FWD, gap - 2 * pre);      /* (as for a way back, whose preroll is tape read again) */
+        if (gap > 2 * pre && q.total < c.total) {
+            *way = MARVIN_DM_CUE_FWD;
+            *preroll = pre;
+            c = q;
+        }
+    }
     return c;
 }
 
@@ -777,6 +1069,11 @@ static void wind_forward(marvin_retry_t *r, int to, int way, double at, double p
     r->aim = target - r->preroll;
     r->dist_s = r->aim - at;
     r->act = way == MARVIN_DM_FF ? MARVIN_RETRY_ACT_FF : MARVIN_RETRY_ACT_SEARCH_FWD;
+    if (marvin_dm_is_cue(way)) {
+        r->cue_pos = r->aim;
+        r->cue_kind = cue_for(r, r->aim, &r->cue_value);
+        r->act = MARVIN_RETRY_ACT_CUE;
+    }
     rt_try_begin(r, r->now, way);
     /* what the three ways over it cost: playing, forward search, FF */
     marvin_plan_deck_t d;
@@ -805,7 +1102,15 @@ int rt_pass_on(marvin_retry_t *r, int to, double at)
     double preroll;
     if (r->joining || r->join_pass)
         return 0;
-    choose_forward(r, r->s[rt_anchor_start(r, to)]->pos - at, &way, &preroll);
+    const double target = r->s[rt_anchor_start(r, to)]->pos;
+    choose_forward(r, target - at, &way, &preroll);
+    int64_t value;
+    if (way >= 0 && marvin_dm_is_cue(way) && !cue_for(r, target - preroll, &value)) {
+        const int cues = r->cues;       /* (nothing there to tell it: the best of the others) */
+        r->cues = 0;
+        choose_forward(r, target - at, &way, &preroll);
+        r->cues = cues;
+    }
     if (way < 0)
         return 0;
     wind_forward(r, to, way, at, preroll);
@@ -934,7 +1239,7 @@ void rt_join_begin(marvin_retry_t *r, double now, int playing)
     const int at_n = r->at_n;
     rt_return_begin(r, now, -1);
     r->joining = 1;
-    r->join_winds = r->jumped = 0;
+    r->join_winds = r->jumped = r->to_start = 0;
     r->phase = MARVIN_RETRY_SEEKING;
     r->matched = 0;
     r->steps = 0;
@@ -981,6 +1286,7 @@ void rt_give_up(marvin_retry_t *r, double now, const char *why)
         rt_try_end(r, now, "the end of what is held was not reached");
         rt_aside_drop(r);
         r->join_wait = 1;
+        r->back_most = before_most(r, now);
         r->tl.fallbacks[FB_WAIT]++;
         r->phase = MARVIN_RETRY_SEEKING;
         r->act = MARVIN_RETRY_ACT_NONE;
@@ -1009,12 +1315,6 @@ void rt_give_up(marvin_retry_t *r, double now, const char *why)
 }
 
 /* ---- a recording after the end of what is held ----------------------------------------- */
-
-/* No deck gets further in t s, however it winds (s of tape; with what an answer or a picture may be late). */
-static double reach(double t)
-{
-    return 5 + 60 * t;
-}
 
 /* The deck plays tape after the end of what is held that was not read yet, at timecode `key` and `pos` or so. Its timecodes can be those of held tape
  * too: until a wind has left it, they are places there. */
@@ -1064,18 +1364,23 @@ static int still_after_end(marvin_retry_t *r, int64_t key, int by_tc, double *po
 
 static void hand_out(marvin_retry_t *r, double now, marvin_retry_action_t a)
 {
-    if (a == MARVIN_RETRY_ACT_REW || a == MARVIN_RETRY_ACT_SEARCH || a == MARVIN_RETRY_ACT_FF || a == MARVIN_RETRY_ACT_SEARCH_FWD) {
-        const int forward = a == MARVIN_RETRY_ACT_FF || a == MARVIN_RETRY_ACT_SEARCH_FWD;
+    if (a == MARVIN_RETRY_ACT_REW || a == MARVIN_RETRY_ACT_SEARCH || a == MARVIN_RETRY_ACT_FF || a == MARVIN_RETRY_ACT_SEARCH_FWD || a == MARVIN_RETRY_ACT_CUE) {
+        const int forward = marvin_dm_dir(r->way) > 0;
         if (a == MARVIN_RETRY_ACT_SEARCH)
             r->sent_op = marvin_retry_search_op(r->way);
         else if (a == MARVIN_RETRY_ACT_SEARCH_FWD)
             r->sent_op = marvin_retry_search_fwd_op(r->way - MARVIN_DM_FWD);
         r->rew_t = now;
+        if (!r->low_valid) {
+            r->low_live = now - r->last_push < 0.5;
+            r->low_fwd = 0;
+        }
         rt_unverified(r);
         r->deck_state = MARVIN_RETRY_DECK_UNKNOWN;
         r->tc_at_cmd = r->deck_tc;
         r->cmd_played = r->says != MARVIN_RETRY_DECK_STOPPED && r->says != MARVIN_RETRY_DECK_BACK;
         marvin_dm_wind(&r->dm, now, r->way, r->wind_from);
+        marvin_dm_cue(&r->dm, r->cue_pos);
         if (r->hdv && !r->nr_valid && r->deck_tc_valid && now - r->deck_tc_t < 1.5 && past_end_by_tc(r, r->deck_tc, now))
             after_end(r, r->deck_tc, r->wind_from);
         if (!r->sent++) {
@@ -1093,8 +1398,12 @@ static void hand_out(marvin_retry_t *r, double now, marvin_retry_action_t a)
             marvin_dm_play(&r->dm, now);
         }
         r->replay = 0;
+        if (r->rew_t > 0 && (r->low_wind != r->read || r->low_more))
+            low_wound(r, now);
+        r->low_more = 0;
         r->seek_t = r->last_push = now;
-        r->tr_n = 0;
+        memset(r->trk, 0, sizeof(r->trk));
+        r->tr_n = r->trk_other = 0;
         r->slow_play = marvin_retry_plays_slow(r) || marvin_retry_slow_mode(r) >= 0;
         r->tl.way = !r->slow_play ? MARVIN_RETRY_SLOW_MODES + 1 : r->mode >= 0 ? r->mode
                   : r->slow_found >= 0 ? r->slow_found : MARVIN_RETRY_SLOW_MODES;
@@ -1312,6 +1621,7 @@ void rt_deck_says(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
     }
     const int st = d->winding ? MARVIN_RETRY_DECK_BACK : d->state;
     r->says = st;
+    r->cues = d->cues;
     if ((d->winding || d->state_t > r->rew_t + 0.2) && st != r->deck_state) {
         e.kind = MARVIN_FR_STATE;
         e.a = st;
@@ -1320,7 +1630,11 @@ void rt_deck_says(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
         r->deck_state_t = now;
         if (st == MARVIN_RETRY_DECK_BACK || st == MARVIN_RETRY_DECK_FORWARD)
             rt_unverified(r);
+        r->said_back |= st == MARVIN_RETRY_DECK_BACK;
     }
+    if (winding && d->state_t > r->rew_t + 2.5)
+        r->said_not |= st == MARVIN_RETRY_DECK_PLAYING || st == MARVIN_RETRY_DECK_STOPPED || st == MARVIN_RETRY_DECK_PAUSED;
+    deck_track(r, now, d, winding);
     if (!d->tc_valid)
         return;
     const int news = !r->deck_tc_valid || d->tc_frames != r->deck_tc;
@@ -1361,7 +1675,9 @@ void rt_deck_says(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
     const int still = winding && !marvin_dm_moving(&r->dm);  /* (a wind is not believed from a place that it cannot have got to) */
     const int playing = r->n && r->phase <= MARVIN_RETRY_HOLDING;
     /* where this answer is: nearest to where the last one was, in whichever recording that is */
-    const double near_pos = seen_ago < 3 ? r->tc_place : marvin_dm_where(&r->dm, now, NULL, NULL);
+    const tracks_t *trk = &r->trk[TRACKS_DECK];
+    const int by_track = winding && trk->went && now - trk->t < 1.5 && track_tells(trk);
+    const double near_pos = by_track ? trk->pos : seen_ago < 3 ? r->tc_place : marvin_dm_where(&r->dm, now, NULL, NULL);
     r->tc_place_t = 0;
     if (winding && marvin_dm_dir(r->way) < 0 && still_after_end(r, d->tc_frames, 1, &p.pos)) {
         r->tc_place = p.pos;
@@ -1378,9 +1694,10 @@ void rt_deck_says(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
                          : (double)(d->tc_frames - r->tc_at_cmd) / rt_key_rate_tc(r) > 1.5 * (now - r->rew_t) + 1;
     r->tc_went_n = goes && winding && !jump ? r->tc_went_n + 1 : 0;     /* (a jump is a step from one recording to another, whichever way) */
     if (winding && now - lag > r->rew_t && r->tc_went_n >= 2) {
-        if (r->tc_place_t == now && !far_fetched(r, p.pos, now)) {
+        if (r->tc_place_t == now && !r->trk_tc_off && (by_track ? fabs(p.pos - trk->pos) < 60 : !far_fetched(r, p.pos, now))) {
             const int was = marvin_dm_moving(&r->dm);
-            marvin_dm_seen(&r->dm, now, now - lag, p.pos, MARVIN_DM_BY_TIMECODE);
+            if (marvin_dm_seen(&r->dm, now, now - lag, p.pos, MARVIN_DM_BY_TIMECODE))
+                r->tc_fed_t = now;
             if (!was && marvin_dm_moving(&r->dm))
                 rt_aside_drop(r);
         }
@@ -1399,11 +1716,13 @@ void rt_wind_tick(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
         return;
     const int forward = marvin_dm_dir(r->way) > 0;
     const marvin_retry_action_t again = r->way == MARVIN_DM_REW ? MARVIN_RETRY_ACT_REW : r->way == MARVIN_DM_FF ? MARVIN_RETRY_ACT_FF
-                                   : forward ? MARVIN_RETRY_ACT_SEARCH_FWD : MARVIN_RETRY_ACT_SEARCH;
+                                   : marvin_dm_is_cue(r->way) ? MARVIN_RETRY_ACT_CUE : forward ? MARVIN_RETRY_ACT_SEARCH_FWD : MARVIN_RETRY_ACT_SEARCH;
+    const int cue = marvin_dm_is_cue(r->way);
     char w[16];
     if (r->rew_t > 0 && (d->cmd_failed ? d->cmd_failed != MARVIN_RETRY_CMD_REFUSED : d->can_send && now > r->rew_t))
         r->took_wind = 1;
-    if (d->cmd_failed && r->rew_t > 0) {
+    /* (a cue is answered once it is there: a long one not within the time that a command has) */
+    if (d->cmd_failed && r->rew_t > 0 && !(cue && d->cmd_failed == MARVIN_RETRY_CMD_NO_ANSWER)) {
         if (d->cmd_failed == MARVIN_RETRY_CMD_NO_ANSWER && r->sent < 2) {
             r->look_t = now + 1.5;      /* look first: it may have worked */
             return;
@@ -1422,6 +1741,14 @@ void rt_wind_tick(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
     if (r->rew_t <= 0)
         return;
     const double t = now - r->rew_t;
+    if (cue && d->can_send && r->deck_state == MARVIN_RETRY_DECK_PAUSED && r->deck_state_t > r->rew_t + 0.5) {
+        rt_rlog(r, "retry: the deck stands where it was told to go after %.1f s\n", t);
+        r->act = MARVIN_RETRY_ACT_PLAY;
+        r->phase = MARVIN_RETRY_SEEKING;
+        r->seek_s = 0;
+        r->prev_len = 0;
+        return;
+    }
     /* a command not answered yet (a refusal can take 8 s, silence 10 s) is no sign of anything: what the deck failed to do counts from
      * the answer on */
     const double since_answer = now - fmax(r->rew_t, r->answered_t);
@@ -1444,7 +1771,7 @@ void rt_wind_tick(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
         rt_rlog(r, "retry: at the tape start after %.1f s of winding\n", t);
         r->act = MARVIN_RETRY_ACT_PLAY;
         r->phase = MARVIN_RETRY_SEEKING;
-        r->at_start = 1;
+        r->at_start = r->bot = 1;
         return;
     }
     /* accepted, but it plays on: pictures come that go on from the tape held, and nothing says that it winds */
@@ -1454,7 +1781,7 @@ void rt_wind_tick(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
                          (!r->hdv || r->deck_state == MARVIN_RETRY_DECK_PLAYING ||
                           (r->deck_tc_valid && now - r->deck_tc_new_t < 2.0 && r->deck_tc > r->tc_at_cmd));
     if (plays_on && d->can_send && since_answer > marvin_dm_start_max(&r->dm, r->way)) {
-        const int search = r->way < MARVIN_DM_REW;
+        const int search = r->way < MARVIN_DM_REW || cue;
         if (forward) {
             /* played on over the good tape instead: that is where it had to go */
             rt_surprise(r, now, "%s does nothing, the deck plays on", rt_way_name(r->way, w, sizeof(w)));
@@ -1486,7 +1813,8 @@ void rt_wind_tick(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
         r->at_start = 1;
         return;
     }
-    const double most = r->dist_s / 2 + 60 > MAX_WIND_S ? r->dist_s / 2 + 60 : MAX_WIND_S;
+    /* (a cue that has not arrived long after it could have: it does not find the place) */
+    const double most = cue ? 20 + 3 * (marvin_dm_dead(&r->dm, r->way) + r->dist_s / marvin_dm_speed(&r->dm, r->way, NULL)) : r->dist_s / 2 + 60 > MAX_WIND_S ? r->dist_s / 2 + 60 : MAX_WIND_S;
     /* its pictures go on as if nothing had been said: it has not begun to wind, and a PLAY now would leave the tape where it is */
     const int still = !moving && now - r->old_t < 0.5 && (!r->hdv || r->deck_state == MARVIN_RETRY_DECK_PLAYING);
     if (still)
@@ -1518,6 +1846,29 @@ void rt_wind_tick(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
     r->prev_len = 0;
 }
 
+/* Nothing tells where the deck is: all the way to the tape's start, the one place that needs no telling, and on from there. Once in a section and once
+ * on the way back after it, and only where the capture began near the start. */
+static int from_the_start(marvin_retry_t *r, double at)
+{
+    const int rew = r->dm.l.way[MARVIN_DM_REW].ok >= 0 && r->cfg.wind != MARVIN_RETRY_WIND_SEARCH, way = rew || search_way(r, MARVIN_DM_BACK) < 0 ? MARVIN_DM_REW : search_way(r, MARVIN_DM_BACK);
+    if (r->to_start || !r->dm.end_known[0] || r->dm.end_pos[0] < -TO_START_S)
+        return 0;
+    r->to_start = 1;
+    r->ran_out = 0;
+    r->nr_valid = 0;
+    r->low_valid = 0;
+    way_begin(r, at);
+    r->way = way;
+    r->preroll = 0;
+    r->aim = -1e7;
+    r->dist_s = 2400;           /* (how long it may take goes by it) */
+    r->act = way == MARVIN_DM_REW ? MARVIN_RETRY_ACT_REW : MARVIN_RETRY_ACT_SEARCH;
+    char w[16];
+    rt_rlog(r, "retry: the place is lost: back to the tape's start, by %s, and on from there\n", rt_way_name(way, w, sizeof(w)));
+    rt_try_begin(r, r->now, way);
+    return 1;
+}
+
 /* Another wind back in this attempt, from `at`; 0: there were enough. */
 static int wind_again(marvin_retry_t *r, double now, double at, const char *why)
 {
@@ -1532,6 +1883,14 @@ static int wind_again(marvin_retry_t *r, double now, double at, const char *why)
             rt_rlog(r, "retry: nothing showed that %s winds: another way next\n", rt_way_name(r->way, w, sizeof(w)));
             r->dm.l.way[r->way].ok = -1;
             r->tl.fallbacks[FB_WAY]++;
+            /* (two of its searches did nothing: the other five would not either. REW every deck has) */
+            int none = 0;
+            for (int i = 0; i < MARVIN_DM_OPS; i++)
+                none += r->no_wind[MARVIN_DM_BACK + i] > 0;
+            if (none >= 2 && r->dm.l.way[MARVIN_DM_REW].ok >= 0 && r->cfg.wind != MARVIN_RETRY_WIND_SEARCH)
+                for (int i = 0; i < MARVIN_DM_OPS; i++)
+                    if (r->dm.l.way[MARVIN_DM_BACK + i].ok == 0)
+                        r->dm.l.way[MARVIN_DM_BACK + i].ok = -1;
         }
     }
     if (r->landed_past)
@@ -1539,6 +1898,9 @@ static int wind_again(marvin_retry_t *r, double now, double at, const char *why)
     else if (r->rew_t > 0 && (marvin_dm_moving(&r->dm) || r->deck_state == MARVIN_RETRY_DECK_BACK || r->at_start))
         r->join_moved = 1;
     r->landed_past = 0;
+    /* (the tape's end is far from anything held; and winds that did not find the place before will hardly do now) */
+    if ((r->ran_out || (r->joining ? r->join_winds >= 2 : r->reseeks >= MAX_RESEEKS)) && from_the_start(r, at))
+        return 1;
     if (r->joining ? r->join_winds++ >= JOIN_WINDS : r->reseeks++ >= MAX_RESEEKS) {
         rt_give_up(r, now, why);
         return 0;
@@ -1575,6 +1937,9 @@ static double found_after_end(marvin_retry_t *r)
     const double at = r->after_s > 0 ? r->nr_pos + rt_key_seconds(r, r->cand_key, r->nr_last)
                                      : fmax(r->pos + r->follow_s, marvin_dm_where(&r->dm, r->now, NULL, NULL));
     rt_rlog(r, "retry: %.1f s of another recording, not read yet: the deck is after the end of what is held\n", fmax(r->unread_s, r->after_s));
+    /* (what told on the way that it had wound into the held tape was a timecode that is there as well) */
+    if (r->dm.winding && r->dm.play_known && marvin_dm_dir(r->way) < 0 && at > r->dm.play_pos + 60)
+        r->dm.distrust[r->dm.fix_src]++;
     if (!r->hdv)
         after_end(r, r->cand_key, at);
     else if (r->deck_tc_valid && r->now - r->deck_tc_t < 3)     /* (its search pictures have no timecode of the tape, TIME CODE may) */
@@ -1599,6 +1964,23 @@ static double about(const marvin_retry_t *r, double now)
 static int not_before(const marvin_retry_t *r, double pos)
 {
     return r->nr_valid && !r->nr_left[r->hdv != 0] && !r->at_start && pos < -1.0;
+}
+
+/* The deck plays before the capture's start: all it can do is play on. (Another wind back, the answer to anything unknown else, would only take it further
+ * off, and what comes then was never read.) */
+static int plays_before(marvin_retry_t *r, double now)
+{
+    double at, tol;
+    const marvin_track_t t = track_plays(r, now, &at, &tol);
+    const int away = t == MARVIN_TRACK_AWAY || (t == MARVIN_TRACK_BEFORE && at < -tol);
+    if (r->deck_state == MARVIN_RETRY_DECK_STOPPED || r->deck_state == MARVIN_RETRY_DECK_PAUSED || r->deck_state == MARVIN_RETRY_DECK_BACK ||
+        r->deck_state == MARVIN_RETRY_DECK_FORWARD || t == MARVIN_TRACK_AT || t == MARVIN_TRACK_AFTER || t == MARVIN_TRACK_PAST || (!away && before_most(r, now) <= 0))
+        return 0;
+    if (!r->trk_told)
+        rt_rlog(r, "retry: the deck did wind back, and what comes %.0f s after PLAY is no tape that was read: it is before the capture's start, and plays on "
+                   "(at most %.0f s)\n", now - r->seek_t, before_most(r, now));
+    r->trk_told = 1;
+    return 1;
 }
 
 /* SEEKING, each tick. */
@@ -1632,17 +2014,19 @@ void rt_seek_tick(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
         return;
     if (!d->can_send)
         return;     /* PLAY (or what came before it) is not answered yet */
-    const double from = fmax(r->seek_t, r->answered_t);
+    const double from = fmax(fmax(r->seek_t, r->answered_t), r->wait_from);
     double since = now - fmax(r->way_t, from);
     /* (between a place before the capture's start and that start nothing that plays is known) */
     if (r->way_t > 0 && !r->dm.winding)
         since = fmin(since, fmax(0, marvin_dm_where(&r->dm, now, NULL, NULL)));
-    const double blank = now - fmax(r->last_push, from);
+    const double blank = now - fmax(r->last_push, fmax(r->seek_t, r->answered_t));
     /* (a deck that does not say so shows it: DV pictures that go on the way of the wind, faster than play) */
-    const int winds = r->deck_state == MARVIN_RETRY_DECK_BACK || r->deck_state == MARVIN_RETRY_DECK_FORWARD || r->winds_n > r->fps * STILL_WINDS_S / 2;
+    const int winds = r->deck_state == MARVIN_RETRY_DECK_BACK || r->deck_state == MARVIN_RETRY_DECK_FORWARD || r->winds_n > r->fps * STILL_WINDS_S / 2 ||
+                      (r->trk[TRACKS_DECK].went > 2 && now - r->trk[TRACKS_DECK].t < 1.5);
     if (winds && now - from > STILL_WINDS_S && r->at_n < 2 && r->steps < 2) {
         rt_surprise(r, now, "the deck still winds %.1f s after PLAY", now - r->play_t);
         next_brake(r);
+        r->low_more = 1;
         r->winds_n = 0;
         r->deck_state = MARVIN_RETRY_DECK_UNKNOWN;  /* (until it says so again) */
         return;
@@ -1671,6 +2055,12 @@ void rt_seek_tick(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
             return;
         }
         if (aside_is_tape(r) || aside_never_wound(r)) {
+            /* (nothing says that it wound, but the pictures stopped as it was told to, and it can be before the capture's start by now: what comes next
+             * tells, and until then nothing is lost) */
+            if (!r->hdv && !r->sec_last && !r->said_not && r->low_valid && r->low < 0 && now - r->low_t < fmin(UNTOLD_S, 15 - r->low)) {
+                r->wait_from = now;
+                return;
+            }
             if (r->way < MARVIN_DM_REW)
                 r->no_wind[r->way] = 1;     /* (a search that does nothing is not tried again) */
             never_wound(r, now);    /* it played on to the recording's end */
@@ -1689,8 +2079,32 @@ void rt_seek_tick(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
             join_accept(r, 0);
             return;
         }
+        /* (blank for long: from the tape's start on is surer, and quicker than all that it can have wound) */
+        if (r->wait_from > 0 && blank > BLANK_LIKELY_S && plays_before(r, now) && from_the_start(r, marvin_dm_where(&r->dm, now, NULL, NULL))) {
+            rt_aside_drop(r);
+            return;
+        }
+        if (blank < (r->low_seen == 1 || r->deck_state == MARVIN_RETRY_DECK_UNKNOWN ? BLANK_LIKELY_S : BEFORE_MAX_S) && plays_before(r, now)) {
+            r->wait_from = now;
+            return;
+        }
+        if (r->wait_from > 0 && r->deck_state == MARVIN_RETRY_DECK_UNKNOWN && r->steps < 2 && next_brake(r))
+            return;         /* (it does not say whether it plays: it may stand at the tape's start) */
+        if (r->wait_from > 0)
+            r->low_valid = r->low_seen = 0;     /* (it was not before the capture's start, after all) */
         /* it plays, so this is blank tape after the recording: back again, by that much more */
-        const double at = fmin(r->pos + 60, fmax(r->pos, marvin_dm_where(&r->dm, now, NULL, NULL)) + (now - r->play_t));
+        double at = fmin(r->pos + 60, fmax(r->pos, marvin_dm_where(&r->dm, now, NULL, NULL)) + (now - r->play_t));
+        r->ran_out = r->deck_state == MARVIN_RETRY_DECK_STOPPED && now - r->play_t > RAN_OUT_S;
+        if (r->ran_out || r->wait_from > 0) {
+            /* it was taken to be before the capture's start, and played all this time after the end: it is that much further off, and what told a
+             * place on the way was the same timecode in a recording not read yet */
+            at = r->pos + (now - r->play_t);
+            if (r->dm.play_known && marvin_dm_dir(r->way) < 0)
+                r->dm.distrust[r->dm.fix_src] = 2;
+        }
+        /* (blank again and again: how far it is into it nobody knows, nor how fast it winds. Too far back is no harm, it plays on from there) */
+        if (r->joining && r->join_winds >= 2)
+            at += r->dist_s * (1 << (r->join_winds - 1));
         rt_rlog(r, "retry: no picture %.1f s after PLAY: winding again, further\n", now - r->play_t);
         rt_aside_drop(r);
         rt_try_why(r, "no picture after PLAY", "no picture after PLAY");
@@ -1708,6 +2122,8 @@ void rt_seek_tick(marvin_retry_t *r, double now, const marvin_retry_deck_t *d)
             never_wound(r, now);
             return;
         }
+        if (r->sk_nottape > r->sk_nokey + r->sk_nofollow && plays_before(r, now))
+            return;
         rt_surprise(r, now, "the place is not known: %u unit(s) without a timecode, %u not following, %u not the tape", r->sk_nokey,
                     r->sk_nofollow, r->sk_nottape);
         double at = marvin_dm_where(&r->dm, now, NULL, NULL);
@@ -1802,6 +2218,11 @@ void rt_wind_push(marvin_retry_t *r, const marvin_retry_unit_t *u, double now)
     const int before = u->key_valid && from_before(r, u->key, now);
     if (r->hdv || !u->key_valid || r->rew_t <= 0 || !r->map)
         return;
+    int32_t atn;
+    int bf;
+    const int atn_valid = dv_subcode_track(u->data, u->len, &atn, &bf);
+    if (atn_valid)
+        track_feed(r, TRACKS_FRAME, atn, bf, now);
     const double on = r->cand_valid ? rt_key_seconds(r, u->key, r->cand_key) : -1;
     r->nr_n = before || (on > 0 && on <= 2.5 / r->fps) ? r->nr_n + 1 : 0;
     if (!before && r->nr_n >= ALIEN_RUN && past_end_by_tc(r, u->key, now)) {
@@ -1819,6 +2240,7 @@ void rt_wind_push(marvin_retry_t *r, const marvin_retry_unit_t *u, double now)
         return;
     }
     const int dir = marvin_dm_dir(r->way);
+    const tracks_t *k = &r->trk[TRACKS_FRAME];
     /* twice in a row: once only, it can be a new recording that starts at 0, played */
     r->went_n = r->cand_valid && (dir < 0 ? u->key < r->cand_key : u->key > r->cand_key + 1) ? r->went_n + 1 : 0;
     const int went = r->went_n >= 2;
@@ -1827,7 +2249,11 @@ void rt_wind_push(marvin_retry_t *r, const marvin_retry_unit_t *u, double now)
     marvin_tapemap_place_t p;
     if (!went)
         return;
-    if (!still_after_end(r, u->key, 0, &p.pos)) {
+    if (atn_valid && k->went >= 2 && track_tells(k)) {
+        p.pos = k->pos;
+    } else if (atn_valid && (k->at == MARVIN_TRACK_AFTER || k->at == MARVIN_TRACK_PAST) && dir < 0) {
+        return;             /* (that timecode is on held tape as well) */
+    } else if (!still_after_end(r, u->key, 0, &p.pos)) {
         if (!marvin_tapemap_by_key(r->map, u->key, dir < 0 && !moving ? r->wind_from - reach(now - r->rew_t) : -NEAR_S, dir < 0 ? r->wind_from + 5 : r->pos + 60,
                                    moving ? marvin_dm_where(&r->dm, now, NULL, NULL) : r->wind_from, NEAR_S, &p))
             return;
@@ -1889,6 +2315,23 @@ static int begins_next(const marvin_retry_t *r, const slot_t *n, double now)
            (reach(wound) < r->wind_from || (!r->reseeks && !r->joining));
 }
 
+/* The place of a unit told by the track number alone: outside of the tape read. */
+static place_t track_place(marvin_retry_t *r, const slot_t *n, marvin_track_t t, double pos)
+{
+    r->alien = r->unsure = r->trk_other = 0;
+    r->unread_s = r->after_s = 0;
+    r->at_n = r->at_n ? r->at_n + 1 : 2;
+    /* (a guess is never on the tape read) */
+    r->at_pos = t == MARVIN_TRACK_AWAY ? fmin(pos, -1.0) : t == MARVIN_TRACK_PAST ? fmax(pos, r->pos + 1.0) : pos;
+    r->at_dur = n->dur;
+    r->trk_away = t == MARVIN_TRACK_AWAY || t == MARVIN_TRACK_PAST;
+    if (!r->trk_told)
+        rt_rlog(r, "retry: by the track number this is %s%.1f s of tape, %s\n", r->trk_away ? "about " : "", pos,
+                t == MARVIN_TRACK_AFTER || t == MARVIN_TRACK_PAST ? "after the end of what was read" : "before the capture's start");
+    r->trk_told = 1;
+    return PLACE_KNOWN;
+}
+
 /* Where the unit that has just come (a DV frame, a whole HDV GOP) is on the tape: r->at_pos. */
 static place_t locate(marvin_retry_t *r, const slot_t *n, double now)
 {
@@ -1900,8 +2343,15 @@ static place_t locate(marvin_retry_t *r, const slot_t *n, double now)
         r->prints_n = 2;
     }
     r->prints[r->prints_n++] = n->print;
+    r->trk_away = 0;
+    double tpos = 0, ttol = 0;
+    const marvin_track_t trk = r->hdv || n->atn_valid ? track_plays(r, now, &tpos, &ttol) : MARVIN_TRACK_NONE;
+    /* before the capture's start, where nothing was read: only the track number tells it */
+    const int before = trk == MARVIN_TRACK_AWAY || (trk == MARVIN_TRACK_BEFORE && tpos < (r->hdv ? -ttol : -0.6 * n->dur));
     if (!n->key_valid) {
         r->sk_nokey++;
+        if (before)
+            return track_place(r, n, trk, tpos);
         if (r->at_n >= 2 && !r->hdv && !n->hole) {      /* the one after the last */
             r->at_pos += r->at_dur;
             r->at_dur = n->dur;
@@ -1948,6 +2398,7 @@ static place_t locate(marvin_retry_t *r, const slot_t *n, double now)
     else if (tells && (r->hdv ? !n->damaged : !rt_video_bad(n) && r->reenc != 1))
         r->unread_s += n->dur;
     if (seen && q.places == 1) {
+        track_judge(r, now, q.pos);
         r->at_sure = r->prints_same = 1;
         r->alien = 0;
         r->at_n = r->at_n ? r->at_n + 1 : 2;
@@ -1955,6 +2406,8 @@ static place_t locate(marvin_retry_t *r, const slot_t *n, double now)
         r->at_dur = n->dur;
         return PLACE_KNOWN;
     }
+    if (!r->at_sure && (before || (trk == MARVIN_TRACK_AFTER && tpos > r->pos + 2 * ttol && !r->ver_ok) || (trk == MARVIN_TRACK_PAST && !r->ver_ok)))
+        return track_place(r, n, trk, tpos);
     const int forward = r->dm.way >= 0 && marvin_dm_dir(r->dm.way) > 0;
     const double hi = forward ? r->pos + NEAR_S : marvin_dm_limit(&r->dm, now) + n->dur;
     double lo = nearest(r);
@@ -1962,10 +2415,21 @@ static place_t locate(marvin_retry_t *r, const slot_t *n, double now)
     if (r->ver_ok && r->joining && lo < r->ver_pos - 1.0)
         lo = r->ver_pos - 1.0;
     const double near_pos = r->at_n ? r->at_pos + r->at_dur : about(r, now);
-    if (!marvin_tapemap_by_key(r->map, n->key, lo, hi, near_pos, NEAR_S, &p))
+    /* of the places with this timecode the one where the track number is */
+    const int both = trk != MARVIN_TRACK_NONE && !before && marvin_tapemap_by_key(r->map, n->key, fmax(lo, tpos - 2 * ttol), fmin(hi, tpos + 2 * ttol), tpos, NEAR_S, &p);
+    if (!both && trk != MARVIN_TRACK_NONE) {
+        if (r->trk_other++ < (r->hdv ? UNSURE_MAX : UNSURE_DV))
+            return PLACE_NONE;      /* its timecode is somewhere else: a picture will tell, or the next ones */
+        track_wrong(r, 1, tpos);
+    }
+    if (!both && !marvin_tapemap_by_key(r->map, n->key, lo, hi, near_pos, NEAR_S, &p))
         return PLACE_NOT_TAPE;      /* no such place, or one the deck cannot be at */
+    const tracks_t *k = &r->trk[TRACKS_FRAME];
+    if (!r->hdv && trk == MARVIN_TRACK_NONE && !r->at_sure && n->atn_valid && k->at != MARVIN_TRACK_NONE &&
+        (k->at == MARVIN_TRACK_AWAY ? p.pos > -1 : k->at == MARVIN_TRACK_PAST ? p.pos < r->pos : fabs(k->pos - p.pos) > 2) && r->trk_other++ < UNSURE_DV)
+        return PLACE_NONE;          /* (not enough numbers yet to go by, but they do not agree) */
     /* ... or in the recording after the end of what is held, that the deck was in when the wind was told: whichever is nearer to where it can be */
-    if (!r->hdv && !r->at_sure && !r->at_n && r->nr_valid && r->nr_known && !r->nr_left[0] && !r->nr_left[1] && !r->at_start) {
+    if (!r->hdv && !both && !r->at_sure && !r->at_n && r->nr_valid && r->nr_known && !r->nr_left[0] && !r->nr_left[1] && !r->at_start) {
         const double after = r->nr_pos - rt_key_seconds(r, r->nr_last, n->key);
         if (after > r->pos - n->dur && after < r->nr_pos + (now - r->rew_t) && (r->nr_sure || fabs(after - near_pos) < fabs(p.pos - near_pos))) {
             r->after_s += n->dur;
@@ -1976,7 +2440,7 @@ static place_t locate(marvin_retry_t *r, const slot_t *n, double now)
     int other_time = !r->at_sure && p.pos >= 0 && p.pos < r->pos - n->dur / 2 && other_time_at(r, n, p.pos);
     if (other_time && p.places > 1 && by_clock(r, n, lo, hi, near_pos, &p))
         other_time = r->alien = 0;
-    if (!r->at_sure && (far_fetched(r, p.pos, now) || not_before(r, p.pos))) {
+    if (!r->at_sure && !both && (far_fetched(r, p.pos, now) || not_before(r, p.pos))) {
         r->far_n++;
         return PLACE_NOT_TAPE;
     }
@@ -1993,9 +2457,11 @@ static place_t locate(marvin_retry_t *r, const slot_t *n, double now)
     }
     if (other_time)
         r->alien++;
+    if (both && !r->hdv && r->alien >= TRACK_ALIEN)
+        track_wrong(r, TRACK_WRONG, tpos);      /* (nor is it where the track number says) */
     if (!r->hdv && r->alien >= ALIEN_RUN && !r->at_sure)
         return PLACE_NOT_TAPE;
-    if (p.places > 1 && !r->at_sure && !r->hdv && r->unsure++ < UNSURE_DV)
+    if (p.places > 1 && !both && !r->at_sure && !r->hdv && r->unsure++ < UNSURE_DV)
         return PLACE_NONE;          /* the same timecode in several recordings: read on, a picture will tell */
     if (other_time)
         return PLACE_NOT_TAPE;
@@ -2008,13 +2474,16 @@ static place_t locate(marvin_retry_t *r, const slot_t *n, double now)
     if (r->hdv && p.pos < r->pos - n->dur / 2) {
         const pic_t pic = picture_there(r, n, p.pos);
         if (pic == PIC_SAME) {
+            track_judge(r, now, p.pos);
             r->at_sure = r->prints_same = 1;
             r->print_doubt = r->alien = 0;
         } else if (pic == PIC_OTHER && !r->print_doubt) {
             /* Not the tape (or, where a picture has told the place already, one that the first read got wrong without a sign). No reason to doubt
              * the pictures of a deck that has sent one twice, nor of one that says it does not play. */
             const int plays = r->deck_state == MARVIN_RETRY_DECK_UNKNOWN || r->deck_state == MARVIN_RETRY_DECK_PLAYING;
-            if (now - r->play_t < UNWOUND_MAX_S / 2 || (!r->at_sure && (r->prints_same || !plays))) {
+            /* (or it is before the capture's start, where that timecode would be too) */
+            const int early = before_most(r, now) > 0 && marvin_tapemap_by_key(r->map, n->key, r->low, -1, -1, -r->low, &q);
+            if (early || now - r->play_t < UNWOUND_MAX_S / 2 || (!r->at_sure && (r->prints_same || !plays))) {
                 r->unsure = 0;
                 r->alien++;
                 return PLACE_NOT_TAPE;
@@ -2060,8 +2529,10 @@ static int slot_at(const marvin_retry_t *r, double pos)
 /* The tape plays at a place known for the first time since the wind. */
 static void landed(marvin_retry_t *r, double now)
 {
-    const double landing = r->at_pos - fmax(0, r->seek_s - r->at_dur);
-    const double fwd_t = now - fmax(0, r->seek_s - r->at_dur), aim_miss = r->aim - landing;
+    /* (blank tape before the capture's start: it landed there, and has played since) */
+    const double read = fmax(0, r->seek_s - r->at_dur), blank = r->wait_from > r->play_t ? fmax(0, now - read - r->play_t - 2.0) : 0;
+    const double landing = r->at_pos - read - blank;
+    const double fwd_t = now - read - blank, aim_miss = r->aim - landing;
     const marvin_dm_way_t *w = &r->dm.l.way[r->way];
     marvin_dm_source_t src;
     marvin_dm_where(&r->dm, r->play_t, NULL, &src);
@@ -2081,6 +2552,8 @@ static void landed(marvin_retry_t *r, double now)
                 miss, marvin_dm_speed(&r->dm, r->way, NULL), was_v);
     r->tl.fwd_t = now;
     r->ret_land = landing;
+    if (r->lead_had < 0 && !r->joining && r->first_bad < r->n)
+        r->lead_had = r->s[r->first_bad]->pos - landing;
     r->ret_way = r->way;
     r->ret_winds++;
     rt_landing_note(r, aim_miss, 0);
@@ -2099,6 +2572,13 @@ static void landed(marvin_retry_t *r, double now)
                 miss, allowed, name, r->wind_from, wound, T, marvin_dm_source_name(src), was_v, guess ? " (guess)" : "", dead, was.run_on.mean,
                 was.play.mean, was.play.n, st, fwd_t - r->play_t, marvin_dm_speed(&r->dm, r->way, NULL), w->run_on.mean);
     }
+    if (marvin_dm_is_cue(r->way) && (r->at_start || fabs(miss) > CUE_OFF_S) && ++r->cue_wrong >= 2) {
+        rt_rlog(r, "retry: the deck does not go where it is told (%.1f s off): its own search is not used any more\n", miss);
+        r->dm.l.way[MARVIN_DM_CUE_BACK].ok = r->dm.l.way[MARVIN_DM_CUE_FWD].ok = -1;
+    }
+    if (r->bot)
+        marvin_dm_tape_end(&r->dm, 0, landing);
+    r->bot = 0;
     r->from_start = r->at_start && landing < 1.0;     /* no landing can be earlier */
     r->at_start = 0;
 }
@@ -2107,7 +2587,8 @@ static void landed(marvin_retry_t *r, double now)
  * an attempt; while joining only over more than a minute (a wind can lose the place), in the join pass never. Returns 1 when it winds. */
 static int jump_ahead(marvin_retry_t *r)
 {
-    if (r->jumped || r->join_pass || r->act != MARVIN_RETRY_ACT_NONE || !r->n || (!r->at_sure && r->at_n < 5))
+    const int before = r->at_pos < 0 && r->trk_told;    /* (by the track number, a landing off again can be put right the same way) */
+    if (r->jumped >= (before ? 3 : 1) || r->join_pass || r->act != MARVIN_RETRY_ACT_NONE || !r->n || (!r->at_sure && r->at_n < 5))
         return 0;
     const int to = r->joining || r->need < 0 || r->need >= r->n ? r->n - 1 : r->need;
     const double gap = r->s[rt_anchor_start(r, to)]->pos - r->at_pos;
@@ -2120,7 +2601,9 @@ static int jump_ahead(marvin_retry_t *r)
     const marvin_plan_cost_t c = choose_forward(r, gap, &way, &preroll);
     if (way < 0 || c.total > JUMP_GAIN * gap * (1 + d.wear * MARVIN_PLAN_WEAR_HEADS))
         return 0;
-    r->jumped = 1;
+    if (r->trk_away)
+        preroll = fmax(preroll, 0.3 * gap);
+    r->jumped++;
     r->tl.fallbacks[FB_JUMP]++;
     rt_try_why(r, "landed far too early", "landed far too early");
     const int need = r->need;
@@ -2182,6 +2665,8 @@ static int seek_slot(marvin_retry_t *r, slot_t *n, double now)
         return 2;
     }
     r->seek_s += n->dur;
+    if (n->atn_valid)
+        track_feed(r, TRACKS_FRAME, n->atn, n->atn_bf, now);
     place_t pl = locate(r, n, now);
     double at;
     if (trend(r, n, now, &at) && pl != PLACE_KNOWN && !r->join_wait && (!r->dm.winding || marvin_dm_moving(&r->dm) || !r->as_n)) {
@@ -2266,7 +2751,7 @@ static int seek_slot(marvin_retry_t *r, slot_t *n, double now)
         r->wait_s = r->cand_valid && r->cand_follows ? r->wait_s + n->dur : 0;
         const int past = pl == PLACE_KNOWN && r->at_pos > r->pos - n->dur / 2;
         /* A deck that was seen winding is behind the end, maybe before the capture's start: it will play into tape that is known. */
-        const double need = r->join_moved ? (past && r->hdv ? UNWOUND_MAX_S : BEHIND_MAX_S) : past || !r->hdv ? 3 * PAST_PROOF_S : UNWOUND_MAX_S;
+        const double need = r->join_moved ? (past && r->hdv ? UNWOUND_MAX_S : fmax(BEHIND_MAX_S, r->back_most)) : past || !r->hdv ? 3 * PAST_PROOF_S : UNWOUND_MAX_S;
         if ((pl != PLACE_KNOWN || past) && r->wait_s > need && r->deck_state != MARVIN_RETRY_DECK_BACK) {
             join_accept(r, 0);
             return 1;
@@ -2298,20 +2783,23 @@ static int seek_slot(marvin_retry_t *r, slot_t *n, double now)
     const double end = r->pos;
     if (r->at_pos > end - n->dur / 2) {
         /* at or past the end of what is held */
-        if (r->at_start && r->dm.winding && marvin_dm_dir(r->way) < 0 && now - r->play_t < UNWOUND_MAX_S) {
+        /* (HDV: TRANSPORT STATE said that it winds back, and this is not further back than where that began) */
+        const int nowhere = r->hdv && r->said_back && r->at_pos - (now - r->play_t) > r->wind_from - 1;
+        if ((r->at_start || nowhere) && r->dm.winding && marvin_dm_dir(r->way) < 0 && now - r->play_t < UNWOUND_MAX_S) {
             r->sk_nottape++;        /* it wound back until it stopped: it cannot be here, whatever its pictures' clock says */
             r->at_n = 0;
             rt_slot_free(n);
             return 2;
         }
         const int moved = !r->dm.winding || marvin_dm_moving(&r->dm);
-        const double wait = !r->hdv ? UNWOUND_S : r->deck_state == MARVIN_RETRY_DECK_BACK ? UNWOUND_MAX_S : UNWOUND_HDV_S;
+        const double wait = !r->hdv ? UNWOUND_S : r->said_back ? UNWOUND_MAX_S : UNWOUND_HDV_S;
         if (r->joining && (moved || !r->as_n) && r->at_pos < end + n->dur / 2 + 0.5 / r->fps) {
             join_accept(r, 0);
             return 1;
         }
         /* (a deck that says it stands still did not play on: what came was pictures of its winding) */
-        if (!moved && r->as_n && !r->as_lost && r->as[0].t < r->play_t + 0.5 && r->deck_state != MARVIN_RETRY_DECK_STOPPED) {
+        if (!moved && r->as_n && !r->as_lost && r->as[0].t < r->play_t + 0.5 && r->deck_state != MARVIN_RETRY_DECK_STOPPED &&
+            r->deck_state != MARVIN_RETRY_DECK_PAUSED) {
             if (now - r->play_t < wait || (r->hdv && r->deck_state == MARVIN_RETRY_DECK_BACK && r->steps < 2)) {
                 rt_slot_free(n);
                 return 2;
@@ -2334,8 +2822,9 @@ static int seek_slot(marvin_retry_t *r, slot_t *n, double now)
             return 2;
         }
         const double over = r->at_pos - end;
-        if (r->dm.winding)
+        if (r->dm.winding && !r->trk_away)
             landed(r, now);
+        r->dm.winding = 0;
         r->tl.late++;
         rt_rlog(r, "retry: that is %.1f s past the end of what is held\n", over);
         rt_slot_free(n);
@@ -2351,10 +2840,17 @@ static int seek_slot(marvin_retry_t *r, slot_t *n, double now)
     }
     const double landing = r->at_pos - fmax(0, r->seek_s - n->dur);
     r->nr_valid = r->skipped = 0;
+    if (r->dm.winding && r->trk_away) {
+        r->dm.winding = 0;      /* (about there: nothing to learn from) */
+        r->dm.from = r->at_pos;
+        r->dm.cmd_t = now;
+    }
     if (r->dm.winding)
         landed(r, now);
     rt_aside_drop(r);
     r->way_t = now;
+    if (r->at_sure)
+        r->low_valid = r->low_seen = 0;
     if (r->joining) {
         if (r->at_sure)
             rt_verified(r, now, r->at_pos + n->dur);
@@ -2596,6 +3092,8 @@ static void never_wound(marvin_retry_t *r, double now)
         r->dm.winding = winding;
         if (winding && r->at_n >= 2)
             landed(r, now);     /* it wound a little: that teaches how long it takes to begin */
+        if (winding && r->at_n >= 2 && !r->trk_away && fabs(r->at_pos - r->wind_from) < 3)
+            marvin_dm_learn(&w->start, r->play_t - r->rew_t);   /* (or longer) */
         r->dm.winding = 0;
         rt_surprise(r, now, "it goes on near the end of what is held, but not from there");
         wind_again(r, now, r->at_pos + r->at_dur, "every wind landed after it");

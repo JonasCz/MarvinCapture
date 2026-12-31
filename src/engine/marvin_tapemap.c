@@ -20,6 +20,7 @@
 #include "marvin_tapemap.h"
 #include "dv_subcode.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -47,6 +48,18 @@ typedef struct {
     int nchain;
 } lane_t;
 
+/* A stretch of tape where the track number goes on evenly. */
+typedef struct {
+    double pos0, pos1;
+    int32_t atn0, atn1;
+    int bf;
+    double rate;
+} track_run_t;
+
+#define TRACK_RUNS 256      /* no more are kept: such a tape's numbers are of no use */
+#define TRACK_TOL_S 0.3     /* DV: a frame's number is where it should be, give or take this */
+#define TRACK_DRIFT_S 0.7   /* ... or a new stretch begins: units are missing in between */
+
 struct marvin_tapemap {
     int count, cap;
     int stale;              /* the runs are to be worked out again (settle()) */
@@ -56,7 +69,13 @@ struct marvin_tapemap {
     lane_t lane[LANES];
     uint32_t *prints;       /* cap * print_n */
     int print_n;
+    track_run_t *track;     /* TRACK_RUNS, NULL until there is one */
+    int track_n;
+    struct { double pos; int32_t atn; int bf; } odd[RUN_UNITS];     /* numbers that follow each other but not the last stretch */
+    int odd_n;
 };
+
+static double dist(double a, double b) { return a > b ? a - b : b - a; }
 
 /* ---- fingerprints ---------------------------------------------------- */
 
@@ -220,6 +239,134 @@ static void settle(const marvin_tapemap_t *m)
         rebuild((marvin_tapemap_t *)(uintptr_t)m);
 }
 
+/* ---- track numbers --------------------------------------------------- */
+
+/* The tape's speeds, tracks per second. */
+static double track_rate(double measured)
+{
+    static const double rates[] = { 300, 200, 450 };
+    for (int i = 0; i < 3; i++)
+        if (measured > 0.82 * rates[i] && measured < 1.2 * rates[i])
+            return rates[i];
+    return 0;
+}
+
+void marvin_tapemap_track(marvin_tapemap_t *m, double pos, int32_t atn, int bf, double tol)
+{
+    track_run_t *t = m->track_n ? &m->track[m->track_n - 1] : NULL;
+    if (m->track_n >= TRACK_RUNS || (t && pos <= t->pos1))
+        return;
+    if (t && t->bf == bf && dist((atn - t->atn1) / t->rate, pos - t->pos1) < tol) {
+        m->odd_n = 0;
+        if (dist(t->pos0 + (atn - t->atn0) / t->rate, pos) > (tol > TRACK_DRIFT_S ? tol : TRACK_DRIFT_S) && m->track_n < TRACK_RUNS) {
+            const track_run_t on = { t->pos1, pos, t->atn1, atn, bf, t->rate };
+            m->track[m->track_n++] = on;
+            return;
+        }
+        t->pos1 = pos;
+        t->atn1 = atn;
+        return;
+    }
+    if (m->odd_n && (m->odd[m->odd_n - 1].bf != bf || pos <= m->odd[m->odd_n - 1].pos ||
+                     dist((atn - m->odd[m->odd_n - 1].atn) / 300.0, pos - m->odd[m->odd_n - 1].pos) > tol + 0.6 * (pos - m->odd[m->odd_n - 1].pos)))
+        m->odd_n = 0;
+    m->odd[m->odd_n].pos = pos;
+    m->odd[m->odd_n].atn = atn;
+    m->odd[m->odd_n++].bf = bf;
+    if (m->odd_n < RUN_UNITS)
+        return;
+    m->odd_n = 0;
+    const double rate = track_rate((atn - m->odd[0].atn) / (pos - m->odd[0].pos));
+    if (rate <= 0)
+        return;
+    if (!m->track && !(m->track = malloc(TRACK_RUNS * sizeof(*m->track))))
+        return;
+    const track_run_t n = { m->odd[0].pos, pos, m->odd[0].atn, atn, bf, rate };
+    m->track[m->track_n++] = n;
+}
+
+double marvin_tapemap_track_rate(const marvin_tapemap_t *m)
+{
+    return m->track_n ? m->track[m->track_n - 1].rate : 0;
+}
+
+marvin_track_t marvin_tapemap_by_track(const marvin_tapemap_t *m, int32_t atn, int bf, double *pos)
+{
+    int found = 0, same = 0;
+    if (!m->track_n || m->track_n >= TRACK_RUNS)
+        return MARVIN_TRACK_NONE;
+    for (int i = 0; i < m->track_n; i++) {
+        const track_run_t *t = &m->track[i];
+        if (t->bf != bf)
+            continue;
+        same++;
+        if (atn < t->atn0 || atn > t->atn1)
+            continue;
+        const double p = t->pos0 + (t->pos1 - t->pos0) * (atn - t->atn0) / fmax(1, t->atn1 - t->atn0);
+        if (found++ && dist(p, *pos) > 1.0)
+            return MARVIN_TRACK_NONE;
+        *pos = p;
+    }
+    if (found)
+        return MARVIN_TRACK_AT;
+    const track_run_t *a = &m->track[0], *z = &m->track[m->track_n - 1];
+    if (bf && !a->bf) {
+        /* (a deck counts on over blank tape, about right) */
+        const double p = a->pos0 - (a->atn0 - atn) / a->rate;
+        *pos = p < -1 ? p : -1;
+        return MARVIN_TRACK_AWAY;
+    }
+    if (!bf && z->bf && !same) {
+        const double p = z->pos1 + (atn - z->atn1) / z->rate;
+        *pos = p > z->pos1 + 1 ? p : z->pos1 + 1;
+        return MARVIN_TRACK_PAST;
+    }
+    if (!same)
+        return MARVIN_TRACK_NONE;
+    if (a->bf == bf && atn < a->atn0) {
+        *pos = a->pos0 - (a->atn0 - atn) / a->rate;
+        return *pos < 0 ? MARVIN_TRACK_BEFORE : MARVIN_TRACK_AT;
+    }
+    if (z->bf == bf && atn > z->atn1) {
+        *pos = z->pos1 + (atn - z->atn1) / z->rate;
+        return MARVIN_TRACK_AFTER;
+    }
+    /* between two stretches: blank tape, or a break */
+    for (int i = 1; i < m->track_n; i++)
+        if (atn > m->track[i - 1].atn1 && atn < m->track[i].atn0) {
+            *pos = m->track[i].pos0;
+            return MARVIN_TRACK_AT;
+        }
+    return MARVIN_TRACK_NONE;
+}
+
+int marvin_tapemap_track_at(const marvin_tapemap_t *m, double pos, int32_t *atn, int *bf)
+{
+    for (int i = 0; i < m->track_n; i++) {
+        const track_run_t *t = &m->track[i];
+        if (pos < t->pos0 || pos > t->pos1)
+            continue;
+        *atn = t->atn0 + (int32_t)((t->atn1 - t->atn0) * (pos - t->pos0) / fmax(1e-6, t->pos1 - t->pos0));
+        *bf = t->bf;
+        double p;
+        return marvin_tapemap_by_track(m, *atn, *bf, &p) == MARVIN_TRACK_AT && dist(p, pos) < 1.0;
+    }
+    return 0;
+}
+
+/* What was read from pos on is taken back. */
+static void track_cut(marvin_tapemap_t *m, double pos)
+{
+    m->odd_n = 0;
+    while (m->track_n && m->track[m->track_n - 1].pos0 >= pos)
+        m->track_n--;
+    if (!m->track_n || m->track[m->track_n - 1].pos1 < pos)
+        return;
+    track_run_t *t = &m->track[m->track_n - 1];
+    t->atn1 -= (int32_t)((t->pos1 - pos) * t->rate);
+    t->pos1 = pos;
+}
+
 /* ---- storage --------------------------------------------------------- */
 
 marvin_tapemap_t *marvin_tapemap_new(double key_rate, int64_t key_wrap, double tc_rate)
@@ -247,6 +394,7 @@ void marvin_tapemap_clear(marvin_tapemap_t *m)
     free(m->prints);
     m->prints = NULL;
     m->print_n = 0;
+    m->track_n = m->odd_n = 0;
     for (int k = 0; k < LANES; k++)
         lane_reset(&m->lane[k]);
 }
@@ -260,6 +408,7 @@ void marvin_tapemap_free(marvin_tapemap_t *m)
     free(m->flags);
     free(m->clock);
     free(m->prints);
+    free(m->track);
     for (int k = 0; k < LANES; k++) {
         free(m->lane[k].val);
         free(m->lane[k].run);
@@ -369,6 +518,8 @@ int marvin_tapemap_insert(marvin_tapemap_t *m, const marvin_tapemap_unit_t *u)
         else
             memset(m->prints + (size_t)i * m->print_n, 0, (size_t)m->print_n * sizeof(uint32_t));
     }
+    if (append && u->atn_valid)
+        marvin_tapemap_track(m, u->pos, u->atn, u->atn_bf, TRACK_TOL_S);
     if (append && !m->stale)
         for (int k = 0; k < LANES; k++)
             lane_feed(m, &m->lane[k], i);
@@ -382,8 +533,6 @@ int marvin_tapemap_add(marvin_tapemap_t *m, const marvin_tapemap_unit_t *u)
     settle(m);
     return marvin_tapemap_insert(m, u);
 }
-
-static double dist(double a, double b) { return a > b ? a - b : b - a; }
 
 /* The unit nearest to pos, -1 when none is within half a unit. */
 static int unit_at(const marvin_tapemap_t *m, double pos)
@@ -437,6 +586,8 @@ void marvin_tapemap_remove(marvin_tapemap_t *m, double from, double to)
     int a = bound(m, from, 0), b = bound(m, to, 0);
     if (b <= a)
         return;
+    if (b == m->count)
+        track_cut(m, from);
     CLOSE_GAP(m->pos, 1);
     CLOSE_GAP(m->dur, 1);
     CLOSE_GAP(m->flags, 1);

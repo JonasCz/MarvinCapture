@@ -217,6 +217,7 @@ static void attempt_begin(marvin_retry_t *r, double now)
     r->mended_sec += r->mended_now;
     r->mended_now = 0;
     r->reseeks = r->jumped = r->took_wind = 0;
+    r->lead_had = -1;
     r->need = r->first_bad;
     r->passed = -1;
     r->leaving = r->nr_valid = r->skipped = 0;
@@ -341,6 +342,8 @@ static void section_trigger(marvin_retry_t *r, double now, const char *why)
     r->sec_est0 = r->tl.est_s;
     r->trigger_t = now;
     r->attempt = 0;
+    r->lead_failed = r->lead_again = 0;
+    r->to_start = r->ran_out = 0;
     r->bonus = r->ext = r->repeated = r->slow_missed = 0;
     r->mode = r->mode_best = -1;
     r->mode_mask = 0;
@@ -415,6 +418,30 @@ static void section_leave(marvin_retry_t *r, double now, int at_end)
     rt_join_begin(r, now, playing);
 }
 
+/* What the attempt says about how much tape this deck has to play before its reading is good (marvin_dm_learned_t.lead): by the first bad place alone,
+ * those after it had more. Returns 1 when it did not mend it with so little that one more attempt is due, whatever their number. */
+static int lead_judge(marvin_retry_t *r)
+{
+    const double had = r->lead_had;
+    if (r->cfg.preroll_s > 0 || had < 0 || r->first_bad < 0 || r->first_bad >= r->n)
+        return 0;
+    if (!rt_slot_bad(r, r->s[r->first_bad])) {
+        const double was = marvin_dm_lead(&r->dm.l);
+        marvin_dm_lead_mended(&r->dm.l, had, r->lead_failed > 0 && had > 1.3 * r->lead_failed ? r->lead_failed : 0);
+        if (fabs(marvin_dm_lead(&r->dm.l) - was) > 0.01)
+            rt_rlog(r, "retry: mended with %.1f s of tape before it%s: lead-in %.2f s next, was %.2f s\n", had,
+                    r->lead_failed > 0 ? ", not with less" : "", marvin_dm_lead(&r->dm.l), was);
+        r->lead_failed = 0;
+        return 0;
+    }
+    if (had >= MARVIN_DM_LEAD_S)
+        return 0;               /* (enough for any deck: it is the tape) */
+    r->lead_failed = fmax(r->lead_failed, fmax(0.1, had));
+    if (r->lead_again)
+        return 0;
+    return r->lead_again = 1;
+}
+
 /* An attempt has read all it was to read. With damage left and attempts too: again, from the first slot still bad (from_cursor: the deck is where the
  * read is, else at the end of what is held). Returns 1 then; 0: the section is as good as it gets. */
 static int attempt_over(marvin_retry_t *r, double now, int from_cursor)
@@ -428,7 +455,13 @@ static int attempt_over(marvin_retry_t *r, double now, int from_cursor)
     rt_mode_judge(r);
     /* Dirt can take more than one more read to come off (a clog that clears on the third pass):
      * every attempt is used while damage is left, and every slow mode. */
-    if (!bad || !attempt_again(r, &mode)) {
+    const int lead_again = lead_judge(r);
+    int again = bad && attempt_again(r, &mode);
+    if (bad && !again && lead_again && !r->st.paused) {
+        mode = r->mode;
+        again = 1;
+    }
+    if (!again) {
         rt_modes_done(r);
         return 0;
     }

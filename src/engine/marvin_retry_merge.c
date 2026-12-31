@@ -383,6 +383,8 @@ slot_t *rt_make_slot(marvin_retry_t *r, const marvin_retry_unit_t *u, double now
         s->dur = 1.0 / r->fps;
         marvin_print_dv(u->data, u->len, r->reenc == 1, &s->print);
         dv_grade(r, s, u->data, u->len);
+        s->atn_valid = dv_subcode_track(u->data, u->len, &s->atn, &s->atn_bf);
+        r->trk_frames |= s->atn_valid;
         s->clock_valid = u->clock_valid && !rt_video_bad(s);
         s->clock = u->clock;
         if (r->slow_asked) {

@@ -71,6 +71,7 @@ static const char *action_name(int v)
     case MARVIN_RETRY_ACT_SEARCH_FWD: return "search-fwd";
     case MARVIN_RETRY_ACT_FF: return "ff";
     case MARVIN_RETRY_ACT_PAUSE: return "pause";
+    case MARVIN_RETRY_ACT_CUE: return "cue";
     }
     return NULL;
 }

@@ -53,12 +53,22 @@ static marvin_dm_learned_t some(double v)
         w->pair_t[i] = 10 + i;
         w->pair_d[i] = v * (6 + i);
     }
+    w->runs = 9;
+    for (int i = 0; i < MARVIN_DM_PAIRS; i++) {
+        w->run_v[i] = 10 + 12 * i;
+        w->run_d[i] = 0.4 * w->run_v[i];
+    }
+    marvin_dm_learn(&l.profile[0].up[1], 0.4);
+    marvin_dm_learn(&l.profile[0].ahead[7], 0.92);
+    marvin_dm_learn(&l.profile[1].ahead[0], 0.06);
     l.way[MARVIN_DM_FWD].ok = -1;
     marvin_dm_learn(&l.slow_move, 0.4);
     l.other.slow_speed[0] = 0.5;
     l.other.slow_speed[6] = 0.067;
     l.other.slow_best = 1;
     l.other.slow_from_play = 1;
+    l.lead = 0.62;
+    l.lead_short = 0.41;
     l.other.stop_first = 2;
     l.other.probed = l.other.eject = 1;
     l.other.speed_missing = 0x80000100u;
@@ -97,9 +107,13 @@ static void test_file(void)
     const marvin_dm_way_t *w = &got.way[MARVIN_DM_REW];
     CHECK(w->ok == 1 && fabs(w->v.mean - 48.5) < 0.01 && w->v.n == 1 && fabs(w->run_on.mean - 15.1) < 0.01 && !w->miss.n, "the same values");
     CHECK(w->pairs == 11 && fabs(w->pair_t[7] - 17) < 0.01 && fabs(w->pair_d[2] - 48.5 * 8) < 0.01, "the same winds");
+    CHECK(w->runs == 9 && fabs(w->run_v[7] - 94) < 0.1 && fabs(w->run_d[7] - 37.6) < 0.01, "how it runs on from each speed");
+    CHECK(fabs(got.profile[0].up[1].mean - 0.4) < 0.001 && !got.profile[0].up[0].n && fabs(got.profile[0].ahead[7].mean - 0.92) < 0.001 &&
+          fabs(got.profile[1].ahead[0].mean - 0.06) < 0.001 && got.profile[1].ahead[0].n == 1 && !got.profile[1].ahead[1].n, "the profiles");
     CHECK(got.way[MARVIN_DM_FWD].ok == -1 && fabs(got.slow_move.mean - 0.4) < 0.01 && !got.tc_lag.n, "the rest");
     CHECK(fabs(got.other.slow_speed[0] - 0.5) < 1e-3 && got.other.slow_speed[1] == 0 && fabs(got.other.slow_speed[6] - 0.067) < 1e-3, "slow play speeds");
     CHECK(got.other.slow_best == 1 && got.other.slow_from_play && got.other.stop_first == 2, "how it takes slow play and stops");
+    CHECK(fabs(got.lead - 0.62) < 0.01 && fabs(got.lead_short - 0.41) < 0.01, "the lead-in");
     CHECK(got.other.probed && got.other.eject && !got.other.slow_play && got.other.speed_missing == 0x80000100u, "what it can do");
     CHECK(!got.way[MARVIN_DM_FF].v.n && !got.way[MARVIN_DM_FF].ok, "what was not measured is still not");
     CHECK(marvin_camstore_load(FILE_NAME, &b, &got) == MARVIN_CAMSTORE_MODEL && got.way[MARVIN_DM_REW].v.n, "another one of the model");
@@ -199,7 +213,8 @@ static void test_other_deck(void)
     m.unproven = MARVIN_DM_UNPROVEN;
     m.l.way[MARVIN_DM_FWD].ok = -1;
     wind(&m, 4, 1, 6);
-    CHECK(m.discarded && !m.unproven && !m.l.way[MARVIN_DM_REW].v.n && !m.l.way[MARVIN_DM_REW].pairs, "a slower deck: all dropped");
+    CHECK(m.discarded && !m.unproven && m.l.way[MARVIN_DM_BACK].runs <= 1, "a slower deck: its searches are measured afresh");
+    CHECK(m.l.way[MARVIN_DM_REW].v.n, "REW, which this said nothing about, is not");
     CHECK(fabs(m.l.way[MARVIN_DM_BACK].v.mean - 4) < 0.5 && fabs(m.l.way[MARVIN_DM_BACK].run_on.mean - 1) < 1, "and begun with this wind");
     CHECK(m.l.way[MARVIN_DM_FWD].ok == -1, "what this deck refused stays refused");
 

@@ -150,6 +150,9 @@ typedef struct {
                                      other system (marvin_tapesys.h) */
     int tape_sys_valid;           /* the pack was found, and the AAUX one, if any, agrees */
     int sequence_count;           /* sequences actually present in the buffer fed in */
+    int atn_valid;                /* the ABSOLUTE TRACK NUMBER (dv_subcode_track()) */
+    int32_t atn;
+    int atn_bf;
 } dv_frame_info_t;
 
 /* frame_len must be an exact multiple of DV_SEQ_SIZE, either
@@ -160,6 +163,15 @@ typedef struct {
  * false where no usable copy of that pack was found anywhere in the
  * frame. */
 int dv_subcode_parse_frame(const uint8_t *frame, size_t frame_len, dv_frame_info_t *out);
+
+/* The ABSOLUTE TRACK NUMBER of a frame's first track (IEC 61834-2, the ID bytes of the subcode sync blocks: 23 bits and the blank flag, LSB
+ * first, over three sync blocks, four times in each sequence; the sequences count on). It counts the tracks of the tape from its start on:
+ * 12 a frame in SP PAL, 18 in DVCAM, 8 in LP (NTSC 10, 15, 6.67). At the tape's very start it counts up to 0: -72, -60 ... (the top of the 23 bits).
+ * *bf: 1 says that no break in the numbers came before this frame. A recording made after blank tape can have begun with any number.
+ * Returns 1, or 0 without one (all ones on the tape, damage). */
+int dv_subcode_track(const uint8_t *frame, size_t frame_len, int32_t *atn, int *bf);
+/* The same number as the deck's ABSOLUTE TRACK NUMBER answer has it: signed. */
+int32_t dv_subcode_track_signed(uint32_t atn23);
 
 /* Byte offset of a DIF sequence's Nth pack slot for a given block index
  * within the sequence and a given block-local slot index, i.e.

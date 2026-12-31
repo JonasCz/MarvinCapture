@@ -30,6 +30,10 @@
  *   counters may differ); 675 of 675 pictures read twice were equal (Sony HDR-HC1E). Black, blue or still pictures are alike:
  *   a fingerprint found at more than one place does not count.
  *
+ *   Track numbers. ABSOLUTE TRACK NUMBER counts the tracks from the tape's start on, over all recordings, so it can tell of tape that was never
+ *   read, before the capture's start and after its end. But it can begin anew after blank tape, be guessed there, stand still or be junk. So it is
+ *   kept as stretches where it goes on at the rate of one of the tape's speeds; what does not is worth nothing.
+ *
  *   Size: about 310 bytes a DV frame (256 of them the fingerprint), about 50 an HDV picture. The arrays grow by doubling: an
  *   hour of PAL DV takes up to 39 MB, of HDV 7 MB. All of it stays in memory.
  */
@@ -69,6 +73,9 @@ typedef struct {
     int64_t tc;
     int clock_valid;        /* DV: the recording date and time, s */
     int64_t clock;
+    int atn_valid;          /* DV: the frame's track number (dv_subcode_track()) */
+    int32_t atn;
+    int atn_bf;
     marvin_print_t print;
 } marvin_tapemap_unit_t;
 
@@ -123,6 +130,24 @@ int marvin_tapemap_by_key(const marvin_tapemap_t *m, int64_t key, double lo, dou
                           marvin_tapemap_place_t *out);
 int marvin_tapemap_by_tc(const marvin_tapemap_t *m, int64_t tc, double lo, double hi, double near_pos, double beyond,
                          marvin_tapemap_place_t *out);
+/* The track number of the tape at pos was told by the deck (HDV, whose stream has none; tol: how well pos and number belong together, s). The units
+ * bring their own. */
+void marvin_tapemap_track(marvin_tapemap_t *m, double pos, int32_t atn, int bf, double tol);
+typedef enum {
+    MARVIN_TRACK_NONE = 0,  /* it tells nothing: no numbers were read, or it is on the tape twice */
+    MARVIN_TRACK_AT,        /* a place on tape read */
+    MARVIN_TRACK_BEFORE,    /* before the first unit: *pos < 0, worked out */
+    MARVIN_TRACK_AFTER,     /* after the last one: worked out too */
+    MARVIN_TRACK_AWAY,      /* before the first unit, *pos < 0 is a guess: no break came before it (bf 1), and one before what was read */
+    MARVIN_TRACK_PAST,      /* after the last unit, *pos is a guess: a break came before it (bf 0), and none up to the end of what was read. (In a
+                             * frame. What a deck says on blank tape has bf 0 too, and means nothing.) */
+} marvin_track_t;
+marvin_track_t marvin_tapemap_by_track(const marvin_tapemap_t *m, int32_t atn, int bf, double *pos);
+/* The track number of the tape at pos, inside a stretch where it goes on, and only if no other place read has it: 1, else 0. */
+int marvin_tapemap_track_at(const marvin_tapemap_t *m, double pos, int32_t *atn, int *bf);
+/* Tracks per second of tape there (300 SP, 200 LP, 450 DVCAM); 0: no numbers were read. */
+double marvin_tapemap_track_rate(const marvin_tapemap_t *m);
+
 /* Where n units that came one after the other are: in step at one place, each with at least a quarter of its hashes equal (HDV: all).
  * out->pos is the place of the last of them. out->places counts the other places that fit too, also one unit further on (a still picture):
  * more than one is no answer to rely on. Returns 1 when any fits. Fast enough for 25 calls a second over a whole tape. */

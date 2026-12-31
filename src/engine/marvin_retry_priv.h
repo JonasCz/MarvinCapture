@@ -147,6 +147,9 @@ typedef struct {
     int grade;              /* DV worst grade */
     int clock_valid;        /* DV: the recording date and time; not of a frame with damaged video */
     int64_t clock;
+    int atn_valid;          /* DV: the frame's track number (dv_subcode_track()) */
+    int32_t atn;
+    int atn_bf;
     marvin_print_t print;   /* DV: the frame's, HDV: of the GOP's first picture */
     int pics, damaged;      /* HDV pictures, damaged ones */
     int hole;               /* data lost in transit before / in it */
@@ -259,6 +262,22 @@ typedef struct {
     } by_way[MARVIN_RETRY_SLOW_MODES + 2];  /* the slow modes, a slow speed not told, normal speed */
 } tally_t;
 
+/* The track numbers that came since the last command, of the frames or of the deck's answers (marvin_tapemap.h: "Track numbers"). One alone says
+ * nothing: it can be junk, stand still, or be of long ago. */
+typedef struct {
+    int n;                  /* so many in a row that go on as the tape plays; */
+    double t0;              /* ... the first of them came then, */
+    int32_t atn0;
+    int odd;                /* numbers since the last one that do not go on from it */
+    int went;               /* so many in a row that go the way of the wind */
+    double t;               /* the last one */
+    int32_t atn;
+    int bf;
+    marvin_track_t at;      /* what it tells, and where */
+    double pos;
+} tracks_t;
+enum { TRACKS_FRAME = 0, TRACKS_DECK };
+
 struct marvin_retry {
     marvin_retry_cfg_t cfg;
     marvin_retry_release_fn release;
@@ -366,6 +385,17 @@ struct marvin_retry {
     double deck_tc_new_t, deck_state_t;     /* when it, and TRANSPORT STATE, last changed */
     int at_start;           /* this wind ended by itself, not by PLAY */
     int from_start;         /* ... at the tape's start */
+    int to_start;           /* it was wound all the way to the tape's start to find the place again, in this section */
+    int ran_out;            /* it played nothing and then stopped by itself: the tape's end */
+    int bot;                /* REW ran into the tape's start */
+    int cues;               /* what the deck says it can search to by itself (marvin_retry_deck_t) */
+    int cue_kind;           /* the cue running goes to: a MARVIN_RETRY_CUE_* ... */
+    int64_t cue_value;
+    double cue_pos;         /* ... which is here on the tape */
+    double lead_had;        /* s of tape between this attempt's landing and the first bad place, < 0: it did not land */
+    double lead_failed;     /* ... with which a re-read of this section did not mend it, 0 none */
+    int lead_again;         /* one more attempt was given for that */
+    int cue_wrong;          /* so many ended somewhere else, or nowhere */
     double blind_s;         /* tape read since PLAY with nothing to tell the place by (LEAD_BLIND_S) */
     int slow_measured;      /* slow modes were measured on the way: the landing says nothing about the wind */
     int unwound;            /* it is clear that the deck did not wind */
@@ -485,6 +515,27 @@ struct marvin_retry {
     double deck_tc_t;
     int deck_tc_valid;
     unsigned long lost_pending;
+
+    tracks_t trk[2];        /* TRACKS_* */
+    int32_t deck_atn;       /* the deck's last answer */
+    int deck_atn_valid;
+    int trk_wrong;          /* a place known for certain was another than the track number's: from TRACK_WRONG times on it is not used in this capture; */
+    unsigned trk_judged;    /* read + 1 of the last time that was counted */
+    int trk_tc_off;         /* in this wind TIME CODE told other places than the track number: not looked at */
+    int trk_told;           /* ... for the log: it was said that the tape before the capture's start plays */
+    marvin_dm_est_t trk_lag;    /* DV: how old the deck's answer is, s */
+    int trk_frames;         /* DV: the frames have numbers */
+    int trk_other;          /* so many units had a timecode that is not where their track number is */
+    int trk_away;           /* the place found last is worked out from a number over a break: a guess */
+    double tc_fed_t;        /* TIME CODE last told the model a place then */
+    int said_back, said_not;    /* TRANSPORT STATE said in this wind that it winds back; that it does something else, when it should have */
+    int low_valid, low_seen, low_more;  /* the furthest back that the deck can be was low at low_t; a wind back was seen (1: is likely); PLAY did not end it */
+    int low_fwd;            /* one of these winds was forward */
+    int low_live;           /* the first of these winds began while the tape played: no blank tape after the held tape can be where it ended */
+    double low, low_t;
+    unsigned low_wind;      /* read of the wind counted in it last */
+    double wait_from;       /* before the capture's start in blank tape, last then */
+    double back_most;       /* given up there: it can take so long until tape comes that is known, s */
 
     uint8_t *prev;          /* the previous DV frame of the running read (block grades) */
     size_t prev_len, prev_cap;

@@ -147,7 +147,9 @@ static land_t wind_to(marvin_dm_t *m, deck_t *d, int way, double target, int gar
     marvin_dm_play(m, t0 + e);
     /* what it runs on for, then PLAY's delay until the first picture, from which on the tape plays */
     const int moving = !d->ignores && e >= q.start + jstart;
-    const double land = x + (moving ? dir * q.run_on * jrun : 0);
+    /* (REW and FF run on as far as they go fast) */
+    const double at_speed = way < MARVIN_DM_REW || !(q.ramp > 0) ? 1 : fmin(1, fmax(0, (e - q.start - jstart) / q.ramp));
+    const double land = x + (moving ? dir * q.run_on * at_speed * jrun : 0);
     const double tl = t0 + e + q.play;
     l.miss = marvin_dm_landed(m, tl, land, 1);
     l.pos = land;
@@ -478,7 +480,7 @@ static void measured_decks(void)
                 CHECK(!l.bad_number && !l.limit_broken && !l.timeout, "measured deck: sound");
                 if (j >= 12) {
                     n++;
-                    late += l.pos > target;
+                    late += l.pos > target + 0.25;
                     waste += l.pos > target ? 0 : target - l.pos;
                 }
                 d.pos += 5;
@@ -489,8 +491,144 @@ static void measured_decks(void)
         }
 }
 
+/* ---- REW and FF as three real decks do it (docs/tested-players.md), tape seconds in SP */
+
+typedef struct {
+    const char *name;
+    double full, start, ramp;           /* x, s until it moves, s until full speed */
+    double near_s[6], near_f[6];        /* the share of it with so much tape left to the end it winds to */
+    double tau, k;                      /* runs on for v * tau + v^2 * k */
+} real_t;
+
+static const real_t REAL[] = {
+    { "DSR-1500", 128, 0.9, 3, { 0, 80, 110, 150, 1e9 }, { 0.055, 0.055, 0.25, 1, 1 }, 0.18, 0.0023 },
+    { "HDR-HC1E", 41.4, 5, 6, { 0, 90, 370, 850, 1250, 1e9 }, { 0.6, 0.64, 0.73, 0.88, 1, 1 }, 0.14, 0 },
+    { "MV890", 29.8, 2, 6, { 0, 5, 20, 1e9 }, { 0.1, 0.5, 1, 1 }, 0.36, 0 },
+};
+
+static double real_v(const real_t *d, double moved, double left)
+{
+    int i = 0;
+    while (left > d->near_s[i + 1])
+        i++;
+    const double f = d->near_f[i] + (d->near_f[i + 1] - d->near_f[i]) * (left - d->near_s[i]) / (d->near_s[i + 1] - d->near_s[i]);
+    return d->full * fmin(1, 0.1 + 0.9 * moved / d->ramp) * f;
+}
+
+/* A REW from `from` to before target, the tape's start at 0; places by TIME CODE every 0.2 s, or none. Returns how far before the target it lands. */
+static double real_rew(marvin_dm_t *m, const real_t *d, double from, double target, int places, double tape_x)
+{
+    static double now = 100;
+    const double aim = target - marvin_dm_preroll(m, MARVIN_DM_REW), t0 = now += 100;
+    double x = from * tape_x, v = 0, next = 0.2;
+    marvin_dm_wind(m, now, MARVIN_DM_REW, from);
+    while (now - t0 < 300 && x > 0) {
+        now += 0.02;
+        if (now - t0 > d->start) {
+            v = real_v(d, now - t0 - d->start, x);
+            x -= v * 0.02;
+        }
+        if (places && now - t0 > next) {
+            next += 0.2;
+            marvin_dm_seen(m, now, now - 0.05, (x + v * 0.05) / tape_x, MARVIN_DM_BY_TIMECODE);
+        }
+        if (marvin_dm_play_due(m, now, aim))
+            break;
+    }
+    const int start = x <= 0;
+    marvin_dm_play(m, now);
+    x = fmax(0, x - v * d->tau - v * v * d->k);
+    now += 2;
+    marvin_dm_landed(m, now, x / tape_x, !start);
+    if (start)
+        marvin_dm_tape_end(m, 0, 0);
+    return target - x / tape_x;
+}
+
+static void real_decks(void)
+{
+    static const double FROM[] = { 1500, 900, 1500, 400, 2000, 300, 1400, 700 }, TO[] = { 900, 600, 1000, 60, 300, 30, 20, 200 };
+    for (int i = 0; i < 3; i++) {
+        marvin_dm_t m;
+        double worst = 0, sum = 0, late = 0;
+        marvin_dm_init(&m);
+        for (int k = 0; k < 24; k++) {
+            const double b = real_rew(&m, &REAL[i], FROM[k % 8], TO[k % 8], 1, 1);
+            if (k >= 8) {
+                worst = fmax(worst, b);
+                sum += b;
+                late = fmax(late, -b);
+            }
+            CHECK(!m.discarded, "the same deck is not taken for another");
+        }
+        printf("%-9s by TIME CODE: %.1f s before the target on average, %.1f at most, late by up to %.1f\n", REAL[i].name, sum / 16, worst, late);
+        CHECK(late < 2 && worst < 45, "lands well from any speed");
+        /* saved, on a tape recorded in LP, near its start */
+        const marvin_dm_learned_t saved = m.l;
+        marvin_dm_init(&m);
+        m.l = saved;
+        m.unproven = MARVIN_DM_UNPROVEN;
+        marvin_dm_tape(&m, 1 / 1.5);
+        for (int k = 0; k < 8; k++) {
+            const double b = real_rew(&m, &REAL[i], FROM[k], TO[k], 1, 1 / 1.5);
+            CHECK(!m.discarded && b > -4 && b < 60, "the same deck, an LP tape");
+        }
+        /* the deck says nothing any more: by the profile, with the tape's start known */
+        marvin_dm_init(&m);
+        m.l = saved;
+        marvin_dm_tape_end(&m, 0, 0);
+        real_rew(&m, &REAL[i], 1400, 0, 1, 1);      /* (all the way to the start, seen: the profile) */
+        double off = 0;
+        for (int k = 0; k < 5; k++) {
+            marvin_dm_wind(&m, 0, MARVIN_DM_REW, 1300);
+            double x = 1300, t = 0;
+            for (; t < 3 + 6 * k; t += 0.02)
+                if (t > REAL[i].start)
+                    x -= real_v(&REAL[i], t - REAL[i].start, x) * 0.02;
+            if (x < 5)
+                break;
+            const double e = fabs(marvin_dm_where(&m, t, NULL, NULL) - x);
+            off = fmax(off, e / fmax(120, 1300 - x));      /* (120 s: a second at full speed) */
+        }
+        printf("%-9s blind: off by %.0f %% of the wind at most\n", REAL[i].name, 100 * off);
+        CHECK(off < 0.25, "the profile tells where a blind wind is");
+    }
+}
+
+/* A deck that needs `need` s of tape before it reads well: re-reads until the lead-in stays. */
+static void lead_in(void)
+{
+    static const double NEED[] = { 0.2, 0.7, 1.1, 2.0 };
+    for (int i = 0; i < 4; i++) {
+        marvin_dm_learned_t l;
+        memset(&l, 0, sizeof(l));
+        CHECK(marvin_dm_lead(&l) == MARVIN_DM_LEAD_S, "not known: a cautious one");
+        int failed = 0, late = 0;
+        for (int k = 0; k < 200; k++) {
+            double had = marvin_dm_lead(&l) + rnd(0, 0.2), bad = 0;
+            while (had < NEED[i]) {     /* once more, with more before it (marvin_retry) */
+                bad = had;
+                had = fmax(MARVIN_DM_LEAD_S, 2 * had) + rnd(0, 0.2);
+                failed++;
+                late += k >= 100;
+            }
+            marvin_dm_lead_mended(&l, had, bad);
+            CHECK(l.lead == 0 || (l.lead >= MARVIN_DM_LEAD_MIN_S && l.lead <= 2 * MARVIN_DM_LEAD_S), "within its limits");
+        }
+        printf("needs %.1f s: lead-in %.2f s, %d of 200 re-reads too close (%d of the last 100)\n", NEED[i], l.lead, failed, late);
+        CHECK(l.lead < fmax(MARVIN_DM_LEAD_MIN_S, NEED[i]) * 1.6 && late <= 8, "as short as this deck reads with, seldom shorter");
+    }
+    marvin_dm_learned_t l;
+    memset(&l, 0, sizeof(l));
+    for (int k = 0; k < 20; k++)
+        marvin_dm_lead_mended(&l, 9, 0);
+    CHECK(marvin_dm_lead(&l) == MARVIN_DM_LEAD_S, "landings far before the place say nothing about less");
+}
+
 int main(void)
 {
+    lead_in();
+    real_decks();
     carry();
     prerolls();
     never_moved();

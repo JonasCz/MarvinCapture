@@ -26,8 +26,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define VERSION "1"             /* of the ways' format */
-#define KEYS (MARVIN_DM_WAYS + 11)
+#define VERSION "2"             /* of the ways' format */
+#define KEYS (MARVIN_DM_WAYS + 14)
 
 int marvin_camid_guid_ok(uint32_t hi, uint32_t lo)
 {
@@ -79,14 +79,16 @@ int marvin_camid_same(const marvin_camid_t *a, const marvin_camid_t *b)
 
 static void way_key(int way, char *out, size_t cap)
 {
-    if (way >= MARVIN_DM_REW)
+    if (marvin_dm_is_cue(way))
+        snprintf(out, cap, "cue_%s", way == MARVIN_DM_CUE_BACK ? "back" : "fwd");
+    else if (way >= MARVIN_DM_REW)
         snprintf(out, cap, "%s", way == MARVIN_DM_REW ? "rew" : "ff");
     else        /* the operand of PLAY: 4f, 4e ... back, 3f ... forward */
         snprintf(out, cap, "search_%02x", way < MARVIN_DM_FWD ? 0x4f - way : 0x3f - (way - MARVIN_DM_FWD));
 }
 
 static const struct { size_t at; double lo, hi; } WAY_EST[] = {
-    { offsetof(marvin_dm_way_t, v), 1, 400 },        { offsetof(marvin_dm_way_t, start), 0, 60 }, { offsetof(marvin_dm_way_t, run_on), -60, 60 },
+    { offsetof(marvin_dm_way_t, v), 1, 400 },        { offsetof(marvin_dm_way_t, start), 0, 60 }, { offsetof(marvin_dm_way_t, run_on), -60, 600 },
     { offsetof(marvin_dm_way_t, play), 0, 60 },      { offsetof(marvin_dm_way_t, miss), -60, 60 },
 };
 #define WAY_ESTS ((int)(sizeof(WAY_EST) / sizeof(WAY_EST[0])))
@@ -111,7 +113,7 @@ static int number(const char **p, double *v)
 static int get_est(const char **p, marvin_dm_est_t *e, double lo, double hi)
 {
     double mean, spread, n;
-    if (!number(p, &mean) || !number(p, &spread) || !number(p, &n) || n < 0 || n > 1e6 || spread < 0 || spread > 60)
+    if (!number(p, &mean) || !number(p, &spread) || !number(p, &n) || n < 0 || n > 1e6 || spread < 0 || spread > 600)
         return 0;
     if (n >= 1 && (mean < lo || mean > hi))
         return 0;
@@ -139,6 +141,31 @@ static void put_way(char *out, size_t cap, const marvin_dm_way_t *w)
     at += (size_t)snprintf(out + at, cap - at, " %d", pairs);
     for (int i = 0; i < pairs && i < MARVIN_DM_PAIRS && at < cap; i++)
         at += (size_t)snprintf(out + at, cap - at, " %.2f %.2f", w->pair_t[i], w->pair_d[i]);
+    const int runs = w->runs > MARVIN_DM_PAIRS ? MARVIN_DM_PAIRS + w->runs % MARVIN_DM_PAIRS : w->runs;
+    if (at < cap)
+        at += (size_t)snprintf(out + at, cap - at, " %d", runs);
+    for (int i = 0; i < runs && i < MARVIN_DM_PAIRS && at < cap; i++)
+        at += (size_t)snprintf(out + at, cap - at, " %.1f %.2f", w->run_v[i], w->run_d[i]);
+}
+
+/* REW's or FF's profile: the shares since the tape moved, then those by the distance to the end. */
+static void put_profile(char *out, size_t cap, const marvin_dm_profile_t *p)
+{
+    size_t at = 0;
+    for (int i = 0; i < MARVIN_DM_UPS + MARVIN_DM_NEARS; i++)
+        at += put_est(out + at, cap - at, i < MARVIN_DM_UPS ? &p->up[i] : &p->ahead[i - MARVIN_DM_UPS]);
+    memmove(out, out + 1, strlen(out));     /* its leading blank */
+}
+
+static int get_profile(const char *s, marvin_dm_profile_t *out)
+{
+    marvin_dm_profile_t p;
+    memset(&p, 0, sizeof(p));
+    for (int i = 0; i < MARVIN_DM_UPS + MARVIN_DM_NEARS; i++)
+        if (!get_est(&s, i < MARVIN_DM_UPS ? &p.up[i] : &p.ahead[i - MARVIN_DM_UPS], 0.001, 1.5))
+            return 0;
+    *out = p;
+    return 1;
 }
 
 /* All of a line, or nothing of it. */
@@ -157,8 +184,15 @@ static int get_way(const char *p, marvin_dm_way_t *out)
     for (int i = 0; i < (int)pairs && i < MARVIN_DM_PAIRS; i++)
         if (!number(&p, &w.pair_t[i]) || !number(&p, &w.pair_d[i]) || w.pair_t[i] < 0 || w.pair_t[i] > 36000 || w.pair_d[i] < 0 || w.pair_d[i] > 360000)
             return 0;
+    double runs;
+    if (!number(&p, &runs) || runs < 0 || runs >= 2 * MARVIN_DM_PAIRS)
+        return 0;
+    for (int i = 0; i < (int)runs && i < MARVIN_DM_PAIRS; i++)
+        if (!number(&p, &w.run_v[i]) || !number(&p, &w.run_d[i]) || w.run_v[i] <= 0 || w.run_v[i] > 600 || w.run_d[i] < -60 || w.run_d[i] > 600)
+            return 0;
     w.ok = (int)ok;
     w.pairs = (int)pairs;
+    w.runs = (int)runs;
     *out = w;
     return 1;
 }
@@ -186,6 +220,8 @@ static void section_get(const marvin_settings_t *st, const char *section, marvin
         way_key(i, key, sizeof(key));
         get_way(marvin_settings_get_string(st, section, key, ""), &out->way[i]);
     }
+    get_profile(marvin_settings_get_string(st, section, "rew_profile", ""), &out->profile[0]);
+    get_profile(marvin_settings_get_string(st, section, "ff_profile", ""), &out->profile[1]);
     const char *p = marvin_settings_get_string(st, section, "tc_lag", "");
     get_est(&p, &out->tc_lag, 0, 10);
     p = marvin_settings_get_string(st, section, "slow_move", "");
@@ -197,6 +233,12 @@ static void section_get(const marvin_settings_t *st, const char *section, marvin
     for (int i = 0; i < MARVIN_DM_SLOW && number(&p, &v); i++)
         out->other.slow_speed[i] = v > 0.01 && v < 1 ? v : 0;
     marvin_dm_other_t *o = &out->other;
+    double lead, too_short;
+    if (sscanf(marvin_settings_get_string(st, section, "lead_in", ""), "%lf %lf", &lead, &too_short) == 2 && lead >= MARVIN_DM_LEAD_MIN_S &&
+        lead <= 2 * MARVIN_DM_LEAD_S && too_short >= 0 && too_short <= lead) {
+        out->lead = lead;
+        out->lead_short = too_short;
+    }
     int best, from_play, stop, eject, slow;
     unsigned missing;
     if (sscanf(marvin_settings_get_string(st, section, "slow_play", ""), "%d %d", &best, &from_play) == 2) {
@@ -286,6 +328,10 @@ int marvin_camstore_save(const char *path, const marvin_camid_t *id, const marvi
         put_way(line[n].value, sizeof(line[n].value), &l->way[i]);
         n++;
     }
+    for (int i = 0; l && i < 2; i++) {
+        snprintf(line[n].key, sizeof(line[n].key), "%s", i ? "ff_profile" : "rew_profile");
+        put_profile(line[n++].value, sizeof(line[0].value), &l->profile[i]);
+    }
     const struct { const char *key; const marvin_dm_est_t *e; } rest[] = {
         { "tc_lag", l ? &l->tc_lag : NULL }, { "slow_move", l ? &l->slow_move : NULL }, { "back_move", l ? &l->back_move : NULL },
     };
@@ -300,6 +346,8 @@ int marvin_camstore_save(const char *path, const marvin_camid_t *id, const marvi
         const double *v = l->other.slow_speed;
         LINE("slow_speed", "%.3f %.3f %.3f %.3f %.3f %.3f %.3f", v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
         LINE("slow_play", "%d %d", l->other.slow_best, l->other.slow_from_play);
+        if (l->lead > 0)
+            LINE("lead_in", "%.2f %.2f", l->lead, l->lead_short);
         if (l->other.stop_first)
             LINE("stop_first", "%d", l->other.stop_first);
         if (l->other.probed)

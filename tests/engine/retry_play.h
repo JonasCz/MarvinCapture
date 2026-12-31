@@ -238,6 +238,11 @@ static int retry_play(const char *text, play_result_t *res)
                 d.tc_valid = 1;
                 d.tc_frames = q->key;
                 break;
+            case MARVIN_FR_ATN:
+                d.atn_valid = 1;
+                d.atn = q->a & 0x7fffff;
+                d.atn_bf = q->b;
+                break;
             case MARVIN_FR_RESET:
                 d.bus_reset = 1;
                 break;

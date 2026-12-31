@@ -292,6 +292,7 @@ static void check_format(marvin_session_t *s, int w, int h, int fps_num, int fps
     CHECK_EQ_I(snap.height, h);
     CHECK_EQ_I(snap.video_fps_num, fps_num);
     CHECK_EQ_I(snap.video_fps_den, fps_den);
+    CHECK_EQ_I(snap.is_60hz, fps_den == 1001);     /* (what the deck's TIME CODE and --seek count by) */
     CHECK_EQ_I(snap.video_interlaced, interlaced);
     CHECK(snap.dar_num == 16 && snap.dar_den == 9);
     CHECK(strcmp(snap.video_label, label) == 0);

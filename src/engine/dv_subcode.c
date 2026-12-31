@@ -225,6 +225,47 @@ static void parse_rec_start(const uint8_t d[4], int *rec_start, int *valid)
     *valid = 1;
 }
 
+int32_t dv_subcode_track_signed(uint32_t atn23)
+{
+    atn23 &= 0x7fffff;
+    return atn23 >= 0x7f0000 ? (int32_t)atn23 - 0x800000 : (int32_t)atn23;
+}
+
+int dv_subcode_track(const uint8_t *frame, size_t frame_len, int32_t *atn, int *bf)
+{
+    /* the first sequence, else one of the next two (a few tracks further on: less than half a frame) */
+    for (size_t s = 0; s < 3 && (s + 1) * DV_SEQ_SIZE <= frame_len; s++) {
+        int part[12];
+        uint32_t v[4];
+        int n = 0;
+        memset(part, -1, sizeof(part));
+        for (int b = 1; b <= 2; b++) {
+            const uint8_t *p = frame + s * DV_SEQ_SIZE + (size_t)b * DV_BLOCK_SIZE;
+            if (dv_block_section(p[0]) != 1)
+                continue;
+            for (int i = 0; i < DV_SUBCODE_PACKS_PER_BLOCK; i++) {
+                const uint8_t *q = p + 3 + 8 * i;
+                if ((q[1] & 0x0F) < 12)
+                    part[q[1] & 0x0F] = (q[0] & 0x0F) << 4 | q[1] >> 4;
+            }
+        }
+        for (int g = 0; g < 12; g += 3)
+            if (part[g] >= 0 && part[g + 1] >= 0 && part[g + 2] >= 0)
+                v[n++] = (uint32_t)(part[g] | part[g + 1] << 8 | part[g + 2] << 16);
+        /* two copies alike are enough, one alone says nothing */
+        for (int i = 0; i < n; i++)
+            for (int j = i + 1; j < n; j++)
+                if (v[i] == v[j]) {
+                    if (v[i] == 0xFFFFFF)
+                        return 0;
+                    *atn = dv_subcode_track_signed(v[i] >> 1);
+                    *bf = (int)(v[i] & 1);
+                    return 1;
+                }
+    }
+    return 0;
+}
+
 int dv_subcode_parse_frame(const uint8_t *frame, size_t frame_len, dv_frame_info_t *out)
 {
     if (!frame || !out || frame_len == 0 || frame_len % DV_SEQ_SIZE != 0)
@@ -266,6 +307,8 @@ int dv_subcode_parse_frame(const uint8_t *frame, size_t frame_len, dv_frame_info
 
     if (collect_and_vote(frame, seq_count, 3, DV_AAUX_PACKS_PER_BLOCK, DV_PACK_AAUX_SOURCE_CTRL, d))
         parse_rec_start(d, &out->rec_start, &out->rec_start_valid);
+
+    out->atn_valid = dv_subcode_track(frame, frame_len, &out->atn, &out->atn_bf);
 
     /* DSF (525/60 vs 625/50): header block, data byte right after the
      * 3-byte ID, bit 7. The header block is always block 0 of a sequence

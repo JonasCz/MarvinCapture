@@ -93,6 +93,8 @@ static const marvin_deck_probe_t PROBES[] = {
     { "WIND stop (c4 60)", INQ(0xc4, 0x60) },
     { "RECORD (c2 75)", INQ(0xc2, 0x75) },
     { "TIME CODE search (51)", { 0x02, 0x20, 0x51, 0x20, 0x00, 0x00, 0x00, 0x00 }, 8 },
+    { "ABSOLUTE TRACK NUMBER search (52)", { 0x02, 0x20, 0x52, 0x20, 0x00, 0x00, 0x00, 0xff }, 8 },
+    { "ABSOLUTE TRACK NUMBER (52) status", { 0x01, 0x20, 0x52, 0x71, 0xff, 0xff, 0xff, 0xff }, 8 },
     { "RELATIVE TIME COUNTER (57) status", { 0x01, 0x20, 0x57, 0x71, 0xff, 0xff, 0xff, 0xff }, 8 },
     { "MEDIUM INFO (da) status", { 0x01, 0x20, 0xda, 0x7f, 0x7f }, 5 },
     { "OUTPUT SIGNAL MODE (78) status", { 0x01, 0x20, 0x78, 0xff }, 4 },
@@ -100,6 +102,25 @@ static const marvin_deck_probe_t PROBES[] = {
     { "unit POWER (b2) status", { 0x01, 0xff, 0xb2, 0x7f }, 4 },
 };
 #undef INQ
+
+static uint8_t bcd(int v)
+{
+    return (uint8_t)((v / 10 % 10) << 4 | v % 10);
+}
+
+void marvin_deck_build_cue_tc(int64_t tc, int nominal, uint8_t cmd[8])
+{
+    const int64_t s = tc / nominal;
+    const uint8_t c[8] = { 0x00, 0x20, 0x51, 0x20, bcd((int)(tc % nominal)), bcd((int)(s % 60)), bcd((int)(s / 60 % 60)), bcd((int)(s / 3600 % 24)) };
+    memcpy(cmd, c, 8);
+}
+
+void marvin_deck_build_cue_track(int32_t atn, int bf, uint8_t cmd[8])
+{
+    const uint32_t v = ((uint32_t)atn & 0x7fffff) << 1 | (bf ? 1u : 0u);
+    const uint8_t c[8] = { 0x00, 0x20, 0x52, 0x20, (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), 0xff };
+    memcpy(cmd, c, 8);
+}
 
 int marvin_deck_probe_count(void)
 {
@@ -118,10 +139,10 @@ static const char *signal_mode_name(uint8_t m)
     case 0x80: return "SD 625-50 (DV PAL)";
     case 0x04: return "SDL 525-60";
     case 0x84: return "SDL 625-50";
-    case 0x10: return "HD1 1125-60 (HDV 1080i)";
-    case 0x90: return "HD1 1250-50 (HDV 1080i)";
-    case 0x1a: return "HD2 750-60 (HDV 720p)";
-    case 0x9a: return "HD2 750-50 (HDV 720p)";
+    case 0x10: return "HD1 750-60 (HDV 720p)";
+    case 0x90: return "HD1 750-50 (HDV 720p)";
+    case 0x1a: return "HD2 1125-60 (HDV 1080i)";
+    case 0x9a: return "HD2 1125-50 (HDV 1080i)";
     default: return NULL;
     }
 }
@@ -201,6 +222,7 @@ const char *marvin_deck_answer_name(const uint8_t *resp, int resp_len)
 
 static const uint8_t CMD_STATE[4]    = { 0x01, 0x20, 0xd0, 0x7f };
 static const uint8_t CMD_TIMECODE[8] = { 0x01, 0x20, 0x51, 0x71, 0xff, 0xff, 0xff, 0xff };
+static const uint8_t CMD_TRACK[8]    = { 0x01, 0x20, 0x52, 0x71, 0xff, 0xff, 0xff, 0xff };
 
 marvin_deck_state_t marvin_deck_state_from_avc(uint8_t op, uint8_t mode)
 {
@@ -306,6 +328,18 @@ int marvin_deck_parse_timecode(const uint8_t *resp, int rl, marvin_deck_timecode
     return 0;
 }
 
+int marvin_deck_parse_track(const uint8_t *resp, int rl, uint32_t *atn, int *bf)
+{
+    if (rl < 7 || resp[1] != 0x20 || resp[2] != 0x52 || (resp[0] != 0x0c && resp[0] != 0x0b))
+        return -1;
+    const uint32_t v = resp[4] | (uint32_t)resp[5] << 8 | (uint32_t)resp[6] << 16;
+    if (v == 0xffffff)
+        return -1;
+    *atn = v >> 1;
+    *bf = (int)(v & 1);
+    return 0;
+}
+
 void marvin_deck_format_timecode(char *out, size_t cap, int hour, int minute, int second, int frame,
                                  int drop_frame, int ntsc_rate)
 {
@@ -406,6 +440,9 @@ void marvin_deck_async_start_query(marvin_deck_async_t *a, marvin_hw_1394_t *lin
     if (q == MARVIN_DECK_QUERY_TIMECODE) {
         memcpy(a->cmd, CMD_TIMECODE, sizeof(CMD_TIMECODE));
         a->cmd_len = sizeof(CMD_TIMECODE);
+    } else if (q == MARVIN_DECK_QUERY_TRACK) {
+        memcpy(a->cmd, CMD_TRACK, sizeof(CMD_TRACK));
+        a->cmd_len = sizeof(CMD_TRACK);
     } else {
         memcpy(a->cmd, CMD_STATE, sizeof(CMD_STATE));
         a->cmd_len = sizeof(CMD_STATE);

@@ -88,18 +88,30 @@ The retry of bad sections was rebuilt after [retry-deck-model.md](retry-deck-mod
 - HDV: where another recording begins whose clock is up to 10 minutes ahead, right after a re-read, the difference is
   reported as missing though nothing is.
 - `marvin_retry_cfg_t.gentle` (wear counts three times) is in the engine; no option offers it.
-- The deck model has one speed per way of winding: slower winds near the tape's ends, the slow start of a wind and the ABSOLUTE TRACK
-  NUMBER are not used yet. Baseline of the engine of 2026-12-31 to measure that against, on whole cassettes
-  ([retry.md](../retry.md#random-decks-on-a-whole-cassette)), hostile decks left out:
+- **Not run on a deck yet (2026-12-31): track numbers in the engine, the deck's own search to a place, the wind profile, the learned
+  lead-in, going back to the tape's start.** All only in the simulation, whose decks have the winds measured on the DSR-1500, MV890 and
+  HDR-HC1E ([tested-players.md](../tested-players.md)). To try: a tape with real dropouts in the DSR-1500 (search to a place, `grep "by cue\|stands where\|landed"`),
+  one in the MV890 (`grep "track number\|lead-in"`), an HDV one at 29.97 in the HDR-HC1E. Whether the flag bit in a track number
+  search matters on a tape with bf 1, and the drop-frame bit in a TIME CODE search on an NTSC tape, is not known.
+- What is left on whole cassettes ([retry.md](../retry.md#random-decks-on-a-whole-cassette)), seeds not used for tuning (from 20000 on), hostile decks
+  left out; the engine of before (`02a23e3`) on the same decks in brackets:
 
-  | Seeds | Decks | Fail | Gave up a section | Landed late | Landing error, median / 90 % (s) | Saved values dropped |
-  |---|---|---|---|---|---|---|
-  | `place` 0-3999 (to tune with) | 3502 | 7.8 % | 17.2 % | 7.7 % | 5.7 / 13.2 | |
-  | `place` 20000-23999 (to judge with) | 3499 | 8.3 % | 18.3 % | 7.7 % | 5.8 / 14.0 | |
-  | `series` 0-999, three tapes each | 2631 | 7.0 % | 17.5 % | 7.5 % | 4.6 / 9.7 | 12.5 % of 2nd and 3rd tapes |
-  | `series` 20000-20999, three tapes each | 2622 | 7.2 % | 17.6 % | 7.4 % | 4.5 / 10.3 | 12.6 % of 2nd and 3rd tapes |
+  | Decks | Tapes | Fail | Gave up a section | Landing error, 90 % (s) | Saved values dropped |
+  |---|---|---|---|---|---|
+  | `place` | 1313 | 1.8 % (10.7) | 9.9 % (21.4) | 9.5 (15.2) | |
+  | `series`, three tapes each | 789 | 3.0 % (10.5) | 11.4 % (22.4) | 7.8 (12.3) | 9.5 % of 2nd and 3rd tapes (15.8) |
+  | `real dsr1500` | 240 | 1.3 % (13.3) | 3.8 % (20.8) | 1.3 (30.7) | |
+  | `real mv890` | 240 | 0 (5.4) | 1.7 % (8.8) | 5.6 (5.8) | |
+  | `real hc1e` | 240 | 0 (1.7) | 0.4 % (3.3) | 5.7 (5.6) | |
+  | plain | 525 | 0 (0.2) | 7.8 % (8.8) | 8.6 (9.0) | |
 
-  Dropped wrongly: it is the same deck on all three tapes. The landing errors are the medians over the decks of each deck's own median and 90 % value.
+  - Nearly all of the fewer failures come from the track numbers and from playing on before the capture's start (seeds 0-799: 10.4 -> 2.0 % with
+    these alone, 1.9 % with all). The rest makes landings exact and retries shorter. How often each quirk occurs is still a guess.
+  - Of the sections given up, nearly half are on decks that die or refuse every wind.
+  - Fail now but not before: 20209, 20219, 20243, 20249, 20297, 20485, 20771, 21118, 21255. Not looked into. Known: 83 (HDV, REW only, silent while it
+    winds: does not end), 733, 563, 33, 1, `real hc1e` 195 (9 pictures of a recording's last GOP missing, not reported).
+  - A deck that dies while winding (217, 487, 591).
+- The saved values are still dropped wrongly on some decks: it is the same deck on all three tapes of a series.
 - **Random decks that still fail** (`test_marvin_retry_decks 1 SEED` shows one), of the seeds 0-3999 and 20000-20799: 26, where the
   engine of before 2026-12-30 had 61 (0-1023: 13 -> 7, 1024-3999: 38 -> 15, 20000-20799: 10 -> 4).
   - 177 (DV slow, does things by itself): 2 frames missing at a cut between two recordings that both start at 00:00:00:00. Not reported.

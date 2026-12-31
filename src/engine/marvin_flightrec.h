@@ -40,6 +40,7 @@ typedef enum {
     MARVIN_FR_ANSWER = 'A',  /* a: a marvin_retry_cmd_result_t: done, refused, not answered */
     MARVIN_FR_STATE = 'S',   /* a: TRANSPORT STATE answered (marvin_retry_deck_state_t) */
     MARVIN_FR_TC = 'T',      /* key: TIME CODE answered, frames */
+    MARVIN_FR_ATN = 'N',     /* a: ABSOLUTE TRACK NUMBER answered, b: its blank flag */
     MARVIN_FR_UNIT = 'U',    /* a unit (below) */
     MARVIN_FR_PLACE = 'P',   /* x: where the deck model thinks the deck is, err: give or take, s of tape */
     MARVIN_FR_RESET = 'R',   /* the 1394 bus was reset */

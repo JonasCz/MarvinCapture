@@ -276,6 +276,49 @@ static void test_corrupted_copy_outvoted(void)
     free(frame);
 }
 
+/* The track number of sequence s: 12 sync blocks, three for each of its four copies (bit c of lost: copy c is damaged). */
+static void write_track(uint8_t *frame, int s, uint32_t atn23, int bf, unsigned lost)
+{
+    for (int k = 0; k < 12; k++) {
+        uint8_t *p = frame + s * DV_SEQ_SIZE + (1 + k / 6) * DV_BLOCK_SIZE + 3 + k % 6 * 8;
+        const uint32_t v = (atn23 << 1 | (uint32_t)bf) ^ (lost >> (k / 3) & 1 ? 0x555u << (k / 3) : 0);
+        const unsigned b = v >> (8 * (k % 3)) & 0xff;
+        p[0] = (uint8_t)(0x80 | b >> 4);
+        p[1] = (uint8_t)((b & 15) << 4 | (unsigned)k);
+        p[2] = 0xff;
+    }
+}
+
+static void test_track_number(void)
+{
+    const unsigned seqs = DV_SEQ_COUNT_PAL;
+    const size_t len = (size_t)seqs * DV_SEQ_SIZE;
+    uint8_t *frame = malloc(len);
+    build_frame_skeleton(frame, seqs, 1);
+    int32_t atn = 0;
+    int bf = 0;
+    CHECK(!dv_subcode_track(frame, len, &atn, &bf), "none on the tape");
+    for (int s = 0; s < (int)seqs; s++)
+        write_track(frame, s, 1350000u + (unsigned)s, 1, 0);
+    CHECK(dv_subcode_track(frame, len, &atn, &bf) && atn == 1350000 && bf == 1, "the frame's first track");
+    dv_frame_info_t info;
+    CHECK(dv_subcode_parse_frame(frame, len, &info) == 0 && info.atn_valid && info.atn == 1350000 && info.atn_bf == 1, "with the rest of the frame");
+    write_track(frame, 0, 1350000, 0, 3);
+    CHECK(dv_subcode_track(frame, len, &atn, &bf) && atn == 1350000 && bf == 0, "two of four copies are enough");
+    write_track(frame, 0, 1350000, 0, 7);
+    CHECK(dv_subcode_track(frame, len, &atn, &bf) && atn == 1350001 && bf == 1, "one is not: the next sequence's");
+    for (int s = 0; s < 3; s++)
+        write_track(frame, s, 5, 0, 15 - (1u << s));
+    CHECK(!dv_subcode_track(frame, len, &atn, &bf), "damaged");
+    /* before the recorded start of the tape it counts up to 0 (Sony HDR-HC1E, DSR-1500) */
+    write_track(frame, 0, 8388536, 0, 0);
+    CHECK(dv_subcode_track(frame, len, &atn, &bf) && atn == -72, "before 0");
+    CHECK(dv_subcode_track_signed(8388596) == -12 && dv_subcode_track_signed(0) == 0 && dv_subcode_track_signed(1620000) == 1620000, "signed");
+    memset(frame, 0, len);
+    CHECK(!dv_subcode_track(frame, len, &atn, &bf), "lost in transit");
+    free(frame);
+}
+
 static void test_bad_length_rejected(void)
 {
     uint8_t small[DV_SEQ_SIZE * 3]; /* neither 10 nor 12 sequences */
@@ -295,6 +338,7 @@ int main(void)
     test_pal_frame_lost_first_sequence();
     test_missing_pack_is_invalid();
     test_corrupted_copy_outvoted();
+    test_track_number();
     test_bad_length_rejected();
 
     if (g_failures == 0) {

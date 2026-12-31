@@ -497,8 +497,77 @@ static void test_speed(void)
     marvin_tapemap_free(m);
 }
 
+/* Track numbers over units [a, b) of the tape at `rate` tracks a frame. */
+static void track_fill(marvin_tapemap_t *m, int a, int b, int32_t atn, double rate, int bf)
+{
+    for (int i = a; i < b; i++) {
+        marvin_tapemap_unit_t u = unit(i, i);
+        u.atn_valid = 1;
+        u.atn = atn + (int32_t)((i - a) * rate);
+        u.atn_bf = bf;
+        marvin_tapemap_add(m, &u);
+    }
+}
+
+static marvin_track_t track(const marvin_tapemap_t *m, int32_t atn, int bf, double *pos)
+{
+    *pos = 1e9;
+    return marvin_tapemap_by_track(m, atn, bf, pos);
+}
+
+static void test_track(void)
+{
+    static const struct { double step; double rate; } MODE[] = { { 12, 300 }, { 18, 450 }, { 8, 200 } };
+    double p;
+    for (int k = 0; k < 3; k++) {
+        marvin_tapemap_t *m = marvin_tapemap_new(FPS, 0, FPS);
+        CHECK(track(m, 5, 0, &p) == MARVIN_TRACK_NONE, "nothing read");
+        track_fill(m, 0, 1000, 90000, MODE[k].step, 0);
+        CHECK(marvin_tapemap_track_rate(m) == MODE[k].rate, "the tape's speed");
+        CHECK(track(m, 90000 + (int)(500 * MODE[k].step), 0, &p) == MARVIN_TRACK_AT && fabs(p - 20) < 0.03, "a place on tape read");
+        CHECK(track(m, 90000 - (int)(100 * MODE[k].rate), 0, &p) == MARVIN_TRACK_BEFORE && fabs(p + 100) < 0.1, "before it");
+        CHECK(track(m, 90000 + (int)(60 * MODE[k].rate), 0, &p) == MARVIN_TRACK_AFTER && fabs(p - 60) < 0.1, "after it");
+        CHECK(track(m, 40000, 1, &p) == MARVIN_TRACK_AWAY && p < 0, "no break before it, one before what was read: it is before");
+        marvin_tapemap_free(m);
+    }
+    /* what goes on at no tape's rate is worth nothing: all the same, junk */
+    marvin_tapemap_t *m = marvin_tapemap_new(FPS, 0, FPS);
+    track_fill(m, 0, 500, 777, 0, 1);
+    CHECK(track(m, 777, 1, &p) == MARVIN_TRACK_NONE && track(m, 5, 1, &p) == MARVIN_TRACK_NONE, "a number that stands still");
+    marvin_tapemap_free(m);
+    m = marvin_tapemap_new(FPS, 0, FPS);
+    for (int i = 0; i < 500; i++) {
+        marvin_tapemap_unit_t u = unit(i, i);
+        u.atn_valid = 1;
+        u.atn = i % 10 == 3 ? (int32_t)(rnd() & 0x3fffff) : 6000 + 12 * i;
+        marvin_tapemap_add(m, &u);
+    }
+    CHECK(track(m, 6000 + 12 * 250, 0, &p) == MARVIN_TRACK_AT && fabs(p - 10) < 0.03, "junk now and then");
+    marvin_tapemap_free(m);
+    /* a second recording with the numbers from 0 again: those that are there twice tell nothing */
+    m = marvin_tapemap_new(FPS, 0, FPS);
+    track_fill(m, 0, 1000, 3000, 12, 0);
+    track_fill(m, 1000, 2000, 0, 12, 0);
+    CHECK(track(m, 1200, 0, &p) == MARVIN_TRACK_AT && fabs(p - 44) < 0.03, "in the second only");
+    CHECK(track(m, 6000, 0, &p) == MARVIN_TRACK_NONE, "in both");
+    CHECK(track(m, 14000, 0, &p) == MARVIN_TRACK_AT && p < 40, "in the first only");
+    /* taken back: played again */
+    marvin_tapemap_remove(m, 40 - 0.001, 1e18);
+    CHECK(track(m, 6000, 0, &p) == MARVIN_TRACK_AT && fabs(p - 10) < 0.03, "the second is gone");
+    marvin_tapemap_free(m);
+    /* HDV: the deck is asked every 2 s, and its answers are up to a second late */
+    m = marvin_tapemap_new(90000, INT64_C(1) << 33, FPS);
+    for (int i = 0; i < 30; i++)
+        marvin_tapemap_track(m, 2.0 * i + (rnd() % 100) / 100.0, 60000 + 600 * i, 1, 2.0);
+    CHECK(marvin_tapemap_track_rate(m) == 300 && track(m, 60000 + 300 * 30, 1, &p) == MARVIN_TRACK_AT && fabs(p - 30) < 1.2, "from the deck");
+    CHECK(track(m, 0, 1, &p) == MARVIN_TRACK_BEFORE && fabs(p + 200) < 1.2, "from the deck, before");
+    CHECK(track(m, 0, 0, &p) == MARVIN_TRACK_PAST && p > 58, "a break came before it, and none before what was read: it is after that");
+    marvin_tapemap_free(m);
+}
+
 int main(void)
 {
+    test_track();
     test_runs();
     test_garbled_and_lost();
     test_insert_fix();

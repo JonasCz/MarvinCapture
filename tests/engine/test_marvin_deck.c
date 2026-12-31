@@ -34,8 +34,25 @@ static int g_failures = 0;
         }                                                                    \
     } while (0)
 
+/* The deck's own search to a place, as the DSR-1500 took it (2026-12-31). */
+static void test_cue(void)
+{
+    static const uint8_t TC[8] = { 0x00, 0x20, 0x51, 0x20, 0x07, 0x34, 0x50, 0x12 }, TRACK[8] = { 0x00, 0x20, 0x52, 0x20, 0x40, 0x42, 0x0f, 0xff },
+                         BEFORE0[4] = { 0xb9, 0xff, 0xff, 0xff };
+    uint8_t c[8];
+    marvin_deck_build_cue_tc(((12 * 60 + 50) * 60 + 34) * 25 + 7, 25, c);
+    CHECK(!memcmp(c, TC, 8), "TIME CODE search, 12:50:34:07");
+    marvin_deck_build_cue_tc(((12 * 60 + 50) * 60 + 34) * 30 + 29, 30, c);
+    CHECK(c[4] == 0x29 && !memcmp(c + 5, TC + 5, 3), "at 30 frames a second");
+    marvin_deck_build_cue_track(500000, 0, c);
+    CHECK(!memcmp(c, TRACK, 8), "ABSOLUTE TRACK NUMBER search");
+    marvin_deck_build_cue_track(-36, 1, c);
+    CHECK(!memcmp(c + 4, BEFORE0, 4), "a number before 0");
+}
+
 int main(void)
 {
+    test_cue();
     marvin_deck_timecode_t tc;
 
     /* the Canon's answer from docs/reference/deck-control.md: 00:01:33:06 */
@@ -64,6 +81,20 @@ int main(void)
     CHECK(marvin_deck_parse_timecode(notimpl, 8, &tc) != 0 && !tc.valid, "not implemented");
     CHECK(marvin_deck_parse_timecode(blank, 8, &tc) != 0, "0xff = no time code");
     CHECK(marvin_deck_parse_timecode(ok, 7, &tc) != 0, "short");
+    /* blank tape: Sony HDR-HC1E, 2026-12-31 */
+    const uint8_t none[8] = { 0x0c, 0x20, 0x51, 0x71, 0xff, 0xff, 0xff, 0xff };
+    CHECK(marvin_deck_parse_timecode(none, 8, &tc) != 0 && !tc.valid, "STABLE, but no time code");
+
+    /* ABSOLUTE TRACK NUMBER */
+    uint32_t atn = 0;
+    int bf = 0;
+    const uint8_t t1[8] = { 0x0c, 0x20, 0x52, 0x71, 0x41, 0x0d, 0x03, 0xff };
+    CHECK(marvin_deck_parse_track(t1, 8, &atn, &bf) == 0 && atn == 0x30d41 >> 1 && bf == 1, "track number");
+    const uint8_t t0[8] = { 0x0b, 0x20, 0x52, 0x71, 0x00, 0x00, 0x00, 0xff };
+    CHECK(marvin_deck_parse_track(t0, 8, &atn, &bf) == 0 && atn == 0 && bf == 0, "track 0, while it moves");
+    const uint8_t tn[8] = { 0x0c, 0x20, 0x52, 0x71, 0xff, 0xff, 0xff, 0xff }, tr[8] = { 0x08, 0x20, 0x52, 0x71, 0xff, 0xff, 0xff, 0xff };
+    CHECK(marvin_deck_parse_track(tn, 8, &atn, &bf) != 0 && marvin_deck_parse_track(tr, 8, &atn, &bf) != 0 &&
+          marvin_deck_parse_track(ok, 8, &atn, &bf) != 0 && marvin_deck_parse_track(t1, 6, &atn, &bf) != 0, "none, not implemented, TIME CODE, short");
     CHECK(marvin_deck_parse_timecode(wrongop, 8, &tc) != 0, "wrong opcode");
 
     {
@@ -95,7 +126,7 @@ int main(void)
         CHECK(strcmp(a, "no answer") == 0, "probe: timeout");
         for (int i = 0; i < marvin_deck_probe_count(); i++)
             if (marvin_deck_probe(i)->cmd[2] == 0x78) {
-                const uint8_t m[4] = { 0x0c, 0x20, 0x78, 0x90 };
+                const uint8_t m[4] = { 0x0c, 0x20, 0x78, 0x9a };
                 marvin_deck_probe_answer(i, 1, m, 4, a, sizeof(a));
                 CHECK(strstr(a, "HDV 1080i") != NULL, "probe: output signal mode decoded");
             }

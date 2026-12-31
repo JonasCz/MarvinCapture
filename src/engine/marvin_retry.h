@@ -157,6 +157,7 @@ typedef struct {
     int audio_whole;    /* DV: the audio of two reads of a frame differs even where both are good (slowed
                            sound, dv_slow.h): mend a frame's audio all or not at all */
     int slow;           /* DV: re-reads play in slow motion (see above) */
+    int at_tape_start;  /* the tape was rewound before this capture */
     int gentle;         /* wear of deck and tape counts three times as much when plans are compared (marvin_retryplan.h) */
     char spool_dir[1024]; /* folder of the temporary file ("" = the current one) */
     int spool_waits;    /* tests: units go when they are due, waiting for the drive if need be (a simulated tape runs a
@@ -201,6 +202,7 @@ typedef enum {
     MARVIN_RETRY_ACT_SEARCH_FWD,  /* PLAY with the forward search operand marvin_retry_search_operand(): over good tape */
     MARVIN_RETRY_ACT_FF,
     MARVIN_RETRY_ACT_PAUSE,  /* a wind that PLAY and STOP do not end */
+    MARVIN_RETRY_ACT_CUE,    /* the deck's own search to a place, marvin_retry_cue(): it winds there by itself, either way, and pauses */
 } marvin_retry_action_t;
 
 /* The reverse search operands tried (AV/C tape PLAY, opcode C3): fastest first. */
@@ -298,11 +300,15 @@ typedef struct {
     int slow_now;           /* the pictures say that it plays slowly, since the last command for it */
     int slow;               /* the tape plays slowly, or it is not known yet that it does not any more (a tape that
                                plays slowly as a whole: the mode was changed just now) */
-    /* its ABSOLUTE TRACK NUMBER poll, in turn with TIME CODE (not looked at yet) */
+    /* its ABSOLUTE TRACK NUMBER poll, in turn with TIME CODE while it winds; HDV: also now and then while the tape plays (a DV frame carries its own,
+     * dv_subcode_track()) */
     int atn_valid;          /* it answered recently */
     int64_t atn;            /* the number, 23 bits: counts up along the tape, as recorded: it can jump, start again or be a guess */
     int atn_bf;             /* the answer's blank flag: 1 = it says that the numbers are continuous from the tape's start */
+    int cues;               /* it says that it can search to (a TIME CODE: MARVIN_RETRY_CUE_TC, a track number: MARVIN_RETRY_CUE_TRACK) by itself */
 } marvin_retry_deck_t;
+#define MARVIN_RETRY_CUE_TC 1
+#define MARVIN_RETRY_CUE_TRACK 2
 
 typedef struct {
     marvin_retry_phase_t phase;
@@ -386,6 +392,9 @@ void marvin_retry_log_totals(const marvin_retry_t *r);
 
 /* The PLAY operand of the MARVIN_RETRY_ACT_SEARCH that marvin_retry_tick() just returned. */
 unsigned marvin_retry_search_operand(const marvin_retry_t *r);
+/* Where the MARVIN_RETRY_ACT_CUE that marvin_retry_tick() just returned is to go: MARVIN_RETRY_CUE_TC (*to as marvin_retry_tc_frames() counts) or
+ * MARVIN_RETRY_CUE_TRACK. */
+int marvin_retry_cue(const marvin_retry_t *r, int64_t *to);
 
 /* A unit arrived (now = seconds, any monotonic clock). Units that are part of the tape go into
  * the FIFO; units read while the deck is finding its place are dropped. May release units. */

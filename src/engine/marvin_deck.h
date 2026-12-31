@@ -74,6 +74,10 @@ marvin_status_t marvin_deck_cmd_sync(marvin_hw_1394_t *link, uint16_t node, marv
  * (wrong response, or the deck has no readable time code right now). */
 int marvin_deck_parse_timecode(const uint8_t *resp, int resp_len, marvin_deck_timecode_t *out);
 
+/* Parses an ABSOLUTE TRACK NUMBER status response (0c/0b 20 52 71 LL MM HH ff): 23 bits (dv_subcode_track_signed()) and, in bit 0, the blank
+ * flag. Returns 0, or -1 without a number. */
+int marvin_deck_parse_track(const uint8_t *resp, int resp_len, uint32_t *atn, int *bf);
+
 /* "HH:MM:SS:FF", or "HH:MM:SS;FF" for drop-frame time code. The drop-frame flag (bit 6 of the
  * frame byte in the DV TC pack, the deck's TIME CODE answer and the HDV GOP header) only means
  * that at 29.97 / 59.94 Hz; at 25 / 50 Hz some decks set it all the time, so ntsc_rate = 0
@@ -104,7 +108,7 @@ typedef struct {
     int retry_limit;          /* NOT_IMPLEMENTED / REJECTED answers sent again; 0 = the defaults */
 } marvin_deck_async_t;
 
-typedef enum { MARVIN_DECK_QUERY_STATE = 0, MARVIN_DECK_QUERY_TIMECODE } marvin_deck_query_t;
+typedef enum { MARVIN_DECK_QUERY_STATE = 0, MARVIN_DECK_QUERY_TIMECODE, MARVIN_DECK_QUERY_TRACK, MARVIN_DECK_QUERIES } marvin_deck_query_t;
 
 /* How often a transport command answered NOT_IMPLEMENTED (08) is sent again. */
 #define MARVIN_DECK_RETRIES 5
@@ -141,7 +145,11 @@ typedef struct {
     unsigned len;
 } marvin_deck_probe_t;
 
-#define MARVIN_DECK_PROBE_MAX 48  /* room for the answers (marvin_session_priv.h probe_res) */
+#define MARVIN_DECK_PROBE_MAX 54  /* room for the answers (marvin_session_priv.h probe_res) */
+/* What a deck that can search to a place by itself is told: TIME CODE (4.28) or ABSOLUTE TRACK NUMBER (4.3) search, 8 bytes. tc_frames counts
+ * nominal frames (30 or 25 a second, as marvin_retry_tc_frames()). The deck winds there, pauses, and only then answers (Sony DSR-1500). */
+void marvin_deck_build_cue_tc(int64_t tc_frames, int nominal, uint8_t cmd[8]);
+void marvin_deck_build_cue_track(int32_t atn, int bf, uint8_t cmd[8]);
 int marvin_deck_probe_count(void);
 const marvin_deck_probe_t *marvin_deck_probe(int i);
 /* The answer as words ("yes", "no", "rejected", "no answer", or a status answer decoded: "DVC
@@ -175,7 +183,7 @@ const char *marvin_deck_answer_name(const uint8_t *resp, int resp_len);
  * "stayed busy and did not take", "could not be reached with". */
 const char *marvin_deck_fail_text(int resp_len);
 
-/* Same, for a status query (TRANSPORT STATE or TIME CODE) instead of a command. */
+/* Same, for a status query (TRANSPORT STATE, TIME CODE, ABSOLUTE TRACK NUMBER) instead of a command. */
 void marvin_deck_async_start_query(marvin_deck_async_t *a, marvin_hw_1394_t *link, uint16_t node,
                                  marvin_deck_query_t q, double now_s);
 

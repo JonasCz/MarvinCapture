@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the random-deck simulation (tests/engine/test_marvin_retry_decks.c) in parallel, and compare two runs.
 
-  retry-decks.py run EXE OUT.csv [--variant place|series|plain] [--count N] [--first SEED] [--jobs N] [--chunk N]
+  retry-decks.py run EXE OUT.csv [--variant place|series|plain|real-...] [--count N] [--first SEED] [--jobs N] [--chunk N]
   retry-decks.py summary FILE.csv
   retry-decks.py compare A.csv B.csv        A/B of two engine builds, seed by seed (differences are B - A)
 
@@ -24,7 +24,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 FIELDS = ("variant,seed,tape,class,kind,failed,fail_bits,hostile,giveups,sections,winds,dirt,landings,late,"
-          "err_med,err_p90,dropped,extra_s,text").split(",")
+          "err_med,err_p90,dropped,extra_s,text,lead_sum,leads").split(",")
 MSYS_BIN = r"C:\msys64\ucrt64\bin"
 
 
@@ -36,6 +36,8 @@ def read_rows(path):
     if os.path.exists(path):
         with open(path, newline="", encoding="utf-8", errors="replace") as f:
             for r in csv.DictReader(f):
+                r.setdefault("lead_sum", "0")       # (files of before the lead-in was counted)
+                r.setdefault("leads", "0")
                 if None in r or any(r.get(k) is None for k in FIELDS):
                     continue
                 try:
@@ -83,7 +85,7 @@ def cmd_run(a):
 
         def one(first, n):
             part = os.path.join(tmp, f"{first}.csv")
-            cmd = [exe] + ([] if a.variant == "plain" else [a.variant]) + [str(n), str(first)]
+            cmd = [exe] + ([] if a.variant == "plain" else a.variant.split("-")) + [str(n), str(first)]
             with lock:
                 if stop.is_set():
                     return first, n, [], 0
@@ -166,7 +168,7 @@ def median(v):
 
 # (heading, decimals)
 COLUMNS = [("decks", 0), ("fail%", 2), ("gaveup%", 2), ("gu/100sec", 2), ("dirt/deck", 2), ("winds/sec", 3),
-           ("extra_s/sec", 2), ("late%", 2), ("err_med", 2), ("err_p90", 2), ("dropped", 0)]
+           ("extra_s/sec", 2), ("late%", 2), ("err_med", 2), ("err_p90", 2), ("dropped", 0), ("lead", 2)]
 
 
 def figures(rows):
@@ -186,7 +188,8 @@ def figures(rows):
             ratio(total("late"), total("landings"), 100),
             median([num(r, "err_med") for r in landed if r["err_med"]]),
             median([num(r, "err_p90") for r in landed if r["err_p90"]]),
-            sum(num(r, "dropped") > 0 for r in rows)]
+            sum(num(r, "dropped") > 0 for r in rows),
+            ratio(total("lead_sum"), total("leads"))]
 
 
 def groups(rows):
@@ -330,7 +333,8 @@ def main():
     p = sub.add_parser("run", help="run decks in parallel")
     p.add_argument("exe")
     p.add_argument("out")
-    p.add_argument("--variant", choices=("place", "series", "plain"), default="place")
+    p.add_argument("--variant", default="place",
+                   choices=("place", "series", "plain", "real-dsr1500", "real-mv890", "real-hc1e"))
     p.add_argument("--count", type=int, default=4000)
     p.add_argument("--first", type=int, default=0)
     p.add_argument("--jobs", type=int, help="default: cores - 4")

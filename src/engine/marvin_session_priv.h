@@ -411,7 +411,7 @@ struct marvin_session {
     marvin_deck_async_t deck_async;
     double last_transport_poll_s;
     marvin_deck_pollfail_t state_pollfail; /* failed TRANSPORT STATE polls in a row (for the log) */
-    int poll_tc_next;             /* the next 1 Hz poll asks TIME CODE instead of TRANSPORT STATE */
+    marvin_deck_query_t poll_next; /* the next poll asks this, or what is wanted after it: TRANSPORT STATE, TIME CODE, ABSOLUTE TRACK NUMBER in turn */
     int tc_after_wind;            /* one more TIME CODE poll after the tape stopped winding */
     int hdv_tc_live;              /* where the HDV stream has shown a timecode since it began: 0
                                      nowhere (the deck's TIME CODE poll supplies it instead),
@@ -423,6 +423,7 @@ struct marvin_session {
     int deck_can_eject;           /* marvin_status_snapshot_t.deck_can_eject */
     int eject_asked;              /* the deck probe (marvin_deck_probe()) started for eject_node */
     int probe_next;               /* the next probe to send */
+    int deck_cues;                /* MARVIN_RETRY_CUE_*: the places that the deck says it can search to by itself */
     int probe_inflight;           /* a probe is the command in flight */
     char probe_res[MARVIN_DECK_PROBE_MAX][48]; /* the answers, for the log once all are in */
     uint16_t eject_node;
@@ -500,6 +501,11 @@ struct marvin_session {
     int64_t deck_tc_frames;         /* (at the rate known then; --seek takes deck_tc) */
     marvin_deck_timecode_t deck_tc; /* the same answer as the deck gave it */
     double deck_tc_s;
+    int deck_atn_valid;             /* the same for ABSOLUTE TRACK NUMBER, for the retry */
+    uint32_t deck_atn;              /* (23 bits) */
+    int deck_atn_bf;
+    double deck_atn_s, deck_atn_asked_s;
+    int deck_atn_refused;           /* NOT IMPLEMENTED so often: from twice on it is not asked in this capture */
     marvin_tapeend_t tapeend;     /* did the deck leave PLAY by itself (the end of the tape)? */
     int seek_active;              /* a script's --seek runs: ask TIME CODE every 0.2 s while no pictures come */
     double rewind_wait_start_s;   /* when the current rewind was started */

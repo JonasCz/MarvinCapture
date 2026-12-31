@@ -2578,6 +2578,9 @@ static void stream_status_from_format(marvin_session_t *s)
             s->scene_det_ready = 0;
         s->hdv_fps_num = f->fps_num;
         s->hdv_fps_den = f->fps_den;
+        /* (the deck's TIME CODE counts by it, among others: a camera plays tapes of either rate, and what it says when stopped tells
+         * nothing about the tape: HDR-HC1E, 2026-12-31) */
+        s->is_60hz = f->fps_den == 1001;
     }
     s->hdv_seqext_seen = f->progressive >= 0;
     s->hdv_progressive = f->progressive > 0;
@@ -3600,6 +3603,7 @@ static void deck_send_bytes(marvin_session_t *s, uint16_t node, const uint8_t *c
         s->deck_wound = len > 3 && cmd[2] == 0xc4 ? cmd[3] : 0;
         s->deck_search = len > 3 && cmd[2] == 0xc3 && ((cmd[3] >= 0x39 && cmd[3] <= 0x3f) ||
                                                        (cmd[3] >= 0x41 && cmd[3] <= 0x4f));
+        s->deck_search |= cmd[2] == 0x51 || cmd[2] == 0x52;     /* (its search to a place) */
         marvin_slowstart_stop(&s->slow_start);
     }
     if (s->deck_busy) {
@@ -3680,6 +3684,7 @@ static void deck_new_camera(marvin_session_t *s, uint16_t node)
     memset(&s->slow_start, 0, sizeof(s->slow_start));
     s->slow_speed = 0;
     s->probe_next = 0;
+    s->deck_cues = 0;
     cam_apply(s);
 }
 
@@ -4156,6 +4161,7 @@ static void retry_start(marvin_session_t *s, uint16_t camera_node)
            sizeof(cfg.spool_dir));
     cfg.audio_whole = slow_on(s) && s->slow.audio != DV_SLOW_AUDIO_REPEATED;
     cfg.slow = slow_rereads(s);
+    cfg.at_tape_start = s->capture_opts.start_deck && s->rewind_done;
     marvin_retry_cfg_clamp(&cfg);
     cam_load(s);
     s->retry = marvin_retry_new(&cfg, retry_release, s);
@@ -4173,6 +4179,7 @@ static void retry_start(marvin_session_t *s, uint16_t camera_node)
     s->retry_rew_s = s->retry_fwd_s = s->retry_busy_s = 0;
     s->retry_state = MARVIN_RETRY_DECK_UNKNOWN;
     s->retry_state_t = 0;
+    s->deck_atn_valid = s->deck_atn_refused = 0;
     s->retry_paused = 0;
     s->retry_disk_free = UINT64_MAX;    /* capture_guard() asks at once (disk_check_s 0) */
     s->retry_phase = MARVIN_RETRY_IDLE;
@@ -5039,6 +5046,10 @@ static void retry_tick(marvin_session_t *s, uint16_t node, double now)
     dk.signal = s->signal;
     dk.tc_valid = s->deck_tc_valid && now - s->deck_tc_s < 1.5;
     dk.tc_frames = s->deck_tc_frames;
+    dk.atn_valid = s->deck_atn_valid && now - s->deck_atn_s < 1.5;
+    dk.atn = s->deck_atn;
+    dk.atn_bf = s->deck_atn_bf;
+    dk.cues = s->deck_cues;
     dk.at_start = s->retry_rew_s > 0 &&
                   marvin_deck_rewind_finished(s->deck, s->deck_busy || s->deck_q_valid,
                                               s->deck_cmd_done_s, s->retry_rew_s, now);
@@ -5086,6 +5097,22 @@ static void retry_tick(marvin_session_t *s, uint16_t node, double now)
         s->retry_fwd_s = a == MARVIN_RETRY_ACT_SEARCH_FWD ? now : 0;
         marvin_logf(MARVIN_LOG_DEBUG, "session: retry: %s search (PLAY %02x)\n",
                     a == MARVIN_RETRY_ACT_SEARCH ? "reverse" : "forward", op);
+    } else if (a == MARVIN_RETRY_ACT_CUE && node) {
+        /* its own search to a place, answered once it is there */
+        int64_t to;
+        uint8_t b[8];
+        const int track = marvin_retry_cue(s->retry, &to) == MARVIN_RETRY_CUE_TRACK;
+        if (track)
+            marvin_deck_build_cue_track((int32_t)to, s->deck_atn_bf, b);
+        else
+            marvin_deck_build_cue_tc(to, s->is_60hz ? 30 : 25, b);
+        marvin_slowtry_stop(&s->slow_try);
+        s->slow_play_sent = s->slow_fixed_sent = 0;
+        deck_send_bytes(s, node, b, sizeof(b), 1);
+        s->retry_cmd_inflight = 1;
+        s->retry_rew_s = 0;
+        s->retry_fwd_s = now;       /* (either way: polled as in a wind, and no stop on the way is the tape's start) */
+        marvin_logf(MARVIN_LOG_DEBUG, "session: retry: search to %s %lld\n", track ? "track" : "timecode frame", (long long)to);
     } else if (a == MARVIN_RETRY_ACT_FF && node) {
         /* one NOT_IMPLEMENTED retry: without it the engine plays over the good tape */
         uint8_t b[8];
@@ -5397,6 +5424,10 @@ static void dv_tick(void *user)
                     marvin_logf(MARVIN_LOG_INFO, "session: the deck %s slow motion\n",
                                 s->deck_slow_play ? "has" : "has no");
                 }
+                if (s->deck_async.cmd[0] == 0x02 && s->deck_async.resp_len >= 4 && (s->deck_async.cmd[2] == 0x51 || s->deck_async.cmd[2] == 0x52)) {
+                    const int kind = s->deck_async.cmd[2] == 0x51 ? MARVIN_RETRY_CUE_TC : MARVIN_RETRY_CUE_TRACK;
+                    s->deck_cues = s->deck_async.resp[0] == 0x0c ? s->deck_cues | kind : s->deck_cues & ~kind;
+                }
                 if (i == MARVIN_DECK_PROBE_EJECT) {
                     s->deck_can_eject = st == MARVIN_DECK_ASYNC_DONE && s->deck_async.resp_len >= 4 &&
                                         s->deck_async.resp[0] == 0x0c;
@@ -5409,6 +5440,8 @@ static void dv_tick(void *user)
                         marvin_logf(MARVIN_LOG_INFO, "session:   %-36s %s\n", marvin_deck_probe(k)->name,
                                     s->probe_res[k]);
                 }
+            } else if (s->deck_async.cmd[0] == 0x00 && (s->deck_async.cmd[2] == 0x51 || s->deck_async.cmd[2] == 0x52)) {
+                /* it was told to search to a place: the state polls say when it is there */
             } else if (s->deck_async.cmd[2] == 0x51) {
                 /* TIME CODE answer: the tape position, shown while no DV/HDV stream
                  * carries its own timecode (winding, stopped). A refusal (many camcorders
@@ -5429,6 +5462,15 @@ static void dv_tick(void *user)
                 }
                 if (s->deck != MARVIN_DECK_REWINDING && s->deck != MARVIN_DECK_FAST_FORWARD)
                     s->tc_after_wind = 0;
+            } else if (s->deck_async.cmd[2] == 0x52) {
+                /* ABSOLUTE TRACK NUMBER, for the retry (a refusal in blank tape is a REJECTED: only NOT IMPLEMENTED means that it has none) */
+                if (marvin_deck_parse_track(s->deck_async.resp, s->deck_async.resp_len, &s->deck_atn, &s->deck_atn_bf) == 0) {
+                    s->deck_atn_valid = 1;
+                    s->deck_atn_refused = 0;
+                    s->deck_atn_s = marvin_session_now();
+                } else if (s->deck_async.resp_len > 0 && s->deck_async.resp[0] == 0x08 && ++s->deck_atn_refused == 2) {
+                    marvin_logf(MARVIN_LOG_INFO, "session: retry: the deck does not tell the track number: not asked again\n");
+                }
             } else if (st == MARVIN_DECK_ASYNC_DONE && s->deck_async.resp_len >= 4 &&
                        s->deck_async.resp[0] != 0x08 && s->deck_async.cmd[2] != 0xc1 &&
                        s->deck_async.cmd[0] != 0x02) {
@@ -5482,7 +5524,8 @@ static void dv_tick(void *user)
         /* ~1 Hz transport-state poll (async); drives rewind/BOT detection. While
          * the tape winds (and once more after it stopped) with no DV stream to
          * read the timecode from, every other poll asks the deck's TIME CODE
-         * instead, so the timecode display follows the tape (2 Hz polling). */
+         * instead, so the timecode display follows the tape (2 Hz polling). A
+         * retry asks for the ABSOLUTE TRACK NUMBER, too, in turn with the two. */
         double now = marvin_session_now();
         int winding = s->deck == MARVIN_DECK_REWINDING || s->deck == MARVIN_DECK_FAST_FORWARD;
         /* HDV that carries no timecode of its own: ask the deck while it plays, too */
@@ -5494,13 +5537,28 @@ static void dv_tick(void *user)
         int retry_wind = s->retry && (s->retry_rew_s > 0 || s->retry_fwd_s > 0) && marvin_retry_busy(s->retry);
         /* a script's --seek: where the tape is, as often as for a retry, while no pictures say it */
         int seek = s->seek_active;
-        double period = retry_wind || seek ? 0.2 : winding || hdv_from_deck ? 0.5 : 1.0;
+        /* ... and by what track number: while it winds, while the place is looked for after it, and now and then while HDV plays, whose stream has none
+         * (a DV frame carries its own) */
+        marvin_retry_stats_t rs;
+        memset(&rs, 0, sizeof(rs));
+        if (s->retry && s->deck_atn_refused < 2)
+            marvin_retry_get_stats(s->retry, &rs);
+        const int retry_seek = rs.phase == MARVIN_RETRY_SEEKING || rs.waiting;
+        const int want_atn = s->retry && s->deck_atn_refused < 2 &&
+                             (retry_wind || retry_seek || (s->signal && s->stream_kind == MARVIN_KIND_HDV && now - s->deck_atn_asked_s > 2.0));
+        /* (three in turn: a little faster, so that TIME CODE comes as often as before) */
+        double period = retry_wind && want_atn ? 0.13 : retry_wind || seek ? 0.2 : winding || hdv_from_deck || retry_seek ? 0.5 : 1.0;
         if (now - s->last_transport_poll_s > period) {
             s->last_transport_poll_s = now;
             int want_tc = (!s->signal && (winding || s->tc_after_wind || seek)) || hdv_from_deck || retry_wind;
-            marvin_deck_query_t q = s->poll_tc_next && want_tc ? MARVIN_DECK_QUERY_TIMECODE
-                                                              : MARVIN_DECK_QUERY_STATE;
-            s->poll_tc_next = q == MARVIN_DECK_QUERY_STATE && want_tc;
+            marvin_deck_query_t q = s->poll_next;
+            if (q == MARVIN_DECK_QUERY_TIMECODE && !want_tc)
+                q = MARVIN_DECK_QUERY_TRACK;
+            if (q == MARVIN_DECK_QUERY_TRACK && !want_atn)
+                q = MARVIN_DECK_QUERY_STATE;
+            if (q == MARVIN_DECK_QUERY_TRACK)
+                s->deck_atn_asked_s = now;
+            s->poll_next = (marvin_deck_query_t)((q + 1) % MARVIN_DECK_QUERIES);
             marvin_deck_async_start_query(&s->deck_async, &s->link, node, q, now);
             s->deck_busy = 1;
         }

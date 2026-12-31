@@ -108,6 +108,8 @@ marvin_retry_t *marvin_retry_new(const marvin_retry_cfg_t *cfg, marvin_retry_rel
     r->budget = SIZE_MAX;
     r->disk_free = UINT64_MAX;
     marvin_dm_init(&r->dm);
+    if (r->cfg.at_tape_start)
+        marvin_dm_tape_end(&r->dm, 0, 0);
     r->fr = marvin_flightrec_new();
     r->fps = 25;
     r->st.attempts = r->cfg.attempts;
@@ -469,6 +471,8 @@ static void positions_restart(marvin_retry_t *r)
     r->on_t = r->ret_t = 0;
     r->nr_valid = r->skipped = 0;
     r->dm.winding = 0;
+    memset(r->trk, 0, sizeof(r->trk));
+    r->trk_frames = r->trk_wrong = r->low_valid = r->low_seen = 0;
     rt_unverified(r);
 }
 

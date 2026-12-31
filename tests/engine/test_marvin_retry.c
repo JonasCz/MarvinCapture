@@ -2103,6 +2103,48 @@ static void test_next_recording_mended(void)
     }
 }
 
+/* REW is five times faster than guessed, and nothing tells where the deck is while it winds: it ends minutes before the capture's start, in blank tape, in
+ * tape of the same recording, or in an older recording whose timecode began at 0 too. Nothing of that may get into the file, and no further winds go
+ * from there: by the track number (in DV frames, or as the deck answers), or, without one, for having seen the deck wind back. */
+static void test_before_start(void)
+{
+    for (int i = 0; i < 12; i++) {
+        const int hdv = i & 1, before = i / 2 % 3, atn = i < 6;    /* before: 0 blank, 1 the same recording, 2 an older one */
+        marvin_retry_cfg_t c; cfg_def(&c);
+        marvin_retry_stats_t st;
+        tape_t *t = tape_new((int)(FPS * 90), hdv);
+        const int front = (int)(FPS * 900);
+        t->strict = t->no_tc = t->tc_session = 1;
+        t->max_s = 3000;
+        t->rate = 100;
+        t->per_s = 1;
+        t->cass_s = 3600;
+        t->place_s = front / FPS;
+        if (before)
+            tape_front(t, front);
+        if (before == 2) {
+            t->nrec = 1;
+            t->rec_dts[0] = DTS_BASE;
+        }
+        if (atn) {
+            t->atn_step = 12;
+            t->atn_frames = !hdv;
+            t->atn_deck = 1;
+            t->atn_base[0] = (int64_t)front * 12;
+            t->atn_bf[0] = 1;
+        }
+        for (int k = 0; k < 3; k++)
+            t->trans[(int)(20 * FPS) + k] = t->trans[(int)(60 * FPS) + k] = 1;
+        run(t, &c, &g_out, &st);
+        char what[64];
+        snprintf(what, sizeof(what), "before the start, %s, %s, %s", hdv ? "HDV" : "DV", before == 0 ? "blank" : before == 1 ? "the same recording" : "an older one",
+                 atn ? "track numbers" : "none");
+        CHECK(check_in_order(t, what) == 0, what);
+        CHECK(!g_giveups && !st.missing && st.sections_fixed == 2 && st.rewinds <= 4, "before the start: found with few winds");
+        tape_free(t);
+    }
+}
+
 /* Decks of all kinds, by chance: how fast they wind, how long they take for it, how far they run on, what they say meanwhile
  * and how late, what their search pictures' clock does. Whatever the deck, no picture of the tape is missing. A deck that answers
  * TIME CODE: every picture once, in order. (Left, 2026-12-28, of 4000 decks: 13 get some tape twice, 1 in 40 some dirt not
@@ -2304,6 +2346,7 @@ static const struct { void (*fn)(void); double cost; } TESTS[] = {
     { test_stops_in_reread, 0.4 },
     { test_forward_refused_slow, 1.5 },
     { test_return, 1.5 },
+    { test_before_start, 3 },
     { test_return_with_damage_left, 0.5 },
     { test_return_slow, 1.5 },
     { test_return_too_far, 1 },
@@ -2423,6 +2466,11 @@ int main(int argc, char **argv)
         test_hdv_any_deck(argc > 3 ? atoi(argv[3]) : 0, argc > 2 ? atoi(argv[2]) : 300, 1, argc > 4 ? atof(argv[4]) : 0, argc > 5 && atoi(argv[5]));
         return g_failures != 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "before")) {
+        test_before_start();
+        printf("%d failure(s)\n", g_failures);
+        return g_failures != 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "auto")) {
         test_auto_turns_whole();
         test_auto_stays_sections();
@@ -2452,6 +2500,7 @@ int main(int argc, char **argv)
     test_stops_in_reread();
     test_forward_refused_slow();
     test_return();
+    test_before_start();
     test_return_with_damage_left();
     test_return_slow();
     test_return_too_far();
