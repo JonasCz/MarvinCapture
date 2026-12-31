@@ -217,6 +217,8 @@ Other tape subunit commands, all *untested* (neither test deck has been asked):
 | POWER (unit, AV/C General 11.1, O) | `00 ff b2 70` on, `60` off | camcorders in VCR mode often refuse off |
 | SPECIFIC INQUIRY | ctype `02` with any command | answers IMPLEMENTED (`0c`) or NOT_IMPLEMENTED (`08`) without doing it: a way to ask which search operands a deck has before sending one (the retry tries instead, since inquiry support itself varies) |
 
+All tested camcorders and decks, with later measurements (the DSR-1500 does search by TIME CODE): [tested-players.md](../tested-players.md).
+
 ## Camera behaviour (Canon HDV)
 
 - **NOT_IMPLEMENTED means "busy".** While the mechanism changes mode (for
@@ -597,8 +599,8 @@ blank tape.
 ## Seeking (`--seek`) and the frame rate
 
 `--seek` (`src/engine/marvin_locate.c`) winds with FF / REW, watches the deck's TIME CODE, and plays the
-last stretch by the pictures' timecode. It never uses the deck's own TIME CODE search (no test deck
-implements it).
+last stretch by the pictures' timecode. It does not use the deck's own TIME CODE search (of the decks tested only the
+DSR-1500 has it: [tested-players.md](../tested-players.md#sony-dsr-1500)).
 
 On the Canon ZR85 (NTSC) it first landed at 5/6 of the timecode and reported success (2026-12-23):
 asked for 00:03:56:00, paused at 00:03:16;21; asked for 00:03:14:00, paused at 00:02:41;19. The deck

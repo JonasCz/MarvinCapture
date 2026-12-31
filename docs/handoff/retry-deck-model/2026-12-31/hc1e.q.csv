@@ -1,0 +1,87 @@
+13.296,probe,LOAD MEDIUM eject (c1 60),yes
+13.296,probe,PLAY slow forward 1 (c3 37),yes
+13.296,probe,PLAY forward (c3 75),yes
+13.296,probe,PLAY forward pause (c3 7d),yes
+13.296,probe,PLAY reverse, x1 (c3 65),yes
+13.296,probe,PLAY reverse pause (c3 6d),yes
+13.296,probe,PLAY x1 reverse (c3 48),yes
+13.296,probe,PLAY x1 forward (c3 38),yes
+13.296,probe,PLAY next frame (c3 30),yes
+13.296,probe,PLAY previous frame (c3 40),yes
+13.296,probe,PLAY slowest forward (c3 31),yes
+13.296,probe,PLAY slowest reverse (c3 41),yes
+13.296,probe,PLAY slow reverse 1 (c3 47),yes
+13.296,probe,PLAY fastest forward (c3 3f),yes
+13.296,probe,PLAY fast forward 1 (c3 39),yes
+13.296,probe,PLAY fast forward 2 (c3 3a),yes
+13.296,probe,PLAY fast forward 3 (c3 3b),yes
+13.296,probe,PLAY fast forward 4 (c3 3c),yes
+13.296,probe,PLAY fast forward 5 (c3 3d),yes
+13.296,probe,PLAY fast forward 6 (c3 3e),yes
+13.296,probe,PLAY slow forward 2 (c3 36),yes
+13.296,probe,PLAY slow forward 3 (c3 35),yes
+13.296,probe,PLAY slow forward 4 (c3 34),yes
+13.296,probe,PLAY slow forward 5 (c3 33),yes
+13.296,probe,PLAY slow forward 6 (c3 32),yes
+13.296,probe,PLAY fastest reverse (c3 4f),yes
+13.296,probe,PLAY fast reverse 6 (c3 4e),yes
+13.296,probe,PLAY fast reverse 3 (c3 4b),yes
+13.296,probe,PLAY fast reverse 1 (c3 49),yes
+13.296,probe,PLAY fast reverse 2 (c3 4a),yes
+13.296,probe,PLAY fast reverse 4 (c3 4c),yes
+13.296,probe,PLAY fast reverse 5 (c3 4d),yes
+13.296,probe,PLAY slow reverse 2 (c3 46),yes
+13.296,probe,PLAY slow reverse 3 (c3 45),yes
+13.296,probe,PLAY slow reverse 4 (c3 44),yes
+13.296,probe,PLAY slow reverse 5 (c3 43),yes
+13.296,probe,PLAY slow reverse 6 (c3 42),yes
+13.296,probe,WIND rewind (c4 65),yes
+13.296,probe,WIND high speed rewind (c4 45),no
+13.296,probe,WIND fast forward (c4 75),yes
+13.296,probe,WIND stop (c4 60),yes
+13.296,probe,RECORD (c2 75),yes
+13.296,probe,TIME CODE search (51),no
+13.296,probe,RELATIVE TIME COUNTER (57) status,not implemented
+13.296,probe,MEDIUM INFO (da) status,no answer
+13.296,probe,OUTPUT SIGNAL MODE (78) status,HD2 750-50 (HDV 720p) (0c 20 78 9a)
+13.296,probe,INPUT SIGNAL MODE (79) status,HD2 750-50 (HDV 720p) (0c 20 79 9a)
+13.296,probe,unit POWER (b2) status,no answer
+13.320,tc,0c,ffffffff
+13.400,atn,0c,000000ff
+13.485,state,0c,c4,60
+13.603,tc,0c,ffffffff
+13.711,atn,0c,000000ff
+13.811,state,0c,c4,60
+13.928,tc,0c,ffffffff
+14.043,atn,0c,000000ff
+14.140,state,0c,c4,60
+14.260,tc,0c,ffffffff
+14.371,atn,0c,000000ff
+14.472,state,0c,c4,60
+14.581,tc,0c,ffffffff
+14.686,atn,0c,000000ff
+14.800,state,0c,c4,60
+14.918,q,0120527100ff,0820527100ff
+15.015,tc,0c,ffffffff
+15.138,atn,0c,000000ff
+15.251,state,0c,c4,60
+15.357,q,01205271ffffffff,0c205271000000ff
+15.483,tc,0c,ffffffff
+15.590,atn,0c,000000ff
+15.692,state,0c,c4,60
+15.825,tc,0c,ffffffff
+15.934,q,01205171ffffffff,0c205171ffffffff
+16.029,atn,0c,000000ff
+16.100,state,0c,c4,60
+16.230,tc,0c,ffffffff
+16.340,atn,0c,000000ff
+19.430,q,0120db7f,
+19.503,q,0120d27f,0820d27f
+19.599,state,0c,c4,60
+19.717,tc,0c,ffffffff
+19.838,atn,0c,000000ff
+19.938,state,0c,c4,60
+20.054,q,01205c7fffffffff,08205c7fffffffff
+20.167,tc,0c,ffffffff
+20.273,atn,0c,000000ff
+20.373,state,0c,c4,60

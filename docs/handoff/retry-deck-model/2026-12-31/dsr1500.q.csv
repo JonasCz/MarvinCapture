@@ -1,0 +1,87 @@
+12.630,probe,LOAD MEDIUM eject (c1 60),yes
+12.630,probe,PLAY slow forward 1 (c3 37),yes
+12.630,probe,PLAY forward (c3 75),yes
+12.630,probe,PLAY forward pause (c3 7d),yes
+12.630,probe,PLAY reverse, x1 (c3 65),yes
+12.630,probe,PLAY reverse pause (c3 6d),yes
+12.630,probe,PLAY x1 reverse (c3 48),yes
+12.630,probe,PLAY x1 forward (c3 38),yes
+12.630,probe,PLAY next frame (c3 30),yes
+12.630,probe,PLAY previous frame (c3 40),yes
+12.630,probe,PLAY slowest forward (c3 31),yes
+12.630,probe,PLAY slowest reverse (c3 41),yes
+12.630,probe,PLAY slow reverse 1 (c3 47),yes
+12.630,probe,PLAY fastest forward (c3 3f),yes
+12.630,probe,PLAY fast forward 1 (c3 39),yes
+12.630,probe,PLAY fast forward 2 (c3 3a),yes
+12.630,probe,PLAY fast forward 3 (c3 3b),yes
+12.630,probe,PLAY fast forward 4 (c3 3c),yes
+12.630,probe,PLAY fast forward 5 (c3 3d),yes
+12.630,probe,PLAY fast forward 6 (c3 3e),yes
+12.630,probe,PLAY slow forward 2 (c3 36),yes
+12.630,probe,PLAY slow forward 3 (c3 35),yes
+12.630,probe,PLAY slow forward 4 (c3 34),yes
+12.630,probe,PLAY slow forward 5 (c3 33),yes
+12.630,probe,PLAY slow forward 6 (c3 32),yes
+12.630,probe,PLAY fastest reverse (c3 4f),yes
+12.630,probe,PLAY fast reverse 6 (c3 4e),yes
+12.630,probe,PLAY fast reverse 3 (c3 4b),yes
+12.630,probe,PLAY fast reverse 1 (c3 49),yes
+12.630,probe,PLAY fast reverse 2 (c3 4a),yes
+12.630,probe,PLAY fast reverse 4 (c3 4c),yes
+12.630,probe,PLAY fast reverse 5 (c3 4d),yes
+12.630,probe,PLAY slow reverse 2 (c3 46),yes
+12.630,probe,PLAY slow reverse 3 (c3 45),yes
+12.630,probe,PLAY slow reverse 4 (c3 44),yes
+12.630,probe,PLAY slow reverse 5 (c3 43),yes
+12.630,probe,PLAY slow reverse 6 (c3 42),yes
+12.630,probe,WIND rewind (c4 65),yes
+12.630,probe,WIND high speed rewind (c4 45),no
+12.630,probe,WIND fast forward (c4 75),yes
+12.630,probe,WIND stop (c4 60),yes
+12.630,probe,RECORD (c2 75),yes
+12.630,probe,TIME CODE search (51),yes
+12.630,probe,RELATIVE TIME COUNTER (57) status,0c 20 57 71 00 00 00 00
+12.630,probe,MEDIUM INFO (da) status,no answer
+12.630,probe,OUTPUT SIGNAL MODE (78) status,SD 625-50 (DV PAL) (0c 20 78 80)
+12.630,probe,INPUT SIGNAL MODE (79) status,SD 625-50 (DV PAL) (0c 20 79 80)
+12.630,probe,unit POWER (b2) status,no answer
+12.688,tc,0c,22000000
+12.777,atn,0c,f60100ff
+12.858,state,0c,c4,60
+12.944,tc,0c,22000000
+13.059,atn,0c,f60100ff
+13.168,state,0c,c4,60
+13.278,tc,0c,22000000
+13.388,atn,0c,f60100ff
+13.497,state,0c,c4,60
+13.606,tc,0c,22000000
+13.717,atn,0c,f60100ff
+13.810,state,0c,c4,60
+13.932,tc,0c,22000000
+14.043,atn,0c,f60100ff
+14.153,state,0c,c4,60
+14.266,q,0120527100ff,0820527100ff
+14.374,tc,0c,22000000
+14.485,atn,0c,f60100ff
+14.582,state,0c,c4,60
+14.687,q,01205271ffffffff,0c205271f60100ff
+14.815,tc,0c,22000000
+14.922,atn,0c,f60100ff
+15.006,state,0c,c4,60
+15.140,tc,0c,22000000
+15.264,q,01205171ffffffff,0c20517122000000
+15.363,atn,0c,f60100ff
+15.473,state,0c,c4,60
+15.594,tc,0c,22000000
+15.700,atn,0c,f60100ff
+18.787,q,0120db7f,
+18.873,q,0120d27f,0820d27f
+18.970,state,0c,c4,60
+19.077,tc,0c,22000000
+19.185,atn,0c,f60100ff
+19.295,q,01205c7fffffffff,08205c7fffffffff
+19.405,state,0c,c4,60
+19.516,tc,0c,22000000
+19.640,atn,0c,f60100ff
+19.719,state,0c,c4,60

@@ -8,6 +8,8 @@ The goals of the engine, in this order: no frame lost, doubled or out of order, 
 specific to one camera, also for quirks not seen yet; as little time as possible; as little wear of deck and tape as
 possible.
 
+Per device, with the newer measurements of 2026-12-31: [../tested-players.md](../tested-players.md).
+
 ## Measured times
 
 2026-12-28, three camcorders, 3 to 4 lengths (3 to 10 s) of each full-speed mode. Tool and logs:

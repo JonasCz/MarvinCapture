@@ -15,6 +15,8 @@ normal speed, in every DV format, raw `.dv` included.
 - API: `marvin_capture_opts_t.slow_play`, `retry_slow`, `slow_play_speed`; `marvin_repair_*()`, `marvin_slow_speed_*()`,
   `marvin_deck_speed()`.
 
+Speeds and quirks per camcorder and deck: [tested-players.md](tested-players.md).
+
 ## What it is good for
 
 PAL LP tape, Panasonic NV-GS17, the same 7.5 s twice at each speed, at two places (2026-12-23):
