@@ -42,6 +42,8 @@
 #ifndef MARVIN_DECKMODEL_H
 #define MARVIN_DECKMODEL_H
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -155,6 +157,14 @@ typedef struct {
 #define MARVIN_DM_TRAIL 64
     double trail_x[MARVIN_DM_TRAIL], trail_v[MARVIN_DM_TRAIL];  /* speeds seen since then on the way to an end not known yet (marvin_dm_tape_end()) */
     int trail_n, trail_way;
+    /* for the log only: the places seen in this wind (thinned out where there are many), and those that were not believed */
+#define MARVIN_DM_LOGGED 20
+    double log_t[MARVIN_DM_LOGGED], log_x[MARVIN_DM_LOGGED], log_step;  /* s after the command, s of tape; at least log_step s apart */
+    marvin_dm_source_t log_src[MARVIN_DM_LOGGED];
+    int log_n;
+    int strays;
+    double stray_x;             /* the last of them */
+    marvin_dm_source_t stray_src;
 } marvin_dm_t;
 
 void marvin_dm_init(marvin_dm_t *m);
@@ -179,6 +189,9 @@ double marvin_dm_dead(const marvin_dm_t *m, int way);
 #define MARVIN_DM_LEAD_MIN_S 0.5
 #define MARVIN_DM_LEAD_S 1.5        /* until it is known */
 double marvin_dm_lead(const marvin_dm_learned_t *l);
+/* For the log: how the speed of REW or FF changes, and how far this way runs on from which speed; "" when nothing was measured. */
+const char *marvin_dm_profile_text(const marvin_dm_learned_t *l, int way, char *out, size_t cap);
+const char *marvin_dm_run_text(const marvin_dm_learned_t *l, int way, char *out, size_t cap);
 /* A re-read that had `had` s of tape before the place mended it. too_short > 0: one with only that much did not, shortly before. */
 void marvin_dm_lead_mended(marvin_dm_learned_t *l, double had, double too_short);
 /* The least tape that this way winds: PLAY is not sent before the tape was seen moving, and then the deck runs on. */

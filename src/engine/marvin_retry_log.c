@@ -123,10 +123,66 @@ static void totals_tries(const marvin_retry_t *r)
         rt_rlog(r, "retry: tries: %u wind(s), %.1f s lost: like \"%s\"\n", q->failed_try[i].n, q->failed_try[i].s, q->failed_try[i].first);
 }
 
-/* What was learned about the deck (one line for each way of winding), what surprised, what was done instead, and the time. */
-static void totals_model(const marvin_retry_t *r)
+const char *rt_tc_text(const marvin_retry_t *r, int64_t frames, char *out, size_t cap)
 {
-    const tally_t *q = &r->tl;
+    const long long k = (long long)frames, f = rt_key_rate_tc(r) > 27 ? 30 : 25;
+    snprintf(out, cap, "%02lld:%02lld:%02lld:%02lld", k / f / 3600, k / f / 60 % 60, k / f % 60, k % f);
+    return out;
+}
+
+void rt_wind_log(marvin_retry_t *r)
+{
+    marvin_dm_t *m = &r->dm;
+    if (m->way < 0 || (!m->log_n && !m->strays))
+        return;
+    char name[16], line[340], end[120] = "", play[32] = "not seen";
+    size_t o = 0;
+    line[0] = 0;
+    for (int i = 0; i < m->log_n && o < sizeof(line); i++)
+        o += (size_t)snprintf(line + o, sizeof(line) - o, " %.1f:%.1f%c", m->log_t[i], m->log_x[i],
+                              m->log_src[i] == MARVIN_DM_BY_PICTURE ? 'p' : m->log_src[i] == MARVIN_DM_BY_TIMECODE ? 't' : 'n');
+    rt_rlog(r, "retry: seen in the wind by %s (s after the command:s of tape; p picture, t TIME CODE, n track number):%s\n",
+            rt_way_name(m->way, name, sizeof(name)), o ? line : " nothing");
+    if (m->strays)
+        snprintf(end, sizeof(end), "; %d place(s) not believed, the last %.1f s by %s", m->strays, m->stray_x, marvin_dm_source_name(m->stray_src));
+    if (m->play_v > 0)
+        snprintf(play, sizeof(play), "%.1fx", m->play_v);
+    rt_rlog(r, "retry: that wind: %d place(s), at most %.1fx, speed at PLAY %s (of SP tape; this recording passes %.2f times as fast)%s\n", m->fixes, m->top_v,
+            play, 1 / m->tape_x, end);
+    m->log_n = m->strays = 0;
+}
+
+static const char *tape_speed(double rate)
+{
+    return rate < 250 ? "LP" : rate < 375 ? "SP" : "DVCAM";
+}
+
+#define TRACKS_LOGGED 12        /* stretches told one by one */
+void rt_tracks_log(marvin_retry_t *r)
+{
+    const int n = r->map ? marvin_tapemap_tracks(r->map, -1, NULL, NULL, NULL, NULL) : 0;
+    if (n < r->trk_logged)
+        r->trk_logged = n;      /* (the map was emptied, or its end taken off) */
+    for (; r->trk_logged < n; r->trk_logged++) {
+        double pos = 0, rate = 0, pos0 = 0, rate0 = 0;
+        int32_t atn = 0, atn0 = 0;
+        int bf = 0, bf0 = 0;
+        marvin_tapemap_tracks(r->map, r->trk_logged, &pos, &atn, &bf, &rate);
+        if (r->trk_logged && marvin_tapemap_tracks(r->map, r->trk_logged - 1, &pos0, &atn0, &bf0, &rate0) && bf0 == bf && rate0 == rate &&
+            fabs((atn - atn0) / rate - (pos - pos0)) < 1.0)
+            continue;           /* it goes on, only not quite at the rate: a new stretch for the map, not for the reader */
+        if (++r->trk_starts <= TRACKS_LOGGED)
+            rt_rlog(r, "retry: track numbers from %.1f s of tape on: %d, %s before it, %.0f a second (%s)%s\n", pos, (int)atn, bf ? "no break" : "a break", rate,
+                    tape_speed(rate), r->trk_starts == TRACKS_LOGGED ? "; more of these are not told" : "");
+    }
+}
+
+/* What is known about the deck: one line for each way of winding, and what goes with it. */
+void marvin_retry_log_deck(const marvin_retry_t *r, const char *when)
+{
+    if (!r)
+        return;
+    const marvin_dm_learned_t *l = &r->dm.l;
     for (int w = 0; w < MARVIN_DM_WAYS; w++) {
         const marvin_dm_way_t *d = &r->dm.l.way[w];
         if (!d->ok && !d->v.n && !d->pairs && !d->miss.n)
@@ -140,13 +196,36 @@ static void totals_model(const marvin_retry_t *r)
             if (est[i]->n)
                 o += (size_t)snprintf(line + o, sizeof(line) - o, ", %s %.1f (spread %.1f, n %d)", what[i], est[i]->mean, est[i]->spread,
                                       est[i]->n);
-        rt_rlog(r, "retry: learned: %s: %s%s\n", rt_way_name(w, name, sizeof(name)), d->ok < 0 ? "does not work" : d->ok ? "works" : "tried", line);
+        rt_rlog(r, "retry: %s: %s: %s%s%s\n", when, rt_way_name(w, name, sizeof(name)), d->ok < 0 ? "does not work" : d->ok ? "works" : "tried",
+                d->failed_before ? ", failed in an earlier capture" : "", line);
+        if (marvin_dm_run_text(l, w, line, sizeof(line))[0])
+            rt_rlog(r, "retry: %s: %s: ran on for %s\n", when, name, line);
+        if (marvin_dm_profile_text(l, w, line, sizeof(line))[0])
+            rt_rlog(r, "retry: %s: %s: share of the full speed %s\n", when, name, line);
     }
-    const marvin_dm_est_t *const rest[] = { &r->dm.l.tc_lag, &r->dm.l.slow_move, &r->dm.l.back_move };
+    const marvin_dm_est_t *const rest[] = { &l->tc_lag, &l->slow_move, &l->back_move };
     static const char *const what[] = { "TIME CODE is late by (s)", "slow play begins after (s of tape)", "normal speed is back after (s of tape)" };
     for (int i = 0; i < 3; i++)
         if (rest[i]->n)
-            rt_rlog(r, "retry: learned: %s %.1f (spread %.1f, n %d)\n", what[i], rest[i]->mean, rest[i]->spread, rest[i]->n);
+            rt_rlog(r, "retry: %s: %s %.1f (spread %.1f, n %d)\n", when, what[i], rest[i]->mean, rest[i]->spread, rest[i]->n);
+    char shorter[48] = "";
+    if (l->lead_short > 0)
+        snprintf(shorter, sizeof(shorter), ", %.2f s was too short", l->lead_short);
+    rt_rlog(r, "retry: %s: lead-in %.2f s%s%s\n", when, marvin_dm_lead(l), l->lead > 0 ? "" : " (not measured yet)", shorter);
+    if (r->stop_first)
+        rt_rlog(r, "retry: %s: PLAY alone does not end a wind, %s goes before it\n", when, r->stop_first > 1 ? "PAUSE" : "STOP");
+}
+
+/* ... what the tape's track numbers were, what surprised, what was done instead, and the time. */
+static void totals_model(const marvin_retry_t *r)
+{
+    const tally_t *q = &r->tl;
+    marvin_retry_log_deck(r, "learned");
+    char start[64] = "not known";
+    if (r->dm.end_known[0])
+        snprintf(start, sizeof(start), "at %.1f s of tape", r->dm.end_pos[0]);
+    rt_rlog(r, "retry: track numbers: began %d time(s)%s%s%s; the tape's start: %s\n", r->trk_starts, r->dm.tape_known ? ", now " : "",
+            r->dm.tape_known ? tape_speed(300 * r->dm.tape_x) : "", r->trk_wrong >= TRACK_WRONG ? ", given up: not where the tape was" : "", start);
     for (int i = 0; i < SURPRISE_KINDS && q->surprise[i].fmt; i++)
         rt_rlog(r, "retry: surprises: %u of the kind \"%s\"\n", q->surprise[i].n, q->surprise[i].first);
     static const char *const fb[FB_N] = { "STOP", "PAUSE", "way of winding given up", "wind again", "wound forward after an early landing",

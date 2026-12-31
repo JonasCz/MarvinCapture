@@ -4108,24 +4108,6 @@ static double slow_measured(const marvin_session_t *s, int i)
     return s->slow_try.speed[i] > 0 ? s->slow_try.speed[i] : s->slow_fixed_speed[i] > 0 ? s->slow_fixed_speed[i] : s->slow_try.out[i] ? -1 : 0;
 }
 
-/* What the session knows about this camera's ways of winding back. */
-static void retry_log_learned(marvin_session_t *s, const char *when)
-{
-    const marvin_retry_learned_t *l = &s->retry_learned;
-    marvin_logf(MARVIN_LOG_INFO, "session: retry: %s (%s): REW %.1fx, runs on %.1f s of tape after PLAY, scatter %.2f s\n",
-                when, s->cam_id.model[0] ? s->cam_id.model : s->cam_id.vendor[0] ? s->cam_id.vendor : "camera", l->rew_rate, l->rew_coast_s,
-                l->rew_spread_s);
-    for (int i = 0; i < MARVIN_RETRY_SEARCH_OPS; i++)
-        if (l->search_ok[i] || l->search_rate[i] > 0)
-            marvin_logf(MARVIN_LOG_INFO, "session: retry:   search %02x %s, %.1fx, runs on %.1f s of tape "
-                        "after PLAY, scatter %.2f s\n", marvin_retry_search_op(i),
-                        l->search_ok[i] > 0 ? "works" : l->search_ok[i] < 0 ? "does not work" : "untried",
-                        l->search_rate[i], l->search_coast_s[i], l->search_spread_s[i]);
-    if (l->slow_move_s != 0 || l->back_move_s != 0)
-        marvin_logf(MARVIN_LOG_INFO, "session: retry:   the tape moves %.1f s until slow play begins, %.1f s until it is back at normal "
-                    "speed\n", l->slow_move_s, l->back_move_s);
-}
-
 /* A capture with retry begins (start_capture_now()): the engine, with what this deck taught the
  * last one. For a DV / HDV capture with a camera that asks for it (the GUIs ask only for
  * Automatic capture; the CLI starts the tape itself). Caller holds the lock. */
@@ -4207,7 +4189,9 @@ static void retry_start(marvin_session_t *s, uint16_t camera_node)
                  : cfg.storage == MARVIN_RETRY_STORE_RAM ? "memory" : "memory, then temporary file",
                 cfg.wind == MARVIN_RETRY_WIND_REW ? "by rewind" : cfg.wind == MARVIN_RETRY_WIND_SEARCH
                  ? "by reverse search" : "automatic", ign, slow);
-    retry_log_learned(s, "known before this capture");
+    marvin_retry_log_deck(s->retry, "known before");
+    if (cfg.at_tape_start)
+        marvin_logf(MARVIN_LOG_INFO, "session: retry: the capture begins at the tape's start\n");
 }
 
 /* Removes the temporary file, too. */
@@ -4242,7 +4226,6 @@ static void retry_end(marvin_session_t *s)
         o->slow_play = s->deck_slow_play != 0;
         o->speed_missing = s->deck_speed_missing;
     }
-    retry_log_learned(s, "learned after this capture");
     char section[MARVIN_SETTINGS_SECTION_MAX];
     if (s->cam_loaded && marvin_camid_section(&s->cam_id, section, sizeof(section)) && marvin_camstore_any(&s->retry_learned.deck) &&
         memcmp(&was, &s->retry_learned.deck, sizeof(was)) != 0) {
@@ -4256,6 +4239,8 @@ static void retry_end(marvin_session_t *s)
                 marvin_logf(MARVIN_LOG_WARN, "session: could not save how this deck winds (cameras.ini)\n");
             else
                 s->cam_source = MARVIN_CAMSTORE_OWN;
+            if (!c->failed)
+                marvin_logf(MARVIN_LOG_INFO, "session: how this deck winds is saved (cameras.ini, [%s])\n", section);
             free(c);
         }
     }

@@ -389,6 +389,8 @@ void marvin_retry_set_log(marvin_retry_t *r, marvin_retry_log_fn fn, void *user)
 /* The capture's retries in all, there too (nothing without any): what was mended by which attempt, where the time
  * went, how winds landed, how well each speed read. After marvin_retry_flush() / marvin_retry_flush_some(). */
 void marvin_retry_log_totals(const marvin_retry_t *r);
+/* What is known of the deck now, there too. when: "known before", "learned". */
+void marvin_retry_log_deck(const marvin_retry_t *r, const char *when);
 
 /* The PLAY operand of the MARVIN_RETRY_ACT_SEARCH that marvin_retry_tick() just returned. */
 unsigned marvin_retry_search_operand(const marvin_retry_t *r);

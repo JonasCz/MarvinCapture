@@ -101,6 +101,7 @@
 #define NOSIG_WHOLE_S 15.0    /* WHOLE: the end of the recording (blank tape) */
 #define STUCK_S 10.0        /* a re-read with pictures that does not get further for so long goes wrong */
 #define UNASKED_S 2.0       /* TRANSPORT STATE saying so long after PLAY that the deck does something else counts */
+#define TRACK_WRONG 2             /* the track number was wrong about so many places: not used any more in this capture */
 #define LINE_MAX_CHARS 400        /* of a line of the log, with its newline: longer ones are cut */
 #define MARVIN_DV_BLOCKS_MAX 1800 /* of a DV frame (PAL: 12 sequences of 150) */
 #define SPOT_S 10.0         /* one spot of tape ... */
@@ -395,6 +396,9 @@ struct marvin_retry {
     double lead_had;        /* s of tape between this attempt's landing and the first bad place, < 0: it did not land */
     double lead_failed;     /* ... with which a re-read of this section did not mend it, 0 none */
     int lead_again;         /* one more attempt was given for that */
+    const char *cue_no;     /* why the last wind back was not one, NULL it was; for the log */
+    int dumps;              /* the flight recorder was written to the log so often */
+    int cue_late;           /* ... that it was not answered in time was told */
     int cue_wrong;          /* so many ended somewhere else, or nowhere */
     double blind_s;         /* tape read since PLAY with nothing to tell the place by (LEAD_BLIND_S) */
     int slow_measured;      /* slow modes were measured on the way: the landing says nothing about the wind */
@@ -526,6 +530,9 @@ struct marvin_retry {
     marvin_dm_est_t trk_lag;    /* DV: how old the deck's answer is, s */
     int trk_frames;         /* DV: the frames have numbers */
     int trk_other;          /* so many units had a timecode that is not where their track number is */
+    int trk_logged;         /* so many stretches of them were looked at for the log, */
+    int trk_starts;         /* ... so many of those began anew (not only a rate a little off) */
+    double trk_rec_t;       /* a frame's was put into the flight recorder last then */
     int trk_away;           /* the place found last is worked out from a number over a break: a guess */
     double tc_fed_t;        /* TIME CODE last told the model a place then */
     int said_back, said_not;    /* TRANSPORT STATE said in this wind that it winds back; that it does something else, when it should have */
@@ -717,6 +724,12 @@ const char *rt_where_text(const marvin_retry_t *r, char *out, size_t cap);
 void rt_attempt_log(marvin_retry_t *r);
 void rt_section_log(marvin_retry_t *r, const char *how);
 void rt_landing_note(marvin_retry_t *r, double err, int late);
+/* Where the last wind was seen, once. */
+void rt_wind_log(marvin_retry_t *r);
+/* A TIME CODE in frames, as hh:mm:ss:ff. */
+const char *rt_tc_text(const marvin_retry_t *r, int64_t frames, char *out, size_t cap);
+/* The track numbers: a new stretch of them began. */
+void rt_tracks_log(marvin_retry_t *r);
 void rt_count_failed(marvin_retry_t *r, const char *why);
 void rt_sound_log(marvin_retry_t *r);
 

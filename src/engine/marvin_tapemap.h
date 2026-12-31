@@ -147,6 +147,8 @@ marvin_track_t marvin_tapemap_by_track(const marvin_tapemap_t *m, int32_t atn, i
 int marvin_tapemap_track_at(const marvin_tapemap_t *m, double pos, int32_t *atn, int *bf);
 /* Tracks per second of tape there (300 SP, 200 LP, 450 DVCAM); 0: no numbers were read. */
 double marvin_tapemap_track_rate(const marvin_tapemap_t *m);
+/* For the log: how many stretches there are, and where stretch i begins (NULLs: not asked). */
+int marvin_tapemap_tracks(const marvin_tapemap_t *m, int i, double *pos, int32_t *atn, int *bf, double *rate);
 
 /* Where n units that came one after the other are: in step at one place, each with at least a quarter of its hashes equal (HDV: all).
  * out->pos is the place of the last of them. out->places counts the other places that fit too, also one unit further on (a still picture):

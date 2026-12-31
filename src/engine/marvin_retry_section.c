@@ -434,9 +434,13 @@ static int lead_judge(marvin_retry_t *r)
         r->lead_failed = 0;
         return 0;
     }
-    if (had >= MARVIN_DM_LEAD_S)
-        return 0;               /* (enough for any deck: it is the tape) */
+    if (had >= MARVIN_DM_LEAD_S) {
+        rt_rlog(r, "retry: not mended with %.1f s of tape before it: that is enough for any deck, so nothing is learned about the lead-in\n", had);
+        return 0;
+    }
     r->lead_failed = fmax(r->lead_failed, fmax(0.1, had));
+    rt_rlog(r, "retry: not mended with %.2f s of tape before it (lead-in %.2f s): %s\n", had, marvin_dm_lead(&r->dm.l),
+            r->lead_again ? "a longer lead-in had its attempt" : "maybe too short, the next attempt has a longer one");
     if (r->lead_again)
         return 0;
     return r->lead_again = 1;

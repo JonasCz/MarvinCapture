@@ -134,6 +134,7 @@ static void play_setup(const marvin_fr_t *e, int n, marvin_retry_cfg_t *c)
         case MARVIN_FR_G_SLOW: c->slow = (int)x; break;
         case MARVIN_FR_G_TRIGGER: c->trigger = (int)x; break;
         case MARVIN_FR_G_GENTLE: c->gentle = (int)x; break;
+        case MARVIN_FR_G_END: c->at_tape_start |= !e[i].b && x == 0 && e[i].t == e[0].t; break;
         default: break;
         }
     }
@@ -156,6 +157,22 @@ static void play_known(const marvin_fr_t *e, int n, double at, marvin_retry_t *r
             m->n = (int)e[i].key;
         } else if (e[i].a == MARVIN_FR_G_OK) {
             d->ok = (int)e[i].x;
+        } else if (e[i].a == MARVIN_FR_G_RUN) {
+            d->run_v[d->runs % MARVIN_DM_PAIRS] = e[i].x;
+            d->run_d[d->runs++ % MARVIN_DM_PAIRS] = e[i].err;
+        } else if (e[i].a == MARVIN_FR_G_PROFILE) {
+            marvin_dm_profile_t *p = &r->dm.l.profile[e[i].b >> 5 & 1];
+            const int k = e[i].b & 15, ahead = e[i].b & 16;
+            if (k < (ahead ? MARVIN_DM_NEARS : MARVIN_DM_UPS))
+                *(ahead ? &p->ahead[k] : &p->up[k]) = (marvin_dm_est_t){ e[i].x, e[i].err, (int)e[i].key };
+        } else if (e[i].a == MARVIN_FR_G_LEAD) {
+            r->dm.l.lead = e[i].x;
+            r->dm.l.lead_short = e[i].err;
+            r->dm.l.lead_n = (int)e[i].key;
+        } else if (e[i].a == MARVIN_FR_G_END) {
+            marvin_dm_tape_end(&r->dm, e[i].b & 1, e[i].x);
+        } else if (e[i].a == MARVIN_FR_G_TAPE) {
+            marvin_dm_tape(&r->dm, e[i].x);
         } else if (e[i].a == MARVIN_FR_G_JOIN) {
             r->join = e[i].x;
             r->given_up = e[i].b;
@@ -238,7 +255,13 @@ static int retry_play(const char *text, play_result_t *res)
                 d.tc_valid = 1;
                 d.tc_frames = q->key;
                 break;
+            case MARVIN_FR_SETUP:
+                if (q->a == MARVIN_FR_G_CUES)
+                    d.cues = (int)q->x;
+                break;
             case MARVIN_FR_ATN:
+                if (q->b & 2)
+                    break;
                 d.atn_valid = 1;
                 d.atn = q->a & 0x7fffff;
                 d.atn_bf = q->b;
@@ -290,7 +313,7 @@ static int retry_play(const char *text, play_result_t *res)
     }
     res->recorded = was.n;
     res->sent = now.n;
-    static const char *const name[] = { "none", "REW", "PLAY", "STOP", "search", "PLAY_ON", "search forward", "FF", "PAUSE" };
+    static const char *const name[] = { "none", "REW", "PLAY", "STOP", "search", "PLAY_ON", "search forward", "FF", "PAUSE", "cue" };
     for (int k = 0; k < was.n || k < now.n; k++) {
         if (k < was.n && k < now.n && was.a[k] == now.a[k] && was.b[k] == now.b[k])
             continue;

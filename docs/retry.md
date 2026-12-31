@@ -548,7 +548,12 @@ raw into a file beside it, `NAME-rest.m2t` / `.dv`, and the message at the end n
 The log (the GUIs' [log file](usage.md#the-guis-log-file), `MarvinCaptureCLI --debug`) has what is needed to judge and
 tune the automatic choices:
 
-- **Start and end:** the settings, and what is known of the deck's winding.
+- **Start and end:** the settings, and what is known of the deck (`retry: known before:`, `retry: learned:`): each way of winding,
+  how far it ran on from which speed, how REW and FF get up to speed and slow down near the tape's end, the lead-in.
+- **Track numbers and the tape's start:** where the numbers begin anew and at what tape speed (the first 12 times), how far
+  before the capture the tape starts, and when they are given up because they told a wrong place.
+- **The deck's own search:** what the deck says it can search to; per wind the number or timecode it was told, the tape
+  position that is, and what the deck answered where it stands; why it is not used, when that changes.
 - **Per bad place** (`retry: bad place at`): how long it waits for the next one, the expected cost of that and of going back
   at once (with wear), and the distances known. Not with a wait that was set (`marvin_retry_cfg_t.join_s`), nor in the mode `whole`.
 - **Per command:** why. A wind back has its estimated cost and that of the other way (search or REW) and, at a section's
@@ -557,6 +562,11 @@ tune the automatic choices:
   blocks, and those of video on even and odd tracks: one head's damage is on every other track.
 - **Per wind:** the distance, the way (search operand or REW), speed and preroll; what PLAY went on (a search picture,
   TIME CODE, the wind time); the landing against its aim, and what was learned from it.
+- **Where a wind was seen** (`retry: seen in the wind by`): up to 20 places with the time after the command and what told
+  them (`p` picture, `t` TIME CODE, `n` track number), the top speed, the speed at PLAY, and how many places were not believed.
+  This is the deck's speed profile; nothing here means a blind wind.
+- **Lead-in:** with how much tape before the damage a re-read mended it or did not, and what follows from that.
+- **Place lost:** back to the tape's start, or why not.
 - **Per attempt:** the speed it read in (`normal speed`, `slow-fwd-2`, ...), frames mended (made better, not always
   whole) and left, damaged blocks before and after, how much of what it read was damaged, and the time by phase.
 - **Where the deck model was wrong** (`retry: model off by`, a landing further off than allowed for): what was assumed of
@@ -580,10 +590,13 @@ No line is longer than 400 characters.
 ### The flight recorder
 
 The last 2 minutes of commands, answers, polls and units are kept in memory (`marvin_flightrec.h`) and written to the log
-as `retry: fr ...` lines at a surprise (the first 10 of a capture). Such a log can be played back into the engine:
+as `retry: fr ...` lines at a surprise, when a section is given up or the way back is not found, and at a landing far off (15 s and
+three times what was allowed for; the deck's own search: 2 s), the first 10 times in a capture. Such a log can be played back into the engine
+(exactly only while the record has no gap: with more than 2 minutes between two dumps, what came between is not there):
 `test_marvin_retry play FILE` (`tests/engine/retry_play.h`) makes units up from the entries and checks that the engine
 sends the same commands in the same order. A record that begins in mid-capture is compared from the first section that
-begins in it, with the settings and the deck model recorded then. Not in the record, so a playback can differ: the
+begins in it, with the settings and the deck model recorded then. Not in the record, so a playback can differ: the track
+numbers of DV frames (about one a second is written, as `N` with b 2 or 3, only to be read), the
 sound of slow re-reads, the distances between earlier bad places, the held tape from before the record, and the blind
 winds the model's speed was worked out from (only the speed). Pictures are made up: only whether a unit showed the
 tape's own picture at its timecode is kept for runs of units.
@@ -607,6 +620,9 @@ Other lines, from other decks:
 retry: bad place at 11.2 s of tape: wait 27.0 s for the next one, est with wear 12; going back after 1.0 s 23; distances known (s): 1.5, 1.5
 retry: at the end of what is held, 80.2 s of tape, from 20.2 s in 35.8 s: 1 wind(s), by search 3f, landed 30.7 s before it
 retry: section 3 attempt 2/2: forward 18.4 s to the next bad place at 101.2 s, by search 3f, speed 15.0x, preroll 3.8 s
+retry: the deck is told to go by itself to track number 24179, which is at 71.1 s of tape
+retry: the deck stands where it was told to go after 6.7 s; its last answers: TIME CODE 00:00:14:04, track number 24174
+retry: seen in the wind by cue (s after the command:s of tape; p picture, t TIME CODE, n track number): 3.4:76.0p 3.8:75.0p 4.6:72.5p 6.0:71.1p
 retry: surprise: the deck still winds 5.0 s after PLAY. By search 4f, 8.3 s after the command, 5.0 s after PLAY; the deck should be at 130.0 s of tape (give or take 2.0), TRANSPORT STATE says winding back, TIME CODE shows no movement, last unit 0.0 s ago
 retry: section 2: given up (the deck refused or did not answer PLAY) after 2 attempt(s), 2 of 2 bad left; damaged blocks: video 360 -> 360; 3 wind(s) back, 69.8 s (winding 9.3, finding it 56.4, reading 4.2); still bad: 01:03:36:02-01:03:36:03 (2)
 retry: the deck does not come back to the end of what was read (no picture after PLAY): waiting for tape that goes on
@@ -615,7 +631,7 @@ retry: the deck does not come back to the end of what was read (no picture after
 ### The flight recorder
 
 The engine keeps the last 2 minutes of commands, answers, TRANSPORT STATE, TIME CODE and one entry per unit (time,
-key, recording time, size, HDV damage, what was done with it; no picture data). A surprise writes them to the log, at
+key, recording time, size, HDV damage, what was done with it; no picture data). What was unexpected (above) writes them to the log, at
 most 10 times in a capture, as lines that begin with `fr` (format: `marvin_flightrec.h`). Each entry is written once.
 
 ```
@@ -625,7 +641,7 @@ retry: fr 14.509999999999735 S playing
 ```
 
 From a dump to a test: `marvin_flightrec_parse()` reads the lines back (the log's prefix and other lines are skipped).
-There is no tool yet that plays them into the engine. Read what the deck did from the entries, give the simulated deck
+To play them into the engine see above; for a quirk of its own, read what the deck did from the entries, give the simulated deck
 (`tests/engine/retry_sim.h`) that behaviour, and add the test to `test_marvin_retry.c` or a quirk to
 `test_marvin_retry_decks.c`.
 

@@ -27,7 +27,7 @@
  *   fr 123.5~124.46 U 25 a dv k=90000+1 l=144000  25 units, times spread evenly from the first to the last
  *   fr 123.5~132.5 S 10 playing                   10 answers, all the same
  *   fr 123.5~124.3 T 5 90000 5*2,4,6              5 answers, and by how much each goes on from the one before
- * F, L, V and G (flags, lost units, slow play, setup) are written as their a=, b=, x=, e= and nk= words.
+ * F, L, N, V and G (flags, lost units, track numbers, slow play, setup) are written as their a=, b=, x=, e= and nk= words.
  * Then name=value or flag words for whatever else of marvin_fr_t is not zero. In a run: k=K+S[/G][@F] is a key K at unit F
  * (0), then every G units (1) going on by S; c=C@F,G*N is a clock C that goes on by 1 at unit F and then N times
  * every G units; "gopk" means the units with a key open a GOP. A line "fr + ..." holds words that did not fit.
@@ -666,7 +666,7 @@ static int head_words(entry_t *p, char **s)
     const int run = *end == '~';
     if (run ? !get_num(end + 1, &p->t1) : *end != 0) return 0;
     w = next_word(s);
-    if (!w || w[1] || !strchr("CASTUPRFLVG", w[0])) return 0;
+    if (!w || w[1] || !strchr("CASTNUPRFLVG", w[0])) return 0;
     p->e.kind = (marvin_fr_kind_t)w[0];
     if (run && !strchr("UST", (char)p->e.kind)) return 0;
     if (run || p->e.kind == MARVIN_FR_UNIT)

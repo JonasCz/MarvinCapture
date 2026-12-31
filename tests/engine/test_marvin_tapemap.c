@@ -548,6 +548,11 @@ static void test_track(void)
     m = marvin_tapemap_new(FPS, 0, FPS);
     track_fill(m, 0, 1000, 3000, 12, 0);
     track_fill(m, 1000, 2000, 0, 12, 0);
+    int32_t atn = -1;
+    int bf = -1;
+    double rate = 0;
+    CHECK(marvin_tapemap_tracks(m, 1, &p, &atn, &bf, &rate) == 2 && fabs(p - 40) < 0.5 && atn >= 0 && atn < 150 && bf == 0 && rate == 300, "where a stretch begins");
+    CHECK(marvin_tapemap_tracks(m, 2, NULL, NULL, NULL, NULL) == 2, "one that is not there");
     CHECK(track(m, 1200, 0, &p) == MARVIN_TRACK_AT && fabs(p - 44) < 0.03, "in the second only");
     CHECK(track(m, 6000, 0, &p) == MARVIN_TRACK_NONE, "in both");
     CHECK(track(m, 14000, 0, &p) == MARVIN_TRACK_AT && p < 40, "in the first only");

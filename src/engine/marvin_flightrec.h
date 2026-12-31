@@ -18,7 +18,7 @@
 
 /*
  * The retry's flight recorder: the last 2 minutes of what was sent to the deck, what it answered, and every unit that came and
- * what was decided about it. In memory, a fixed size; written to the log when the deck does something unexpected. The text can be read
+ * what was decided about it. In memory, a fixed size; written to the log when the deck does something unexpected or a section is given up. The text can be read
  * back (marvin_flightrec_parse()), so that a problem from the field becomes a unit test.
  */
 
@@ -40,7 +40,7 @@ typedef enum {
     MARVIN_FR_ANSWER = 'A',  /* a: a marvin_retry_cmd_result_t: done, refused, not answered */
     MARVIN_FR_STATE = 'S',   /* a: TRANSPORT STATE answered (marvin_retry_deck_state_t) */
     MARVIN_FR_TC = 'T',      /* key: TIME CODE answered, frames */
-    MARVIN_FR_ATN = 'N',     /* a: ABSOLUTE TRACK NUMBER answered, b: its blank flag */
+    MARVIN_FR_ATN = 'N',     /* a: ABSOLUTE TRACK NUMBER answered, b: its blank flag, + 2: of a DV frame, about one a second (a playback leaves it out) */
     MARVIN_FR_UNIT = 'U',    /* a unit (below) */
     MARVIN_FR_PLACE = 'P',   /* x: where the deck model thinks the deck is, err: give or take, s of tape */
     MARVIN_FR_RESET = 'R',   /* the 1394 bus was reset */
@@ -75,6 +75,13 @@ enum {
     MARVIN_FR_G_OK,         /* of way b: x = does it work */
     MARVIN_FR_G_V, MARVIN_FR_G_START, MARVIN_FR_G_RUN_ON, MARVIN_FR_G_PLAY, MARVIN_FR_G_MISS,  /* of way b: x mean, err spread, key count */
     MARVIN_FR_G_TC_LAG, MARVIN_FR_G_SLOW_MOVE, MARVIN_FR_G_BACK_MOVE,
+    MARVIN_FR_G_CUES,       /* x: what the deck says it can search to by itself (MARVIN_RETRY_CUE_*) */
+    MARVIN_FR_G_CUE,        /* the command that follows goes to: b a MARVIN_RETRY_CUE_*, key its value, x that place (s of tape) */
+    MARVIN_FR_G_LEAD,       /* x the lead-in, err what was too short, key how often it did */
+    MARVIN_FR_G_RUN,        /* way b ran on: x from this speed, err so far */
+    MARVIN_FR_G_PROFILE,    /* b: 32 for FF, + 16 for ahead[], + the step; x mean, err spread, key count */
+    MARVIN_FR_G_END,        /* end b of the tape is at x */
+    MARVIN_FR_G_TAPE,       /* x: marvin_dm_t.tape_x */
 };
 
 /* What was decided about a unit. */

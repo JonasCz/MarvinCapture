@@ -21,6 +21,7 @@
 #include "marvin_deckmodel.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #define START_MAX_S 7.0     /* a deck may take this long until the tape moves (Canon ZR85: 3 s), until it was measured */
@@ -305,6 +306,37 @@ double marvin_dm_lead(const marvin_dm_learned_t *l)
     return l->lead > 0 ? l->lead : MARVIN_DM_LEAD_S;
 }
 
+const char *marvin_dm_profile_text(const marvin_dm_learned_t *l, int way, char *out, size_t cap)
+{
+    size_t o = 0;
+    int any = 0;
+    out[0] = 0;
+    if (!is_reel(way))
+        return out;
+    const marvin_dm_profile_t *p = &l->profile[way == MARVIN_DM_FF];
+    for (int i = 0; i < MARVIN_DM_UPS && o < cap; i++)
+        if (p->up[i].n)
+            o += (size_t)snprintf(out + o, cap - o, "%s%g s %.0f %%", any++ ? ", " : "after it moved: ", UP_S[i], 100 * p->up[i].mean);
+    any = 0;
+    for (int i = 0; i < MARVIN_DM_NEARS && o < cap; i++)
+        if (p->ahead[i].n)
+            o += (size_t)snprintf(out + o, cap - o, "%s%g s %.0f %%", any++ ? ", " : o ? "; tape to the end ahead: " : "tape to the end ahead: ", near_s(i),
+                                  100 * p->ahead[i].mean);
+    return out;
+}
+
+const char *marvin_dm_run_text(const marvin_dm_learned_t *l, int way, char *out, size_t cap)
+{
+    const marvin_dm_way_t *w = &l->way[way];
+    size_t o = 0;
+    out[0] = 0;
+    for (int k = w->runs < MARVIN_DM_PAIRS ? w->runs : MARVIN_DM_PAIRS; k > 0 && o < cap; k--) {
+        const int i = (w->runs - k) % MARVIN_DM_PAIRS;
+        o += (size_t)snprintf(out + o, cap - o, "%s%.1f s from %.1fx", o ? ", " : "", w->run_d[i], w->run_v[i]);
+    }
+    return out;
+}
+
 void marvin_dm_lead_mended(marvin_dm_learned_t *l, double had, double too_short)
 {
     const double lead = marvin_dm_lead(l);
@@ -340,6 +372,8 @@ void marvin_dm_wind(marvin_dm_t *m, double now, int way, double from)
     m->was_v = m->l.way[way].v.n ? m->l.way[way].v.mean : 0;
     m->now_v = m->now_v_t = m->play_v = m->top_v = 0;
     m->steady = 0;
+    m->log_n = m->strays = 0;
+    m->log_step = 0.2;
     memset(&m->seen_v, 0, sizeof(m->seen_v));
     m->cmd_t = now;
     m->began_t = 0;
@@ -373,6 +407,33 @@ static double age_of(const marvin_dm_t *m, double now)
     return now - m->fix_t;
 }
 
+static int stray(marvin_dm_t *m, double pos, marvin_dm_source_t src)
+{
+    m->strays++;
+    m->stray_x = pos;
+    m->stray_src = src;
+    return 0;
+}
+
+static void log_place(marvin_dm_t *m, double t, double pos, marvin_dm_source_t src)
+{
+    const double at = t - m->cmd_t;
+    if (m->log_n && at - m->log_t[m->log_n - 1] < m->log_step)
+        return;
+    if (m->log_n == MARVIN_DM_LOGGED) {
+        for (int i = 1; 2 * i < MARVIN_DM_LOGGED; i++) {
+            m->log_t[i] = m->log_t[2 * i];
+            m->log_x[i] = m->log_x[2 * i];
+            m->log_src[i] = m->log_src[2 * i];
+        }
+        m->log_n = MARVIN_DM_LOGGED / 2;
+        m->log_step *= 2;
+    }
+    m->log_t[m->log_n] = at;
+    m->log_x[m->log_n] = pos;
+    m->log_src[m->log_n++] = src;
+}
+
 int marvin_dm_seen(marvin_dm_t *m, double now, double t, double pos, marvin_dm_source_t src)
 {
     if (!m->winding || m->played || t < m->cmd_t || m->distrust[src] >= 2)
@@ -386,7 +447,7 @@ int marvin_dm_seen(marvin_dm_t *m, double now, double t, double pos, marvin_dm_s
     const double guess = is_search(m->way) ? 10.0 : 25.0;     /* (a DSR-1500 does 128x) */
     const double v_max = fmin(V_MAX, 6 * (w->v.n ? fmax(w->v.mean, guess) : guess) / m->tape_x);
     if (gone > v_max * (t - m->cmd_t) + 5)
-        return 0;
+        return stray(m, pos, src);
     /* a last place that nothing has confirmed for a while may have been the wrong one: begin again with this one */
     const int stale = m->fixes && now - m->fix_t > FRESH_S + m->l.tc_lag.mean;
     if (!m->fixes) {
@@ -401,7 +462,7 @@ int marvin_dm_seen(marvin_dm_t *m, double now, double t, double pos, marvin_dm_s
             return 0;
         if (step < -MOVED_S || step > v_max * fmax(0, t - m->fix_t) + 5) {
             if (!stale)
-                return 0;       /* a stray */
+                return stray(m, pos, src);
             m->fix0_t = t;
             m->fix0_pos = pos;
         } else if (t - m->fix0_t >= 0.4) {
@@ -439,6 +500,7 @@ int marvin_dm_seen(marvin_dm_t *m, double now, double t, double pos, marvin_dm_s
     m->fix_t = t;
     m->fix_pos = pos;
     m->fix_src = src;
+    log_place(m, t, pos, src);
     m->fixes++;
     return 1;
 }

@@ -290,6 +290,18 @@ double marvin_tapemap_track_rate(const marvin_tapemap_t *m)
     return m->track_n ? m->track[m->track_n - 1].rate : 0;
 }
 
+int marvin_tapemap_tracks(const marvin_tapemap_t *m, int i, double *pos, int32_t *atn, int *bf, double *rate)
+{
+    if (i >= 0 && i < m->track_n) {
+        const track_run_t *t = &m->track[i];
+        if (pos) *pos = t->pos0;
+        if (atn) *atn = t->atn0;
+        if (bf) *bf = t->bf;
+        if (rate) *rate = t->rate;
+    }
+    return m->track_n;
+}
+
 marvin_track_t marvin_tapemap_by_track(const marvin_tapemap_t *m, int32_t atn, int bf, double *pos)
 {
     int found = 0, same = 0;

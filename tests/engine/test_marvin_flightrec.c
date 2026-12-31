@@ -129,13 +129,13 @@ static int64_t rnd64(void)
 /* any field, any value */
 static void wild(marvin_fr_t *e)
 {
-    static const marvin_fr_kind_t kinds[] = { MARVIN_FR_COMMAND, MARVIN_FR_ANSWER, MARVIN_FR_STATE, MARVIN_FR_TC, MARVIN_FR_UNIT,
+    static const marvin_fr_kind_t kinds[] = { MARVIN_FR_COMMAND, MARVIN_FR_ANSWER, MARVIN_FR_STATE, MARVIN_FR_TC, MARVIN_FR_ATN, MARVIN_FR_UNIT,
                                            MARVIN_FR_PLACE, MARVIN_FR_RESET, MARVIN_FR_FLAGS, MARVIN_FR_LOST, MARVIN_FR_SLOW, MARVIN_FR_SETUP };
     static const marvin_fr_fate_t fates[] = { 0, MARVIN_FR_TAPE, MARVIN_FR_ASIDE, MARVIN_FR_DROPPED, MARVIN_FR_MERGED };
     const double t = e->t;
     memset(e, 0, sizeof *e);
     e->t = t;
-    e->kind = kinds[rnd(11)];
+    e->kind = kinds[rnd(sizeof kinds / sizeof *kinds)];
 #define SOME(x, v) if (rnd(3) == 0) e->x = (v)
     SOME(a, (int)rnd(12) - 3);
     SOME(b, rnd(8) ? (int)rnd(256) : -(int)rnd(100000));
