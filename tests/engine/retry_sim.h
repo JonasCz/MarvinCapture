@@ -25,6 +25,7 @@
 
 #include "marvin_playdir.h"
 #include "marvin_retry.h"
+#include "marvin_retry_priv.h"  /* (read only: where the engine aims) */
 #include "dv_error.h"
 #include "dv_audio.h"
 #include "dv_subcode.h"
@@ -179,6 +180,33 @@ typedef struct {
                                    bars without a timecode. Taken from the engine as the session does it (marvin_playdir) */
     double end_rewind_s;        /* the camera rewinds by itself, this long after the tape's end, and stops at the start; the
                                    session keeps its pictures out, so nothing comes (0: it plays on) */
+
+    /* ---- the cassette ("place" decks). cass_s 0: none, the tape ends where its frames do and winds at one speed. Tape is measured in
+     * seconds at SP speed (s of tape); wind speeds are of the tape, so x real time they differ by recording mode ---- */
+    double cass_s;              /* its length */
+    double place_s;             /* frame 0 is so far from its start; after the last frame it is blank */
+    int front;                  /* so many frames before frame 0 are recorded too, numbered -1, -2, ... (tape_front()): of the same recording, or,
+                                   with nrec, of an earlier one from 00:00:00:00 on. What is before them is blank */
+    double per_s;               /* s of tape for a second of the recording: SP 1, LP 1/1.5, DVCAM 1.5 */
+    int zone_ends;              /* REW and FF are slower near the start (1), the end (2) of the tape */
+    int zone_steps;             /* 0: a ramp, else so many steps */
+    int zone_nearing;           /* only on the way to that end, not away from it */
+    double zone_s, zone_min;    /* within so much tape; down to this share of the speed */
+    double slope[2];            /* FF, REW: the speed changes by this share from the tape's start to its end, the middle as set */
+    int up_n;                   /* a wind starts in steps: */
+    double up_s[2], up_f[2];    /* until so long after the tape moved, at this share of the speed (Canon MV890, HV10: 3 s at 12x, then 30x) */
+    int run_scale;              /* run_on goes with the speed of REW / FF at PLAY */
+
+    /* ---- the absolute track number. On the tape, so it belongs to the frame ---- */
+    int atn_step;               /* tracks a frame: SP 12 (300/s), LP 8, DVCAM 18; 0: the tape has none */
+    int atn_frames, atn_deck;   /* it is in the DV frames; the deck answers ABSOLUTE TRACK NUMBER */
+    int64_t atn_base[REC_MAX];  /* the number at the beginning of each recording ... */
+    int atn_bf[REC_MAX];        /* ... and its flag: 1 = no discontinuity since the tape's start, or so it says */
+    int atn_const;              /* all are atn_base[0] */
+    double atn_junk_p;          /* now and then one is garbage */
+    double atn_lag;             /* the deck's answer is of this long ago */
+    double atn_freeze_s;        /* ... and stays at what it said then (0: never) */
+    int atn_play_only;          /* ... and there is none while it winds or searches */
 } tape_t;
 
 #define TAPE_SLACK 512          /* frames after the tape's end (grow) */
@@ -191,8 +219,11 @@ static int tape_rec(const tape_t *t, int k)
     return i;
 }
 
+#define DAY (INT64_C(24) * 3600 * 25)
 static int64_t tape_key(const tape_t *t, int k)
 {
+    if (k < 0)
+        return t->nrec ? k + t->front : (KEY_BASE + k + DAY) % DAY;
     if (t->nrec)
         return k - t->rec_at[tape_rec(t, k)];
     return KEY_BASE + k + (t->key_jump_at && k >= t->key_jump_at ? t->key_jump : 0);
@@ -200,11 +231,11 @@ static int64_t tape_key(const tape_t *t, int k)
 
 static int64_t tape_clock(const tape_t *t, int k, double now)
 {
-    const int rec = tape_rec(t, k), reset = t->clock_reset_at && k >= t->clock_reset_at;
+    const int rec = k < 0 && t->nrec ? -1 : tape_rec(t, k), reset = t->clock_reset_at && k >= t->clock_reset_at;
     if (t->clock == CLOCK_STUCK)
         return 1000000;
     if (t->clock == CLOCK_RESETS || reset)
-        return 1000000 + (k - (reset ? t->clock_reset_at : t->nrec ? t->rec_at[rec] : 0)) / 25;
+        return 1000000 + (k - (reset ? t->clock_reset_at : rec < 0 ? -t->front : t->nrec ? t->rec_at[rec] : 0)) / 25;
     return 1000000 + (t->clock == CLOCK_NOW ? (int)now : k / 25) + (t->clock_jump_at && k >= t->clock_jump_at ? 3600 : 0) + (int64_t)rec * 86400;
 }
 
@@ -215,11 +246,90 @@ static int64_t tape_clock(const tape_t *t, int k, double now)
 static int64_t hdv_dts(const tape_t *t, int k)
 {
     int64_t v = DTS_BASE + (int64_t)k * 3600;
-    if (t->nrec) {
+    if (t->nrec && k >= 0) {
         const int i = tape_rec(t, k);
         v = t->rec_dts[i] + (int64_t)(k - t->rec_at[i]) * 3600;
     }
     return (v + t->dts_add) & DTS_MASK;
+}
+
+/* ---- the cassette */
+
+static double tape_first(const tape_t *t) { return t->cass_s > 0 ? -t->place_s / t->per_s * FPS : 0; }
+/* (what a re-read finds after the end grows: there is always some blank after it) */
+#define BLANK_MIN_S 3.5
+static double tape_last(const tape_t *t)
+{
+    const double end = t->n + t->extra;
+    return t->cass_s > 0 ? fmax(end + BLANK_MIN_S * FPS, (t->cass_s - t->place_s) / t->per_s * FPS) : end;
+}
+
+/* The speed of REW / FF at frame p, `since` seconds after the tape moved, against the middle speed at SP. */
+static double wind_factor(const tape_t *t, double p, int back, double since)
+{
+    const double x = t->place_s + p / FPS * t->per_s;
+    double f = 1;
+    for (int end = 0; end < 2; end++) {
+        const double off = fmax(0, end ? t->cass_s - x : x) / (t->zone_s > 0 ? t->zone_s : 1);     /* 0 at the end, 1 where the zone begins */
+        if (!(t->zone_ends >> end & 1) || off >= 1 || (t->zone_nearing && back == end))
+            continue;
+        const double deep = t->zone_steps ? ceil((1 - off) * t->zone_steps) / t->zone_steps : 1 - off;
+        f = fmin(f, 1 - (1 - t->zone_min) * deep);
+    }
+    for (int i = t->up_n - 1; i >= 0; i--)
+        if (since < t->up_s[i])
+            f = fmin(f, t->up_f[i]);
+    return f * (1 + t->slope[back] * (x / t->cass_s - 0.5)) / t->per_s;
+}
+
+/* ---- the absolute track number */
+
+#define ATN_NONE (-1)       /* no information: all ones on the tape */
+#define ATN_MASK 0x7fffff
+
+/* The number of frame k's first track. */
+static int64_t tape_atn(const tape_t *t, int k, int *bf)
+{
+    *bf = 1;
+    if (!t->atn_step || k < -t->front || k >= t->n + t->extra || t->blank[k])
+        return ATN_NONE;
+    if (k < 0 && !t->atn_const)     /* recorded from the tape's start on */
+        return ((int64_t)(t->place_s / t->per_s * FPS * t->atn_step) + (int64_t)k * t->atn_step) & ATN_MASK;
+    const int i = tape_rec(t, k);
+    *bf = t->atn_bf[i];
+    return t->atn_const ? t->atn_base[0] : (t->atn_base[i] + (int64_t)(k - t->rec_at[i]) * t->atn_step) & ATN_MASK;
+}
+
+/* Into the subcode sync blocks' ID bytes (IEC 61834-2, figures 42 and 43): one number for each DIF sequence, four times. Bit i of lost: sequence
+ * i has none. */
+static void put_atn(uint8_t *f, int64_t atn, int bf, int step, unsigned lost)
+{
+    for (int si = 0; si < NSEQ; si++) {
+        const uint32_t v = atn < 0 || (lost >> si & 1) ? 0xffffff : (uint32_t)((atn + si * step / NSEQ) & ATN_MASK) << 1 | (uint32_t)(bf != 0);
+        for (int sync = 0; sync < 12; sync++) {
+            uint8_t *p = f + si * DV_SEQ_SIZE + (1 + sync / 6) * 80 + 3 + sync % 6 * 8;
+            const unsigned b = v >> (8 * (sync % 3)) & 0xff;
+            /* FR, then no index, skip, photo marks; or the application ID, 0 */
+            const unsigned id = (si < NSEQ / 2 ? 8u : 0u) | (sync == 0 || sync == 6 || sync == 11 ? 0u : 7u);
+            p[0] = (uint8_t)(id << 4 | b >> 4);
+            p[1] = (uint8_t)((b & 15) << 4 | (unsigned)sync);
+            p[2] = 0xff;
+        }
+    }
+}
+
+/* The number of a frame's sequence, read as a parser does; ATN_NONE: no information, or the four copies differ. */
+static int64_t get_atn(const uint8_t *f, int si, int *bf)
+{
+    uint32_t v[4] = { 0, 0, 0, 0 };
+    for (int sync = 0; sync < 12; sync++) {
+        const uint8_t *p = f + si * DV_SEQ_SIZE + (1 + sync / 6) * 80 + 3 + sync % 6 * 8;
+        if ((p[1] & 15) != sync)
+            return ATN_NONE;
+        v[sync / 3] |= (uint32_t)((p[0] & 15) << 4 | p[1] >> 4) << (8 * (sync % 3));
+    }
+    *bf = (int)(v[0] & 1);
+    return v[0] == 0xffffff || v[1] != v[0] || v[2] != v[0] || v[3] != v[0] ? ATN_NONE : (int64_t)(v[0] >> 1);
 }
 
 typedef struct {
@@ -264,14 +374,39 @@ static tape_t *tape_new(int n, int hdv)
     return t;
 }
 
+/* The arrays with an element for each frame: from -front on. */
+static void tape_arrays(tape_t *t, void **a[11], size_t size[11])
+{
+    void **const all[11] = { (void **)&t->perm, (void **)&t->lost1, (void **)&t->notc, (void **)&t->notc2, (void **)&t->slow_only, (void **)&t->needs,
+                             (void **)&t->got, (void **)&t->blank, (void **)&t->still, (void **)&t->trans, (void **)&t->reads };
+    for (int i = 0; i < 11; i++) {
+        a[i] = all[i];
+        size[i] = i < 9 ? 1 : sizeof(int);
+    }
+}
+
+/* Records `front` frames before frame 0. */
+__attribute__((unused)) static void tape_front(tape_t *t, int front)
+{
+    void **a[11];
+    size_t size[11];
+    tape_arrays(t, a, size);
+    for (int i = 0; i < 11; i++) {
+        char *with = calloc((size_t)(front + t->n + TAPE_SLACK), size[i]);
+        memcpy(with + (size_t)front * size[i], *a[i], (size_t)(t->n + TAPE_SLACK) * size[i]);
+        free(*a[i]);
+        *a[i] = with + (size_t)front * size[i];
+    }
+    t->front = front;
+}
+
 static void tape_free(tape_t *t)
 {
-    free(t->perm); free(t->trans); free(t->lost1); free(t->notc); free(t->notc2); free(t->reads);
-    free(t->slow_only);
-    free(t->needs);
-    free(t->blank);
-    free(t->still);
-    free(t->got);
+    void **a[11];
+    size_t size[11];
+    tape_arrays(t, a, size);
+    for (int i = 0; i < 11; i++)
+        free((char *)*a[i] - (size_t)t->front * size[i]);
     free(t);
 }
 
@@ -304,6 +439,7 @@ static void make_dv(uint8_t *f, int k, int damaged)
             }
         }
     }
+    put_atn(f, ATN_NONE, 1, 0, 0);
 }
 
 #define SEARCH_MARK 0x5A
@@ -326,12 +462,12 @@ static void make_still(uint8_t *f)
 }
 
 /* A DV search picture as decks make it (Canon MV890): whole blocks of the tape, from about 1.4 s of it. */
-static void make_mosaic(uint8_t *f, int k)
+static void make_mosaic(uint8_t *f, int k, int first)
 {
     for (unsigned i = 0; i < NSEQ * 150; i++)
         if (is_video(i % 150) && i != 7) {
             const int from = k - (int)((i / 3) % 5) * 7;
-            put_number(f + i * 80, from < 0 ? 0 : from);
+            put_number(f + i * 80, from < first ? first : from);
         }
 }
 
@@ -443,6 +579,22 @@ static int dv_damaged(const uint8_t *f, size_t len)
     return g_reenc ? e.video_err > 0 || (g_strict && e.audio_error) : e.frame_error;
 }
 
+static const tape_t *g_atn_tape;    /* the track numbers of the frames that came out: as on the tape, none, others */
+static int g_atn_right, g_atn_none, g_atn_wrong;
+static void check_atn(const uint8_t *f, int k)
+{
+    for (int si = 0; si < NSEQ; si++) {
+        int bf, is_bf;
+        const int64_t is = tape_atn(g_atn_tape, k, &is_bf), n = get_atn(f, si, &bf);
+        if (n == ATN_NONE)
+            g_atn_none++;
+        else if (is != ATN_NONE && n == ((is + si * g_atn_tape->atn_step / NSEQ) & ATN_MASK) && bf == is_bf)
+            g_atn_right++;
+        else
+            g_atn_wrong++;
+    }
+}
+
 static int g_dropouts;
 static int g_foreign;       /* (strict) frames of blocks of different frames that came out: a search picture, or a bad mend */
 static void on_release(void *user, uint8_t *data, size_t len, const void *meta, unsigned read, int mended)
@@ -461,6 +613,8 @@ static void on_release(void *user, uint8_t *data, size_t len, const void *meta, 
         o->bad[o->n] = dv_damaged(data, len);
         if (g_sound && !o->bad[o->n])
             check_sound(data, k);
+        if (g_atn_tape && g_atn_tape->atn_frames)
+            check_atn(data, k);
     } else {
         const int number = (data[5] << 24) | (data[6] << 16) | (data[7] << 8) | data[8];
         CHECK(number == k || number == STILL_NUMBER,
@@ -548,6 +702,10 @@ typedef struct {
     int gap;                    /* HDV: a unit was lost that way: the next one says so */
     int rewinding;              /* the camera rewinds by itself (tape_t.end_rewind_s) */
     int engine_wind;            /* the engine's last command was one that winds back */
+    unsigned arng;              /* the chances of the track numbers: of their own */
+    double atn_next, atn_until; /* ABSOLUTE TRACK NUMBER: next asked, its answer good until */
+    int64_t atn_said, atn_last;
+    int atn_said_bf, atn_frozen;
 } deck_t;
 
 typedef struct {
@@ -571,6 +729,40 @@ static int g_furthest;              /* the last frame of the tape the deck ever 
 static double g_end_s;              /* when it ended */
 static const marvin_retry_learned_t *g_learned_in;
 
+/* The wind landings of the last run(), by the simulator's position, not by what the engine takes it for. */
+typedef struct {
+    double *err;                /* s after the aim (before it: negative) */
+    int n, cap;
+    int late;                   /* so many after the place the read had to begin before */
+} landings_t;
+static landings_t g_landings;
+static int g_giveups;               /* sections given up in the last run() ... */
+static int g_dropped;               /* ... and how often the saved values were dropped */
+static int g_atn_told;              /* ticks with an ABSOLUTE TRACK NUMBER answer in it */
+
+static void landings_add(landings_t *l, double err)
+{
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 256;
+        l->err = realloc(l->err, (size_t)l->cap * sizeof(double));
+    }
+    l->err[l->n++] = err;
+}
+
+/* The frame at the engine's tape position x, by the held unit nearest to it. */
+static int true_frame(const marvin_retry_t *r, double x, double *k)
+{
+    double best = 1e18;
+    for (int i = 0; i < r->n; i++) {
+        const slot_t *s = r->s[i];
+        if (!s->n || !s->u[0].meta || *(const int *)s->u[0].meta == JUNK || fabs(s->pos - x) >= best)
+            continue;
+        best = fabs(s->pos - x);
+        *k = *(const int *)s->u[0].meta + (x - s->pos) * FPS;
+    }
+    return best < 1e18;
+}
+
 /* The log of the last run() (and all of it on stdout with MARVIN_TEST_LOG set). */
 static char g_log[2000000];
 static size_t g_log_n;
@@ -579,6 +771,8 @@ static void on_log(void *user, const char *line)
     (void)user;
     size_t n = strlen(line);
     CHECK(n && n <= 400 && line[n - 1] == '\n' && !strstr(line, "nan") && !strstr(line, "inf"), "log: a whole line");
+    g_giveups += !strncmp(line, "retry: section ", 15) && strstr(line, ": given up (") != NULL;
+    g_dropped += strstr(line, "they are dropped, all is measured afresh") != NULL;
     if (getenv("MARVIN_TEST_LOG"))
         fputs(line, stdout);
     if (g_log_n + n < sizeof(g_log)) {
@@ -602,6 +796,12 @@ static double chance(deck_t *d)
     return (d->rng >> 8 & 0xffff) / 65536.0;
 }
 
+static double atn_chance(deck_t *d)
+{
+    d->arng = d->arng * 1103515245u + 12345u;
+    return (d->arng >> 8 & 0xffff) / 65536.0;
+}
+
 static int is_back(int state) { return state == DECK_REW || state == DECK_SEARCH; }
 static int is_fwd(int state) { return state == DECK_FWD || state == DECK_FF; }
 static int is_wind(int state) { return is_back(state) || is_fwd(state); }
@@ -612,6 +812,19 @@ static int search_fwd_index(unsigned op)
         if (marvin_retry_search_fwd_op(i) == op)
             return i;
     return -1;
+}
+
+/* How fast it winds, x real time. */
+static double wind_speed(const tape_t *t, const deck_t *d, double now)
+{
+    double v = d->state == DECK_SEARCH ? t->search_rate : d->state == DECK_REW ? t->rate
+             : d->state == DECK_FWD ? (t->fwd_rate > 0 ? t->fwd_rate : t->search_rate)
+             : t->ff_rate > 0 ? t->ff_rate : t->rate;
+    if (t->ramp_s > 0 && now - d->moving_t < t->ramp_s)
+        v *= 0.1 + 0.9 * (now - d->moving_t) / t->ramp_s;
+    if (t->cass_s > 0 && (d->state == DECK_REW || d->state == DECK_FF))
+        v *= wind_factor(t, d->p, d->state == DECK_REW, now - d->moving_t);
+    return v;
 }
 
 /* The deck takes a command. */
@@ -703,9 +916,12 @@ static void deck_cmd(const tape_t *t, deck_t *d, const cmd_t *c, double now, inf
             d->brake_at = now + coast;
         } else if (wind && t->run_on > 0) {
             /* the pictures the engine sees are DELIVERY_S old */
-            const double run = FPS * (now - d->moving_t < 0.3 ? t->run_on_young : t->run_on);
+            double run = FPS * (now - d->moving_t < 0.3 ? t->run_on_young : t->run_on);
+            if (t->run_scale && (d->state == DECK_REW || d->state == DECK_FF))
+                run *= wind_speed(t, d, now) / (d->state == DECK_FF && t->ff_rate > 0 ? t->ff_rate : t->rate);
+            const double first = tape_first(t), end = tape_last(t);
             d->p += is_back(d->state) ? -run : run;
-            d->p = d->p < 0 ? 0 : d->p > t->n + t->extra && is_fwd(d->state) ? t->n + t->extra : d->p;
+            d->p = d->p < first ? first : d->p > end && is_fwd(d->state) ? end : d->p;
             d->state = DECK_STOP;
         } else if (wind) {
             d->state = DECK_STOP;
@@ -801,6 +1017,13 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
     d.stuck = t->stuck_play;
     d.ignore_search_play = t->ignore_search_play;
     d.poll_t = 0.5;
+    d.arng = t->seed * 3266489917u + 777u;
+    g_giveups = g_dropped = g_atn_told = 0;
+    g_atn_right = g_atn_none = g_atn_wrong = 0;
+    g_atn_tape = t;
+    g_landings.n = g_landings.late = 0;
+    double aim = 0, before = 0;     /* of the wind running, frames: where to land, what the read has to begin before */
+    int aiming = 0;                 /* 1: they are known, 2: and PLAY went out */
     marvin_playdir_t playdir;
     marvin_playdir_reset(&playdir);
     cmd_t pend;
@@ -857,6 +1080,11 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                 d.trick_n = 0;
             }
             if (d.state == 1) {
+                if (aiming == 2 && d.wound) {
+                    landings_add(&g_landings, (d.p - fmax(aim, tape_first(t))) / FPS);     /* (none can be before the tape's start) */
+                    g_landings.late += d.p > before;
+                    aiming = 0;
+                }
                 d.next = (int)ceil(d.p);
                 d.played_t = now;
                 d.conceal = t->conceal_play;
@@ -901,7 +1129,7 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
             d.p += FPS * dt * (!d.slow ? 1.0 : t->modes ? t->mode_rate[d.mode] : t->slow_rate);
             while (d.next <= (int)floor(d.p)) {
                 int k = d.next++;
-                if (k < 0 || k >= t->n + t->extra)
+                if (k < -t->front || k >= t->n + t->extra)
                     continue;
                 if (k >= d.furthest)
                     d.furthest = k + 1;
@@ -964,24 +1192,21 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                 d.slow_at = d.normal_at = 0;
                 d.move_until = now + 1.5;
             }
-            if (t->strict && d.p > t->n + t->extra + 30 * FPS && d.want == DECK_PLAY) {   /* the tape runs out */
-                d.p = t->n + t->extra + 30 * FPS;
+            const double out = t->cass_s > 0 ? tape_last(t) : t->n + t->extra + 30 * FPS;
+            if (t->strict && d.p > out && d.want == DECK_PLAY) {   /* the tape runs out */
+                d.p = out;
                 d.state = d.want = DECK_STOP;
                 d.slow = 0;
             }
         } else if (is_wind(d.state)) {
-            double before = d.p;
+            const double was = d.p, first = tape_first(t), end = tape_last(t);
             const int back = is_back(d.state);
-            double v = d.state == DECK_SEARCH ? t->search_rate : d.state == DECK_REW ? t->rate
-                     : d.state == DECK_FWD ? (t->fwd_rate > 0 ? t->fwd_rate : t->search_rate)
-                     : t->ff_rate > 0 ? t->ff_rate : t->rate;
-            if (t->ramp_s > 0 && now - d.moving_t < t->ramp_s)
-                v *= 0.1 + 0.9 * (now - d.moving_t) / t->ramp_s;
+            const double v = wind_speed(t, &d, now);
             d.p += (back ? -v : v) * FPS * dt;
             if ((d.state == DECK_SEARCH || d.state == DECK_FWD) && t->search_pics && now - d.search_emit >= 1.0 / FPS) {
                 /* a search picture: the frame under the heads, not a read of it */
-                int k = (int)floor(before);
-                if (k >= 0 && k < t->n && !t->blank[k]) {
+                int k = (int)floor(was);
+                if (k >= -t->front && k < t->n && !t->blank[k]) {
                     inflight_t *f = &q[qt++ % 4096];
                     f->at = now + deliver;
                     f->k = k;
@@ -998,14 +1223,14 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                     d.search_emit = now;
                 }
             }
-            if (back && d.p <= 0) {
-                d.p = 0;
+            if (back && d.p <= first) {
+                d.p = first;
                 d.state = DECK_STOP;
                 if (d.want != DECK_PLAY)    /* a PLAY given while it wound on still plays */
                     d.want = DECK_STOP;
                 d.at_start = 1;
-            } else if (!back && d.p >= t->n + t->extra) {
-                d.p = t->n + t->extra;
+            } else if (!back && d.p >= end) {
+                d.p = end;
                 d.state = DECK_STOP;
                 if (d.want != DECK_PLAY)
                     d.want = DECK_STOP;
@@ -1028,7 +1253,7 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
             d.trick_t = now;
         }
         if (t->freeze && !is_wind(d.state) && now - d.sent_t >= 1.0 / FPS - 1e-9 && qt > 0 &&
-            (d.state == DECK_STOP || d.p >= t->n + t->extra || (d.p >= 0 && t->blank[(int)d.p]))) {
+            (d.state == DECK_STOP || d.p >= t->n + t->extra || d.p < -t->front || t->blank[(int)floor(d.p)])) {
             inflight_t *f = &q[qt++ % 4096];
             memset(f, 0, sizeof(*f));
             f->at = now + deliver;
@@ -1060,7 +1285,7 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                     if (t->still[k])
                         make_still(frame);
                     if (f->pic && t->strict && !t->still[k])
-                        make_mosaic(frame, k);
+                        make_mosaic(frame, k, -t->front);
                     if (t->sound) {
                         static const int none[2];
                         put_sound(frame, k, t->sound, f->slow ? t->late : none, dam);
@@ -1075,6 +1300,14 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                         for (unsigned i = 0; i < NSEQ * 150; i++)
                             if (i % 150 >= 6 && (i % 150 - 6) % 16)
                                 frame[i * 80 + 3] = 0x70;
+                    }
+                    if (t->atn_frames && t->atn_step) {
+                        int bf = 1;
+                        int64_t atn = f->drop == 2 || f->frozen > 1 ? ATN_NONE : tape_atn(t, f->drop ? f->old : k, &bf);
+                        if (atn != ATN_NONE && t->atn_junk_p > 0 && atn_chance(&d) < t->atn_junk_p)
+                            atn = (int64_t)(atn_chance(&d) * ATN_MASK);
+                        /* a damaged frame lost some of them, or all where its timecode is gone too */
+                        put_atn(frame, atn, bf, t->atn_step, !dam ? 0 : t->notc[k] ? ~0u : (unsigned)(k * 7 + t->reads[k]) * 2654435761u >> 16);
                     }
                     u.data = frame;
                     u.len = FRAME_LEN;
@@ -1127,7 +1360,7 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                     }
                 }
                 marvin_retry_push(r, now, &u);
-                if (k >= 0 && k < t->n + t->extra && !f->pic)
+                if (k >= -t->front && k < t->n + t->extra && !f->pic)
                     t->got[k] = 1;
             }
         }
@@ -1172,9 +1405,11 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
             const int at = (int)floor(d.hist[(d.hn - 1 - (lag < d.hn ? lag : d.hn - 1)) & 1023]);
             dk.tc_frames = tape_key(t, at);
             if (t->tc_counter)
-                dk.tc_frames = 4321 + at;
-            if (t->strict && at >= 0 && at < t->n && t->blank[at])
+                dk.tc_frames = 4321 + at - (int64_t)tape_first(t);
+            if (t->strict && at >= -t->front && at < t->n && t->blank[at])
                 dk.tc_valid = 0;
+            if (t->cass_s > 0 && (at < -t->front || at >= t->n + t->extra) && !t->tc_counter)
+                dk.tc_valid = 0;        /* blank */
             if (t->tc_freeze_s > 0 && now >= t->tc_freeze_s) {
                 if (!d.tc_frozen) {
                     d.tc_frozen = 1;
@@ -1190,9 +1425,36 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                 tc_said = dk.tc_frames;
                 tc_until = now + 1.5;
                 tc_next = now + 0.4;
+                d.atn_next = fmax(d.atn_next, now + 0.2);
             }
             dk.tc_valid = now < tc_until;
             dk.tc_frames = tc_said;
+        }
+        if (t->atn_deck) {      /* ABSOLUTE TRACK NUMBER in turn with TIME CODE: between two of its polls; once a second while it plays */
+            const int lag = (int)(t->atn_lag / dt);
+            int bf;
+            int64_t atn = tape_atn(t, (int)floor(d.hist[(d.hn - 1 - (lag < d.hn ? lag : d.hn - 1)) & 1023]), &bf);
+            if (t->atn_play_only && is_wind(d.state))
+                atn = ATN_NONE;
+            if (atn != ATN_NONE && t->atn_freeze_s > 0 && now >= t->atn_freeze_s) {
+                if (!d.atn_frozen) {
+                    d.atn_frozen = 1;
+                    d.atn_last = atn;
+                }
+                atn = d.atn_last;
+            }
+            if (atn != ATN_NONE && now >= d.atn_next) {
+                if (t->atn_junk_p > 0 && atn_chance(&d) < t->atn_junk_p)
+                    atn = (int64_t)(atn_chance(&d) * ATN_MASK);
+                d.atn_said = atn;
+                d.atn_said_bf = bf;
+                d.atn_until = now + 1.5;
+                d.atn_next = now + (winds_now && marvin_retry_busy(r) ? 0.4 : 1.0);
+            }
+            dk.atn_valid = now < d.atn_until;
+            dk.atn = d.atn_said;
+            dk.atn_bf = d.atn_said_bf;
+            g_atn_told += dk.atn_valid;
         }
         dk.winding = t->says_winding && is_back(d.state) && now - d.moving_t > 1.0;
         if (t->early_state && (d.want == DECK_SEARCH || (t->strict && d.want == DECK_REW)) && now - d.rew_t > 0.5)
@@ -1258,6 +1520,10 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
             if (t->play_unanswered && a == MARVIN_RETRY_ACT_PLAY && winds_now)
                 fail_t = now + 3.0;
             winds_now = wind;
+            if (wind)
+                aiming = true_frame(r, r->aim, &aim) && true_frame(r, r->aim + r->preroll, &before);
+            else if (a == MARVIN_RETRY_ACT_PLAY && aiming)
+                aiming = 2;
             if (d.dead) {
                 if (t->seed & 1)
                     d.failed = MARVIN_RETRY_CMD_NO_ANSWER;
@@ -1306,6 +1572,7 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
     marvin_retry_get_stats(r, st);
     marvin_retry_get_learned(r, &g_learned);
     marvin_retry_free(r);
+    g_atn_tape = NULL;
     free(frame);
 }
 

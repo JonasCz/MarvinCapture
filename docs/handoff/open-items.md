@@ -88,7 +88,18 @@ The retry of bad sections was rebuilt after [retry-deck-model.md](retry-deck-mod
 - HDV: where another recording begins whose clock is up to 10 minutes ahead, right after a re-read, the difference is
   reported as missing though nothing is.
 - `marvin_retry_cfg_t.gentle` (wear counts three times) is in the engine; no option offers it.
-- The deck model is kept per session, not stored per camera.
+- The deck model has one speed per way of winding: slower winds near the tape's ends, the slow start of a wind and the ABSOLUTE TRACK
+  NUMBER are not used yet. Baseline of the engine of 2026-12-31 to measure that against, on whole cassettes
+  ([retry.md](../retry.md#random-decks-on-a-whole-cassette)), hostile decks left out:
+
+  | Seeds | Decks | Fail | Gave up a section | Landed late | Landing error, median / 90 % (s) | Saved values dropped |
+  |---|---|---|---|---|---|---|
+  | `place` 0-3999 (to tune with) | 3502 | 7.8 % | 17.2 % | 7.7 % | 5.7 / 13.2 | |
+  | `place` 20000-23999 (to judge with) | 3499 | 8.3 % | 18.3 % | 7.7 % | 5.8 / 14.0 | |
+  | `series` 0-999, three tapes each | 2631 | 7.0 % | 17.5 % | 7.5 % | 4.6 / 9.7 | 12.5 % of 2nd and 3rd tapes |
+  | `series` 20000-20999, three tapes each | 2622 | 7.2 % | 17.6 % | 7.4 % | 4.5 / 10.3 | 12.6 % of 2nd and 3rd tapes |
+
+  Dropped wrongly: it is the same deck on all three tapes. The landing errors are the medians over the decks of each deck's own median and 90 % value.
 - **Random decks that still fail** (`test_marvin_retry_decks 1 SEED` shows one), of the seeds 0-3999 and 20000-20799: 26, where the
   engine of before 2026-12-30 had 61 (0-1023: 13 -> 7, 1024-3999: 38 -> 15, 20000-20799: 10 -> 4).
   - 177 (DV slow, does things by itself): 2 frames missing at a cut between two recordings that both start at 00:00:00:00. Not reported.

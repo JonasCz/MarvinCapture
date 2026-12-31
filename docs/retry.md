@@ -614,8 +614,8 @@ dvrescue's dvmerge; see `dv_error.h`):
 The camera's name is read from its configuration ROM at bring-up (`p1394_read_identity()`: vendor and
 model textual leaves, IEEE company and model id) and logged
 (`dvlink: source node 1, Canon HV20; channel 63 ...`); the status carries it
-(`camera_name`), the retry tooltip shows it. The deck model is kept while the device is open and the camera
-is the same; it is not stored per model.
+(`camera_name`), the retry tooltip shows it. What was learned about the deck is kept in `cameras.ini`
+([The deck model](#the-deck-model)).
 
 ## Testing
 
@@ -623,6 +623,7 @@ is the same; it is not stored per model.
 |---|---|
 | `test_marvin_retry` | cases of its own on the simulated tape and deck. ctest: 9 shards (`shard I 9`); `decks N [FIRST [WAIT [1]]]`: N random HDV decks, with a set wait in s, 1: none sends the same data twice |
 | `test_marvin_retry_decks` | random decks, DV, DV slow and HDV. ctest: 16 shards of 4 decks (seeds 0-63), and between them the seeds in `AGAIN` (in the test): decks that once lost tape, at least one for each cause |
+| `test_marvin_retry_physics` | the simulated deck itself: wind speeds along the tape, track numbers in SP, LP and DVCAM |
 | `test_marvin_deckmodel`, `test_marvin_tapemap`, `test_marvin_retryplan`, `test_marvin_flightrec` | the parts on their own |
 
 `test_marvin_retry_decks N [FIRST]` runs N decks from seed FIRST; `MARVIN_TEST_LOG=1` with N = 1 shows one deck. Classes:
@@ -635,6 +636,26 @@ is the same; it is not stored per model.
 
 A frame lost in transit that never came again, or that a dead deck did not play, may be missing when the engine says
 so. Seeds that still fail:
+[handoff/open-items.md](handoff/open-items.md#retry).
+
+### Random decks on a whole cassette
+
+`test_marvin_retry_decks place N [FIRST]` runs the same random decks with the capture somewhere on a 60 or 80 min cassette, SP or
+LP. On top of the deck's quirks: winds slower near both ends (ramp or steps), a slope along the tape, a slow start of every
+wind, run-on that grows with the speed, recorded or blank tape before the capture, and the ABSOLUTE TRACK NUMBER in
+the frames, from the deck, or neither, with restarts, guessed values, zeros and blanks. `series` plays three tapes per deck and
+carries the learned values on. The engine does not use track numbers yet. How often each of these occurs is a guess;
+only the slow start (about 12x for 3 s, then 30x) was measured, on the MV890 and HV10. Neither mode is in ctest, as some
+decks fail.
+
+`scripts/retry-decks.py` runs many of them in parallel at idle priority and compares two builds on the same seeds:
+
+```
+python scripts/retry-decks.py run build/windows-x86_64/core/src/engine/test_marvin_retry_decks.exe a.csv --variant place --count 4000
+python scripts/retry-decks.py compare a.csv b.csv
+```
+
+`run` ends with 0 also when decks failed, with 2 after a crash. The current figures:
 [handoff/open-items.md](handoff/open-items.md#retry).
 
 ### Without a dirty tape

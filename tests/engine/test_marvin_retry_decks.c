@@ -31,9 +31,16 @@
  *   test_marvin_retry_decks                  the decks of all ctest shards
  *   test_marvin_retry_decks N [FIRST]        N decks from seed FIRST (MARVIN_TEST_LOG=1 with N = 1 shows one deck)
  *   test_marvin_retry_decks shard I OF N     the I-th of N shards (I from 0), DECKS_PER_SHARD decks and its share of AGAIN
+ *   test_marvin_retry_decks place N [FIRST]  the same decks with a cassette: the capture somewhere on a tape, blank to its end after it, REW and FF
+ *                                            slower near its ends and as they start, SP / LP / DVCAM, absolute track numbers, sound or not
+ *   test_marvin_retry_decks series N [FIRST] each of those decks with three tapes in turn, what it taught carried on as cameras.ini does
+ *   test_marvin_retry_decks physics          checks the cassette and the track numbers, and shows a speed profile
+ *
+ * MARVIN_TEST_CSV=path: a line for each deck (and tape) is added to that file. One file for each process.
  */
 
 #include "retry_sim.h"
+#include "marvin_camstore.h"
 
 #include <stdarg.h>
 
@@ -62,7 +69,8 @@ typedef struct {
     unsigned does;          /* else the one or two kinds of new_quirks() it has */
     tape_t *t;
     marvin_retry_cfg_t c;
-    char text[1200];
+    char text[2400];
+    unsigned atn_faults;    /* 1 << ATN_* (place_deck()) */
 } rdeck_t;
 
 static void say(rdeck_t *d, const char *fmt, ...)
@@ -555,6 +563,245 @@ static void new_quirks(rdeck_t *d, double len_s)
     }
 }
 
+/* ---- the cassette and the track numbers ("place"). Dice of their own again: seed S is the plain deck S and these. In two halves, the deck's
+ * and the tape's, for a deck that gets several tapes. Shares are guesses; the start of a wind is as measured (docs/reference/retry-deck-model.md). */
+
+enum { ATN_CONST, ATN_FROZEN, ATN_LATE, ATN_JUNK, ATN_RESTARTS, ATN_GUESSES, ATN_TWICE, ATN_LIES, ATN_FAULTS };
+static const char *const ATN_FAULT[ATN_FAULTS] = { "constant", "frozen", "late", "junk", "restarts", "guesses", "twice", "lies" };
+
+static void dice(unsigned seed)
+{
+    g_rng = seed ? seed : 1;
+    for (int i = 0; i < 8; i++)
+        rnd();
+}
+
+static void place_deck(rdeck_t *d)
+{
+    tape_t *t = d->t;
+    dice((d->seed + 13) * 3266489917u ^ 0x165667b1u);
+    say(d, " | PLACE:");
+    /* near the ends */
+    const double kind = rnd();
+    if (kind > 0.12) {
+        t->zone_steps = kind < 0.47 ? 0 : 1 + upto(3);
+        t->zone_min = between(0.25, 0.7);
+        t->zone_s = 30 * pow(20, rnd());
+        t->zone_ends = maybe(0.75) ? 3 : 1 + upto(2);
+        t->zone_nearing = maybe(0.25);
+        say(d, " slows to %.2f over %.0f s (%d steps) at %s%s", t->zone_min, t->zone_s, t->zone_steps,
+            t->zone_ends == 3 ? "both ends" : t->zone_ends == 1 ? "the start" : "the end", t->zone_nearing ? " when nearing it" : "");
+    }
+    if (maybe(0.65)) {
+        t->slope[1] = between(-0.2, 0.2);
+        t->slope[0] = maybe(0.6) ? -t->slope[1] : t->slope[1];      /* (a reel that turns at one speed: the fuller it is, the faster) */
+        say(d, " slope rew %+.2f ff %+.2f", t->slope[1], t->slope[0]);
+    }
+    /* as a wind starts */
+    if (t->ramp_s <= 0 && maybe(0.55)) {
+        const int two = t->up_n = 1 + maybe(0.3);
+        t->up_s[0] = two == 2 ? between(1, 2) : between(2, 5);
+        t->up_f[0] = two == 2 ? between(0.2, 0.4) : between(0.3, 0.6);
+        t->up_s[1] = between(3, 6);
+        t->up_f[1] = between(0.5, 0.8);
+        say(d, two == 2 ? " starts at %.2f for %.1f s, %.2f to %.1f s" : " starts at %.2f for %.1f s", t->up_f[0], t->up_s[0], t->up_f[1], t->up_s[1]);
+    } else if (t->ramp_s <= 0 && maybe(0.3)) {
+        t->ramp_s = between(1, 4);
+        say(d, " ramp %.1f", t->ramp_s);
+    }
+    if (t->run_on > 0 && maybe(0.5)) {
+        t->run_scale = 1;
+        say(d, " runs-on-by-speed");
+    }
+    /* no timecode to go by more often: that is where the rest matters (the odder kinds only where there may be new quirks) */
+    if (!t->no_tc && t->tc_freeze_s <= 0 && !t->tc_counter) {
+        const double tc = rnd();
+        if (tc < 0.12) {
+            t->no_tc = 1;
+            say(d, " no-timecode");
+        } else if (tc < 0.20 && d->with_new) {
+            t->tc_freeze_s = between(5, 100);
+            say(d, " tc-freezes %.0f", t->tc_freeze_s);
+        } else if (tc < 0.28 && d->with_new) {
+            t->tc_counter = 1;
+            say(d, " tc-is-a-counter");
+        }
+    }
+    /* the track number: who tells it (an HDV stream has none) */
+    const double who = rnd();
+    t->atn_step = 12;
+    t->atn_frames = !t->hdv && ((who > 0.15 && who < 0.27) || who > 0.40);
+    t->atn_deck = who > (t->hdv ? 0.25 : 0.27);
+    if (maybe(0.25))
+        t->atn_play_only = 1;
+    if (maybe(0.08)) {
+        t->atn_play_only = 1;
+        t->tc_wind = 0;
+        say(d, " tells-nothing-in-rew");
+    }
+    say(d, " atn:%s%s%s", t->atn_frames ? " in-frames" : "", t->atn_deck ? t->atn_play_only ? " deck-in-play" : " deck" : "",
+        t->atn_frames || t->atn_deck ? "" : " none");
+    if (maybe(0.45)) {
+        d->atn_faults = 1u << upto(ATN_FAULTS);
+        if (maybe(0.35))
+            d->atn_faults |= 1u << upto(ATN_FAULTS);
+        if (d->atn_faults == 1u << ATN_LIES)    /* (about what?) */
+            d->atn_faults |= 1u << (ATN_RESTARTS + upto(3));
+        for (int i = 0; i < ATN_FAULTS; i++)
+            if (d->atn_faults >> i & 1)
+                say(d, " %s", ATN_FAULT[i]);
+    } else {
+        say(d, " sound");
+    }
+    if (d->atn_faults >> ATN_LATE & 1)
+        t->atn_lag = between(1, 3);
+    if (d->atn_faults >> ATN_FROZEN & 1)
+        t->atn_freeze_s = between(5, 100);
+    if (d->atn_faults >> ATN_JUNK & 1)
+        t->atn_junk_p = between(0.01, 0.1);
+}
+
+/* Whether a new recording can begin at `at`, after `gap` frames of blank tape: not near what has to keep off the edges (away_from_edges()). */
+static int edge_fits(const rdeck_t *d, int at, int gap)
+{
+    const tape_t *t = d->t;
+    const int margin = (int)((d->c.ignore_s + 3) * FPS), a = at - gap - margin, b = at + margin;
+    if (a < 0 || b > t->n || (t->garble_at && t->garble_at >= a && t->garble_at < b))
+        return 0;
+    for (int i = 0; i < 4 && t->drop_len; i++)
+        if (t->drop_at[i] && t->drop_at[i] + t->drop_len + 50 > a && t->drop_at[i] - 50 < b)
+            return 0;
+    for (int k = a; k < b; k++)
+        if (t->lost1[k] || t->slow_only[k] || t->needs[k])
+            return 0;
+    return 1;
+}
+
+static void place_tape(rdeck_t *d, unsigned seed)
+{
+    tape_t *t = d->t;
+    const int n = t->n;
+    dice((seed + 29) * 668265263u ^ 0x374761b3u);
+    const double mode = t->hdv ? 1 : rnd();
+    t->per_s = mode < 0.2 ? 1 / 1.5 : mode < 0.32 ? 1.5 : 1;
+    t->atn_step = !t->atn_step ? 0 : mode < 0.2 ? 8 : mode < 0.32 ? 18 : 12;
+    /* recordings that all begin at 00:00:00:00 */
+    const unsigned jumps = 1u << ATN_RESTARTS | 1u << ATN_GUESSES | 1u << ATN_TWICE;
+    if (!t->nrec && maybe(d->atn_faults & jumps ? 0.6 : 0.3)) {
+        const int want = 2 + upto(4);
+        t->nrec = 1;
+        t->rec_at[0] = 0;
+        t->rec_dts[0] = DTS_BASE;
+        for (int i = 1; i < want; i++) {
+            const int from = t->rec_at[t->nrec - 1], at = from + (int)((n - from) * between(0.7, 1.3) / (want - i + 1));
+            const int gap = maybe(0.5) ? (int)(between(1, 6) * FPS) : 0;
+            if (at - gap - from < 15 * FPS || n - at < 15 * FPS || !edge_fits(d, at, gap))
+                continue;
+            t->rec_at[t->nrec] = at;
+            t->rec_dts[t->nrec++] = INT64_C(90000) * (500 + upto(8000));
+            memset(t->blank + at - gap, 1, (size_t)gap);
+        }
+        if (t->nrec > 1)
+            say(d, " %d-recordings-all-from-0", t->nrec);
+        else
+            t->nrec = 0;
+    }
+    /* where on which cassette */
+    const double length = n / FPS * t->per_s, zone = t->zone_ends ? t->zone_s : 120;
+    const double spare = (BLANK_MIN_S + (t->grow ? TAPE_SLACK / FPS : 0)) * t->per_s;
+    t->cass_s = (maybe(0.7) ? 3600 : 4800) + between(0, 90);
+    const double room = t->cass_s - length - spare, where = rnd();
+    t->place_s = where < 0.27 ? 0 : where < 0.47 ? between(3, fmax(10, 0.8 * zone)) : where < 0.86 ? room - between(0, 0.6 * zone) : between(0, room);
+    t->place_s = fmin(room, fmax(0, t->place_s));
+    /* (a deck that wound to an end has to play all the way back: at 1/10, for a tape that plays slowly as a whole, that takes a day) */
+    t->max_s += 1.5 * t->cass_s / t->per_s / (t->slow_tape ? t->slow_rate : 1);
+    say(d, " | %s on %.0f min, %.0f to %.0f s of tape", t->per_s < 1 ? "LP" : t->per_s > 1 ? "DVCAM" : "SP", t->cass_s / 60, t->place_s,
+        t->place_s + length);
+
+    /* what is before it: mostly the same recording or an earlier one, up to the tape's start; else blank, a moment of it or all */
+    const double before = rnd(), gap_s = between(1, 20);
+    int lead = (int)(t->place_s / t->per_s * FPS);
+    if (lead > 0 && before < 0.9) {
+        tape_front(t, lead);
+        if (before > 0.75)
+            memset(t->blank - (lead < gap_s * FPS ? lead : (int)(gap_s * FPS)), 1, (size_t)(lead < gap_s * FPS ? lead : (int)(gap_s * FPS)));
+    }
+    if (lead > 0)
+        say(d, before < 0.75 ? ", recorded before" : before < 0.9 ? ", %.0f s blank before" : ", all blank before", gap_s);
+
+    /* the track numbers as they were recorded */
+    const unsigned f = d->atn_faults;
+    int bf = 1;
+    for (int i = 0; i < (t->nrec ? t->nrec : 1); i++) {
+        const int at = t->nrec ? t->rec_at[i] : 0, gap = i ? t->blank[at - 1] : lead > 0 && (!t->front || t->blank[-1]);
+        const int fresh = i || gap || (lead > 0 && t->nrec);      /* a recording begins here */
+        const int64_t right = (int64_t)((t->place_s / t->per_s * FPS + at) * t->atn_step);
+        int64_t base = i ? t->atn_base[i - 1] + (int64_t)(at - t->rec_at[i - 1]) * t->atn_step : right;      /* on from the one before */
+        if ((f >> ATN_TWICE & 1) && right > 0 && fresh) {      /* goes on from somewhere before: those numbers are there twice */
+            const double back = i ? (at - t->rec_at[i - 1]) * t->atn_step : (double)right;
+            base = right - (int64_t)(between(0.2, 1) * back);
+            bf = 0;
+        } else if ((f >> ATN_RESTARTS & 1) && fresh) {
+            base = 0;
+            bf = 0;
+        } else if ((f >> ATN_GUESSES & 1) && fresh) {
+            base = right + (int64_t)(right * between(0.02, 0.1) * (maybe(0.5) ? 1 : -1));
+            bf = 0;
+        } else if (gap) {           /* over blank tape a sound one guesses too, but well */
+            base = right + (int64_t)(right * between(-0.005, 0.005));
+            bf = 0;
+        }
+        t->atn_base[i] = base < 0 ? 0 : base;
+        t->atn_bf[i] = bf || (f >> ATN_LIES & 1);
+    }
+    t->atn_const = f >> ATN_CONST & 1;
+}
+
+/* The capture has tape on which REW or FF is slower. */
+static int in_zone(const tape_t *t)
+{
+    const double a = t->place_s + t->start / FPS * t->per_s, b = t->place_s + t->n / FPS * t->per_s;
+    return ((t->zone_ends & 1) && a < t->zone_s) || ((t->zone_ends & 2) && b > t->cass_s - t->zone_s);
+}
+
+/* Deck `seed` of the place variant with its tape number `no` (from 0). A later one is that of another plain deck of the same class and kind. */
+static void make_placed(rdeck_t *d, unsigned seed, int no)
+{
+    static rdeck_t other;
+    make_deck(d, seed);
+    place_deck(d);
+    if (!no) {
+        place_tape(d, seed);
+        return;
+    }
+    const unsigned with = seed + (unsigned)no * 24u * 1000003u;
+    make_deck(&other, with);
+    tape_t *t = d->t, *o = other.t, deck = *t;
+    /* the tape's, and the recording camera's */
+    tape_free(t);
+    d->t = t = o;
+    const tape_t tape = *o;
+    *t = deck;
+#define OF_TAPE(x) memcpy(&t->x, &tape.x, sizeof(t->x))
+    OF_TAPE(n); OF_TAPE(perm); OF_TAPE(trans); OF_TAPE(lost1); OF_TAPE(notc); OF_TAPE(notc2); OF_TAPE(reads); OF_TAPE(got);
+    OF_TAPE(slow_only); OF_TAPE(needs); OF_TAPE(blank); OF_TAPE(still);
+    OF_TAPE(start); OF_TAPE(key_jump_at); OF_TAPE(key_jump); OF_TAPE(clock_jump_at); OF_TAPE(garble_at); OF_TAPE(grow); OF_TAPE(extra);
+    OF_TAPE(drop_at); OF_TAPE(drop_len); OF_TAPE(drop_n); OF_TAPE(drop_kind); OF_TAPE(drop_once);
+    OF_TAPE(nrec); OF_TAPE(rec_at); OF_TAPE(rec_dts); OF_TAPE(dts_add); OF_TAPE(seed);
+#undef OF_TAPE
+    if (t->grow)
+        t->sound = 0;           /* (as in make_deck()) */
+    for (int k = 0; k < t->n; k++)
+        if (t->needs[k] && (!t->modes || t->mode_rate[t->needs[k]] <= 0))
+            t->needs[k] = 0;
+    t->trial_s = 0;             /* found with the first tape */
+    d->c.ignore_s = other.c.ignore_s;       /* (the damage keeps off the edges by it) */
+    const double len_s = (t->n - t->start) / FPS;
+    t->max_s = 4 * len_s + 1500 + (t->slow_tape ? 6 * len_s / t->slow_rate : 0);
+    say(d, " | TAPE %d (of deck %u): %.0f s from %.0f s", no + 1, with, len_s, t->start / FPS);
+    place_tape(d, with);
+}
+
 /* ---- the checks */
 
 enum { F_MISSING, F_DOUBLED, F_BEFORE, F_SEARCHPIC, F_STA14, F_CC, F_SOUND, F_HELD, F_ENDLESS, F_SIM, FAILS };
@@ -566,6 +813,8 @@ typedef struct {
     int dirt_decks, dirt_frames;
     unsigned long long sections, winds;
     double extra_s;
+    int giveups, giveup_decks, dropped, zone_decks;
+    landings_t land;
 } class_t;
 
 /* Decks that lost tape once, run besides: at least one for each cause. */
@@ -590,9 +839,46 @@ static const unsigned AGAIN[] = {
 };
 #define AGAIN_N ((int)(sizeof(AGAIN) / sizeof(AGAIN[0])))
 
-static class_t g_class[3][KINDS];   /* quirks there is code for; with new ones; hostile */
+#define TAPES 3
+static class_t g_class[TAPES][3][KINDS];    /* quirks there is code for; with new ones; hostile */
+enum { PLAIN, PLACE, SERIES };
+static const char *const VARIANT[] = { "plain", "place", "series" };
 static int g_hostile_lost;
 static out_t g_deck_out;
+
+static int by_size(const void *a, const void *b)
+{
+    const double x = fabs(*(const double *)a), y = fabs(*(const double *)b);
+    return (x > y) - (x < y);
+}
+
+/* How far off the share q of the landings is at most, s; sorts them. */
+static double off_by(landings_t *l, double q)
+{
+    if (!l->n)
+        return 0;
+    qsort(l->err, (size_t)l->n, sizeof(double), by_size);
+    return fabs(l->err[(int)(q * (l->n - 1) + 0.5)]);
+}
+
+static void csv_line(const rdeck_t *d, int variant, int no, unsigned bits, unsigned strictly, int dirt, const marvin_retry_stats_t *st, double extra_s)
+{
+    static const char *const CLASS[] = { "old", "new", "hostile" }, *const KIND[KINDS] = { "DV", "DVslow", "HDV" };
+    const char *path = getenv("MARVIN_TEST_CSV");
+    FILE *f = path && path[0] ? fopen(path, "ab") : NULL;
+    if (!f)
+        return;
+    char off[64] = ",";
+    if (g_landings.n)
+        snprintf(off, sizeof(off), "%.2f,%.2f", off_by(&g_landings, 0.5), off_by(&g_landings, 0.9));
+    fseek(f, 0, SEEK_END);
+    fprintf(f, "%s%s,%u,%d,%s,%s,%d,%u,%d,%d,%llu,%llu,%d,%d,%d,%s,%d,%.1f,\"%s\"\n",
+            ftell(f) ? "" : "variant,seed,tape,class,kind,failed,fail_bits,hostile,giveups,sections,winds,dirt,landings,late,err_med,err_p90,"
+                            "dropped,extra_s,text\n",
+            VARIANT[variant], d->seed, no, CLASS[d->hostile ? 2 : d->with_new], KIND[d->kind], bits != 0, strictly, d->hostile, g_giveups,
+            (unsigned long long)st->sections, (unsigned long long)st->rewinds, dirt, g_landings.n, g_landings.late, off, g_dropped, extra_s, d->text);
+    fclose(f);
+}
 
 static void add_deck(class_t *s, const rdeck_t *d, unsigned bits, int dirt, const marvin_retry_stats_t *st, double extra_s)
 {
@@ -609,12 +895,23 @@ static void add_deck(class_t *s, const rdeck_t *d, unsigned bits, int dirt, cons
     s->sections += st->sections;
     s->winds += st->rewinds;
     s->extra_s += extra_s;
+    s->giveups += g_giveups;
+    s->giveup_decks += g_giveups != 0;
+    s->dropped += g_dropped;
+    s->zone_decks += d->t->cass_s > 0 && in_zone(d->t);
+    for (int i = 0; i < g_landings.n; i++)
+        landings_add(&s->land, g_landings.err[i]);
+    s->land.late += g_landings.late;
 }
 
-static void run_deck(unsigned seed, int verbose)
+/* no: which tape of a series; learned: what the ones before it taught (NULL: nothing). */
+static void run_deck(unsigned seed, int verbose, int variant, int no, const marvin_retry_learned_t *learned)
 {
     static rdeck_t d;
-    make_deck(&d, seed);
+    if (variant == PLAIN)
+        make_deck(&d, seed);
+    else
+        make_placed(&d, seed, no);
     tape_t *t = d.t;
     marvin_retry_stats_t st;
     if (verbose)
@@ -623,7 +920,7 @@ static void run_deck(unsigned seed, int verbose)
     g_checks = 0;
     g_check_msg = NULL;
     g_quiet = !verbose;
-    g_learned_in = NULL;
+    g_learned_in = learned;
     run(t, &d.c, &g_deck_out, &st);
     g_quiet = 0;
     const out_t *o = &g_deck_out;
@@ -640,11 +937,11 @@ static void run_deck(unsigned seed, int verbose)
     int at_doubled = -1, was_before_it = -1;
     for (int i = 0; i < o->n; i++) {
         const int k = o->idx[i];
-        if (k < 0 || k >= seen_n) {
+        if (k < -t->front || k >= seen_n) {
             pics++;
             continue;
         }
-        if (t->hdv && k < t->start && k / GOP == t->start / GOP)
+        if (t->hdv && k >= 0 && k < t->start && k / GOP == t->start / GOP)
             continue;       /* of the GOP that the capture began in the middle of: a re-read has all of it */
         if (k < t->start) {
             before++;
@@ -742,21 +1039,44 @@ static void run_deck(unsigned seed, int verbose)
                (unsigned long long)st.rewinds, dirt, g_end_s, d.text);
         g_failures += bits != 0;
     }
+    if (verbose)
+        printf("%d given up, saved values dropped %dx; %d landings, %d late, off the aim by %.1f s (median), %.1f s (90 %%)\n", g_giveups, g_dropped,
+               g_landings.n, g_landings.late, off_by(&g_landings, 0.5), off_by(&g_landings, 0.9));
     /* what the retries cost: the run beyond playing the tape once */
     const double extra = g_total_s > 0 ? g_total_s - (t->n - t->start) / FPS : 0;
     g_hostile_lost += d.hostile && strictly;
-    add_deck(&g_class[d.hostile ? 2 : d.with_new][d.kind], &d, bits, dirt, &st, extra > 0 ? extra : 0);
+    add_deck(&g_class[no][d.hostile ? 2 : d.with_new][d.kind], &d, bits, dirt, &st, extra > 0 ? extra : 0);
+    csv_line(&d, variant, no, bits, strictly, dirt, &st, extra > 0 ? extra : 0);
     tape_free(t);
 }
 
-static void report(void)
+/* One deck, three tapes, each a capture of a program just started: what is known of the deck comes from cameras.ini (cam_load(), retry_end() of
+ * marvin_session.c; the file's rounding is left out). */
+static void run_series(unsigned seed, int verbose)
+{
+    marvin_retry_learned_t saved;
+    int have = 0;
+    for (int no = 0; no < TAPES; no++) {
+        run_deck(seed, verbose, SERIES, no, have ? &saved : NULL);
+        if (!marvin_camstore_any(&g_learned.deck))
+            continue;
+        memset(&saved, 0, sizeof(saved));
+        saved.deck = g_learned.deck;
+        marvin_dm_carry_over(&saved.deck);
+        saved.unproven = MARVIN_DM_UNPROVEN;
+        have = 1;
+    }
+}
+
+static void report(int variant)
 {
     int decks = 0, failed = 0;
-    for (int nw = 0; nw < 3; nw++) {
+    for (int at = 0; at < 3 * TAPES; at++) {
+        const int nw = at % 3, no = at / 3;
         class_t all;
         memset(&all, 0, sizeof(all));
         for (int k = 0; k <= KINDS; k++) {
-            const class_t *s = k < KINDS ? &g_class[nw][k] : &all;
+            class_t *s = k < KINDS ? &g_class[no][nw][k] : &all;
             if (k < KINDS) {
                 all.decks += s->decks;
                 all.failed += s->failed;
@@ -765,6 +1085,13 @@ static void report(void)
                 all.sections += s->sections;
                 all.winds += s->winds;
                 all.extra_s += s->extra_s;
+                all.giveups += s->giveups;
+                all.giveup_decks += s->giveup_decks;
+                all.dropped += s->dropped;
+                all.zone_decks += s->zone_decks;
+                all.land.late += s->land.late;
+                for (int i = 0; i < s->land.n; i++)
+                    landings_add(&all.land, s->land.err[i]);
                 for (int i = 0; i < FAILS; i++) {
                     for (int j = 0; j < 3 && j < s->by[i] && all.by[i] + j < 3; j++)
                         all.seeds[i][all.by[i] + j] = s->seeds[i][j];
@@ -773,6 +1100,8 @@ static void report(void)
             }
             if (!s->decks)
                 continue;
+            if (variant == SERIES)
+                printf("tape %d, ", no + 1);
             printf("%s, %s: %d decks, %d failed (%.1f %%); dirt left on %d (%d frames); %.2f winds, %.1f s per section\n",
                    nw == 2 ? "hostile" : nw ? "with new quirks" : "existing quirks only", k < KINDS ? KIND_NAME[k] : "all", s->decks, s->failed,
                    100.0 * s->failed / s->decks, s->dirt_decks, s->dirt_frames,
@@ -784,15 +1113,129 @@ static void report(void)
                         printf(" %d", s->seeds[i][j]);
                     printf("\n");
                 }
+            printf("    %d section(s) given up, on %d deck(s); %d landings, %.1f %% late, off the aim by %.1f s (median), %.1f s (90 %%); saved values "
+                   "dropped %dx", s->giveups, s->giveup_decks, s->land.n, s->land.n ? 100.0 * s->land.late / s->land.n : 0, off_by(&s->land, 0.5),
+                   off_by(&s->land, 0.9), s->dropped);
+            if (variant != PLAIN)
+                printf("; %.0f %% on slower tape", 100.0 * s->zone_decks / s->decks);
+            printf("\n");
         }
+        free(all.land.err);
         decks += all.decks;
         failed += all.failed;
     }
     printf("%d random deck(s), %d failed; %d hostile ones cost tape\n", decks, failed, g_hostile_lost);
 }
 
+/* ---- the simulator itself */
+
+static void physics(void)
+{
+    /* the slow zones, a slope, the start of a wind */
+    tape_t *t = tape_new(3000, 0);
+    t->strict = t->tc_session = 1;
+    t->rate = 30;
+    t->cass_s = 3600;
+    t->per_s = 1;
+    t->zone_ends = 3;
+    t->zone_s = 300;
+    t->zone_min = 0.4;
+    t->up_n = 1;
+    t->up_s[0] = 3;
+    t->up_f[0] = 0.4;
+    static const char *const SHAPE[] = { "ramp", "1 step", "2 steps", "3 steps" };
+    static const double AT[] = { 0, 50, 150, 250, 299, 301, 1800, 3299, 3301, 3450, 3550, 3600 };
+    printf("speed at s of tape, x:");
+    for (int i = 0; i < 12; i++)
+        printf(" %6.0f", AT[i]);
+    for (int k = 0; k < 8; k++) {
+        t->zone_steps = k % 4;
+        t->zone_nearing = k >= 4;
+        for (int back = 0; back < 2; back++) {
+            printf("\n%-8s%s %-5s         ", SHAPE[k % 4], k >= 4 ? " nearing" : "        ", back ? "REW" : "FF");
+            for (int i = 0; i < 12; i++)
+                printf(" %6.1f", t->rate * wind_factor(t, AT[i] * FPS, back, 10));
+        }
+    }
+    printf("\n");
+    t->zone_steps = t->zone_nearing = 0;
+#define NEAR(a, b) (fabs((a) - (b)) < 1e-6)
+    CHECK(NEAR(wind_factor(t, 1800 * FPS, 1, 10), 1) && NEAR(wind_factor(t, 0, 1, 10), 0.4) && NEAR(wind_factor(t, 150 * FPS, 0, 10), 0.7), "a ramp");
+    CHECK(NEAR(wind_factor(t, 1800 * FPS, 1, 2.9), 0.4) && NEAR(wind_factor(t, 1800 * FPS, 1, 3.1), 1), "the start of a wind");
+    t->zone_nearing = 1;
+    CHECK(NEAR(wind_factor(t, 0, 1, 10), 0.4) && NEAR(wind_factor(t, 0, 0, 10), 1) && NEAR(wind_factor(t, 3600 * FPS, 0, 10), 0.4) &&
+          NEAR(wind_factor(t, 3600 * FPS, 1, 10), 1), "slower only on the way to an end");
+    t->zone_nearing = 0;
+    t->slope[1] = 0.2;
+    CHECK(NEAR(wind_factor(t, 900 * FPS, 1, 10), 0.95) && NEAR(wind_factor(t, 2700 * FPS, 1, 10), 1.05), "a slope");
+    t->slope[1] = 0;
+    t->per_s = 1.5;
+    CHECK(NEAR(wind_factor(t, 1200 * FPS, 1, 10), 1 / 1.5), "DVCAM: less playing time in the same tape");
+
+    /* the track number, there and back */
+    uint8_t *f = malloc(FRAME_LEN);
+    static const int STEP[] = { 12, 8, 18 };
+    int bad = 0;
+    for (int m = 0; m < 3; m++)
+        for (int i = 0; i < 2000; i++) {
+            const int64_t n = i < 1000 ? i * STEP[m] : (int64_t)(i * 4271 % ATN_MASK);
+            make_dv(f, i, 0);
+            put_atn(f, n, i & 1, STEP[m], 0);
+            for (int si = 0; si < NSEQ; si++) {
+                int bf = -1;
+                bad += get_atn(f, si, &bf) != ((n + si * STEP[m] / NSEQ) & ATN_MASK) || bf != (i & 1);
+            }
+        }
+    int bf;
+    CHECK(!bad, "every track number reads back");
+    make_dv(f, 1, 0);
+    CHECK(get_atn(f, 0, &bf) == ATN_NONE, "none reads back as none");
+    put_atn(f, 1000, 1, 12, 1u << 3);
+    CHECK(get_atn(f, 3, &bf) == ATN_NONE && get_atn(f, 4, &bf) == 1004, "one lost");
+    free(f);
+
+    /* ... and through a capture, with a retry at the tape's end */
+    for (int m = 0; m < 3; m++) {
+        t->per_s = m == 0 ? 1 : m == 1 ? 1 / 1.5 : 1.5;
+        t->place_s = 3600 - 3100 / FPS * t->per_s;
+        t->atn_step = STEP[m];
+        t->atn_frames = t->atn_deck = t->atn_bf[0] = 1;
+        t->atn_base[0] = (int64_t)(t->place_s / t->per_s * FPS * STEP[m]);
+        CHECK(fabs(t->atn_base[0] - 300 * t->place_s) < 2, "300 tracks for each s of tape at SP speed, whatever the mode");
+        memset(t->reads, 0, 3000 * sizeof(int));
+        memset(t->got, 0, 3000);
+        for (int k = 1500; k < 1504; k++)
+            t->trans[k] = 1;
+        marvin_retry_cfg_t c;
+        cfg_def(&c);
+        marvin_retry_stats_t st;
+        run(t, &c, &g_deck_out, &st);
+        printf("%s: %d numbers right, %d none, %d wrong in %d frames; told by the deck in %d ticks; %llu wind(s), %d landing(s), off by %.1f s\n",
+               m == 0 ? "SP" : m == 1 ? "LP" : "DVCAM", g_atn_right, g_atn_none, g_atn_wrong, g_deck_out.n, g_atn_told, (unsigned long long)st.rewinds,
+               g_landings.n, off_by(&g_landings, 0.5));
+        CHECK(g_deck_out.n == 3000 && g_atn_right > 3000 * NSEQ * 99 / 100 && !g_atn_wrong && g_atn_told > 1000 && g_landings.n > 0,
+              "the frames that come out have the tape's numbers");
+    }
+    tape_free(t);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "physics")) {
+        physics();
+        printf("%s\n", g_failures ? "FAILED" : "ok");
+        return g_failures != 0;
+    }
+    if (argc > 2 && (!strcmp(argv[1], "place") || !strcmp(argv[1], "series"))) {
+        const int variant = argv[1][0] == 'p' ? PLACE : SERIES, n = atoi(argv[2]), first = argc > 3 ? atoi(argv[3]) : 0;
+        for (int i = first; i < first + n; i++)
+            if (variant == PLACE)
+                run_deck((unsigned)i, n == 1, PLACE, 0, NULL);
+            else
+                run_series((unsigned)i, n == 1);
+        report(variant);
+        return g_failures != 0;
+    }
     int n = SHARDS * DECKS_PER_SHARD, first = 0, again = 0, step = 1;      /* AGAIN[again], then every step-th */
     if (argc > 3 && !strcmp(argv[1], "shard")) {
         const int i = atoi(argv[2]), of = atoi(argv[3]);
@@ -809,10 +1252,10 @@ int main(int argc, char **argv)
     }
     const int verbose = n == 1;
     for (int i = first; i < first + n; i++)
-        run_deck((unsigned)i, verbose);
+        run_deck((unsigned)i, verbose, PLAIN, 0, NULL);
     for (int i = again; i < AGAIN_N; i += step)
-        run_deck(AGAIN[i], 0);
-    report();
+        run_deck(AGAIN[i], 0, PLAIN, 0, NULL);
+    report(PLAIN);
     free(g_deck_out.idx);
     free(g_deck_out.bad);
     return g_failures != 0;

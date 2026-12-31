@@ -167,6 +167,8 @@ if(MARVIN_BUILD_TESTS)
     foreach(_i RANGE 0 15)
         add_test(NAME test_marvin_retry_decks_${_i} COMMAND test_marvin_retry_decks shard ${_i} 16)
     endforeach()
+    # the simulated cassette itself
+    add_test(NAME test_marvin_retry_physics COMMAND test_marvin_retry_decks physics)
     marvin_engine_test(test_marvin_tapemap)
     marvin_engine_test(test_marvin_retryplan)
     marvin_engine_test(test_marvin_flightrec)

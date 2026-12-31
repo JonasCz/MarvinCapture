@@ -298,6 +298,10 @@ typedef struct {
     int slow_now;           /* the pictures say that it plays slowly, since the last command for it */
     int slow;               /* the tape plays slowly, or it is not known yet that it does not any more (a tape that
                                plays slowly as a whole: the mode was changed just now) */
+    /* its ABSOLUTE TRACK NUMBER poll, in turn with TIME CODE (not looked at yet) */
+    int atn_valid;          /* it answered recently */
+    int64_t atn;            /* the number, 23 bits: counts up along the tape, as recorded: it can jump, start again or be a guess */
+    int atn_bf;             /* the answer's blank flag: 1 = it says that the numbers are continuous from the tape's start */
 } marvin_retry_deck_t;
 
 typedef struct {
