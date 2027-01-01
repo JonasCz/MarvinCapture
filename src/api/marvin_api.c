@@ -2083,7 +2083,11 @@ void marvin_format_signal(const marvin_status_snapshot_t *st, char *out, size_t 
             }
         }
     }
-    if (fmt[0])
+    const char *speed = st->signal && st->input == MARVIN_INPUT_DV && st->stream_kind == MARVIN_KIND_DV && ST_HAS(st, dv_tape_speed)
+                            ? marvin_tapespeed_name(st->dv_tape_speed) : "";
+    if (fmt[0] && speed[0])
+        snprintf(out, cap, "%s " MIDDOT " %s " MIDDOT " %s", type, speed, fmt);
+    else if (fmt[0])
         snprintf(out, cap, "%s " MIDDOT " %s", type, fmt);
     else
         snprintf(out, cap, "%s", type);

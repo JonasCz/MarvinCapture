@@ -26,6 +26,7 @@ drives the deck for it (`retry_tick()` in `src/engine/marvin_session.c`).
 | `marvin_retry.[ch]` | API, settings, what comes in (push, tick), flush, HDV continuity counters |
 | `marvin_retry_fifo.c` | the held frames: slots, the temporary file, letting them go; keys |
 | `marvin_spool.[ch]` | the temporary file on a thread of its own |
+| `marvin_rewlearn.[ch]` | what the rewind before a capture tells about how the deck winds |
 | `marvin_camstore.[ch]` | what was learned about each deck, in `cameras.ini` |
 | `marvin_retry_section.c` | sections and attempts, when to go back, edges of recordings, scene changes |
 | `marvin_retry_merge.c` | grading what arrives, merging a re-read into what is held |
@@ -254,6 +255,13 @@ down towards the end of the tape they are winding to (a DSR-1500 from 128x to 7x
   they were never broken. What was seen on the way to an end not known yet is put in once it is.
 - All of it counts in tape length, not timecode: an LP tape passes 1.5 times as fast by its timecode, a DVCAM one 0.67 times. The track
   numbers say which it is.
+
+**The rewind before a capture** ("rewind and capture", with retry on) is watched (`marvin_rewlearn.h`): the deck is asked for
+TIME CODE and the track number while it rewinds, and at the tape's start the speed of REW, how it gets up to it and how it
+slows down towards the start go into the model, so that the first retry knows them. Jumps in the numbers and blank tape are left
+out; the track number is taken if there are enough answers, else TIME CODE (as if the tape were in SP). A rewind too short to reach
+full speed gives only a speed in place of the guess. Not learned from it: how far the deck runs on after PLAY, and the searches. The log says
+`the rewind showed how the deck winds`. A rewind by a script (`--rew --wait`) is not watched.
 
 **Kept in `cameras.ini`** (`marvin_camstore.h`), beside `settings.ini`, written at the end of each capture with a retry and
 read when a deck is connected and rewind and retry is on; without it, it is neither read, used, shown nor written. It

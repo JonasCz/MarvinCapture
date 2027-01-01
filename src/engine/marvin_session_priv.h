@@ -51,6 +51,8 @@
 #include "marvin_holdback.h"
 #include "marvin_fmtwatch.h"
 #include "marvin_tapesys.h"
+#include "marvin_tapespeed.h"
+#include "marvin_rewlearn.h"
 #include "hdv_aux.h"
 #include "marvin_estimate.h"
 #include "marvin_naming.h"
@@ -354,6 +356,7 @@ struct marvin_session {
     /* DV / HDV: the stream's format with its cool-down (marvin_fmtwatch.h); the status fields
      * (stream_kind, detected_std, width, height, dar, hdv_*) follow its confirmed format */
     marvin_fmtwatch_t fmtw;
+    marvin_tapespeed_t tapespeed; /* DV: SP, LP or DVCAM, by the track numbers of the frames */
     marvin_tapesys_t tapesys; /* DV: a tape of the other system in the camera, told once per tape */
     long unit_seq;            /* DV / HDV units seen: their index for the watcher, the scene
                                 detector and the hold-back FIFO */
@@ -492,6 +495,8 @@ struct marvin_session {
     int retry_trace;              /* units after a retry's PLAY still to log (debug) */
     marvin_retry_learned_t retry_learned; /* learned on this deck (the model and what the log tells of it), kept across captures */
     double slow_fixed_speed[MARVIN_DM_SLOW]; /* measured while the user's own choice of slow play ran, 0 not */
+    marvin_rewlearn_t rew_learn;  /* the rewind before a capture with retry: what the deck answers on the way */
+    int rew_learned;              /* it told something, not saved yet */
     marvin_camid_t cam_id;        /* the camera it was learned on */
     int cam_seen;                 /* the source was looked at since the last look at the bus */
     int cam_loaded;               /* cameras.ini was read for it, */

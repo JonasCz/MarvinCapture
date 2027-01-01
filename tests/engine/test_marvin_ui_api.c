@@ -399,6 +399,15 @@ static void test_signal(void)
     snprintf(st.video_label, sizeof(st.video_label), "PAL");
     marvin_format_signal(&st, b, sizeof(b));
     CHECK_STR(b, "DV \xc2\xb7 PAL", "dv");
+    st.dv_tape_speed = 1;
+    marvin_format_signal(&st, b, sizeof(b));
+    CHECK_STR(b, "DV \xc2\xb7 SP \xc2\xb7 PAL", "dv, sp");
+    st.dv_tape_speed = 2;
+    marvin_format_signal(&st, b, sizeof(b));
+    CHECK_STR(b, "DV \xc2\xb7 LP \xc2\xb7 PAL", "dv, lp");
+    st.dv_tape_speed = 3;
+    marvin_format_signal(&st, b, sizeof(b));
+    CHECK_STR(b, "DV \xc2\xb7 DVCAM \xc2\xb7 PAL", "dvcam");
     st.signal = 0;
     marvin_format_signal(&st, b, sizeof(b));
     CHECK_STR(b, "DV", "dv, no signal");

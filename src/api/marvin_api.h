@@ -1614,6 +1614,9 @@ typedef struct marvin_status_snapshot {
      * capture, with rewind and retry on also in earlier ones; 0 not known, -1 the deck does not play slowly in it. For
      * marvin_format_deck_speed_label() and marvin_format_slow_speed_label(). */
     double deck_slow_speeds[7];
+    /* Appended. DV: the speed the tape was recorded at, by the track numbers of its frames: 1 SP, 2 LP, 3 DVCAM; 0 not known (yet), HDV, no
+     * signal. marvin_format_signal() shows it. */
+    int dv_tape_speed;
 } marvin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -2444,7 +2447,8 @@ MARVIN_API void marvin_format_retry_status(const marvin_status_snapshot_t *st, c
 MARVIN_API void marvin_format_retry_tooltip(const marvin_status_snapshot_t *st, char *out, size_t cap);
 
 /* What is arriving: "S-Video", "Composite", "HDV", "DV" or "DV/HDV" for the input, and with a
- * signal " · " + the format: DV/HDV the snapshot's video_label ("PAL", "1080i25"), analog
+ * signal " · " + the format: DV/HDV the snapshot's video_label ("PAL", "1080i25"), for DV with the tape's
+ * speed before it once it is known ("DV · SP · PAL", "DV · LP · NTSC", "DV · DVCAM · PAL"), analog
  * the decoder's standard (PAL, NTSC, PAL-M, PAL-N, PAL-60, NTSC-4.43, NTSC-J, SECAM). */
 MARVIN_API void marvin_format_signal(const marvin_status_snapshot_t *st, char *out, size_t cap);
 /* Its tooltip: "Receiving DV · PAL", "No signal from the camera or deck", "No signal on the S-Video input". */

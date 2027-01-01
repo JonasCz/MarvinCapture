@@ -189,6 +189,15 @@ double marvin_dm_dead(const marvin_dm_t *m, int way);
 #define MARVIN_DM_LEAD_MIN_S 0.5
 #define MARVIN_DM_LEAD_S 1.5        /* until it is known */
 double marvin_dm_lead(const marvin_dm_learned_t *l);
+/* A whole REW to the tape's start was watched (marvin_rewlearn.h), before any wind of a retry: speeds of the tape, in the order they were seen. */
+typedef struct {
+    double v;
+    double since;               /* s since the tape moved, < 0 not known */
+    double left;                /* s of SP tape to its start, < 0 not known */
+} marvin_dm_wound_t;
+/* full: the fastest it kept up, for full_s. start: s from the command until it moved, < 0 not seen. sure: the speeds are of the tape, whatever speed
+ * it was recorded at. */
+void marvin_dm_rewound(marvin_dm_learned_t *l, double full, double full_s, double start, int sure, const marvin_dm_wound_t *w, int n);
 /* For the log: how the speed of REW or FF changes, and how far this way runs on from which speed; "" when nothing was measured. */
 const char *marvin_dm_profile_text(const marvin_dm_learned_t *l, int way, char *out, size_t cap);
 const char *marvin_dm_run_text(const marvin_dm_learned_t *l, int way, char *out, size_t cap);

@@ -3166,6 +3166,7 @@ static void dv_unit_arrived(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_
         s->hdv_err_reset = 1;
         s->hdv_tc_live = 0;
         s->hdv_loss_pending = 0;
+        marvin_tapespeed_reset(&s->tapespeed);
     }
     /* data lost since the previous unit: an HDV picture is damaged by it (dv_on_loss()); a DV
      * frame shows it itself (zero-padded blocks) */
@@ -3192,6 +3193,9 @@ static void dv_unit_arrived(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_
         if (dv_subcode_parse_frame(data, len, &info) == 0) {
             int is_pal = info.dsf_valid ? info.is_pal : (info.sequence_count == DV_SEQ_COUNT_PAL);
             obs.pal = is_pal;
+            const int speed_was = s->tapespeed.kind;
+            if (marvin_tapespeed_feed(&s->tapespeed, info.atn_valid, info.atn, is_pal) != speed_was)
+                marvin_logf(MARVIN_LOG_INFO, "session: the tape was recorded in %s\n", marvin_tapespeed_name(s->tapespeed.kind));
             if (marvin_tapesys_feed(&s->tapesys, &info)) {
                 /* the GUIs show a session's warning in their message bar; capturing goes on */
                 marvin_logf(MARVIN_LOG_INFO, "session: %s tape in %s camera\n", is_pal ? "NTSC" : "PAL",
@@ -4063,7 +4067,33 @@ static void cam_look(marvin_session_t *s)
     s->cam_id = id;
     s->cam_loaded = 0;
     s->cam_source = MARVIN_CAMSTORE_NONE;
+    s->rew_learn.active = s->rew_learned = 0;
     memset(&s->retry_learned, 0, sizeof(s->retry_learned));
+}
+
+/* The rewind before a capture is over, the tape at its start: what the deck answered on the way tells how it winds. Caller holds the lock. */
+static void rewind_teaches(marvin_session_t *s)
+{
+    if (!s->rew_learn.active)
+        return;
+    marvin_dm_t m;
+    marvin_dm_init(&m);
+    const marvin_rewlearn_result_t r = marvin_rewlearn_end(&s->rew_learn, marvin_session_now(), &s->retry_learned.deck);
+    if (!r.speeds) {
+        marvin_logf(MARVIN_LOG_INFO, "session: the rewind did not show how fast the deck winds (%d TIME CODE and %d track number answers)\n",
+                    s->rew_learn.tc.n, s->rew_learn.atn.n);
+        return;
+    }
+    s->rew_learned = 1;
+    m.l = s->retry_learned.deck;
+    s->retry_learned.rew_rate = marvin_dm_speed(&m, MARVIN_DM_REW, NULL);
+    char moved[40] = "", profile[300];
+    if (r.start >= 0)
+        snprintf(moved, sizeof(moved), ", moving after %.1f s", r.start);
+    marvin_dm_profile_text(&m.l, MARVIN_DM_REW, profile, sizeof(profile));
+    marvin_logf(MARVIN_LOG_INFO, "session: the rewind showed how the deck winds: %d speeds by %s, %.1fx for %.0f s%s; known now: REW %.1fx%s%s\n", r.speeds,
+                r.by_track ? "the track number" : "TIME CODE", r.full, r.full_s, moved, s->retry_learned.rew_rate,
+                profile[0] ? ", share of the full speed " : "", profile);
 }
 
 /* What the file has about it, once and only for a retry. The link is served meanwhile. Caller holds the lock. */
@@ -4228,7 +4258,7 @@ static void retry_end(marvin_session_t *s)
     }
     char section[MARVIN_SETTINGS_SECTION_MAX];
     if (s->cam_loaded && marvin_camid_section(&s->cam_id, section, sizeof(section)) && marvin_camstore_any(&s->retry_learned.deck) &&
-        memcmp(&was, &s->retry_learned.deck, sizeof(was)) != 0) {
+        (s->rew_learned || memcmp(&was, &s->retry_learned.deck, sizeof(was)) != 0)) {
         cam_file_t *c = calloc(1, sizeof(*c));
         if (c) {
             c->id = s->cam_id;
@@ -4239,6 +4269,7 @@ static void retry_end(marvin_session_t *s)
                 marvin_logf(MARVIN_LOG_WARN, "session: could not save how this deck winds (cameras.ini)\n");
             else
                 s->cam_source = MARVIN_CAMSTORE_OWN;
+            s->rew_learned = s->rew_learned && c->failed;
             if (!c->failed)
                 marvin_logf(MARVIN_LOG_INFO, "session: how this deck winds is saved (cameras.ini, [%s])\n", section);
             free(c);
@@ -4773,6 +4804,11 @@ static void maybe_begin_capture(marvin_session_t *s, uint16_t camera_node)
             s->rewind_rest_s = 0;
             set_state(s, MARVIN_STATE_REWINDING);
             deck_send(s, camera_node, MARVIN_DECK_CMD_REW);
+            s->rew_learn.active = 0;
+            if (s->capture_opts.retry) {
+                s->deck_atn_refused = 0;
+                marvin_rewlearn_begin(&s->rew_learn, marvin_session_now());
+            }
         }
         return; /* dv_tick() calls back here once the tape is at the start */
     }
@@ -5444,6 +5480,7 @@ static void dv_tick(void *user)
                     s->deck_tc_frames = marvin_retry_tc_frames(tc.hour, tc.minute, tc.second, tc.frame,
                                                                s->is_60hz ? 29.97 : 25.0);
                     s->deck_tc_s = marvin_session_now();
+                    marvin_rewlearn_tc(&s->rew_learn, s->deck_tc_s, tc.hour * 3600.0 + tc.minute * 60.0 + tc.second + tc.frame / (s->is_60hz ? 30.0 : 25.0));
                 }
                 if (s->deck != MARVIN_DECK_REWINDING && s->deck != MARVIN_DECK_FAST_FORWARD)
                     s->tc_after_wind = 0;
@@ -5453,6 +5490,7 @@ static void dv_tick(void *user)
                     s->deck_atn_valid = 1;
                     s->deck_atn_refused = 0;
                     s->deck_atn_s = marvin_session_now();
+                    marvin_rewlearn_track(&s->rew_learn, s->deck_atn_s, dv_subcode_track_signed(s->deck_atn), s->deck_atn_bf);
                 } else if (s->deck_async.resp_len > 0 && s->deck_async.resp[0] == 0x08 && ++s->deck_atn_refused == 2) {
                     marvin_logf(MARVIN_LOG_INFO, "session: retry: the deck does not tell the track number: not asked again\n");
                 }
@@ -5475,8 +5513,10 @@ static void dv_tick(void *user)
                 /* the poll answers once or twice a second: an event per answer would fill the
                  * queue with the same state and push the rare ones (a file closed, the capture
                  * ended) out of it */
-                if (s->deck == MARVIN_DECK_NO_TAPE)
+                if (s->deck == MARVIN_DECK_NO_TAPE) {
                     marvin_tapesys_reset(&s->tapesys);  /* the next tape may be warned about again */
+                    marvin_tapespeed_reset(&s->tapespeed);
+                }
                 if (s->deck != prev)
                     marvin_session_push_event(s, MARVIN_EVT_DECK, (int32_t)s->deck, NULL);
             }
@@ -5529,13 +5569,15 @@ static void dv_tick(void *user)
         if (s->retry && s->deck_atn_refused < 2)
             marvin_retry_get_stats(s->retry, &rs);
         const int retry_seek = rs.phase == MARVIN_RETRY_SEEKING || rs.waiting;
-        const int want_atn = s->retry && s->deck_atn_refused < 2 &&
-                             (retry_wind || retry_seek || (s->signal && s->stream_kind == MARVIN_KIND_HDV && now - s->deck_atn_asked_s > 2.0));
+        /* (the rewind before a capture with retry tells how the deck winds: rewind_teaches()) */
+        const int learn = s->rew_learn.active && s->rewind_before_capture && s->rewind_rest_s <= 0;
+        const int want_atn = (s->retry || learn) && s->deck_atn_refused < 2 &&
+                             (learn || retry_wind || retry_seek || (s->signal && s->stream_kind == MARVIN_KIND_HDV && now - s->deck_atn_asked_s > 2.0));
         /* (three in turn: a little faster, so that TIME CODE comes as often as before) */
-        double period = retry_wind && want_atn ? 0.13 : retry_wind || seek ? 0.2 : winding || hdv_from_deck || retry_seek ? 0.5 : 1.0;
+        double period = retry_wind && want_atn ? 0.13 : retry_wind || seek || learn ? 0.2 : winding || hdv_from_deck || retry_seek ? 0.5 : 1.0;
         if (now - s->last_transport_poll_s > period) {
             s->last_transport_poll_s = now;
-            int want_tc = (!s->signal && (winding || s->tc_after_wind || seek)) || hdv_from_deck || retry_wind;
+            int want_tc = (!s->signal && (winding || s->tc_after_wind || seek)) || hdv_from_deck || retry_wind || learn;
             marvin_deck_query_t q = s->poll_next;
             if (q == MARVIN_DECK_QUERY_TIMECODE && !want_tc)
                 q = MARVIN_DECK_QUERY_TRACK;
@@ -5683,9 +5725,11 @@ static void dv_tick(void *user)
         int finished = marvin_deck_rewind_finished(s->deck, s->deck_busy || s->deck_q_valid,
                                                    s->deck_cmd_done_s, s->rewind_wait_start_s, tn);
         int rested = marvin_deck_rewind_rested(s->deck, finished, &s->rewind_rest_s, tn);
-        if (rest_was <= 0 && s->rewind_rest_s > 0)
+        if (rest_was <= 0 && s->rewind_rest_s > 0) {
             marvin_logf(MARVIN_LOG_INFO, "session: the tape is rewound; PLAY follows in %.1f s\n",
                         MARVIN_DECK_REWIND_REST_S);
+            rewind_teaches(s);
+        }
         if (rested) {
             marvin_logf(MARVIN_LOG_INFO, "session: sending PLAY, waiting for the first picture\n");
             s->rewind_before_capture = 0;
@@ -7511,6 +7555,7 @@ static void *worker_main(void *arg)
             s->stream_kind_known = 0;
             marvin_fmtwatch_init(&s->fmtw); /* a new input: its format is learnt afresh */
             marvin_tapesys_reset(&s->tapesys);
+            marvin_tapespeed_reset(&s->tapespeed);
             s->signal = 0;
             s->video_unlocked = 0;
             s->hdv_tc_live = 0;
@@ -7706,6 +7751,7 @@ marvin_status_t marvin_session_open(const char *device_id, marvin_session_t **ou
     s->progress_pct = -1;
     marvin_fmtwatch_init(&s->fmtw);
     marvin_tapesys_reset(&s->tapesys);
+    marvin_tapespeed_reset(&s->tapespeed);
     s->preview = marvin_previewer_create();
     s->hdv_audio = marvin_hdv_audio_create(marvin_session_feed_monitor_audio, s);
     s->closer = marvin_closer_create(file_closed, s);
@@ -8591,6 +8637,7 @@ marvin_status_t marvin_session_reset_deck_learned(marvin_session_t *s)
     const int ok = st.deck_learned_reset;
     char section[MARVIN_SETTINGS_SECTION_MAX];
     if (ok) {
+        s->rew_learned = 0;
         memset(&s->retry_learned, 0, sizeof(s->retry_learned));
         s->cam_source = MARVIN_CAMSTORE_OWN;
         memset(&s->slow_try, 0, sizeof(s->slow_try));
@@ -8891,6 +8938,8 @@ static void status_fill_locked(marvin_session_t *s, marvin_status_snapshot_t *ou
         out->video_fps_den = s->is_60hz ? 1001 : 1;
         out->video_interlaced = 1;
     }
+    if (s->signal && s->stream_kind == MARVIN_KIND_DV && s->input == MARVIN_INPUT_DV)
+        out->dv_tape_speed = s->tapespeed.kind;
     if (s->signal)
         marvin_vidfmt_label(s->height, out->video_fps_num, out->video_fps_den,
                             out->video_interlaced, out->video_label, sizeof(out->video_label));

@@ -93,6 +93,9 @@ The retry of bad sections was rebuilt after [retry-deck-model.md](retry-deck-mod
   HDR-HC1E ([tested-players.md](../tested-players.md)). To try: a tape with real dropouts in the DSR-1500 (search to a place, `grep "by cue\|stands where\|landed"`),
   one in the MV890 (`grep "track number\|lead-in"`), an HDV one at 29.97 in the HDR-HC1E. Whether the flag bit in a track number
   search matters on a tape with bf 1, and the drop-frame bit in a TIME CODE search on an NTSC tape, is not known.
+- **Written 2027-01-01, not built, no test run yet, not on a deck:** learning from the rewind before a capture (`marvin_rewlearn.h`; the log says
+  `the rewind showed how the deck winds`) and SP / LP / DVCAM in the status bar (`marvin_tapespeed.h`). To look at on the decks: whether they
+  answer as often as they are asked during that rewind (three questions in turn, every 0.2 s), and whether the rewind ends as before.
 - What is left on whole cassettes ([retry.md](../retry.md#random-decks-on-a-whole-cassette)), seeds not used for tuning (from 20000 on), hostile decks
   left out; the engine of before (`02a23e3`) on the same decks in brackets:
 

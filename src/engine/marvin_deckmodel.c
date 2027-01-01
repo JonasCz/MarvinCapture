@@ -152,13 +152,13 @@ static int profiled(const marvin_dm_learned_t *l, int ff)
     return 0;
 }
 
-static void near_learn(marvin_dm_t *m, int ff, double left, double share)
+static void near_learn(marvin_dm_learned_t *l, int ff, double left, double share)
 {
     if (left < 0)
         return;
     for (int i = 0; i < MARVIN_DM_NEARS; i++)
         if (left < near_s(i)) {
-            marvin_dm_learn(&m->l.profile[ff].ahead[i], fmin(1.2, share));
+            marvin_dm_learn(&l->profile[ff].ahead[i], fmin(1.2, share));
             return;
         }
 }
@@ -180,7 +180,7 @@ static void profile_seen(marvin_dm_t *m, double since, double pos, double v)
             return;
         }
     if (left >= 0) {
-        near_learn(m, ff, left, v / full);
+        near_learn(&m->l, ff, left, v / full);
         return;
     }
     if (m->trail_way != m->way)
@@ -191,13 +191,47 @@ static void profile_seen(marvin_dm_t *m, double since, double pos, double v)
     m->trail_v[i] = v;
 }
 
+#define FULL_S 5.0      /* it kept its speed up for so long: it was the full one */
+
+void marvin_dm_rewound(marvin_dm_learned_t *l, double full, double full_s, double start, int sure, const marvin_dm_wound_t *w, int n)
+{
+    marvin_dm_way_t *d = &l->way[MARVIN_DM_REW];
+    if (!(full > V_MIN && full < V_MAX))
+        return;
+    const int known = d->v.n >= 2;
+    d->ok = 1;
+    if (full_s >= FULL_S) {
+        if (known && sure && fabs(full / d->v.mean - 1) > 0.25)
+            d->v.n = 0;         /* (another deck, or it has changed) */
+        marvin_dm_learn(&d->v, full);
+        if (d->v.n < 2)
+            d->v.n = 2;         /* (many answers said so) */
+    } else if (!d->v.n) {
+        marvin_dm_learn(&d->v, full);   /* never at full speed, in a tape that was not far in: better than a guess */
+    } else {
+        d->v.mean = fmax(d->v.mean, full);
+    }
+    if (start >= 0 && start < 15 && !d->start.n)
+        marvin_dm_learn(&d->start, start);
+    if (!known && full_s < FULL_S)
+        return;                 /* (shares of a speed that is not the full one) */
+    for (int i = 0; i < n; i++)
+        near_learn(l, 0, w[i].left, w[i].v / d->v.mean);
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < MARVIN_DM_UPS && w[i].since >= 0 && (w[i].left < 0 || w[i].left > near_s(MARVIN_DM_NEARS - 3)); k++)
+            if (w[i].since < UP_S[k]) {
+                marvin_dm_learn(&l->profile[0].up[k], fmin(1, w[i].v / d->v.mean / (w[i].left < 0 ? 1 : fmax(0.05, near_share(l, 0, w[i].left)))));
+                break;
+            }
+}
+
 void marvin_dm_tape_end(marvin_dm_t *m, int end, double pos)
 {
     m->end_known[end] = 1;
     m->end_pos[end] = pos;
     if (m->trail_way == (end ? MARVIN_DM_FF : MARVIN_DM_REW) && m->l.way[m->trail_way].v.mean > 0)
         for (int i = 0; i < m->trail_n && i < MARVIN_DM_TRAIL; i++)
-            near_learn(m, end, (end ? 1 : -1) * (pos - m->trail_x[i]) * m->tape_x, m->trail_v[i] / m->l.way[m->trail_way].v.mean);
+            near_learn(&m->l, end, (end ? 1 : -1) * (pos - m->trail_x[i]) * m->tape_x, m->trail_v[i] / m->l.way[m->trail_way].v.mean);
     m->trail_n = 0;
 }
 

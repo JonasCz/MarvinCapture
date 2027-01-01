@@ -470,6 +470,8 @@ public unsafe struct MarvinStatusSnapshot
     public int DeckLearnedReset;
     // Appended later: the measured speeds of the slow play modes (Native.FormatDeckSpeedLabel).
     public fixed double DeckSlowSpeeds[7];
+    // Appended later: 1 SP, 2 LP, 3 DVCAM (Native.FormatSignal shows it).
+    public int DvTapeSpeed;
 
     public string SavedFile { get { fixed (byte* p = SavedFileBuf) return Utf8Fixed.Get(p, MarvinLimits.PathMax); } }
 

@@ -62,6 +62,7 @@ add_library(marvin_engine_pure STATIC
     marvin_retryplan.c
     marvin_flightrec.c
     marvin_deckmodel.c
+    marvin_rewlearn.c
     marvin_camstore.c
     marvin_ui_text.c
     marvin_controls.c
@@ -74,6 +75,7 @@ add_library(marvin_engine_pure STATIC
     marvin_playdir.c
     marvin_tapeend.c
     marvin_tapesys.c
+    marvin_tapespeed.c
     marvin_locate.c
     marvin_update.c
     marvin_exe_dir.c
@@ -119,6 +121,7 @@ if(MARVIN_BUILD_TESTS)
     marvin_engine_test(test_marvin_spool)
     marvin_engine_test(test_marvin_fmtwatch)
     marvin_engine_test(test_marvin_tapesys)
+    marvin_engine_test(test_marvin_tapespeed)
     marvin_engine_test(test_marvin_naming)
     marvin_engine_test(test_marvin_fs)
     marvin_engine_test(test_marvin_settings)
@@ -173,6 +176,7 @@ if(MARVIN_BUILD_TESTS)
     marvin_engine_test(test_marvin_retryplan)
     marvin_engine_test(test_marvin_flightrec)
     marvin_engine_test(test_marvin_deckmodel)
+    marvin_engine_test(test_marvin_rewlearn)
     marvin_engine_test(test_marvin_camstore)
     marvin_engine_test(test_marvin_fpkt)
     marvin_engine_test(test_marvin_acap)

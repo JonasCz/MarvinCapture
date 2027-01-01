@@ -997,7 +997,7 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial void marvin_format_signal(in MarvinStatusSnapshot st, byte* out_, nuint cap);
 
-    /// <summary>"HDV · 1080i25", "S-Video · NTSC", ...</summary>
+    /// <summary>"DV · SP · PAL", "HDV · 1080i25", "S-Video · NTSC", ...</summary>
     public static string FormatSignal(in MarvinStatusSnapshot st)
     {
         const int cap = 96;
