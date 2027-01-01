@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.UI.Xaml.Controls;
@@ -194,6 +195,7 @@ public sealed class D3DPreview : IDisposable
         CreateRenderTargetView();
     }
 
+    [MemberNotNull(nameof(_rtv))]
     private void CreateRenderTargetView()
     {
         _rtv?.Dispose();
