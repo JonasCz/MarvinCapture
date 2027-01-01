@@ -324,6 +324,11 @@ static void test_preview_message(void)
     CHECK(marvin_preview_message(&st, -1, 0, b, sizeof(b)) == 1, "drawing fails: shown");
     CHECK_STR(b, "There was an error previewing. Check your graphics driver, free memory, "
                  "and try restarting your computer.", "...the preview error");
+    st.state = MARVIN_STATE_CAPTURING;
+    marvin_preview_message(&st, -1, 0, b, sizeof(b));
+    CHECK_STR(b, "Capturing, but there was an error previewing. Check your graphics driver, free memory, "
+                 "and try restarting your computer.", "...while capturing: the capture goes on");
+    st.state = MARVIN_STATE_READY;
     st.signal = 0;
     marvin_preview_message(&st, -1, 0, b, sizeof(b));
     CHECK_STR(b, "No video signal on the composite input.", "drawing failed, no signal: the signal's line");
