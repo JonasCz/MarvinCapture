@@ -567,6 +567,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] private bool _isMuted = true;
     [ObservableProperty] private bool _previewHasVideo;
+    /// <summary>Drawing the preview fails (D3DPreview.Failed); set by the window before each Tick.</summary>
+    public bool PreviewFailed { get; set; }
 
     /// <summary>
     /// The message box floating over the preview (black while there is no picture): its text and whether it
@@ -1507,7 +1509,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         // One place says why there is no picture: the core's own sentence (bring-up step,
         // "no camera found", "no signal on the composite input", ...) and whether to say it.
-        bool box = Native.PreviewMessage(in st, PreviewHasVideo, PreviewBoxVisible, out var boxText);
+        bool box = Native.PreviewMessage(in st, PreviewHasVideo, PreviewFailed, PreviewBoxVisible, out var boxText);
         if (box)
         {
             NoVideoText = boxText;

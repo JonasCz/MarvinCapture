@@ -537,6 +537,7 @@ public sealed partial class MainWindow : Window
     private void OnStatusTick()
     {
         Native.UiHeartbeat(true); // the core logs when the UI thread stops coming back here
+        VM.PreviewFailed = _preview is { Failed: true };
         VM.Tick();
 
         bool hasVideo = VM.Session is { IsInvalid: false } && _preview is not null &&

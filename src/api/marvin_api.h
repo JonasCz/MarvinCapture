@@ -2455,8 +2455,9 @@ MARVIN_API void marvin_format_signal(const marvin_status_snapshot_t *st, char *o
 MARVIN_API void marvin_format_signal_tip(const marvin_status_snapshot_t *st, char *out, size_t cap);
 
 /* The message box a GUI floats over its preview (black while there is no picture): whether to
- * show it (1) and its text. has_picture: the preview drew a frame lately; shown: the box was up
- * at the previous call. Without a picture it always shows (why: the bring-up step, the error,
+ * show it (1) and its text. has_picture: 1 the preview drew a frame lately, 0 not, -1 not, because
+ * drawing fails (a lost graphics device: with a signal the text then says so instead of "Waiting for
+ * the picture..."); shown: the box was up at the previous call. Without a picture it always shows (why: the bring-up step, the error,
  * "No video signal on the composite input. Check ...", "No camera or deck signal.", "Waiting
  * for the picture..." while the signal is there; while a retry winds back, seeks or re-reads its
  * marvin_format_retry_status() line, as in the status bar); with a picture and a signal never. A picture
@@ -2465,7 +2466,7 @@ MARVIN_API void marvin_format_signal_tip(const marvin_status_snapshot_t *st, cha
  * otherwise it comes after 1 s without a signal (idle_s), so a short dropout on a worn tape does
  * not make it come and go. The GUI adds the preparing progress and the stop countdown. Without
  * a session (st NULL) 1 and "" (the GUI has its own text: no device, opening, ...). The text does
- * not depend on has_picture and shown; out may be NULL (only whether to show it). */
+ * not depend on shown, and on has_picture only for -1; out may be NULL (only whether to show it). */
 MARVIN_API int marvin_preview_message(const marvin_status_snapshot_t *st, int has_picture, int shown,
                                       char *out, size_t cap);
 /* What that box shows below its text, in a text element of its own: the last capture's counts

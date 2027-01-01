@@ -320,6 +320,13 @@ static void test_preview_message(void)
     CHECK(marvin_preview_message(&st, 1, 1, b, sizeof(b)) == 0, "picture and signal: hidden");
     CHECK(marvin_preview_message(&st, 0, 1, b, sizeof(b)) == 1, "signal, no picture yet: shown");
     CHECK_STR(b, "Waiting for the picture\xe2\x80\xa6", "...waiting");
+    /* the GUI cannot draw (graphics device lost) */
+    CHECK(marvin_preview_message(&st, -1, 0, b, sizeof(b)) == 1, "drawing fails: shown");
+    CHECK_STR(b, "There was an error previewing. Check your graphics driver, free memory, "
+                 "and try restarting your computer.", "...the preview error");
+    st.signal = 0;
+    marvin_preview_message(&st, -1, 0, b, sizeof(b));
+    CHECK_STR(b, "No video signal on the composite input.", "drawing failed, no signal: the signal's line");
 
     st = snap(MARVIN_STATE_CAPTURING);
     st.input = MARVIN_INPUT_SVIDEO;

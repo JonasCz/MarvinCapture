@@ -2101,7 +2101,7 @@ int marvin_preview_message(const marvin_status_snapshot_t *st, int has_picture, 
     if (!st)
         return 1;
     int show;
-    if (!has_picture)
+    if (has_picture <= 0)
         show = 1;
     else if (st->signal)
         show = 0;
@@ -2121,6 +2121,9 @@ int marvin_preview_message(const marvin_status_snapshot_t *st, int has_picture, 
         marvin_format_retry_status(st, out, cap);
     else if (st->detail[0])
         snprintf(out, cap, "%s", st->detail);
+    else if (st->signal && has_picture < 0)
+        snprintf(out, cap, "There was an error previewing. Check your graphics driver, free memory, "
+                           "and try restarting your computer.");
     else if (st->signal)
         snprintf(out, cap, "Waiting for the picture\xe2\x80\xa6");
     else if (st->input == MARVIN_INPUT_DV)

@@ -77,6 +77,37 @@ public sealed class D3DPreview : IDisposable
 
     public bool HasSignal { get; private set; }
 
+    /// <summary>Drawing fails (usually a lost graphics device, which is not recreated), until a frame is drawn again.</summary>
+    public bool Failed => _failed;
+    private volatile bool _failed;
+    private long _failLoggedTick; // under _gate; 0 = never
+
+    /// <summary>Remember that drawing failed and log why: when it starts, then at most once a minute.</summary>
+    private void ReportFailure(string what, Exception ex)
+    {
+        lock (_gate)
+        {
+            _failed = true;
+            long now = Environment.TickCount64;
+            if (_failLoggedTick != 0 && now - _failLoggedTick < 60_000)
+            {
+                return;
+            }
+            _failLoggedTick = now;
+            string device;
+            try
+            {
+                int reason = _device?.DeviceRemovedReason.Code ?? 0;
+                device = reason == 0 ? "graphics device still there" : $"graphics device lost, reason 0x{reason:X8}";
+            }
+            catch (Exception e)
+            {
+                device = $"graphics device state unknown ({e.Message})";
+            }
+            ConsoleOutput.Write($"warning: preview: {what} failed: {ex.GetType().Name} 0x{ex.HResult:X8} {ex.Message.Trim()}; {device}");
+        }
+    }
+
     /// <summary>Display aspect of the last presented frame (override applied), 0 if none yet.</summary>
     public int FrameDarNum => Volatile.Read(ref _frameDarNum);
     public int FrameDarDen => Volatile.Read(ref _frameDarDen);
@@ -193,6 +224,19 @@ public sealed class D3DPreview : IDisposable
 
     private void OnPanelSizeChanged()
     {
+        try
+        {
+            ResizeToPanel();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _appliedScaleX = 0; // not applied: the next size event tries again
+            ReportFailure("resizing", ex);
+        }
+    }
+
+    private void ResizeToPanel()
+    {
         lock (_gate)
         {
             _compositionScaleX = _panel.CompositionScaleX <= 0 ? 1 : _panel.CompositionScaleX;
@@ -210,7 +254,7 @@ public sealed class D3DPreview : IDisposable
 
             _rtv?.Dispose();
             _rtv = null;
-            _swapChain!.ResizeBuffers(2, (uint)w, (uint)h, Format.B8G8R8A8_UNorm, SwapChainFlags.None);
+            _swapChain!.ResizeBuffers(2, (uint)w, (uint)h, Format.B8G8R8A8_UNorm, SwapChainFlags.None).CheckError();
             CreateRenderTargetView();
 
             // The buffers are in physical pixels, but a SwapChainPanel maps one
@@ -422,7 +466,7 @@ public sealed class D3DPreview : IDisposable
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 // A lost device or a driver hiccup must not kill the render thread.
-                System.Diagnostics.Debug.WriteLine($"Preview render failed: {ex.Message}");
+                ReportFailure("drawing", ex);
                 Thread.Sleep(100);
             }
             finally
@@ -488,6 +532,11 @@ public sealed class D3DPreview : IDisposable
             Volatile.Write(ref _frameDarNum, frame.DarNum);
             Volatile.Write(ref _frameDarDen, frame.DarDen);
             Draw(in frame);
+        }
+        if (_failed)
+        {
+            _failed = false;
+            ConsoleOutput.Write("preview: drawing works again");
         }
         HasSignal = true;
         Interlocked.Exchange(ref _lastFrameTick, Environment.TickCount64);
@@ -685,9 +734,13 @@ public sealed class D3DPreview : IDisposable
 
     private void Draw(in MarvinFrame frame)
     {
-        if (_context is null || _rtv is null)
+        if (_context is null)
         {
             return;
+        }
+        if (_rtv is null)
+        {
+            CreateRenderTargetView(); // a failed resize left none
         }
 
         _context.OMSetRenderTargets(_rtv);
@@ -697,7 +750,7 @@ public sealed class D3DPreview : IDisposable
         _context.RSSetViewport(new Viewport(x, y, Math.Max(1, rw), Math.Max(1, rh)));
         DrawQuad();
 
-        _swapChain!.Present(1, PresentFlags.None);
+        _swapChain!.Present(1, PresentFlags.None).CheckError(); // returns the error, does not throw by itself
     }
 
     /// <summary>Draws the uploaded frame into the bound render target's viewport (under _gate).</summary>

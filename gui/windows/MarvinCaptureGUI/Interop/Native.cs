@@ -1010,12 +1010,13 @@ public static unsafe partial class Native
     private static partial int marvin_preview_message(in MarvinStatusSnapshot st, int hasPicture, int shown, byte* out_, nuint cap);
 
     /// <summary>Whether the message box over the preview shows, and its text (marvin_preview_message: the core
-    /// decides, with the box's last state so it does not flash during a device or input switch).</summary>
-    public static bool PreviewMessage(in MarvinStatusSnapshot st, bool hasPicture, bool shown, out string text)
+    /// decides, with the box's last state so it does not flash during a device or input switch).
+    /// failed: there is no picture because drawing it fails.</summary>
+    public static bool PreviewMessage(in MarvinStatusSnapshot st, bool hasPicture, bool failed, bool shown, out string text)
     {
         const int cap = 512;
         byte* buf = stackalloc byte[cap];
-        bool show = marvin_preview_message(in st, hasPicture ? 1 : 0, shown ? 1 : 0, buf, (nuint)cap) != 0;
+        bool show = marvin_preview_message(in st, hasPicture ? 1 : failed ? -1 : 0, shown ? 1 : 0, buf, (nuint)cap) != 0;
         text = Utf8Fixed.Get(buf, cap);
         return show;
     }
