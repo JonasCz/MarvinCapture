@@ -367,7 +367,7 @@ deck in `cameras.ini`, and a click resets that ([retry.md](retry.md#the-deck-mod
 |---|---|---|
 | no problems | none | none |
 | good | up to 0.1 % | up to 0.01 % |
-| some problems | up to 1 % | up to 0.1 % |
+| some problems | up to 0.25 % | up to 0.025 % |
 | many problems | more | more |
 
 The worse of the two counts. The shares are of at least 7,500 frames (5 minutes), so one bad frame at the start

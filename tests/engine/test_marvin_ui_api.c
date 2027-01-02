@@ -724,15 +724,15 @@ static void test_counters(void)
         marvin_format_frames_detail(&ws, b, sizeof(b));
         CHECK(strstr(b, "last 5 min") == NULL, "the first 5 minutes: not said twice");
     }
-    /* the verdict: 0.1 % and 1 % of the frames, a tenth of that for missed ones, of at least 7500 frames */
+    /* the verdict: 0.1 % and 0.25 % of the frames, a tenth of that for missed ones, of at least 7500 frames */
     {
         static const struct { uint64_t frames, err, missed, unwritten; const char *want; } V[] = {
             { 100000, 0, 0, 0, "no problems" },    { 100000, 100, 0, 0, "good" },
-            { 100000, 101, 0, 0, "some problems" }, { 100000, 1000, 0, 0, "some problems" },
-            { 100000, 1001, 0, 0, "many problems" }, { 100000, 0, 10, 0, "good" },
+            { 100000, 101, 0, 0, "some problems" }, { 100000, 250, 0, 0, "some problems" },
+            { 100000, 251, 0, 0, "many problems" }, { 100000, 0, 10, 0, "good" },
             { 100000, 0, 11, 0, "some problems" },  { 100000, 0, 0, 101, "many problems" },
             { 100, 1, 0, 0, "good" },               { 100, 8, 0, 0, "some problems" },
-            { 100, 76, 0, 0, "many problems" },     { 0, 0, 1, 0, "some problems" },
+            { 100, 19, 0, 0, "many problems" },     { 0, 0, 1, 0, "some problems" },
         };
         marvin_status_snapshot_t vs = snap(MARVIN_STATE_CAPTURING);
         vs.input = MARVIN_INPUT_DV;

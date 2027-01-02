@@ -2293,15 +2293,15 @@ static size_t add_frames(char *out, size_t cap, size_t n, uint64_t count, const 
 #define WARN_SIGN "\xe2\x9a\xa0\xef\xb8\x8e"
 
 /* The verdict in the tooltip's heading, from the share of bad frames (with errors; analog: without sync or
- * repaired): up to 0.1 % "good", up to 1 % "some problems", above that "many problems". Missed frames
- * (missed, or refused by the disk) weigh ten times as much: a good setup has none, so 0.01 % and 0.1 %.
+ * repaired): up to 0.1 % "good", up to 0.25 % "some problems", above that "many problems". Missed frames
+ * (missed, or refused by the disk) weigh ten times as much: a good setup has none, so 0.01 % and 0.025 %.
  * Shares are of at least 5 minutes of frames, or the first bad frame of a capture would read as "many". */
 #define VERDICT_MIN_FRAMES 7500
 static const char *frames_verdict(uint64_t bad, uint64_t missed, int other, uint64_t frames)
 {
     uint64_t base = frames < VERDICT_MIN_FRAMES ? VERDICT_MIN_FRAMES : frames;
     uint64_t worst = bad > missed * 10 ? bad : missed * 10;
-    return worst * 100 > base    ? "many problems"
+    return worst * 400 > base    ? "many problems"
            : worst * 1000 > base ? "some problems"
            : worst || other      ? "good"
                                  : "no problems";

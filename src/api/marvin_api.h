@@ -2485,7 +2485,7 @@ MARVIN_API int marvin_preview_capture_info(const marvin_status_snapshot_t *st, c
  * start (41:12)" / "Since the input was selected (3m05s)" / "Since the counters were reset (12s)" /
  * "Last capture (ended 14:32, 41m12s long, 3 files)" (counters_frozen), and once there are frames a verdict:
  * ": no problems" / ": good" / ": some problems" / ": many problems" (the last two from more than 0.1 % and
- * 1 % of the frames bad, or 0.01 % and 0.1 % missed or not written; of at least 7500 frames). Then "45 of
+ * 0.25 % of the frames bad, or 0.01 % and 0.025 % missed or not written; of at least 7500 frames). Then "45 of
  * 61.8k frames have errors (0.07 %), 12 in the last 5 min (0.2 %)" (the last 5 minutes DV / HDV only, while
  * counting) and the causes (marvin_status_snapshot_t "Frame counters by cause") in groups:
  *   DV / HDV  "Tape and deck": the frames with picture and with sound errors; DV: the data each drum head could
