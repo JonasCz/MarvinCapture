@@ -49,14 +49,14 @@ The measurements behind the deck model are in [reference/retry-deck-model.md](re
    re-read is lined up on.
 2. **A section opens** at the first bad slot. What counts as bad (`--retry-on`):
    - *Any damage* (default, the only choice in the GUIs): DV video blocks with any STA error or concealment (2-15), audio carrying
-     the error code, the Sony partial mute, missing blocks (lost in transit, zero-padded), whole
+     the error code, missing blocks (lost in transit, zero-padded), whole
      frames lost in transit; HDV pictures with TEI, a continuity gap, a lost or broken PES, data
-     lost in transit, and what depends on them in the GOP (`hdv_error.c`). What the tape's own
+     lost in transit, and what depends on them in the GOP (`hdv_error.c`); in both, muted sound (below). What the tape's own
      error correction fixed completely (STA 0) is not damage, and neither is a block a re-read
      replaced with a clean copy: such a frame is not counted in "error frames" either (the frame
      is analysed again as it goes to the file).
    - *Uncorrected errors only*: DV STA 7 / 15, missing blocks, the audio error code, lost frames;
-     HDV as above (HDV has no concealment flags).
+     HDV as above (HDV has no concealment flags), but no muted sound.
 
    **Ignore damage at start/end/scene changes** N seconds (`--retry-ignore N`, old name
    `--retry-ignore-start`; `retry_ignore_s`, 0-600, default 5 = on, 0 = off): slots that start
@@ -669,8 +669,12 @@ dvrescue's dvmerge; see `dv_error.h`):
 - **Decks that re-encode in slow play only** (none seen yet). Every block is STA 14 there, so nothing tells a damaged block
   from a good one, and re-encoded blocks do not fit between the tape's own. Such a slow mode is not used; if all of the deck's
   are like that, re-reads are done at normal speed. Known only once normal play was seen not to be re-encoded.
-- **Silent mute** (Sony DSR-1500P writes 0x0000 instead of the error code): a partial zero pattern in
-  the first channel pair is concealed audio.
+- **Muted sound** (`marvin_mute.[ch]`): digital silence of 20 ms to 5 s with sound on both sides, where no recording starts
+  (Sony DSR-1500P writes 0x0000 instead of the error code; HDV: [hdv.md](reference/hdv.md#muted-sound)). Whether it is a mute shows
+  only when the sound is back, so a silence is held that long, and then its frames / GOPs are bad. A re-read with sound
+  replaces them. One with the same silence ends it: that is what the tape has, no more attempts are spent on it
+  ("the re-read has the same silence"), and it stays an error. A re-read that brings silence where there was sound does not replace
+  the sound (DV), or is read again (HDV). The flight recorder's dumps do not have the mutes, so a capture with some does not play back the same.
 - **Copied audio** (JVC, DSR-1500P and others patch an unreadable audio block with another block's
   payload, without saying so): a non-constant payload that occurs twice in a frame, or the same
   block of the previous frame repeated, is *suspect*. A suspect block is replaced by a clean copy

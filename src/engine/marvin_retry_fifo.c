@@ -265,6 +265,7 @@ int rt_slot_add(marvin_retry_t *r, slot_t *s, const marvin_retry_unit_t *u, int 
         s->cap = nc;
     }
     unit_t *d = &s->u[s->n];
+    d->mu = u->mu;
     d->meta = u->meta_len ? malloc(u->meta_len) : NULL;
     if ((u->meta_len && !d->meta) || unit_put(r, d, u->data, u->len, disk) != 0) {
         free(d->meta);
@@ -273,6 +274,11 @@ int rt_slot_add(marvin_retry_t *r, slot_t *s, const marvin_retry_unit_t *u, int 
     if (u->meta_len) memcpy(d->meta, u->meta, u->meta_len);
     s->n++;
     s->bytes += u->len;
+    {
+        const int q = marvin_mute_silent_ms(&u->mu);
+        s->silent_ms += q;
+        s->sound_ms += u->mu.n - q;
+    }
     return 0;
 }
 
@@ -283,7 +289,7 @@ int rt_slot_bad(const marvin_retry_t *r, const slot_t *s)
     if (s->late) return 1;      /* no usable sound yet: near an edge too, it is not the tape's damage */
     if (s->edge) return 0;      /* the start / end of a recording, a scene change: ignored */
     if (s->hole) return 1;
-    if (r->hdv) return s->damaged > 0;
+    if (r->hdv) return s->damaged > 0 || s->mute;
     if (r->cfg.trigger == MARVIN_RETRY_TRIGGER_UNCORRECTED)
         return s->grade >= DV_BLOCK_ERROR;
     return s->grade >= DV_BLOCK_CONCEALED;
@@ -391,6 +397,8 @@ void rt_release_ready(marvin_retry_t *r)
     if (r->phase != MARVIN_RETRY_IDLE)
         limit = r->sec_start;
     double newest = r->pos;
+    /* a silence that may be a mute yet (marvin_mute.h): it stays, with the tape before it that a re-read needs */
+    const double quiet = r->phase == MARVIN_RETRY_IDLE ? rt_mute_from(r) : -1;
     limit = rt_front_ready(r, limit);
     size_t spent = 0;
     int k = 0;
@@ -399,6 +407,8 @@ void rt_release_ready(marvin_retry_t *r)
         if (!rt_slot_judged(r, s) && k == r->n - 1)     /* (one with others after it does not grow any more) */
             break;
         if (r->phase == MARVIN_RETRY_IDLE && s->pos + s->dur > newest - ANCHOR_S)
+            break;
+        if (quiet >= 0 && s->pos + s->dur > quiet - ANCHOR_S)
             break;
         if (r->jump_left > 0 && s->pos >= r->jump_pos - 1e-6 && r->pos - r->jump_pos < 4.0)
             break;          /* perhaps read before (rt_replays()) */

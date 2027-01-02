@@ -28,8 +28,11 @@ Traps (all learned the hard way):
   even for block 0 of sequence 0. STA is the HIGH nibble of byte 3 of a video
   block (the low nibble is QNO, not an error).
 - All-zero audio blocks are normal (silence, unused second channel pair of
-  32 kHz/4-channel recordings: 34-40 of 45 blocks in a camera's recording). Only a
-  PARTIAL zero pattern in the first half of the sequences counts (Sony mute).
+  32 kHz/4-channel recordings: 34-40 of 45 blocks in a camera's recording), so
+  `dv_error.c` does not judge them. Muted sound (DV and HDV) is `marvin_mute.[ch]`: silence of 20 ms to 5 s with sound on
+  both sides, not at a recording's start (the recording clock jumps). It is known only when the sound is back:
+  `count_mutes()` in `unit_commit()` then adds the frames to the error counters (units counted already, so never
+  twice), and the retry engine has a detector of its own on what it appends (`rt_mute_feed()`), which holds the silence until then.
 - A raw USB dump of a real camera (`fw-stream --raw`) contains real losses: its frames
   can be "with error"; do not assert zero errors on one. The fixtures the suite generates
   (tests/data/README.md: the `.dv` files, `hdv.ts`, and the `dvusb-*.bin` dv image USB dumps

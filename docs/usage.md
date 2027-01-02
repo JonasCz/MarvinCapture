@@ -325,9 +325,7 @@ error" when:
   sequence is zero-padded, so it shows up here), a video block has a non-zero
   STA status nibble (7/15 = error, 2/4/6/10/12/14 = concealed by the camera),
   every sample of an audio block holds the DV error code (0x8000 in 16-bit,
-  0x800 in 12-bit audio), the
-  first channel pair is partially all-zero (a Sony deck mutes by writing zeros;
-  an all-zero or unused pair is silence, not an error), or ~every video block
+  0x800 in 12-bit audio), or ~every video block
   is STA 14 (a Samsung camera that re-encoded the frame). A frame with >= 90 %
   of its blocks missing is also "dropped".
 - **HDV**: transport_error_indicator, a continuity-counter gap on any PID (not one on a
@@ -338,6 +336,11 @@ error" when:
   B pictures that use it). An audio-only gap marks that picture but does not
   spread. A stream break (rewind, pause) restarts the tracking instead of
   counting as loss.
+- **DV and HDV, muted sound**: digital silence (every sample of every channel 0) for 20 ms to 5 s with sound
+  before and after it. Some cameras and decks write that where they could not read the sound; the data itself is
+  intact. Not counted: the moment of silence with which a camera starts a recording (0.68 s on Sony DV: the
+  recording date and time jump there), longer silence, and silence at the start or end of the capture. Its frames are added
+  when the sound is back. The log says where it was. What was found on real tapes: [hdv.md](reference/hdv.md#muted-sound).
 - **Analog**: up to half of its lines missed (those lines come from the frame before).
   A frame repeated whole is counted as dropped only (by cause, below): the file gets a whole
   picture in its place.
@@ -391,7 +394,7 @@ The causes are grouped; one without frames is left out:
   For DV also the picture data **each drum head** could not read, in % of the blocks that head
   read (the sound's instead when only that differs between the heads): each DIF sequence is one track on the tape and the two heads read the tracks in turn, head A
   the even ones, head B the odd ones (which is which the data does not say; the same split as dvmerge).
-  Bad: a video block with an STA error or concealment, an audio block with the error code or muted; blocks
+  Bad: a video block with an STA error or concealment, an audio block with the error code; blocks
   lost on the way to the computer are not counted. More than 1 percentage point between the heads gets a
   warning: a worn, dirty or damaged head in the recording device or the playback machine.
 - **Signal** and **Incomplete frames** (analog; each frame has one cause): without vertical sync lock (kept as they came, or
@@ -427,9 +430,9 @@ as video, so every "err" frame is in at least one line:
 
 | | audio error | video error |
 |---|---|---|
-| DV | an audio block missing, with the error code, or muted | any other: STA status, a missing video, VAUX, subcode or header block |
-| HDV `.m2t` | gap, transport error or bad sync byte on the audio PID | any other: the picture's own damage or its reference's, data lost in transit (which PID is unknown; if audio went too, its counter shows it), damage on PAT / PMT / AUX |
-| HDV MOV / MKV, repaired `.m2t` | audio replaced by silence | re-encoded picture |
+| DV | an audio block missing or with the error code, muted sound | any other: STA status, a missing video, VAUX, subcode or header block |
+| HDV `.m2t` | gap, transport error or bad sync byte on the audio PID, muted sound | any other: the picture's own damage or its reference's, data lost in transit (which PID is unknown; if audio went too, its counter shows it), damage on PAT / PMT / AUX |
+| HDV MOV / MKV, repaired `.m2t` | audio replaced by silence, muted sound | re-encoded picture |
 
 The fields are in `marvin_status_snapshot_t` (`frames_error_video` / `_audio`, "Frame counters by cause", `head_blocks` / `head_bad`, `device_buffer_peak` / `_avg`, `usb_bytes_per_s`).
 

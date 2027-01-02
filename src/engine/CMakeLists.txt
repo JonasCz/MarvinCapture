@@ -28,6 +28,7 @@ add_library(marvin_engine_pure STATIC
     hdv_aux.c
     dv_error.c
     hdv_error.c
+    marvin_mute.c
     marvin_estimate.c
     marvin_freeprobe.c
     marvin_handover.c
@@ -133,6 +134,7 @@ if(MARVIN_BUILD_TESTS)
     marvin_engine_test(test_marvin_slowtry)
     marvin_engine_test(test_marvin_sndalign)
     marvin_engine_test(test_hdv_error)
+    marvin_engine_test(test_marvin_mute)
     marvin_engine_test(test_marvin_estimate)
     marvin_engine_test(test_marvin_freeprobe)
     marvin_engine_test(test_marvin_handover)

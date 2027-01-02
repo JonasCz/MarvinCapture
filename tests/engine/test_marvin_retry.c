@@ -1344,6 +1344,77 @@ static void test_slow_sound(void)
     tape_free(t);
 }
 
+/* Muted sound (marvin_mute.h) asks for a re-read: the player's goes away, the camera's is found to be on the tape at once. */
+static void test_mute(void)
+{
+    marvin_retry_cfg_t c;
+    marvin_retry_stats_t st;
+    for (int hdv = 0; hdv < 2; hdv++) {
+        cfg_def(&c);
+        for (int n = 1; n <= 120; n += n < 30 ? 29 : 30) {     /* 0.04 to 4.8 s */
+            tape_t *t = tape_new(1500, hdv);
+            t->sound = !hdv;
+            t->mute_at = 600;
+            t->mute_n = n;
+            t->mute_reads = 1;
+            run(t, &c, &g_out, &st);
+            CHECK(check_complete(t, &g_out, "mute") == 0, "mute: the tape is complete");
+            CHECK(g_sound_wrong == 0 && g_mute_out == 0, "mute: the re-read's sound");
+            CHECK(st.sections == 1 && st.sections_fixed == 1 && st.rewinds == 1, "mute: one re-read");
+            t->mute_reads = 99;
+            memset(t->reads, 0, 1500 * sizeof(*t->reads));
+            run(t, &c, &g_out, &st);
+            CHECK(check_complete(t, &g_out, "mute on the tape") == 0, "mute on the tape: complete");
+            CHECK(g_sound_wrong + g_mute_out == n, "mute on the tape: kept");
+            CHECK(st.sections == 1 && st.sections_failed == 1 && st.rewinds == 1, "mute on the tape: no second attempt");
+            tape_free(t);
+        }
+        /* longer: silence */
+        tape_t *t = tape_new(1500, hdv);
+        t->sound = !hdv;
+        t->mute_at = 600;
+        t->mute_n = 150;
+        t->mute_reads = 99;
+        run(t, &c, &g_out, &st);
+        CHECK(st.sections == 0 && check_complete(t, &g_out, "silence") == 0, "6 s of silence are no mute");
+        tape_free(t);
+        /* next to damage, before and after it: one section, all of it mended */
+        for (int at = 585; at <= 625; at += 40) {
+            t = tape_new(1500, hdv);
+            t->sound = !hdv;
+            t->mute_at = 600;
+            t->mute_n = 20;
+            t->mute_reads = 1;
+            t->trans[at] = 1;
+            run(t, &c, &g_out, &st);
+            CHECK(check_complete(t, &g_out, "mute and damage") == 0 && g_sound_wrong == 0 && g_mute_out == 0, "mute and damage: both mended");
+            CHECK(st.sections == 1 && st.sections_fixed == 1, "mute and damage: one section");
+            tape_free(t);
+        }
+        /* the setting for errors nobody concealed leaves it */
+        t = tape_new(1500, hdv);
+        t->sound = !hdv;
+        t->mute_at = 600;
+        t->mute_n = 30;
+        t->mute_reads = 1;
+        c.trigger = MARVIN_RETRY_TRIGGER_UNCORRECTED;
+        run(t, &c, &g_out, &st);
+        CHECK(st.sections == 0, "mute: concealed, not retried with \"uncorrected only\"");
+        tape_free(t);
+    }
+    /* DV: a camera's mute where a recording starts */
+    cfg_def(&c);
+    tape_t *t = tape_new(1500, 0);
+    t->sound = 1;
+    t->clock_jump_at = t->mute_at = 600;
+    t->mute_n = 17;
+    t->mute_reads = 99;
+    c.ignore_s = 0;
+    run(t, &c, &g_out, &st);
+    CHECK(st.sections == 0, "a recording's start is no mute");
+    tape_free(t);
+}
+
 /* The slow mode is looked for in the first slow re-read: it plays on past the section until it is found, and
  * the damage left by it gets one attempt more than set. */
 static void test_slow_trial(void)
@@ -2541,6 +2612,7 @@ int main(int argc, char **argv)
     test_auto_stays_sections();
     test_slow_reread();
     test_slow_sound();
+    test_mute();
     test_slow_trial();
     test_slow_modes();
     test_deck_concealed();

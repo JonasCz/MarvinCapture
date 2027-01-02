@@ -108,6 +108,14 @@ typedef struct {
     char from[40], to[40];      /* "at <timecode>" */
 } err_run_t;
 
+/* A unit that was counted, in case its sound turns out to be muted (count_mutes()). */
+typedef struct {
+    int err, err_a;             /* counted as an error, as an audio error */
+    unsigned clip;
+    double at_s;                /* captured_s with it */
+    char where[40];
+} mute_unit_t;
+
 struct marvin_session {
     /* MARVIN_PATH_MAX, not MARVIN_NAME_MAX: a "replay:<file>" id embeds a whole
      * file path, which can exceed MARVIN_NAME_MAX (64) easily. This is purely
@@ -210,6 +218,9 @@ struct marvin_session {
     unsigned drop_lines;        /* log lines written about drops since then (capped) */
     int dv_prev_tape_err;       /* DV: the last frame to arrive had tape errors (STA / audio) */
     unsigned err_lines;         /* log lines about error frames written since then (capped) */
+    marvin_mute_t mute;         /* muted sound in what was counted, */
+    mute_unit_t mute_u[MARVIN_MUTE_UNITS];  /* ... its last units */
+    unsigned clip_no;           /* files opened: which one a unit was counted in */
     err_run_t err_run;          /* the frames with errors that went into the file last, not logged yet */
     uint64_t cnt_log_frames, cnt_log_err, cnt_log_drop; /* counters at the last "counters" line */
     double cnt_log_t;           /* when that line was written */

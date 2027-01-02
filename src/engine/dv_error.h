@@ -32,11 +32,8 @@
  *  - audio block whose samples all carry the IEC 61834 error code (0x8000 in 16-bit mode,
  *    0x800 in 12-bit mode, i.e. bytes 80 80 00 per sample pair), the mode read from the
  *    AAUX source pack (either code without one). A constant non-zero value is real audio.
- *  - audio mute (Sony DSR-1500P style, from dvmerge's quirks): the deck writes
- *    literal 0x0000 when its audio correction fails. Digital zero is also real
- *    silence, and the unused second channel pair of 32 kHz 4-channel recordings
- *    is mostly zero, so only a PARTIAL zero pattern in the first channel pair
- *    (the first half of the sequences) counts: genuine silence zeroes all of it.
+ *  Sound of literal 0x0000 (a Sony deck's mute) is not judged here: whether silence
+ *  is a mute shows only from the sound around it (marvin_mute.h).
  *  - re-encoded frames (Samsung VP-D340 quirk): ~every video block stamped
  *    STA 14. Counted as concealed (honest reading; the picture data may be
  *    fine, but the camera was in trouble), and flagged separately.
@@ -64,8 +61,7 @@ typedef struct {
     unsigned video_concealed;   /* other non-zero STA */
     unsigned audio_blocks;      /* audio blocks present */
     unsigned audio_err;         /* every sample the error code */
-    unsigned audio_mute;        /* partial all-zero pattern, see above */
-    /* The blocks present and the bad ones of them (video: STA != 0; audio: error code or muted) per drum
+    /* The blocks present and the bad ones of them (video: STA != 0; audio: error code) per drum
      * head, [0 video, 1 audio][0 head A, 1 head B]. A DIF sequence is one track of the tape and the two
      * heads read the tracks in turn: head A the even ones, head B the odd ones (which of the two is which
      * the data does not say; as dvmerge). Missing blocks are in neither: lost on the way, not by a head. */
@@ -75,7 +71,7 @@ typedef struct {
     int frame_error;            /* any of the above; which kind: */
     int video_error;            /* STA, re-encoded, or a missing block that is no audio block: video, but also
                                    VAUX, subcode and header, so a frame with error has at least one kind */
-    int audio_error;            /* error code, mute, or a missing audio block */
+    int audio_error;            /* error code, or a missing audio block */
     int frame_dropped;          /* >= 90 % of the blocks missing */
 } dv_frame_errors_t;
 
@@ -92,8 +88,8 @@ int dv_error_analyze(const uint8_t *frame, size_t len, dv_frame_errors_t *out);
  *                      block of the previous frame repeated: dvmerge's "copied audio", JVC /
  *                      DSR-1500P). Also what a periodic test tone looks like, so it only decides
  *                      which copy to keep, it never asks for a re-read by itself.
- *   DV_BLOCK_CONCEALED the source concealed it: video STA 2/4/6/10/12/14, the Sony partial mute of
- *                      the first channel pair. With reencoded (the source re-encodes all it sends, Samsung
+ *   DV_BLOCK_CONCEALED the source concealed it: video STA 2/4/6/10/12/14 (and, in the retry engine,
+ *                      muted sound: marvin_retry_merge.c). With reencoded (the source re-encodes all it sends, Samsung
  *                      VP-D340: every video block of every frame STA 14) such a frame is graded by content
  *                      instead: STA 14 counts only where the payload equals the previous frame's same block
  *                      (stuck concealment), as in dvmerge's sta14_visual quirk. prev = NULL: no such comparison.

@@ -1211,10 +1211,12 @@ void rt_join_tail(marvin_retry_t *r)
     g->edge = g->pos < r->edge_until - 1e-9;
     r->pos += g->dur;
     rt_slot_spool(r, g);
-    if (rt_fifo_insert(r, r->n, g) != 0)
+    if (rt_fifo_insert(r, r->n, g) != 0) {
         rt_slot_free(g);
-    else
+    } else {
         rt_map_add(r, g);
+        rt_mute_feed(r, g, 0, r->now);
+    }
 }
 
 /* While the capture goes on: whether the deck plays tape again that was read before (a camera that rewound by itself at the tape's end and was told
@@ -3429,10 +3431,12 @@ void rt_reread_push(marvin_retry_t *r, const marvin_retry_unit_t *u, double now)
                 g->edge = g->pos < r->edge_until - 1e-9;
                 r->pos += g->dur;
                 rt_slot_spool(r, g);
-                if (rt_fifo_insert(r, r->n, g) != 0)
+                if (rt_fifo_insert(r, r->n, g) != 0) {
                     rt_slot_free(g);
-                else
+                } else {
                     rt_judge_slot(r, r->n - 1, now);
+                    rt_mute_feed(r, g, 0, now);
+                }
             }
             append_first(r, u, now);
             rt_holding_check(r, now, 0.0);
@@ -3505,5 +3509,6 @@ void rt_pend_flush(marvin_retry_t *r, double now)
         return;
     }
     rt_judge_slot(r, r->n - 1, now);
+    rt_mute_feed(r, g, 0, now);
     r->sec_end = r->n - 1;
 }

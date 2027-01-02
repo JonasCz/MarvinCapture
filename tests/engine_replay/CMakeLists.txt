@@ -122,6 +122,10 @@ set_tests_properties(test_replay_dv_scene PROPERTIES FIXTURES_REQUIRED marvin_te
 marvin_engine_replay_test(test_replay_hdv_loss "${MARVIN_HDV_CAPTURE}")
 target_link_libraries(test_replay_hdv_loss PRIVATE marvin_engine_pure)   # marvin_dvsynth (dvusb_write.h)
 
+# Muted sound (marvin_mute.h) in DV and HDV counts as audio errors.
+marvin_engine_replay_test(test_replay_mute "${MARVIN_TEST_DATA}/dv-pal.dv" "${MARVIN_TEST_DATA}/hdv-repair.ts")
+set_tests_properties(test_replay_mute PROPERTIES FIXTURES_REQUIRED marvin_test_data)
+
 # Unplug during a capture (replay fakes the USB NO_DEVICE failure): files finalised,
 # stop reason DEVICE_LOST, session in ERROR, a new session opens afterwards.
 marvin_engine_replay_test(test_replay_unplug "${MARVIN_TEST_DATA}/dv-ntsc.dv" "${MARVIN_HDV_CAPTURE}")

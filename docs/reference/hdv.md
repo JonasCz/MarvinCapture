@@ -150,6 +150,20 @@ recordings, both with a jump of the recording time and REC ST, while the timecod
 (DTS) ran on across them. No other camera checked. HDV1 (720p) has no AUX-V: its embedded packs (IEC 61834-11
 7.2.9, PID `0x0F02`) are not read.
 
+## Muted sound
+
+Some captured tapes have short digital silences in the middle of the sound: the packets, MP2 frames and time stamps are all intact, so the
+checks of the stream see nothing. `marvin_mute.[ch]` finds them (the rule is in its header; DV too) and they count as audio errors and are re-read.
+
+Found on 1080i60 tapes of 2012 that other software captured (2027-01-02: 333 files read in full, 26 more in part): seven silences on five
+tapes, of 1.49 to 1.50 s, and two of 0.05 s. Each long one has about 61 MP2 frames in a row that are byte for byte the same, and the same on
+every tape. They begin and end within an MP2 frame, so the sound was silenced before it was encoded; the recording time runs on through
+them. Whether the camera or the player did it is not known: reading such a place twice would tell. No other silence of 0.1 s or more was
+in those files.
+
+An MP2 frame is taken for silent when all its scale factors are 60 or more (the cameras write 62), without decoding it. On DV (126 files)
+all silences were the deck's, next to frames with the error code or alone, or the 0.68 s with which Sony cameras start every recording.
+
 ## MOV and MKV: written live, damaged GOPs repaired
 
 `MARVIN_FMT_HDV_MOV` / `MARVIN_FMT_HDV_MKV` (`--format hdv-mov`, `hdv-mkv`, or a `.mov` /

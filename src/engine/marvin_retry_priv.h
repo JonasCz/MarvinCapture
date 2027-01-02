@@ -127,6 +127,7 @@ typedef struct {
     marvin_spool_block_t *blk;
     size_t len;
     void *meta;
+    marvin_mute_unit_t mu;
 } unit_t;
 
 /* A unit kept aside, as it came. */
@@ -162,6 +163,11 @@ typedef struct {
     int ldts_ago;           /* ... pictures after that one that had none (damage hid it) */
     int retried;            /* part of a section that was retried: never opens one again */
     int edge;               /* near an edge of a recording (cfg.ignore_s): damage here is kept */
+    int silent_ms, sound_ms;    /* its sound: digital silence, and the rest */
+    int mute;               /* in a mute (marvin_mute.h), or a re-read brought silence for sound: asks for a re-read */
+    int mute_kept;          /* ... which brought the same silence: it is on the tape */
+    int mu_n;               /* units of it told to r->mu, */
+    int64_t mu_first, mu_last;  /* ... their numbers */
     int extra;              /* DV: one more than the tape has there: the deck made it up in a dropout (keys_repair()) */
     int mapped;             /* in r->map */
     int tail;               /* DV: came after a wind was asked for: its damage may be the deck's, leaving PLAY */
@@ -209,6 +215,7 @@ enum { LAP_WIND = 0, LAP_SEEK, LAP_READ, LAP_SPEED, LAPS };
 
 typedef struct {
     unsigned slots;         /* bad ones */
+    unsigned mutes;         /* of them, muted ones */
     unsigned holes;         /* of them, with frames lost before them */
     unsigned long long video, sound, track[2];  /* DV: damaged blocks; those of video on even / odd tracks (the heads) */
     unsigned long long pics;    /* HDV: damaged pictures */
@@ -551,6 +558,8 @@ struct marvin_retry {
 
     /* adaptive join gap */
     double join;            /* rt_join_gap() */
+    marvin_mute_t mu;       /* of the tape as it is appended */
+    unsigned mutes_kept;    /* slots of this section with mute_kept */
     double gaps[GAPS];      /* the last distances between bad places, the newest last */
     int gaps_n;
     double place_end;       /* where the last one ended */
@@ -642,6 +651,8 @@ void rt_keys_repair(marvin_retry_t *r);
 void rt_extras_drop(marvin_retry_t *r);
 unsigned rt_mark_gaps(marvin_retry_t *r, double from);
 int rt_audio_bad(const slot_t *s, int group);
+double rt_mute_from(const marvin_retry_t *r);
+void rt_mute_feed(marvin_retry_t *r, slot_t *s, int j, double now);
 int rt_video_bad(const slot_t *s);
 int rt_mostly_bad(const slot_t *s);
 slot_t *rt_make_slot(marvin_retry_t *r, const marvin_retry_unit_t *u, double now, int disk);

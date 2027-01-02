@@ -350,6 +350,7 @@ static void section_trigger(marvin_retry_t *r, double now, const char *why)
     r->found_share = -1;
     r->mended_sec = 0;
     r->mended_now = 0;
+    r->mutes_kept = 0;
     {
         const slot_t *a = r->s[r->sec_start], *e = r->s[r->sec_end];
         const damage_t d = r->tl.first = rt_damage_now(r);
@@ -359,7 +360,7 @@ static void section_trigger(marvin_retry_t *r, double now, const char *why)
         memcpy(r->tl.sec_lap0, r->tl.lap, sizeof(r->tl.sec_lap0));
         char dmg[160];
         if (r->hdv)
-            snprintf(dmg, sizeof(dmg), "damaged pictures %llu", d.pics);
+            snprintf(dmg, sizeof(dmg), "damaged pictures %llu, muted GOPs %u", d.pics, d.mutes);
         else    /* a head that reads badly has its damage on every other track */
             snprintf(dmg, sizeof(dmg), "damaged blocks: video %llu (even/odd tracks %llu/%llu), sound %llu", d.video,
                      d.track[0], d.track[1], d.sound);
@@ -423,7 +424,7 @@ static void section_leave(marvin_retry_t *r, double now, int at_end)
 static int lead_judge(marvin_retry_t *r)
 {
     const double had = r->lead_had;
-    if (r->cfg.preroll_s > 0 || had < 0 || r->first_bad < 0 || r->first_bad >= r->n)
+    if (r->cfg.preroll_s > 0 || had < 0 || r->first_bad < 0 || r->first_bad >= r->n || r->s[r->first_bad]->mute_kept)
         return 0;
     if (!rt_slot_bad(r, r->s[r->first_bad])) {
         const double was = marvin_dm_lead(&r->dm.l);
@@ -508,7 +509,9 @@ void rt_attempt_end(marvin_retry_t *r, double now, int at_end)
         if (attempt_over(r, now, 0))
             return;
     }
-    if (rt_section_bad(r, &first) == 0) {
+    if (r->mutes_kept)
+        rt_rlog(r, "retry: the re-read has the same silence in %u %s: it is on the tape\n", r->mutes_kept, r->hdv ? "GOP(s)" : "frame(s)");
+    if (rt_section_bad(r, &first) == 0 && !r->mutes_kept) {
         r->st.sections_fixed++;
         rt_section_log(r, "all mended");
         section_leave(r, now, at_end);
@@ -520,7 +523,7 @@ void rt_attempt_end(marvin_retry_t *r, double now, int at_end)
         rt_count_failed(r, NULL);
     rt_section_log(r, r->mended_sec + r->mended_now > 0 ? "partly mended" : "nothing mended");
     {
-        int left = 0, all = 0;
+        int left = 0, all = 0;  /* (muted sound on the tape is none of it) */
         for (int i = r->first_bad > 0 ? r->first_bad : 0; i <= r->last_bad && i < r->n; i++, all++)
             left += rt_slot_bad(r, r->s[i]);
         const unsigned mended = r->mended_sec + r->mended_now;
@@ -683,6 +686,8 @@ void rt_holding_check(marvin_retry_t *r, double now, double nosig)
     }
     slot_t *lb = r->s[r->last_bad];
     double clean = r->pos - (lb->pos + lb->dur);
+    if (rt_mute_from(r) >= 0)
+        clean = 0;          /* (not known to be clean yet) */
     double span = r->pos - r->s[r->sec_start]->pos;
     double gap = rt_join_gap(r);
     if (r->cfg.slow && !r->hdv && gap < rt_after_len(r))
@@ -766,6 +771,7 @@ void rt_recording_end(marvin_retry_t *r)
 {
     if (r->n)
         edge_mark(r, r->pos, "the recording ends");
+    marvin_mute_reset(&r->mu);
 }
 
 /* Whether a slot at pos with key (and clock) continues a run whose last keyed slot is at rpos

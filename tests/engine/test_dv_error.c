@@ -127,14 +127,12 @@ static void test_synthetic(unsigned nseq)
     CHECK(e.frame_error && e.frame_dropped, "all zero = dropped");
     free(f);
 
-    /* mute quirk: some, not all, first-pair audio blocks all zero */
+    /* zeros are not judged here, some or all (marvin_mute.h does) */
     f = make_frame(nseq);
     memset(blk(f, 0, 6) + 8, 0, 72);
     dv_error_analyze(f, len, &e);
-    CHECK(e.frame_error && e.audio_mute == 1, "partial mute");
-    CHECK(e.audio_error && !e.video_error, "a mute is an audio error");
+    CHECK(!e.frame_error, "an audio block of zeros is not an error");
     free(f);
-    /* an all-zero first pair is silence */
     f = make_frame(nseq);
     for (unsigned si = 0; si < nseq; si++)
         for (unsigned j = 0; j < 9; j++)
@@ -160,11 +158,10 @@ static void test_synthetic(unsigned nseq)
         blk(f, 1, 6)[8 + 2 * i] = 0x80;
         blk(f, 1, 6)[9 + 2 * i] = 0x00;
     }
-    memset(blk(f, 0, 6) + 8, 0, 72);    /* a partial mute */
     memset(blk(f, 4, 9), 0, 80);        /* a missing video block */
     dv_error_analyze(f, len, &e);
     CHECK(e.head_bad[0][0] == 1 && e.head_bad[0][1] == 2, "video blocks per head");
-    CHECK(e.head_bad[1][0] == 1 && e.head_bad[1][1] == 1, "audio blocks per head");
+    CHECK(e.head_bad[1][0] == 0 && e.head_bad[1][1] == 1, "audio blocks per head");
     CHECK(e.head_blocks[0][0] == nseq / 2 * 135 - 1 && e.head_blocks[0][1] == nseq / 2 * 135 &&
           e.head_blocks[1][0] == nseq / 2 * 9 && e.head_blocks[1][1] == nseq / 2 * 9, "blocks per head");
     free(f);

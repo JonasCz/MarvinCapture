@@ -117,6 +117,8 @@ typedef struct {
     int sound;                  /* 48 kHz sound, each frame's own; 1 noise, 2 silence. In slow play it comes late
                                    (late[]), slow_only damages it too */
     int late[2];
+    int mute_at, mute_n;        /* so many frames from there on are silent, */
+    int mute_reads;             /* ... on the first so many reads */
     /* the deck's slow modes (marvin_retry_set_slow_modes()): 0 in modes: none told */
     int modes;
     double mode_rate[MARVIN_RETRY_SLOW_MODES];  /* < 0: refused */
@@ -642,6 +644,7 @@ static void put_sound(uint8_t *f, int k, int kind, const int late[2], int bad)
             f[s * DV_SEQ_SIZE + 6 * 80 + 8 + i] = (i & 1) ? 0x00 : 0x80;
 }
 
+static int g_mute_out;      /* HDV: muted pictures that came out */
 static int g_sound;         /* the tape's sound (tape_t.sound) ... */
 static int g_sound_wrong;   /* ... and the frames that came out with another one, damaged ones apart */
 
@@ -730,6 +733,7 @@ static void on_release(void *user, uint8_t *data, size_t len, const void *meta, 
         o->last_cc = cc;
         o->idx[o->n] = k;
         o->bad[o->n] = data[4] == 0xEE;
+        g_mute_out += data[4] == 0xDD;
     }
     o->n++;
 }
@@ -1311,7 +1315,7 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
     if (t->mode_known)
         memcpy(speeds, t->mode_rate, sizeof(speeds));
     g_sound = t->sound;
-    g_sound_wrong = 0;
+    g_sound_wrong = g_mute_out = 0;
     g_sta14 = 0;
     g_reenc = t->reenc;
     g_dropouts = t->drop_len;
@@ -1639,6 +1643,7 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                 u.fps = fps;
                 u.meta = &k;
                 u.meta_len = sizeof(k);
+                const int mute = t->mute_n && k >= t->mute_at && k < t->mute_at + t->mute_n && t->reads[k] <= t->mute_reads;
                 if (!t->hdv) {
                     make_dv(frame, k, dam && !t->sound);
                     if (t->still[k])
@@ -1647,8 +1652,9 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                         make_mosaic(frame, k, -t->front);
                     if (t->sound) {
                         static const int none[2];
-                        put_sound(frame, k, t->sound, f->slow ? t->late : none, dam);
+                        put_sound(frame, k, mute ? 2 : t->sound, f->slow ? t->late : none, dam);
                         u.sound = f->slow ? MARVIN_RETRY_SOUND_LATE : MARVIN_RETRY_SOUND_TAPE;
+                        marvin_mute_dv(&u.mu, frame, FRAME_LEN);
                     }
                     if (f->frozen > 1)
                         make_still(frame);
@@ -1689,6 +1695,8 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                         u.key = KEY_BASE + 77777;
                     u.clock_valid = t->clock != CLOCK_NONE;
                     u.clock = tape_clock(t, k, now);
+                    u.mu.clock_valid = u.clock_valid;
+                    u.mu.clock = u.clock;
                 } else {
                     memset(frame, 0xFF, 188);
                     frame[0] = 0x47;
@@ -1700,7 +1708,9 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                         u.lost_before = 1;
                         d.gap = 0;
                     }
-                    frame[4] = dam ? 0xEE : 0x00;
+                    frame[4] = dam ? 0xEE : mute ? 0xDD : 0x00;
+                    u.mu.n = 40;
+                    u.mu.zero[0] = mute ? ~(uint64_t)0 : 0;
                     const int still = k != JUNK && t->still[k];
                     make_hdv(frame, still ? STILL_NUMBER : k,
                              k == JUNK ? 0x80000000u + (uint32_t)(f->dts / 3600) + (uint32_t)(f->cc * 7919)

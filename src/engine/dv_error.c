@@ -63,8 +63,7 @@ int dv_error_analyze(const uint8_t *frame, size_t len, dv_frame_errors_t *out)
     if (dv_subcode_parse_frame(frame, len, &info) == 0 && info.audio.valid)
         abits = info.audio.bits;
 
-    unsigned sta14 = 0, zero_first = 0, nonzero_first = 0;
-    unsigned zero_head[2] = { 0, 0 };
+    unsigned sta14 = 0;
     for (unsigned si = 0; si < nseq; si++) {
         const unsigned head = si & 1;
         for (unsigned b = 0; b < DV_SEQ_BLOCKS; b++) {
@@ -93,27 +92,15 @@ int dv_error_analyze(const uint8_t *frame, size_t len, dv_frame_errors_t *out)
                     out->audio_err++;
                     out->head_bad[1][head]++;
                 }
-                if (si < nseq / 2) {
-                    int zero = 1;
-                    for (int i = 8; i < 80 && zero; i++)
-                        if (blk[i]) zero = 0;
-                    if (zero) { zero_first++; zero_head[head]++; }
-                    else nonzero_first++;
-                }
             }
         }
-    }
-    if (zero_first && nonzero_first) {
-        out->audio_mute = zero_first;
-        out->head_bad[1][0] += zero_head[0];
-        out->head_bad[1][1] += zero_head[1];
     }
     if (out->video_blocks && sta14 * 100 >= out->video_blocks * (unsigned)DV_REENCODED_PCT)
         out->reencoded = 1;
     out->frame_dropped = out->missing_blocks * 10u >= out->blocks * 9u;
     out->video_error = out->missing_blocks > out->missing_audio || out->video_err || out->video_concealed ||
                        out->reencoded;
-    out->audio_error = out->missing_audio || out->audio_err || out->audio_mute;
+    out->audio_error = out->missing_audio || out->audio_err;
     out->frame_error = out->video_error || out->audio_error;
     return 0;
 }
@@ -181,11 +168,6 @@ int dv_error_block_map(const uint8_t *frame, size_t len, const uint8_t *prev, in
             const uint8_t *d = blk + 8;
             if (audio_block_is_error(blk, abits)) {
                 g = DV_BLOCK_ERROR;
-            } else if (fe.audio_mute && si < nseq / 2) {
-                int zero = 1;
-                for (int k = 0; k < 72 && zero; k++)
-                    if (d[k]) zero = 0;
-                if (zero) g = DV_BLOCK_CONCEALED;
             }
             if (g == DV_BLOCK_GOOD && !payload_constant(d)) {
                 /* copied audio: the same payload elsewhere in this frame, or here last frame */

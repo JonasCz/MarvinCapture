@@ -353,6 +353,108 @@ static void dv_grade(marvin_retry_t *r, slot_t *s, const uint8_t *data, size_t l
     r->prev_len = len;
 }
 
+/* ---- muted sound (marvin_mute.h) --------------------------------------- */
+
+static int mutes_count(const marvin_retry_t *r)
+{
+    return r->cfg.trigger != MARVIN_RETRY_TRIGGER_UNCORRECTED;  /* (a mute is a concealment) */
+}
+
+/* DV: a frame's sound is to be replaced: all of it, it can be half a mute. */
+static void mute_grade(slot_t *s)
+{
+    const size_t nb = s->u[0].len / DV_BLOCK_SIZE;
+    if (!s->map)
+        s->map = calloc(nb ? nb : 1, 1);
+    if (s->map)
+        for (size_t b = 6; b < nb; b += 16) {
+            if (b % DV_SEQ_BLOCKS < 6)
+                b += 6;
+            if (b < nb && s->map[b] < DV_BLOCK_CONCEALED)
+                s->map[b] = DV_BLOCK_CONCEALED;
+        }
+    if (s->grade < DV_BLOCK_CONCEALED)
+        s->grade = DV_BLOCK_CONCEALED;
+}
+
+/* The re-read is just as silent: that is what the tape has. */
+static void mute_keep(marvin_retry_t *r, slot_t *s)
+{
+    s->mute = 0;
+    s->mute_kept = 1;
+    r->mutes_kept++;
+    if (r->hdv)
+        return;
+    s->grade = DV_BLOCK_GOOD;
+    for (size_t b = 0; s->map && b < s->u[0].len / DV_BLOCK_SIZE; b++) {
+        const size_t k = b % DV_SEQ_BLOCKS;
+        if (k >= 6 && (k - 6) % 16 == 0 && s->map[b] == DV_BLOCK_CONCEALED)
+            s->map[b] = DV_BLOCK_GOOD;
+        if (s->map[b] > s->grade)
+            s->grade = s->map[b];
+    }
+    if (s->grade == DV_BLOCK_GOOD) {
+        free(s->map);
+        s->map = NULL;
+    }
+}
+
+/* Where the silence not decided yet begins, tape seconds; -1 none. */
+double rt_mute_from(const marvin_retry_t *r)
+{
+    const int64_t k = mutes_count(r) ? marvin_mute_undecided(&r->mu) : -1;
+    for (int i = r->n - 1; k >= 0 && i >= 0; i--)
+        if (r->s[i]->mu_n && r->s[i]->mu_first <= k)
+            return r->s[i]->pos;
+    return -1;
+}
+
+static void mute_found(marvin_retry_t *r, const marvin_mute_run_t *m, double now)
+{
+    int first = -1, marked = 0;
+    for (int i = 0; i < r->n; i++) {
+        slot_t *s = r->s[i];
+        if (!s->mu_n || s->mu_last < m->first || s->mu_first > m->last || s->retried || s->mute)
+            continue;
+        s->mute = 1;
+        if (!r->hdv)
+            mute_grade(s);
+        marked++;
+        if (first < 0)
+            first = i;
+        if (!rt_slot_judged(r, s) || r->unreadable)
+            continue;       /* (the GOP still growing is judged when it is whole) */
+        const int last_bad = r->last_bad;
+        rt_judge_slot(r, i, now);
+        if (r->phase == MARVIN_RETRY_HOLDING && !r->settling && rt_slot_bad(r, s)) {
+            /* it came before damage that is held already */
+            if (i < r->first_bad) {
+                r->first_bad = i;
+                r->sec_start = rt_anchor_start(r, i);
+            }
+            if (r->last_bad < last_bad)
+                r->last_bad = last_bad;
+        }
+    }
+    if (marked)
+        rt_rlog(r, "retry: the sound is muted for %.2f s at %.1f s of tape\n", m->ms / 1000.0, r->s[first]->pos);
+}
+
+/* Units of a slot at the live end, from unit j on: part of the tape's sound as it goes on. */
+void rt_mute_feed(marvin_retry_t *r, slot_t *s, int j, double now)
+{
+    for (; j < s->n; j++) {
+        if (!s->mu_n++)
+            s->mu_first = r->mu.units;
+        s->mu_last = r->mu.units;
+        marvin_mute_feed(&r->mu, &s->u[j].mu);
+    }
+    marvin_mute_run_t m;
+    while (marvin_mute_next(&r->mu, &m))
+        if (mutes_count(r))
+            mute_found(r, &m, now);
+}
+
 /* A new slot from one DV frame / the start of an HDV GOP, at the live end. */
 slot_t *rt_make_slot(marvin_retry_t *r, const marvin_retry_unit_t *u, double now, int disk)
 {
@@ -420,6 +522,7 @@ void rt_append_live(marvin_retry_t *r, const marvin_retry_unit_t *u, double now)
             r->pos += s->dur;
             if (rt_fifo_insert(r, r->n, s) != 0) { rt_slot_free(s); return; }
             rt_break_watch(r, s, u);
+            rt_mute_feed(r, s, 0, now);
         } else {
             if (rt_slot_add(r, cur, u, rt_spool_wanted(r)) != 0) return;
             r->held_bytes += u->len;
@@ -435,6 +538,7 @@ void rt_append_live(marvin_retry_t *r, const marvin_retry_unit_t *u, double now)
                 cur->ldts_valid = 1;
                 cur->ldts = u->dts;
             }
+            rt_mute_feed(r, cur, cur->n - 1, now);
         }
     } else {
         slot_t *s = rt_make_slot(r, u, now, rt_spool_wanted(r));
@@ -446,6 +550,7 @@ void rt_append_live(marvin_retry_t *r, const marvin_retry_unit_t *u, double now)
         if (rt_fifo_insert(r, r->n, s) != 0) { rt_slot_free(s); return; }
         rt_break_watch(r, s, u);
         rt_judge_slot(r, r->n - 1, now);
+        rt_mute_feed(r, s, 0, now);
     }
 }
 
@@ -466,6 +571,11 @@ static void merge(marvin_retry_t *r, int i, slot_t *n)
     int better = 0;
     r->tl.read_n++;
     r->tl.read_bad += r->hdv ? n->damaged > 0 : n->map && (n->late ? rt_video_bad(n) : n->grade > DV_BLOCK_SUSPECT);
+    const int n_bad = r->hdv ? n->damaged || n->hole : rt_audio_bad(n, 0) || rt_audio_bad(n, 1);
+    if (s->mute && !n->late && !n_bad && n->silent_ms * 10 >= s->silent_ms * 8)
+        mute_keep(r, s);
+    /* the other way round: silence where there was sound is no better sound */
+    const int muted = mutes_count(r) && !n->late && n->sound_ms + 10 < s->sound_ms && n->silent_ms > s->silent_ms + 10;
     if (r->hdv) {
         int before = rt_slot_bad(r, s);
         if (n->hole && !s->hole)
@@ -474,6 +584,8 @@ static void merge(marvin_retry_t *r, int i, slot_t *n)
             better = 1;
         else if (n->damaged < s->damaged || (n->damaged == s->damaged && n->pics > s->pics && !n->hole))
             better = 1;
+        else if (s->mute && !n->hole && n->damaged <= s->damaged)
+            better = 1;         /* (it has sound) */
         if (better) {
             /* swap the contents, keep the place */
             if (!n->hole)
@@ -487,6 +599,11 @@ static void merge(marvin_retry_t *r, int i, slot_t *n)
             s->retried = retried;
             s->mapped = mapped;
             s->edge = edge;
+            s->mute = muted;
+            s->mute_kept = n->mute_kept;    /* (n is the one it was) */
+            s->mu_n = n->mu_n;
+            s->mu_first = n->mu_first;
+            s->mu_last = n->mu_last;
             s->mended = was == 2 ? 2 : 1;
             s->complete = 1;
             r->held_bytes = r->held_bytes - n->bytes + s->bytes;
@@ -496,6 +613,8 @@ static void merge(marvin_retry_t *r, int i, slot_t *n)
         }
         return;
     }
+    if (muted && !rt_audio_bad(s, 0) && !rt_audio_bad(s, 1))
+        mute_grade(n);
     /* DV: block by block. (A slow read's late sound carries the error code here: it never wins.) */
     if (n->heard)
         s->heard = n->heard;
@@ -536,7 +655,9 @@ static void merge(marvin_retry_t *r, int i, slot_t *n)
         free(s->map);
         s->map = NULL;
         s->grade = DV_BLOCK_GOOD;
-        s->late = 0;
+        s->late = s->mute = 0;
+        s->silent_ms = n->silent_ms;
+        s->sound_ms = n->sound_ms;
         if (!s->mended) s->mended = 1;
         r->st.frames_mended++;
         if (was_bad) rt_count_mended(r, s);
@@ -570,6 +691,11 @@ static void merge(marvin_retry_t *r, int i, slot_t *n)
     s->grade = worst;
     if (s->late && !rt_audio_bad(s, 0) && !rt_audio_bad(s, 1))
         s->late = 0;
+    if (s->mute && !rt_audio_bad(s, 0) && !rt_audio_bad(s, 1)) {
+        s->mute = 0;
+        s->silent_ms = n->silent_ms;
+        s->sound_ms = n->sound_ms;
+    }
     if (changed)
         rt_unit_set(r, &s->u[0], sd);
     if (worst == DV_BLOCK_GOOD) {

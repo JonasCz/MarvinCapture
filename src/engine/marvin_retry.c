@@ -301,6 +301,7 @@ void marvin_retry_push(marvin_retry_t *r, double now, const marvin_retry_unit_t 
         marvin_snd_mute(r->mutebuf, u->len);
         muted = *u;
         muted.data = r->mutebuf;
+        memset(&muted.mu, 0, sizeof(muted.mu));
         u = &muted;
     }
     switch (r->phase) {
@@ -490,6 +491,7 @@ void marvin_retry_flush(marvin_retry_t *r)
     positions_restart(r);
     r->prev_len = 0;
     r->lost_pending = 0;
+    marvin_mute_reset(&r->mu);
     r->edge_until = r->cfg.ignore_s;    /* tape positions start over: a new start */
     r->run_valid = r->brk_n = r->end_sec_valid = 0;
 }
@@ -519,6 +521,7 @@ int marvin_retry_flush_some(marvin_retry_t *r)
         positions_restart(r);
         r->prev_len = 0;
         r->lost_pending = 0;
+        marvin_mute_reset(&r->mu);
         r->edge_until = r->cfg.ignore_s;
         r->run_valid = r->brk_n = r->end_sec_valid = 0;
     }

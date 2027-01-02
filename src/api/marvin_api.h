@@ -1325,8 +1325,10 @@ typedef struct marvin_status_snapshot {
      *   DV:     a DIF block missing/garbled (a lost sequence is zero-padded by
      *           the reassembler), a video block with a non-zero STA error /
      *           concealment status, an audio block carrying the error fill, a
-     *           partially muted audio channel pair (Sony deck quirk), a camera
-     *           that re-encoded the whole frame (STA 14, Samsung quirk);
+     *           camera that re-encoded the whole frame (STA 14, Samsung quirk);
+     *   both:   muted sound: digital silence on all channels for 20 ms to 5 s with
+     *           sound on both sides, not where a recording starts. Counted once
+     *           the sound is back, so up to 5 s late;
      *   HDV:    transport_error_indicator, a continuity gap, a missing PES /
      *           picture header; and any B / P picture that depends on a
      *           damaged I / P picture of the same GOP. Into HDV MOV / MKV
@@ -1354,7 +1356,7 @@ typedef struct marvin_status_snapshot {
      * at all; frames the disk writer's queue refused are in write_dropped instead
      * (not in `frames`).
      * err_*_blocks: diagnostic only, running totals behind the verdicts (DV: video blocks with
-     * STA != 0, audio blocks bad or muted, blocks missing; analog: audio
+     * STA != 0, audio blocks bad, blocks missing; analog: audio
      * packets replaced by silence (they add no frame with error); HDV: damaged
      * pictures in err_video_blocks, TEI + continuity gaps + sync losses + transit
      * losses in err_missing_blocks). Show the frame counts, not these. */
@@ -1548,9 +1550,9 @@ typedef struct marvin_status_snapshot {
     /* Appended. DV / HDV: which kind of error the frames with errors have (frames_error,
      * clip_frames_error, window_frames_error above); a frame with both is in both, and each is in at
      * least one. Analog: 0.
-     *   DV   audio: an audio block missing, carrying the error code or muted; video: everything else (a
+     *   DV   audio: an audio block missing, carrying the error code, muted sound; video: everything else (a
      *        video block with an STA error or concealment, a missing block of any other kind)
-     *   HDV  audio: a continuity gap, transport error or bad sync byte on the audio PID; video: everything
+     *   HDV  audio: a continuity gap, transport error or bad sync byte on the audio PID, muted sound; video: everything
      *        else (the picture's own damage or that of a picture it depends on, data lost in transit, damage on
      *        PAT / PMT / AUX). HDV MOV / MKV: re-encoded frames, frames whose audio is silence instead */
     uint64_t frames_error_video;
@@ -1572,7 +1574,7 @@ typedef struct marvin_status_snapshot {
     int deck_slow_mode;
     double deck_slow_speed;
     /* Appended. DV: the DIF blocks that arrived and the bad ones of them (video: an STA error or
-     * concealment; audio: the error code or muted) by the drum head that read them,
+     * concealment; audio: the error code) by the drum head that read them,
      * [0 video, 1 audio][0 head A, 1 head B]: head A read the even tracks (DIF sequences), head B the odd
      * ones; which of the two is which the data does not say. Bad in % of the blocks: much more on one head
      * than on the other means a worn or dirty head, in the deck or in what recorded the tape. Blocks lost

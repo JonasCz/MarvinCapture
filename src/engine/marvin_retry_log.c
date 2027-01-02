@@ -284,6 +284,7 @@ damage_t rt_damage_now(const marvin_retry_t *r)
             continue;
         d.slots++;
         d.holes += s->hole != 0;
+        d.mutes += s->mute != 0;
         d.pics += (unsigned)s->damaged;
         if (!s->map || !s->n)
             continue;
@@ -308,6 +309,8 @@ static const char *damage_text(const marvin_retry_t *r, const damage_t *a, const
                                : snprintf(out, cap, "damaged blocks: video %llu -> %llu", a->video, b->video));
     if (o < cap && (a->sound || b->sound))
         o += (size_t)snprintf(out + o, cap - o, ", sound %llu -> %llu", a->sound, b->sound);
+    if (o < cap && (a->mutes || b->mutes))
+        o += (size_t)snprintf(out + o, cap - o, ", muted %u -> %u", a->mutes, b->mutes);
     if (o < cap && (a->holes || b->holes))
         snprintf(out + o, cap - o, ", places with frames missing %u -> %u", a->holes, b->holes);
     return out;

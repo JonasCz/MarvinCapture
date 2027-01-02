@@ -1826,6 +1826,7 @@ static void reset_frame_counters(marvin_session_t *s)
     s->cnt_log_frames = s->cnt_log_err = s->cnt_log_drop = 0;
     s->cnt_log_t = 0;
     s->hdv_err_reset = 1;
+    marvin_mute_reset(&s->mute);
 }
 
 /* Whether what arrives now counts. During a capture only what has a file to go to does (not
@@ -1938,7 +1939,7 @@ static void unit_counts_dv(unit_counts_t *uc, const dv_frame_errors_t *e)
     uc->err_a = e->audio_error;
     uc->dropped = e->frame_dropped;
     uc->video = e->video_err + e->video_concealed;
-    uc->audio = e->audio_err + e->audio_mute;
+    uc->audio = e->audio_err;
     uc->missing = e->missing_blocks;
     memcpy(uc->head_blocks, e->head_blocks, sizeof(uc->head_blocks));
     memcpy(uc->head_bad, e->head_bad, sizeof(uc->head_bad));
@@ -2251,6 +2252,7 @@ static void open_sink_for_scene(marvin_session_t *s)
     /* the clip counters restart with every file (frames still held back by a
      * pending split were counted into the previous clip: at most ~1 s) */
     s->clip_frames = s->clip_frames_error = s->clip_frames_dropped = s->clip_write_dropped = 0;
+    s->clip_no++;
     s->clip_frames_error_v = s->clip_frames_error_a = 0;
     memset(s->clip_head_blocks, 0, sizeof(s->clip_head_blocks));
     memset(s->clip_head_bad, 0, sizeof(s->clip_head_bad));
@@ -2405,6 +2407,7 @@ typedef struct {
     int bus_pending;
     double bus_poll_s;
     marvin_dvlink_bus_watch_t bus_watch;
+    marvin_mute_hdv_t mute_hdv;      /* the MP2 frames, for muted sound */
     hdv_err_state_t hdv_err;         /* continuity / reference tracking for the error stats */
     unsigned units_out;              /* frames / pictures handed to dv_on_unit() (replay pacing) */
     marvin_kind_t unit_kind;         /* the kind of the last unit (DV <-> HDV resets the above) */
@@ -2486,6 +2489,7 @@ typedef struct {
     marvin_scene_record_t rec;
     int have_rec;
     unit_counts_t uc;
+    marvin_mute_unit_t mu;      /* its sound */
     int dar_num, dar_den, bff;
 } unit_meta_t;
 
@@ -2875,6 +2879,46 @@ static void dv_on_loss(unsigned long blocks, unsigned long frames, void *user)
 /* A unit goes into the capture: format watch, counters, the file. begin: the unit that made the
  * stream kind known (it opens the capture, whose counters restart before it is counted).
  * Caller holds the lock. */
+/* Muted sound (marvin_mute.h) shows only once it is over: its frames, counted already, become audio errors then. */
+static void count_mutes(marvin_session_t *s, const unit_meta_t *m, const char *where)
+{
+    if (!counting(s) || m->uc.unparsed)
+        return;
+    mute_unit_t *u = &s->mute_u[s->mute.units % MARVIN_MUTE_UNITS];
+    u->err = m->uc.err != 0;
+    u->err_a = m->uc.err_a != 0;
+    u->clip = s->clip_no;
+    u->at_s = s->captured_s;
+    snprintf(u->where, sizeof(u->where), "%s", where);
+    marvin_mute_feed(&s->mute, &m->mu);
+    marvin_mute_run_t run;
+    while (marvin_mute_next(&s->mute, &run)) {
+        unsigned n = 0;
+        for (int64_t k = run.first; k <= run.last; k++) {
+            u = &s->mute_u[k % MARVIN_MUTE_UNITS];
+            const int in_clip = u->clip == s->clip_no;
+            if (!u->err) {
+                s->frames_error++;
+                s->clip_frames_error += in_clip;
+                s->errwin_e[s->errwin_head]++;
+            }
+            if (!u->err_a) {
+                s->frames_error_a++;
+                s->clip_frames_error_a += in_clip;
+                s->errwin_ea[s->errwin_head]++;
+                n++;
+            }
+            u->err = u->err_a = 1;
+        }
+        if (n && s->sink && s->err_lines < DROP_LOG_MAX) {
+            s->err_lines++;
+            u = &s->mute_u[run.first % MARVIN_MUTE_UNITS];
+            marvin_logf(MARVIN_LOG_INFO, "session: the sound is muted for %.2f s, %.1f s into the capture%s%s%s: %u frame(s) more with an audio error\n",
+                        run.ms / 1000.0, u->at_s, u->where[0] ? " (" : "", u->where, u->where[0] ? ")" : "", n);
+        }
+    }
+}
+
 static void unit_commit(marvin_session_t *s, const uint8_t *data, size_t len, const unit_meta_t *m,
                         int begin)
 {
@@ -2916,6 +2960,7 @@ static void unit_commit(marvin_session_t *s, const uint8_t *data, size_t len, co
         snprintf(where, sizeof(where), "at %s", tc);
     }
     apply_unit_counts(s, &m->uc, where);
+    count_mutes(s, m, where);
 
     if (s->sink)
         capture_unit(s, data, len, m->kind, idx, m->flags, fr, &old_fmt, fmt_start,
@@ -2924,12 +2969,18 @@ static void unit_commit(marvin_session_t *s, const uint8_t *data, size_t len, co
         marvin_session_push_event(s, MARVIN_EVT_INPUT_FORMAT, 0, NULL);
 }
 
+/* Half of a DV frame's picture or more is damaged. */
+static int dv_mostly_bad(const dv_frame_errors_t *e)
+{
+    return !e->reencoded && (e->video_err + e->video_concealed + e->missing_blocks) * 2 >= e->video_blocks + e->missing_blocks;
+}
+
 /* A DV frame's scene record. In a dropout (half of the picture or more damaged) a deck sends old or made up timecodes and
  * dates: they say nothing, or every dropout would be a new scene. */
 static void scene_rec_dv(marvin_scene_record_t *rec, const dv_frame_info_t *info, const dv_frame_errors_t *e)
 {
     memset(rec, 0, sizeof(*rec));
-    if (!e->reencoded && (e->video_err + e->video_concealed + e->missing_blocks) * 2 >= e->video_blocks + e->missing_blocks)
+    if (dv_mostly_bad(e))
         return;
     if (info->timecode.valid) {
         rec->tc_valid = 1;
@@ -2981,6 +3032,7 @@ static void retry_release(void *user, uint8_t *data, size_t len, const void *met
         dv_frame_errors_t derr;
         if (dv_error_analyze(data, len, &derr) == 0) {
             unit_counts_dv(&m.uc, &derr);
+            marvin_mute_dv(&m.mu, data, len);
             dv_frame_info_t info;
             if (m.have_rec && dv_subcode_parse_frame(data, len, &info) == 0)
                 scene_rec_dv(&m.rec, &info, &derr);     /* and its timecode */
@@ -3167,7 +3219,11 @@ static void dv_unit_arrived(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_
         s->hdv_tc_live = 0;
         s->hdv_loss_pending = 0;
         marvin_tapespeed_reset(&s->tapespeed);
+        marvin_mute_reset(&s->mute);
+        memset(&ctx->mute_hdv, 0, sizeof(ctx->mute_hdv));
     }
+    if (!retry_routes(s) && marvin_session_now() - s->last_data_s > 1.0)
+        marvin_mute_reset(&s->mute);    /* (a rewind, a pause; with retry what goes to the file is one stream) */
     /* data lost since the previous unit: an HDV picture is damaged by it (dv_on_loss()); a DV
      * frame shows it itself (zero-padded blocks) */
     int hdv_loss = s->hdv_loss_pending;
@@ -3236,6 +3292,10 @@ static void dv_unit_arrived(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_
             if (dv_error_analyze(data, len, &derr) != 0)
                 memset(&derr, 0, sizeof(derr));
             unit_counts_dv(&uc, &derr);
+            if (ru.sound == MARVIN_RETRY_SOUND_TAPE)
+                marvin_mute_dv(&ru.mu, data, len);
+            ru.mu.clock_valid = ru.clock_valid && !dv_mostly_bad(&derr);
+            ru.mu.clock = ru.clock;
 
             if (!ctx->slow_out)
                 dv_show(s, data, len, is_pal);
@@ -3305,6 +3365,7 @@ static void dv_unit_arrived(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_
             /* a stream break (rewind, pause, no-signal gap) is not a loss: restart the tracking */
             if (s->hdv_err_reset || marvin_session_now() - s->last_data_s > 1.0) {
                 hdv_error_init(&ctx->hdv_err);
+                memset(&ctx->mute_hdv, 0, sizeof(ctx->mute_hdv));
                 s->hdv_err_reset = 0;
                 hdv_loss = 0;   /* the DBC jumps across the break too */
             }
@@ -3319,6 +3380,7 @@ static void dv_unit_arrived(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_
             uc.video = herr.video_damaged || herr.tainted;
             uc.missing = herr.cc_errors + herr.tei + herr.sync_lost + (unsigned)herr.lost_data;
         }
+        marvin_mute_hdv(&ctx->mute_hdv, &ru.mu, data, len / 188, map.audio_pid);
         /* AUX-V: the timecode, also where the GOP headers have none (Canon), and the recording date
          * and time, of about the pictures that arrive now. Once it has shown a timecode the GOP headers'
          * is not used any more. */
@@ -3333,9 +3395,13 @@ static void dv_unit_arrived(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_
                 marvin_deck_format_timecode(s->timecode, sizeof(s->timecode), aux->hours, aux->minutes,
                                             aux->seconds, aux->frames, aux->drop_frame, tc_ntsc_rate(s));
             }
-            if (aux->date_valid && aux->time_valid)
+            ru.mu.rec_start = aux->rec_start;
+            if (aux->date_valid && aux->time_valid) {
+                ru.mu.clock_valid = 1;
+                ru.mu.clock = marvin_retry_clock_s(aux->year, aux->month, aux->day, aux->hour, aux->minute, aux->second);
                 snprintf(s->rec_datetime, sizeof(s->rec_datetime), "%04d-%02d-%02d %02d:%02d:%02d",
                          aux->year, aux->month, aux->day, aux->hour, aux->minute, aux->second);
+            }
         }
         if (gop.found && s->hdv_tc_live == HDV_TC_AUXV && ++ctx->auxv_none >= HDV_AUXV_GONE_GOPS)
             s->hdv_tc_live = 0;     /* a recording of another camera, without: its GOP headers, or the deck */
@@ -3418,6 +3484,7 @@ static void dv_unit_arrived(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_
     m.rec = rec;
     m.have_rec = have_rec;
     m.uc = uc;
+    m.mu = ru.mu;
     m.dar_num = hdv_dar_num;
     m.dar_den = hdv_dar_den;
     m.bff = hdv_bff;
@@ -3488,7 +3555,7 @@ static void slow_unit(void *user, const uint8_t *data, size_t len)
     marvin_session_unlock(s);
     if (ctx->slow_done_ok && dv_error_analyze(data, len, &e) == 0) {
         unsigned audio = e.audio_blocks + e.missing_audio;
-        ctx->slow_done.bad[MARVIN_SLOWTRY_AUDIO] = e.missing_audio + e.audio_err + e.audio_mute;
+        ctx->slow_done.bad[MARVIN_SLOWTRY_AUDIO] = e.missing_audio + e.audio_err;
         ctx->slow_done.bad[MARVIN_SLOWTRY_VIDEO] = e.missing_blocks - e.missing_audio + e.video_err + e.video_concealed;
         ctx->slow_done.blocks[MARVIN_SLOWTRY_AUDIO] = audio;
         ctx->slow_done.blocks[MARVIN_SLOWTRY_VIDEO] = e.blocks - audio;

@@ -107,6 +107,7 @@
 #define MARVIN_RETRY_H
 
 #include "marvin_deckmodel.h"
+#include "marvin_mute.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -257,6 +258,7 @@ typedef struct {
     int tc_valid;
     int64_t tc;
     int sound;              /* DV: a marvin_retry_sound_t */
+    marvin_mute_unit_t mu;  /* its sound: a mute (marvin_mute.h) asks for a re-read */
     double fps;             /* frames per second of the stream (DV 25 / 29.97, HDV its rate) */
 } marvin_retry_unit_t;
 
