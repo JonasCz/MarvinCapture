@@ -8961,6 +8961,7 @@ static void status_fill_locked(marvin_session_t *s, marvin_status_snapshot_t *ou
         out->retry_whole_tape = s->retry ? rs.whole : 0;
         out->retry_spool_bytes = s->retry ? rs.spool_bytes : 0;
         out->retry_missing = rs.missing;
+        out->retry_unread = rs.unread;
         out->retry_paused = rs.waiting ? 2 : rs.paused;
         out->retry_searches = rs.searches;
         out->retry_search_op = rs.search_op;

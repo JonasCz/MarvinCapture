@@ -472,6 +472,8 @@ public unsafe struct MarvinStatusSnapshot
     public fixed double DeckSlowSpeeds[7];
     // Appended later: 1 SP, 2 LP, 3 DVCAM (Native.FormatSignal shows it).
     public int DvTapeSpeed;
+    // Appended later: HDV: frames in dropouts that no retry could read (the core's texts say so).
+    public ulong RetryUnread;
 
     public string SavedFile { get { fixed (byte* p = SavedFileBuf) return Utf8Fixed.Get(p, MarvinLimits.PathMax); } }
 

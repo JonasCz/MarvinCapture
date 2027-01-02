@@ -213,6 +213,24 @@ static void test_state_and_short(void)
     st.retry_on = 0;
     st.retry_paused = 0;
     st.retry_missing = 0;
+    {
+        /* the capture of 2027-01-02: 43 frames in two dropouts, which the file has the picture next to for; then a plain .m2t */
+        marvin_status_snapshot_t h = snap(MARVIN_STATE_CAPTURING);
+        char det[MARVIN_FRAMES_DETAIL_MAX];
+        h.input = MARVIN_INPUT_DV;
+        h.stream_kind = MARVIN_KIND_HDV;
+        h.frames = 33500;
+        h.frames_error = h.frames_error_video = 69;
+        h.frames_dropped = h.frames_repeated_lost = 45;
+        h.retry_unread = 43;
+        marvin_format_frames_detail(&h, det, sizeof(det));
+        CHECK(!strstr(det, "could not be brought back") && !strstr(det, "not in the file") && strstr(det, ": some problems\n"),
+              "frames in a dropout, filled: counted once");
+        h.frames_dropped = h.frames_repeated_lost = 0;
+        h.frames_error = h.frames_error_video = 10;
+        marvin_format_frames_detail(&h, det, sizeof(det));
+        CHECK(strstr(det, ": some problems\n") && strstr(det, "43 frames unreadable on the tape, not in the file"), "frames in a dropout, left out");
+    }
 
     st.state = MARVIN_STATE_STOPPING;
     marvin_format_status_short(&st, 0, b, sizeof(b));

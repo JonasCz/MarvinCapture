@@ -1576,6 +1576,21 @@ static uint64_t st_missing(const marvin_status_snapshot_t *st)
     return ST_HAS(st, retry_missing) ? st->retry_missing : 0;
 }
 
+/* Frames lost in dropouts that nothing in the file stands for. (Filled with the picture next to them they are frames with errors.) */
+static uint64_t st_unread(const marvin_status_snapshot_t *st)
+{
+    const int filled = ST_HAS(st, frames_repeated_lost) && st->frames_repeated_lost;
+    return ST_HAS(st, retry_unread) && !filled ? st->retry_unread : 0;
+}
+
+/* Of frames_dropped, those really missed: not the ones a dropout of the tape cost, which repeat the picture next to them and have
+ * errors already. */
+static uint64_t st_dropped(const marvin_status_snapshot_t *st)
+{
+    const uint64_t filled = ST_HAS(st, frames_repeated_lost) ? st->frames_repeated_lost : 0;
+    return st->frames_dropped > filled ? st->frames_dropped - filled : 0;
+}
+
 void marvin_format_status_line(const marvin_status_snapshot_t *st, char *out, size_t cap)
 {
     if (!st || !out || cap == 0)
@@ -2282,7 +2297,7 @@ void marvin_format_capture_notification(const marvin_status_snapshot_t *st, char
         snprintf(size, sizeof(size), " " MIDDOT " %s in %s file%s", b, n, st->capture_files == 1 ? "" : "s");
     }
     size_t k = 0;
-    uint64_t dropped = st->frames_dropped + st->write_dropped;
+    uint64_t dropped = st_dropped(st) + st->write_dropped;
     if (st->frames_error) {
         marvin_ui_format_count(st->frames_error, n, sizeof(n));
         k = add_text(bad, sizeof(bad), k, "%s frame%s with errors", n, st->frames_error == 1 ? "" : "s");
@@ -2304,6 +2319,10 @@ void marvin_format_capture_notification(const marvin_status_snapshot_t *st, char
         marvin_ui_format_count(st_missing(st), n, sizeof(n));
         k = add_text(bad, sizeof(bad), k, "%s%s frame%s of the tape missing", k ? ", " : "", n,
                      st_missing(st) == 1 ? "" : "s");
+    }
+    if (st_unread(st)) {
+        marvin_ui_format_count(st_unread(st), n, sizeof(n));
+        k = add_text(bad, sizeof(bad), k, "%s%s frame%s unreadable", k ? ", " : "", n, st_unread(st) == 1 ? "" : "s");
     }
     const char *why = normal_end_text(st->stop_reason);
     snprintf(body, body_cap, "%s%s " MIDDOT " %s%s%s", len, size, k ? bad : "no errors", why ? "\n" : "",
@@ -2364,8 +2383,8 @@ static const char *frames_verdict(uint64_t bad, uint64_t missed, int other, uint
 static const char *status_verdict(const marvin_status_snapshot_t *st)
 {
     int causes = st_has_causes(st), analog = st_is_analog(st);
-    uint64_t bad = st->frames_error + (analog ? st_unlocked(st) + (causes ? st->frames_damaged : 0) : 0);
-    uint64_t missed = analog ? (causes ? st->frames_lost_transfer : 0) : st->frames_dropped;
+    uint64_t bad = st->frames_error + (analog ? st_unlocked(st) + (causes ? st->frames_damaged : 0) : st_unread(st));
+    uint64_t missed = analog ? (causes ? st->frames_lost_transfer : 0) : st_dropped(st);
     return frames_verdict(bad, missed + st->write_dropped + st_missing(st),
                           analog && causes && (st->audio_fill_samples || st->audio_long_gaps), st->frames);
 }
@@ -2558,6 +2577,8 @@ void marvin_format_frames_detail(const marvin_status_snapshot_t *st, char *out, 
     }
     if (st_missing(st))
         n = add_frames(out, cap, n, st_missing(st), " of the tape missing: the camera could not be brought back");
+    if (st_unread(st))
+        n = add_frames(out, cap, n, st_unread(st), " unreadable on the tape, not in the file");
     if (ST_HAS(st, clip_head_bad))
         n = add_heads(out, cap, n, st->head_blocks, st->head_bad);
     if (causes) {

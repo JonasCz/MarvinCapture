@@ -1638,6 +1638,9 @@ typedef struct marvin_status_snapshot {
     /* Appended. DV: the speed the tape was recorded at, by the track numbers of its frames: 1 SP, 2 LP, 3 DVCAM; 0 not known (yet), HDV, no
      * signal. marvin_format_signal() shows it. */
     int dv_tape_speed;
+    /* Appended. HDV with retry: frames in dropouts that no read got over. An MOV / MKV or a repaired .m2t has the picture next to them
+     * instead (they are in frames_repeated_lost and frames_error then), a plain .m2t lacks them. */
+    uint64_t retry_unread;
 } marvin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter

@@ -541,7 +541,7 @@ If the temporary file cannot be written (drive full, no permission), the engine 
 While it winds back and re-reads, the no-signal timeout and the time limit stand still, the status
 says what it does (`retry_phase`, `marvin_format_retry_status()`: "Retry 2/3: rewinding 14s, 5 bad frames", "winding forward",
 "re-reading 14s at slow 2 (0.33x), 5 bad frames left", or "trying slow 2" while that speed is being measured), and a `MARVIN_EVT_RETRY` reports each change. The status keeps the counts (`retry_sections`,
-`retry_fixed`, `retry_partly`, `retry_failed`, `retry_mended`, `retry_rewinds`, `retry_missing`, `retry_paused`, the learned
+`retry_fixed`, `retry_partly`, `retry_failed`, `retry_mended`, `retry_rewinds`, `retry_missing` (frames the deck could not be brought back to), `retry_unread` (HDV: frames in dropouts that no read got over), `retry_paused`, the learned
 `retry_wind_speed`, `retry_whole_tape`, `retry_spool_bytes`) after the capture, and `marvin_format_retry_tooltip()` has them as text. Frame
 counts are those of what reached the file: a mended frame is counted once, as it is now; a frame a
 re-read found after it was lost in transit is taken off `frames_dropped`.

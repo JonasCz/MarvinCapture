@@ -341,6 +341,7 @@ typedef struct {
     uint64_t forwards;      /* good tape passed by forward search or FF, to the next bad place or the end of what is held */
     uint64_t surprises;     /* the deck did something else than expected */
     uint64_t missing;       /* frames of the tape known to be missing from the output: the deck could not be brought back to them */
+    uint64_t unread;        /* HDV: others missing from the output: a dropout that no read got over. The deck was there */
     int waiting;            /* the deck could not be brought back: nothing goes to the file until tape comes that was not read yet */
     int paused;             /* MARVIN_RETRY_PAUSE_AFTER sections in a row given up for what the deck did: no more retries in this capture */
 } marvin_retry_stats_t;

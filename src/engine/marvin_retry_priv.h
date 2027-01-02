@@ -467,6 +467,9 @@ struct marvin_retry {
     int64_t out_key;
     double out_dur;
     unsigned out_read;
+    int out_bad;            /* ... and it is damaged */
+    int left;               /* the deck was not brought back to the end of what was read, ... */
+    double left_pos;        /* ... which was here: what is missing there was not for the tape */
 
     /* re-read */
     int cursor, matched;

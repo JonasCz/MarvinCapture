@@ -1189,6 +1189,8 @@ static void join_accept(marvin_retry_t *r, double gap)
      * may tell, something is */
     if (gap < 0)
         r->st.missing++;
+    r->left = 1;
+    r->left_pos = r->pos;
     char t[32];
     rt_rlog(r, "retry: the deck could not be brought back to the end of what was read, after %s\n",
             r->n ? rt_place_text(r, r->s[r->n - 1], t, sizeof(t)) : "the start");

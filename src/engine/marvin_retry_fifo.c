@@ -349,13 +349,20 @@ static void count_missing(marvin_retry_t *r, const slot_t *s)
         if (d >= NEAR_S && waited)
             rt_rlog(r, "retry: the timecode jumps %.0f s ahead where the deck was not brought back: new tape, or so much is missing\n", d);
         if (frames >= 1) {
-            r->st.missing += (uint64_t)frames;
+            /* HDV: a camera sends nothing in a dropout, until a GOP begins that it can read */
+            const int left = r->left && s->pos >= r->left_pos - 1e-6;
+            const int dropout = r->hdv && !waited && !left && (s->hole || s->damaged || r->out_bad);
+            *(dropout ? &r->st.unread : &r->st.missing) += (uint64_t)frames;
             char t[32];
-            rt_rlog(r, "retry: %.0f frame(s) missing before %s\n", frames, rt_place_text(r, s, t, sizeof(t)));
+            rt_rlog(r, "retry: %.0f frame(s) %s before %s\n", frames, dropout ? "not read in the dropout" : "missing",
+                    rt_place_text(r, s, t, sizeof(t)));
         }
     }
     if (waited)
         r->waited = 0;
+    if (r->left && s->pos >= r->left_pos - 1e-6)
+        r->left = 0;
+    r->out_bad = s->hole || s->damaged;
     r->out_valid = 1;
     r->out_key = s->key;
     r->out_dur = s->dur;

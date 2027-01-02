@@ -78,7 +78,7 @@ typedef struct {
     int hdv;
     unsigned char *perm;    /* damaged on every read */
     int *trans;             /* damaged on the first trans[k] reads */
-    unsigned char *lost1;   /* lost in transit on the first read */
+    unsigned char *lost1;   /* lost in transit on the first read; 2: on every read */
     unsigned char *notc;    /* timecode unreadable when damaged */
     unsigned char *notc2;   /* timecode unreadable on every read after the first */
     int *reads;
@@ -1461,7 +1461,7 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                 f->dam = t->perm[k] || (k >= t->mess_at && k < t->mess_at + t->mess_n) || t->reads[k] <= t->trans[k] || k >= t->n ||
                          trial_bad || (t->slow_only[k] && !d.slow) ||
                          (t->needs[k] && (!d.slow || d.mode < t->needs[k]));
-                f->lost = t->lost1[k] && t->reads[k] == 1;
+                f->lost = t->lost1[k] == 2 ? 2 : t->lost1[k] && t->reads[k] == 1;
                 if (t->move_loss_p > 0 && now < d.move_until && t->got[k] && chance(&d) < t->move_loss_p)
                     f->lost = 2;
                 if (d.conceal > 0 && t->lead_after_conceal)

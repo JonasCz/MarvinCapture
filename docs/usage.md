@@ -370,7 +370,7 @@ deck in `cameras.ini`, and a click resets that ([retry.md](retry.md#the-deck-mod
 | some problems | up to 0.25 % | up to 0.025 % |
 | many problems | more | more |
 
-The worse of the two counts. The shares are of at least 7,500 frames (5 minutes), so one bad frame at the start
+The worse of the two counts. Pictures a dropout of the tape cost are errors, not missed ones, also where a retry could not read them. The shares are of at least 7,500 frames (5 minutes), so one bad frame at the start
 of a capture is not "many problems". Example:
 
 ```

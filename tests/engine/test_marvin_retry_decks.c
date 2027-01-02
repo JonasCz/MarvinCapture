@@ -1262,7 +1262,7 @@ static void run_deck(unsigned seed, int verbose, int variant, int no, const marv
 
     /* units lost in transit that no re-read brought are damage that stays, as long as the engine says so */
     unsigned bits = 0;
-    if (missing && (d.hopeless ? !st.missing : never_came < missing || (uint64_t)missing > st.missing))
+    if (missing && (d.hopeless ? !st.missing && !st.unread : never_came < missing || (uint64_t)missing > st.missing + st.unread))
         bits |= 1u << F_MISSING;
     if (doubled)
         bits |= 1u << F_DOUBLED;
@@ -1307,7 +1307,7 @@ static void run_deck(unsigned seed, int verbose, int variant, int no, const marv
     if (bits || verbose) {
         printf("%s deck %u:", bits ? "FAIL" : "ok", seed);
         if (missing)
-            printf(" %d missing from %.1f s (engine says %llu);", missing, first_missing / tfps(t), (unsigned long long)st.missing);
+            printf(" %d missing from %.1f s (engine says %llu);", missing, first_missing / tfps(t), (unsigned long long)(st.missing + st.unread));
         if (doubled)
             printf(" %d doubled/out of order, first %d after %d;", doubled, at_doubled, was_before_it);
         if (before)
