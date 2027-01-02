@@ -17,6 +17,10 @@ public sealed partial class RetryOptionsView : UserControl
         {
             ModeBox.Items.Add(new ComboBoxItem { Content = Native.RepairModeLabel((MarvinRepairMode)i) });
         }
+        for (int i = 0; i < Native.RetryAttemptsCount(); i++)
+        {
+            AttemptsBox.Items.Add(new ComboBoxItem { Content = Native.RetryAttemptsLabel(i) });
+        }
         for (int i = 0; i < Native.SlowSpeedCount(); i++)
         {
             SpeedBox.Items.Add(new ComboBoxItem { Content = Native.SlowSpeedLabel(i) });

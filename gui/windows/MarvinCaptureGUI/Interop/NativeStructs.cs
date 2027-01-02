@@ -121,7 +121,7 @@ public unsafe struct MarvinCaptureOpts
     // Appended later: the display aspect of HDV files (Aspect is that of analog and DV files).
     public MarvinAspect AspectHdv;
     // Appended later: how Retry works (0 = the core's default; marvin_retry_setting_range()).
-    public int RetryAttempts;   // re-reads of one bad section, 1..10
+    public int RetryAttempts;   // re-reads of one bad section: Native.RetryAttemptsValue()
     public int RetryWindowS;    // longest stretch of tape held in memory, 10..600 s
     public int RetryTrigger;    // a MarvinRetryOn
     public int RetryPrerollS;   // PLAY starts this long before a section, 1..30 s

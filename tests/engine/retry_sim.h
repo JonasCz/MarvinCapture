@@ -594,10 +594,17 @@ static void make_hdv(uint8_t *f, int k, uint32_t content)
     f[5] = (uint8_t)(k >> 24); f[6] = (uint8_t)(k >> 16);
     f[7] = (uint8_t)(k >> 8); f[8] = (uint8_t)k;
     uint32_t x = content * 2654435761u + 1;
-    for (int i = 9; i < 188; i++) {
+    for (int i = 10; i < 188; i++) {
         x = x * 1103515245u + 12345u;
         f[i] = (uint8_t)(x >> 16);
     }
+    /* the number, and the mark of damage ([9]), are in an adaptation field; the picture's PES begins after it */
+    f[1] |= 0x40;
+    f[3] |= 0x30;
+    f[4] = 5;
+    f[10] = f[11] = 0;
+    f[12] = 1;
+    f[13] = 0xe0;
 }
 
 static void all_sta14(uint8_t *f)
@@ -732,8 +739,8 @@ static void on_release(void *user, uint8_t *data, size_t len, const void *meta, 
         o->last_k = k;
         o->last_cc = cc;
         o->idx[o->n] = k;
-        o->bad[o->n] = data[4] == 0xEE;
-        g_mute_out += data[4] == 0xDD;
+        o->bad[o->n] = data[9] == 0xEE;
+        g_mute_out += data[9] == 0xDD;
     }
     o->n++;
 }
@@ -1708,7 +1715,7 @@ static void run(tape_t *t, const marvin_retry_cfg_t *cfg, out_t *o, marvin_retry
                         u.lost_before = 1;
                         d.gap = 0;
                     }
-                    frame[4] = dam ? 0xEE : mute ? 0xDD : 0x00;
+                    frame[9] = dam ? 0xEE : mute ? 0xDD : 0x00;
                     u.mu.n = 40;
                     u.mu.zero[0] = mute ? ~(uint64_t)0 : 0;
                     const int still = k != JUNK && t->still[k];

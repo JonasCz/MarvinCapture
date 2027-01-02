@@ -153,8 +153,28 @@ AUX-V: with retry on, the deck is still asked TIME CODE while the tape plays.
 
 Seen on a Canon HV10 (60 s of a tape of 2008, 2026-12-29): all 499 packs valid, the GOP headers all 00:00:00:00; two new
 recordings, both with a jump of the recording time and REC ST, while the timecode and the camera's clock
-(DTS) ran on across them. No other camera checked. HDV1 (720p) has no AUX-V: its embedded packs (IEC 61834-11
+(DTS) ran on across them. HDV1 (720p) has no AUX-V: its embedded packs (IEC 61834-11
 7.2.9, PID `0x0F02`) are not read.
+
+## Search, slow play and reverse
+
+What two cameras send over FireWire (Sony HDR-HC1E with 1080i60, Canon HV30 with 1080i50; 2027-01-02):
+
+| Mode asked for (AV/C PLAY) | HDR-HC1E | HV30 |
+|---|---|---|
+| slow forward, all speeds tried | nothing after the first 13 pictures | normal play |
+| fast forward 1 (both), 3 (HC1E) | normal play | normal play |
+| fast forward 6, fastest, both ways | search pictures, about 8x | search pictures, about 10x |
+| reverse x1, slow reverse 1 | search pictures, each about 13 times | search pictures, each about 12 times |
+| FF, REW (WIND) | nothing | nothing |
+
+Search pictures are the tape's *search data* (IEC 61834-11 8.4, mandatory for 8x): the DC values of the 8 x 8 blocks of each GOP's I
+picture, recorded in sync blocks of their own. The camera sends them as I pictures of 1440 x 1080 of about 30 KB (HC1E) or 43 KB (HV30) with
+180 x 135 flat blocks, without sound, with a DTS of its own, and with one AUX-V pack per picture that has the timecode and the
+recording time of the GOP it shows. So they tell where the tape is (the retry goes by them), but are too coarse to repair anything.
+
+A whole picture that is read again is the same byte for byte, with the same DTS. After a dropout the HC1E sends nothing until a later GOP begins
+(once 37 pictures were missing and two cut off, the same ones in eight reads).
 
 ## Muted sound
 

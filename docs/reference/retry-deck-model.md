@@ -44,7 +44,7 @@ What was read once is known by its picture, with no timecode at all (`src/engine
 | | Fingerprint | Memory for an hour |
 |---|---|---|
 | DV | 64 hashes a frame, of the picture data of 64 of its 1620 video blocks (without the ID bytes, which decks change between reads) | up to 39 MB with the rest of the map |
-| HDV | one 64-bit hash of a picture's packets without their headers | up to 7 MB |
+| HDV | one 64-bit hash of a picture's video packets without their headers | up to 7 MB |
 
 Measured on the MV890's re-reads of 2026-12-28 (16 reads of 5 spots, 161 to 452 frames each, three of them in slow
 play):
@@ -53,7 +53,9 @@ play):
   93 % or more of the frames of two reads, the lowest with 42 %. Not looked into: the rest, at the ends of a read or
   badly damaged.
 - Another frame: none equal in the median. Only frames the deck sent twice matched each other.
-- HDV (HDR-HC1E): 675 of 675 pictures read twice were equal byte for byte. Not checked on the HV10.
+- HDV (HDR-HC1E, HV30; 2027-01-02): the video of every whole picture was equal byte for byte in up to eight reads, with the same
+  DTS. The packets between it (clock, sound, tables) come in another order on every read: with them in the hash no picture
+  was ever found again, and the HC1E was taken for a deck that does not send the same data twice.
 
 Limits: it only knows tape read before. Black, blue or still pictures are alike, so a fingerprint found at more than
 one place does not count.

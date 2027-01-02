@@ -295,6 +295,14 @@ static void test_cli_examples(void)
     CHECK(sc && find_step(sc, 3)->cap.retry == 1 && find_step(sc, 3)->cap.retry_attempts == 5,
           "--retry-attempts N turns the retry on");
     marvin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--retry-attempts", "auto", "--capture", "t.avi", "--wait") == MARVIN_OK && find_step(sc, 0)->cap.retry == 1 &&
+          find_step(sc, 0)->cap.retry_attempts == MARVIN_RETRY_ATTEMPTS_AUTO_DEFAULT, "--retry-attempts auto");
+    marvin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--retry-attempts", "auto:5", "--capture", "t.avi", "--wait") == MARVIN_OK &&
+          find_step(sc, 0)->cap.retry_attempts == MARVIN_RETRY_ATTEMPTS_AUTO(5), "--retry-attempts auto:5");
+    marvin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--retry-attempts", "auto:1", "--capture", "t.avi", "--wait") == MARVIN_ERR_ARG, "--retry-attempts auto:1");
+    CHECK(PARSE(sc, err, "--retry-attempts", "auto:", "--capture", "t.avi", "--wait") == MARVIN_ERR_ARG, "--retry-attempts auto:");
     CHECK(PARSE(sc, err, "--retry-attempts", "0", "--capture", "t.avi", "--wait") == MARVIN_OK &&
           find_step(sc, 0)->cap.retry == 0, "--retry-attempts 0: off");
     marvin_script_destroy(sc);

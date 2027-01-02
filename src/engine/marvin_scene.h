@@ -138,6 +138,9 @@ typedef struct {
     unsigned pending_run_length;
 } marvin_scene_detector_t;
 
+/* Seconds from one camera clock (marvin_scene_record_t.ts) to another, signed, across the 33-bit wrap. */
+double marvin_scene_ts_seconds(int64_t from, int64_t to);
+
 void marvin_scene_init(marvin_scene_detector_t *d, const marvin_scene_config_t *cfg);
 
 /* Feeds one frame/GOP of metadata, in increasing frame_index order. Returns

@@ -415,6 +415,13 @@ enum Marvin {
         return (Int(lo), Int(hi), Int(def))
     }
 
+    // "Attempts per section": items, labels and values (retry_attempts, and the setting) are the core's.
+    static let retryAttemptsCount = Int(marvin_retry_attempts_count())
+    static func retryAttemptsLabel(_ item: Int) -> String { string(marvin_retry_attempts_label(Int32(item))) }
+    static func retryAttemptsValue(_ item: Int) -> Int { Int(marvin_retry_attempts_value(Int32(item))) }
+    /// The item of a value; the default's for 0 or one there is no item for.
+    static func retryAttemptsItem(_ value: Int) -> Int { Int(marvin_retry_attempts_item(Int32(clamping: value))) }
+
     // The error repair modes (marvin_repair_mode_t) and the speeds for slow play: items, texts and rules are
     // the core's. deck: the status' deck_slow_play.
     static let repairModeCount = Int(MARVIN_REPAIR_COUNT.rawValue)

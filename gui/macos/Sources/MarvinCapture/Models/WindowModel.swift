@@ -1699,7 +1699,7 @@ final class WindowModel {
         saveSetting("gui.retry_\(p)", k.repairOn ? "1" : "0")
         saveSetting("gui.repair_mode_\(p)", String(k.repairMode))
         saveSetting("gui.slow_speed_\(p)", String(k.slowSpeed))
-        saveSetting("gui.retry_attempts_\(p)", String(k.retryOptions.attempts))
+        saveSetting("gui.retry_tries_\(p)", String(k.retryOptions.attempts))
         saveSetting("gui.retry_ignore_\(p)", String(k.retryOptions.ignoreStartSeconds))
         saveSetting("gui.idle_\(p)", String(k.idleStopMinutes))
         saveSetting("gui.duration_\(p)", String(k.maxDurationMinutes))
@@ -1757,10 +1757,9 @@ final class WindowModel {
             k.repairOn = loadInt("gui.retry_\(p)", 0) != 0
             k.repairMode = Swift.min(Swift.max(loadInt("gui.repair_mode_\(p)", 0), 0), Marvin.repairModeCount - 1)
             k.slowSpeed = loadInt("gui.slow_speed_\(p)", 0)
-            // 0 / missing = the core's default (marvin_retry_setting_range)
+            // missing = the core's default (gui.retry_attempts_*, a plain number, was the setting before the "Auto" ones: not read any more)
             let r = k.retryOptions
-            let ra = loadInt("gui.retry_attempts_\(p)", 0)
-            r.attempts = ra > 0 ? ra : r.attemptsDefault
+            r.attempts = loadInt("gui.retry_tries_\(p)", 0)
             r.ignoreStartSeconds = Swift.min(Swift.max(loadInt("gui.retry_ignore_\(p)", r.ignoreStartDefault),
                                                        r.ignoreStartRange.lowerBound),
                                              r.ignoreStartRange.upperBound)

@@ -176,8 +176,7 @@ static double datetime_seconds(const marvin_scene_state_t *s)
     return seconds;
 }
 
-/* Seconds from one camera clock to another, signed, across the 33-bit wrap. */
-static double ts_seconds(int64_t from, int64_t to)
+double marvin_scene_ts_seconds(int64_t from, int64_t to)
 {
     int64_t d = (to - from) & ((1LL << 33) - 1);
     if (d >= (1LL << 32))
@@ -235,7 +234,7 @@ static cont_t classify(const marvin_scene_state_t *base, const marvin_scene_reco
          * else the time the frames fed since took: a stretch without a usable date pack moves it on by them */
         double gap = datetime_seconds(&rs) - datetime_seconds(base);
         if (base->date_ts_valid && r->ts_valid)
-            gap -= ts_seconds(base->date_ts, r->ts);
+            gap -= marvin_scene_ts_seconds(base->date_ts, r->ts);
         else if (cfg->fps > 0 && r->frame_index > base->date_index)
             gap -= (r->frame_index - base->date_index) / cfg->fps;
         if (fabs(gap) > cfg->date_gap_seconds)
@@ -248,7 +247,7 @@ static cont_t classify(const marvin_scene_state_t *base, const marvin_scene_reco
      * the timecode (a dropout that lost pictures moves both on by them, the pictures counted do not) */
     cont_t ts_result = CONT_NEUTRAL;
     if (base->ts_valid && r->ts_valid && cfg->fps > 0) {
-        const double step = ts_seconds(base->ts, r->ts);
+        const double step = marvin_scene_ts_seconds(base->ts, r->ts);
         double ahead = step - (r->frame_index - base->ts_index) / cfg->fps;
         /* both went on by the same time, more than the pictures fed: a dropout lost the others */
         if (step > 0 && tc_ahead > 0 && base->tc_index == base->ts_index && fabs(step - tc_ahead) <= SAME_STEP_S)

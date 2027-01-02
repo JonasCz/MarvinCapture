@@ -56,8 +56,13 @@ struct RetryOptionsView: View {
             if !kind.repairNote.isEmpty { note(kind.repairNote, color: .orange) }
             note(kind.repairText)
             if kind.repairRetries {
-                NumberField(title: "Attempts per section", value: $options.attempts, range: options.attemptsRange,
-                            help: options.attemptsHelp, width: 52)
+                Field("Attempts per section") {
+                    Picker("Attempts per section", selection: $options.attemptsIndex) {
+                        ForEach(0..<Marvin.retryAttemptsCount, id: \.self) { i in Text(Marvin.retryAttemptsLabel(i)).tag(i) }
+                    }
+                    .labelsHidden()
+                    .help(options.attemptsHelp)
+                }
                 NumberField(title: "Ignore errors at start/end/scene changes (sec)", value: $options.ignoreStartSeconds,
                             range: options.ignoreStartRange, help: options.ignoreStartHelp, width: 52)
             }

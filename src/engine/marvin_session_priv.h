@@ -517,6 +517,7 @@ struct marvin_session {
     int64_t deck_tc_frames;         /* (at the rate known then; --seek takes deck_tc) */
     marvin_deck_timecode_t deck_tc; /* the same answer as the deck gave it */
     double deck_tc_s;
+    double auxv_tc_s;           /* it was AUX-V's then, not an answer */
     int deck_atn_valid;             /* the same for ABSOLUTE TRACK NUMBER, for the retry */
     uint32_t deck_atn;              /* (23 bits) */
     int deck_atn_bf;

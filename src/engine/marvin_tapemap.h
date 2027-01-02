@@ -60,7 +60,8 @@ typedef struct {
 /* Of a DV frame (120000 / 144000 bytes; else n = 0). reencoded: the source sends every block as STA 14 (a camera that
  * re-encodes), which then is no reason for a hash of 0. */
 void marvin_print_dv(const uint8_t *frame, size_t len, int reencoded, marvin_print_t *out);
-/* Of an HDV picture: len bytes of 188-byte packets. */
+/* Of an HDV picture: len bytes of 188-byte packets. Only its video counts: a deck sends that as it is on the tape, but puts the
+ * clock (PCR), the sound and the tables between it in another order on every read (Sony HDR-HC1E). n = 0 without the start of a picture. */
 void marvin_print_hdv(const uint8_t *ts, size_t len, marvin_print_t *out);
 /* The share (0..1) of a's and b's hashes that are equal, of those both have; 0 when they share fewer than 8 (DV). */
 double marvin_print_match(const marvin_print_t *a, const marvin_print_t *b);

@@ -107,16 +107,29 @@ void marvin_print_dv(const uint8_t *frame, size_t len, int reencoded, marvin_pri
     }
 }
 
+/* Where the payload of a TS packet begins, 188 when it has none. */
+static int ts_payload_at(const uint8_t *p)
+{
+    const int at = p[3] & 0x20 ? 5 + p[4] : 4;
+    return p[3] & 0x10 && at < 188 ? at : 188;
+}
+
 void marvin_print_hdv(const uint8_t *ts, size_t len, marvin_print_t *out)
 {
     memset(out, 0, sizeof(*out));
     uint64_t h = FNV64_BASIS;
-    int used = 0;
-    for (size_t off = 0; off + 188 <= len; off += 188) {
+    int used = 0, video = -1;
+    for (size_t off = 0; off + 188 <= len && video < 0; off += 188) {
         const uint8_t *p = ts + off;
-        if (p[0] != 0x47 || (((p[1] & 0x1f) << 8) | p[2]) == 0x1fff)
+        const int at = ts_payload_at(p);
+        if (p[0] == 0x47 && p[1] & 0x40 && at + 4 <= 188 && !p[at] && !p[at + 1] && p[at + 2] == 1 && (p[at + 3] & 0xf0) == 0xe0)
+            video = (p[1] & 0x1f) << 8 | p[2];
+    }
+    for (size_t off = 0; off + 188 <= len && video >= 0; off += 188) {
+        const uint8_t *p = ts + off;
+        if (p[0] != 0x47 || ((p[1] & 0x1f) << 8 | p[2]) != video)
             continue;
-        for (int j = 4; j < 188; j++)
+        for (int j = ts_payload_at(p); j < 188; j++)
             h = (h ^ p[j]) * FNV64_PRIME;
         used = 1;
     }

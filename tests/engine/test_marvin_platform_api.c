@@ -503,6 +503,28 @@ static void test_format_settings(void)
     CHECK(d.pcm_audio == -1 && d.timecode_track == 1, "defaults: PCM audio by format, timecode on");
     CHECK(d.aspect == MARVIN_ASPECT_AUTO && d.aspect_hdv == MARVIN_ASPECT_AUTO, "defaults: both aspects AUTO");
 
+    /* attempts per section: the items, and what goes into the options */
+    CHECK(d.retry_attempts == MARVIN_RETRY_ATTEMPTS_AUTO(3), "defaults: auto, up to 3");
+    CHECK(marvin_retry_attempts_count() == 8 && !strcmp(marvin_retry_attempts_label(0), "None") &&
+          !strcmp(marvin_retry_attempts_label(1), "Auto, up to 3") && !strcmp(marvin_retry_attempts_label(7), "5"), "attempts: labels");
+    for (int i = 0; i < marvin_retry_attempts_count(); i++) {
+        marvin_capture_opts_t o = d;
+        o.retry = 1;
+        o.retry_attempts = marvin_retry_attempts_value(i);
+        CHECK(marvin_retry_attempts_item(o.retry_attempts) == i, "attempts: value and back");
+        marvin_capture_opts_normalize(&o);
+        CHECK(o.retry == (i > 0) && o.retry_attempts == marvin_retry_attempts_value(i), "attempts: kept; None: no retry");
+    }
+    CHECK(marvin_retry_attempts_item(0) == 1 && marvin_retry_attempts_item(10) == 1, "attempts: missing or no item: the default");
+    static const int A[][2] = { { 0, 103 }, { -5, 103 }, { 10, 10 }, { 11, 10 }, { 101, 10 }, { 102, 102 }, { 110, 110 }, { 111, 10 } };
+    for (unsigned i = 0; i < sizeof(A) / sizeof(A[0]); i++) {
+        marvin_capture_opts_t o = d;
+        o.retry = 1;
+        o.retry_attempts = A[i][0];
+        marvin_capture_opts_normalize(&o);
+        CHECK(o.retry == 1 && o.retry_attempts == A[i][1], "attempts: into the range");
+    }
+
     /* a caller compiled before the format settings: only its own bytes are written */
     const size_t old = offsetof(marvin_capture_opts_t, deinterlace);
     unsigned char buf[sizeof(marvin_capture_opts_t) + 16];

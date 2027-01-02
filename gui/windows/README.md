@@ -295,7 +295,7 @@ MarvinCaptureGUI/
   "Stopping in ...". Idle, the analog button says "Capture S-Video input to file".
 - "DV error repair" / "HDV error repair" (`gui.retry_dv` / `gui.retry_hdv`) is a check box with a gear, each tab its
   own. Behind the gear: the mode (`gui.repair_mode_*`; HDV has only "Retry errors"), what it does, and the settings
-  that belong to it: attempts per section and ignored damage (`gui.retry_attempts_*`, `gui.retry_ignore_*`,
+  that belong to it: attempts per section and ignored damage (`gui.retry_tries_*`, `gui.retry_ignore_*`,
   `RetryOptionsViewModel`; the rest is automatic in the core), and the speed for slow play (`gui.slow_speed_*`). Modes, speeds,
   texts, ranges and what is greyed out come from the core (`marvin_repair_*`, `marvin_slow_speed_*`, `marvin_retry_setting_*`).
   `KindSettingsViewModel.ApplyRepair` puts it into the capture options; retries only for "Automatic rewind &

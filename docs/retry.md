@@ -1,13 +1,14 @@
 # Retry of bad sections
 
 A DV or HDV capture with **Retry errors** on (GUI: "DV error repair" / "HDV error repair" in the DV / HDV tab,
-the mode behind its gear; `MarvinCaptureCLI --retry` (2 re-reads) or `--retry-attempts N`; `marvin_capture_opts_t.retry`) reads a
+the mode behind its gear; `MarvinCaptureCLI --retry` or `--retry-attempts auto|auto:N|N`; `marvin_capture_opts_t.retry`) reads a
 damaged stretch of tape again, and keeps the best of every read in the file: DV block by block,
 HDV GOP by GOP. It replaces the old "capture passes" (capture the whole tape N times, merge
 afterwards with dvrescue): only the damaged spots are read again, the merge happens during the
 capture, and the result is one file, also for MOV / MKV / AVI.
 
-The GUIs have two settings, separate for DV and HDV: **Attempts per section** and **Ignore damage at start/end/scene
+The GUIs have two settings, separate for DV and HDV: **Attempts per section** ("Auto, up to 3", the default, and "Auto, up to 5":
+another attempt only if the last one made something better; 1 to 5: all of them while damage is left; "None": no retry) and **Ignore damage at start/end/scene
 changes** (N seconds). Everything else is automatic (the CLI can still set it: `--retry-window`,
 `--retry-preroll`, `--retry-store`, `--retry-on`, `--retry-mode`, `--retry-wind`, see
 [cli.md](cli.md)).
@@ -121,9 +122,9 @@ The measurements behind the deck model are in [reference/retry-deck-model.md](re
    A frame with half of its picture damaged or more has no say in scene changes either (scene split, "ignore damage").
 6. **Again, or go on.** When the re-read passed a bad place and a long stretch of good tape lies before the next one
    in the section, or before the end of what is held, the deck may skip over it (forward search or FF, see "When it goes
-   back"). When the re-read passed the last damage, the section is done if it is clean. Otherwise, with **attempts** left (default 2, 1-10), it winds
-   back again, now to the first slot still bad, also after an attempt that mended nothing (a head clog can take
-   several passes to clear). Then the section leaves the FIFO and the capture simply goes on: what the deck plays now
+   back"). When the re-read passed the last damage, the section is done if it is clean. Otherwise, with **attempts** left, it winds back again, now to the first slot still bad. With a fixed number (1-10) also after an
+   attempt that mended nothing (a head clog can take several passes to clear); with "Auto" (`while_better`) only when the last one left
+   fewer damaged blocks, pictures or places than it found, if only within a frame or GOP. Then the section leaves the FIFO and the capture simply goes on: what the deck plays now
    is the tape after the section, so nothing is read twice into the file and nothing is skipped.
 
    **Hard limits**, whatever the attempts and speeds left: a section gets at most 4 attempts more than set, and no
@@ -680,8 +681,10 @@ dvrescue's dvmerge; see `dv_error.h`):
   block of the previous frame repeated, is *suspect*. A suspect block is replaced by a clean copy
   from a re-read, but never asks for a re-read by itself: a periodic test tone looks the same.
 - **No timecode in the HDV GOP header** (Canon): the DTS lines re-reads up, the deck's TIME CODE poll
-  finds the section while winding. (AUX-V has the timecode, but only after the GOP began to arrive:
-  [hdv.md](reference/hdv.md#aux-v-timecode-recording-date-rec-start).)
+  finds the section while winding. AUX-V has the timecode too, but only after the GOP began to arrive: a GOP's is reckoned from the
+  last pack and the DTS since ([hdv.md](reference/hdv.md#aux-v-timecode-recording-date-rec-start)).
+- **The timecode in search pictures** (Sony HDR-HC1E, Canon HV30): while the deck searches, AUX-V tells with every picture where the
+  tape is. It takes the place of the TIME CODE poll then: 13 to 22 places in a wind of 2 s, before 1 or 2.
 - **Search pictures with a clock that runs on** (Sony HDR-HC1E, HDV): see "Finding the place".
 - **Decks that give no timecode while winding** (the DV camcorder answers during REW only to the
   alternating poll): the wind time at the learned speed.

@@ -1734,6 +1734,32 @@ static void test_permanent(void)
     tape_free(t);
 }
 
+/* "Auto": another attempt only as long as the last one made something better. */
+static void test_while_better(void)
+{
+    static const struct { int trans[6], perm, attempts, left; unsigned rewinds; } T[] = {
+        { { 1, 2, 3, 3, 3, 3 }, 0, 5, 0, 3 },   /* each mends something: until all is */
+        { { 1, 1, 5, 5, 5, 5 }, 0, 5, 4, 2 },   /* the second mends nothing: that is it */
+        { { 1, 2, 3, 4, 5, 6 }, 0, 3, 3, 3 },   /* at most so many */
+        { { 0, 0, 0, 0, 0, 0 }, 1, 5, 6, 1 },   /* a crease */
+    };
+    for (int i = 0; i < 4; i++) {
+        tape_t *t = tape_new(700, 0);
+        for (int k = 0; k < 6; k++) {
+            t->trans[300 + k] = T[i].trans[k];
+            t->perm[300 + k] = (unsigned char)T[i].perm;
+        }
+        marvin_retry_cfg_t c; cfg_def(&c);
+        c.attempts = T[i].attempts;
+        c.while_better = 1;
+        marvin_retry_stats_t st;
+        run(t, &c, &g_out, &st);
+        CHECK(check_complete(t, &g_out, "while better") == T[i].left, "while better: what is left");
+        CHECK(st.rewinds == T[i].rewinds, "while better: so many attempts");
+        tape_free(t);
+    }
+}
+
 static void test_attempt_limit(void)
 {
     tape_t *t = tape_new(700, 0);
@@ -2470,6 +2496,7 @@ static const struct { void (*fn)(void); double cost; } TESTS[] = {
     { test_apart, 0.2 },
     { test_permanent, 0.2 },
     { test_attempt_limit, 0.2 },
+    { test_while_better, 0.5 },
     { test_lost, 0.2 },
     { test_no_timecode, 0.2 },
     { test_reread_no_timecode, 0.2 },
@@ -2622,6 +2649,7 @@ int main(int argc, char **argv)
     test_apart();
     test_permanent();
     test_attempt_limit();
+    test_while_better();
     test_lost();
     test_no_timecode();
     test_reread_no_timecode();

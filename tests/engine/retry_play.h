@@ -101,7 +101,7 @@ static void play_unit(marvin_retry_t *r, const marvin_fr_t *e, play_units_t *p, 
         frame[1] = (uint8_t)(0x40 | (VPID >> 8));
         frame[2] = (uint8_t)(VPID & 0xFF);
         frame[3] = 0x10;
-        frame[4] = u.damaged ? 0xEE : 0x00;
+        frame[9] = u.damaged ? 0xEE : 0x00;
         make_hdv(frame, (int)id, id);
         u.len = 188;
     } else {

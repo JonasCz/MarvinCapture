@@ -647,6 +647,24 @@ public static unsafe partial class Native
         }
     }
 
+    // "Attempts per section": items, labels and values (MarvinCaptureOpts.RetryAttempts, and the setting) are the core's.
+    [LibraryImport(Lib)]
+    private static partial int marvin_retry_attempts_count();
+    public static int RetryAttemptsCount() => marvin_retry_attempts_count();
+
+    [LibraryImport(Lib)]
+    private static partial nint marvin_retry_attempts_label(int item);
+    public static string RetryAttemptsLabel(int item) => PtrToUtf8(marvin_retry_attempts_label(item));
+
+    [LibraryImport(Lib)]
+    private static partial int marvin_retry_attempts_value(int item);
+    public static int RetryAttemptsValue(int item) => marvin_retry_attempts_value(item);
+
+    /// <summary>The item of a value; the default's for 0 or one there is no item for.</summary>
+    [LibraryImport(Lib)]
+    private static partial int marvin_retry_attempts_item(int value);
+    public static int RetryAttemptsItem(int value) => marvin_retry_attempts_item(value);
+
     /// <summary>The core's help text (tooltip) of a retry setting or the retry check box.</summary>
     public static string RetrySettingHelp(RetrySetting which)
     {

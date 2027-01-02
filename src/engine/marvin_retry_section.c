@@ -373,10 +373,17 @@ static void section_trigger(marvin_retry_t *r, double now, const char *why)
     attempt_begin(r, now);
 }
 
+/* The attempt made the section better, if only a part of a frame or GOP. */
+static int attempt_helped(const marvin_retry_t *r)
+{
+    const damage_t a = r->tl.before, b = rt_damage_now(r);
+    return r->mended_now || b.slots < a.slots || b.video + b.sound + b.pics + b.holes + b.mutes < a.video + a.sound + a.pics + a.holes + a.mutes;
+}
+
 /* Whether damage left in the section gets another attempt; *mode: the slow mode for it (-1 the one found). */
 static int attempt_again(const marvin_retry_t *r, int *mode)
 {
-    int left = r->attempt < r->cfg.attempts + r->bonus, m = rt_next_mode(r, r->mode_mask), same = rt_only_unmatched_sound(r);
+    int left = r->attempt < r->cfg.attempts + r->bonus && (!r->cfg.while_better || r->bonus || attempt_helped(r)), m = rt_next_mode(r, r->mode_mask), same = rt_only_unmatched_sound(r);
     *mode = m >= 0 ? (m == r->slow_found ? -1 : m) : r->mode_best;
     if (r->no_slow)
         *mode = -1;

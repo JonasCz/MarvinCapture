@@ -6,7 +6,7 @@ import CMarvinCore
 /// attempts per section and the seconds at the start of a capture whose damage is not re-read.
 /// Everything else (how far and how to wind back, the preroll, where held tape is kept, what damage counts)
 /// is automatic in the core; the CLI can still set it. Ranges, defaults and help texts come from the core
-/// (marvin_retry_setting_range / _help); stored per device by WindowModel (gui.retry_attempts_dv,
+/// (marvin_retry_setting_range / _help); stored per device by WindowModel (gui.retry_tries_dv,
 /// gui.retry_ignore_dv, the same with _hdv). Port of RetryOptionsViewModel (Windows).
 @MainActor @Observable
 final class RetryOptionsModel {
@@ -15,23 +15,25 @@ final class RetryOptionsModel {
     /// Called after a value changed (the window model saves it).
     @ObservationIgnored var onChanged: ((Field) -> Void)?
 
-    let attemptsRange: ClosedRange<Int>
     let ignoreStartRange: ClosedRange<Int>
-    let attemptsDefault: Int
     let ignoreStartDefault: Int
 
-    var attempts: Int { didSet { if attempts != oldValue { onChanged?(.attempts) } } }
+    /// The item of "Attempts per section" (Marvin.retryAttemptsLabel).
+    var attemptsIndex: Int { didSet { if attemptsIndex != oldValue { onChanged?(.attempts) } } }
+    /// Its value: what is stored and goes into the capture options.
+    var attempts: Int {
+        get { Marvin.retryAttemptsValue(attemptsIndex) }
+        set { attemptsIndex = Marvin.retryAttemptsItem(newValue) }
+    }
     /// Damage in the first this many seconds of a capture is not re-read (0 = off).
     var ignoreStartSeconds = 0 { didSet { if ignoreStartSeconds != oldValue { onChanged?(.ignoreStart) } } }
     /// False while capturing: the settings apply at capture start.
     var isEditable = true
 
     init() {
-        let a = Marvin.retrySettingRange(0), ig = Marvin.retrySettingRange(8)
-        attemptsRange = a.min...a.max
+        let ig = Marvin.retrySettingRange(8)
         ignoreStartRange = ig.min...ig.max
-        attemptsDefault = a.def
-        attempts = a.def
+        attemptsIndex = Marvin.retryAttemptsItem(0)
         ignoreStartDefault = ig.def
         ignoreStartSeconds = ig.def
     }

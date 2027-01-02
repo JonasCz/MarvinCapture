@@ -3394,6 +3394,16 @@ static void dv_unit_arrived(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_
                 s->hdv_tc_live = HDV_TC_AUXV;
                 marvin_deck_format_timecode(s->timecode, sizeof(s->timecode), aux->hours, aux->minutes,
                                             aux->seconds, aux->frames, aux->drop_frame, tc_ntsc_rate(s));
+                /* where the tape is, for the retry: while the deck searches too, with every picture (Sony HDR-HC1E: of the GOP it
+                 * shows), where TIME CODE is an answer a second or less */
+                s->deck_tc_valid = 1;
+                s->deck_tc.hour = aux->hours;
+                s->deck_tc.minute = aux->minutes;
+                s->deck_tc.second = aux->seconds;
+                s->deck_tc.frame = aux->frames;
+                s->deck_tc.drop_frame = aux->drop_frame;
+                s->deck_tc_frames = marvin_retry_tc_frames(aux->hours, aux->minutes, aux->seconds, aux->frames, s->is_60hz ? 29.97 : 25.0);
+                s->deck_tc_s = s->auxv_tc_s = marvin_session_now();
             }
             ru.mu.rec_start = aux->rec_start;
             if (aux->date_valid && aux->time_valid) {
@@ -3458,9 +3468,18 @@ static void dv_unit_arrived(marvin_dvunits_fmt_t fmt, const uint8_t *data, size_
             /* the camera clock too: a jump of it is another recording (marvin_scene.h) */
             rec.ts_valid = herr.dts_valid;
             rec.ts = herr.dts;
+            const hdv_auxv_t *aux = ctx->auxv.n ? &ctx->auxv.pack[(ctx->auxv.n - 1) % HDV_AUXV_KEEP] : NULL;
             if (s->hdv_tc_live == HDV_TC_GOP) {   /* (a stream without its own says 0 all the time) */
                 ru.tc_valid = 1;
                 ru.tc = marvin_retry_tc_frames(gop.hours, gop.minutes, gop.seconds, gop.pictures, s->is_60hz ? 29.97 : 25.0);
+            } else if (s->hdv_tc_live == HDV_TC_AUXV && aux && aux->tc_valid && herr.dts_valid) {
+                /* this GOP's own pack is still to come: the last one, and the camera's clock since */
+                const double since = marvin_scene_ts_seconds(aux->dts, herr.dts);
+                if (fabs(since) < 1.0) {
+                    ru.tc_valid = 1;
+                    ru.tc = marvin_retry_tc_frames(aux->hours, aux->minutes, aux->seconds, aux->frames, s->is_60hz ? 29.97 : 25.0) +
+                            (int64_t)floor(since * (s->is_60hz ? 30000.0 / 1001.0 : 25.0) + 0.5);
+                }
             }
         }
     }
@@ -4220,7 +4239,8 @@ static void retry_start(marvin_session_t *s, uint16_t camera_node)
         return;
     marvin_retry_cfg_t cfg;
     marvin_retry_cfg_defaults(&cfg);
-    cfg.attempts = s->capture_opts.retry_attempts;
+    cfg.while_better = s->capture_opts.retry_attempts > MARVIN_RETRY_ATTEMPTS_AUTO(0);
+    cfg.attempts = s->capture_opts.retry_attempts - (cfg.while_better ? MARVIN_RETRY_ATTEMPTS_AUTO(0) : 0);
     cfg.window_s = s->capture_opts.retry_window_s;
     cfg.trigger = s->capture_opts.retry_trigger == MARVIN_RETRY_ON_UNCORRECTED
                       ? MARVIN_RETRY_TRIGGER_UNCORRECTED : MARVIN_RETRY_TRIGGER_ANY;
@@ -4276,9 +4296,9 @@ static void retry_start(marvin_session_t *s, uint16_t camera_node)
                  s->slow_manual ? marvin_slowtry_name(s->slow_manual)
                  : s->slow_try.chosen ? marvin_slowtry_name(0x37 - (unsigned)(s->slow_try.chosen - 1))
                                       : "speed to be found");
-    marvin_logf(MARVIN_LOG_INFO, "session: retry of bad sections on (%d attempts, window %s, preroll %s, %s, "
+    marvin_logf(MARVIN_LOG_INFO, "session: retry of bad sections on (%d attempts%s, window %s, preroll %s, %s, "
                 "%s, %s, wind back %s%s%s)\n",
-                cfg.attempts, win, pre,
+                cfg.attempts, cfg.while_better ? " at most, while they help" : "", win, pre,
                 cfg.trigger == MARVIN_RETRY_TRIGGER_UNCORRECTED ? "uncorrected damage" : "any damage",
                 cfg.mode == MARVIN_RETRY_MODE_WHOLE ? "whole tape" : cfg.mode == MARVIN_RETRY_MODE_SECTIONS
                  ? "each section" : "automatic",
@@ -5541,13 +5561,16 @@ static void dv_tick(void *user)
                     marvin_deck_format_timecode(s->timecode, sizeof(s->timecode), tc.hour, tc.minute,
                                                 tc.second, tc.frame, tc.drop_frame, tc_ntsc_rate(s));
                 if (tc_ok) {
-                    /* the tape position for the retry (where to stop winding, HDV sections) */
-                    s->deck_tc_valid = 1;
-                    s->deck_tc = tc;
-                    s->deck_tc_frames = marvin_retry_tc_frames(tc.hour, tc.minute, tc.second, tc.frame,
-                                                               s->is_60hz ? 29.97 : 25.0);
-                    s->deck_tc_s = marvin_session_now();
-                    marvin_rewlearn_tc(&s->rew_learn, s->deck_tc_s, tc.hour * 3600.0 + tc.minute * 60.0 + tc.second + tc.frame / (s->is_60hz ? 30.0 : 25.0));
+                    /* the tape position for the retry (where to stop winding, HDV sections); AUX-V's is newer, while it comes */
+                    const double at = marvin_session_now();
+                    if (at - s->auxv_tc_s > 1.0) {
+                        s->deck_tc_valid = 1;
+                        s->deck_tc = tc;
+                        s->deck_tc_frames = marvin_retry_tc_frames(tc.hour, tc.minute, tc.second, tc.frame,
+                                                                   s->is_60hz ? 29.97 : 25.0);
+                        s->deck_tc_s = at;
+                    }
+                    marvin_rewlearn_tc(&s->rew_learn, at, tc.hour * 3600.0 + tc.minute * 60.0 + tc.second + tc.frame / (s->is_60hz ? 30.0 : 25.0));
                 }
                 if (s->deck != MARVIN_DECK_REWINDING && s->deck != MARVIN_DECK_FAST_FORWARD)
                     s->tc_after_wind = 0;

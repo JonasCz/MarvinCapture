@@ -1750,7 +1750,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SaveSetting($"gui.retry_{p}", k.RepairOn ? "1" : "0");
         SaveSetting($"gui.repair_mode_{p}", ((int)k.RepairMode).ToString(CultureInfo.InvariantCulture));
         SaveSetting($"gui.slow_speed_{p}", k.SlowSpeed.ToString(CultureInfo.InvariantCulture));
-        SaveSetting($"gui.retry_attempts_{p}", Whole(k.RetryOptions.Attempts));
+        SaveSetting($"gui.retry_tries_{p}", k.RetryOptions.Attempts.ToString(CultureInfo.InvariantCulture));
         SaveSetting($"gui.retry_ignore_{p}", Whole(k.RetryOptions.IgnoreStartSeconds));
         SaveSetting($"gui.idle_{p}", ((int)k.IdleStopMinutes).ToString(CultureInfo.InvariantCulture));
         SaveSetting($"gui.duration_{p}", ((int)k.MaxDurationMinutes).ToString(CultureInfo.InvariantCulture));
@@ -1824,10 +1824,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 k.RepairOn = LoadInt($"gui.retry_{p}", 0) != 0;
                 k.RepairMode = (MarvinRepairMode)Math.Clamp(LoadInt($"gui.repair_mode_{p}", 0), 0, (int)MarvinRepairMode.Count - 1);
                 k.SlowSpeed = LoadInt($"gui.slow_speed_{p}", 0);
-                // 0 / missing = the core's default (marvin_retry_setting_range)
+                // missing = the core's default (gui.retry_attempts_*, a plain number, was the setting before the "Auto" ones: not read any more)
                 var r = k.RetryOptions;
-                int ra = LoadInt($"gui.retry_attempts_{p}", 0);
-                r.Attempts = ra > 0 ? ra : Native.RetrySettingRange(Native.RetrySetting.Attempts).Default;
+                r.Attempts = LoadInt($"gui.retry_tries_{p}", 0);
                 r.IgnoreStartSeconds = Math.Clamp(LoadInt($"gui.retry_ignore_{p}", Native.RetrySettingRange(Native.RetrySetting.IgnoreStartSeconds).Default),
                                                   r.IgnoreMin, r.IgnoreMax);
                 k.IdleStopMinutes = Math.Max(0, LoadInt($"gui.idle_{p}", 5));

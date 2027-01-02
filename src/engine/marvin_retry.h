@@ -66,7 +66,7 @@
  *   reads join (marvin_retry_cc_fix_t), so a raw .m2t and the MOV / MKV repair see one stream.
  *
  * Every section gets all its attempts while damage is left: an attempt that mended nothing does
- * not end it (a head clog can take several passes to clear).
+ * not end it (a head clog can take several passes to clear). With marvin_retry_cfg_t.while_better (the GUIs' "Auto") it does.
  *
  * Modes (marvin_retry_cfg_t.mode): SECTIONS as above; AUTO (the default) does the same; WHOLE holds
  * everything from the first damage to the end of the recording (the signal stays away) in the
@@ -143,6 +143,7 @@ typedef enum {
 
 typedef struct {
     int attempts;       /* re-reads of one section, 1..10 */
+    int while_better;   /* another one only as long as the last one mended something; else all of them while damage is left */
     double window_s;    /* longest section held, seconds of tape (RAM: at most 600); 0 = automatic:
                            1200 (MARVIN_RETRY_WINDOW_MAX_RAM without a temporary file). Not for WHOLE. */
     int trigger;        /* marvin_retry_trigger_t */
@@ -166,7 +167,7 @@ typedef struct {
 } marvin_retry_cfg_t;
 
 /* Limits and defaults (also what the GUIs offer). */
-#define MARVIN_RETRY_ATTEMPTS_DEFAULT 2
+#define MARVIN_RETRY_ATTEMPTS_DEFAULT 2 /* of the engine alone; captures: MARVIN_RETRY_ATTEMPTS_AUTO_DEFAULT (marvin_api.h) */
 #define MARVIN_RETRY_ATTEMPTS_MAX 10
 #define MARVIN_RETRY_WINDOW_DEFAULT 0  /* automatic */
 #define MARVIN_RETRY_WINDOW_MIN 10

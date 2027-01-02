@@ -937,8 +937,10 @@ typedef struct {
     /* Appended fields, ABI-compatible: how `retry` works. 0 = the default for each; out of range
      * values are clamped (marvin_capture_opts_normalize()). A caller compiled before them passes the
      * old size and gets the defaults.
-     *   retry_attempts  re-reads of one bad section, 1..10 (default 2); all of them are used
-     *                   while damage is left
+     *   retry_attempts  re-reads of one bad section: 1..10, all of them used while damage is left;
+     *                   MARVIN_RETRY_ATTEMPTS_AUTO(2..10), so many at most, the next one only if the
+     *                   last one mended something (default: MARVIN_RETRY_ATTEMPTS_AUTO_DEFAULT); or
+     *                   MARVIN_RETRY_ATTEMPTS_NONE, which turns `retry` off
      *   retry_window_s  longest stretch of tape held for one retry, 10..3600 s (at most 600 in
      *                   memory), or 0 (the default): automatic, up to 1200 s (DV and HDV are
      *                   about 3.6 MB/s): one bad spot is re-read at once, and the more damage
@@ -1056,7 +1058,19 @@ MARVIN_API void marvin_capture_opts_defaults(marvin_capture_opts_t *o);
  * other front ends are covered too. */
 MARVIN_API int marvin_capture_opts_normalize(marvin_capture_opts_t *o);
 
-/* The retry settings' ranges and defaults, for the GUIs' settings dialog: which is 0 attempts,
+/* marvin_capture_opts_t.retry_attempts */
+#define MARVIN_RETRY_ATTEMPTS_NONE (-1)
+#define MARVIN_RETRY_ATTEMPTS_AUTO(n) (100 + (n))
+#define MARVIN_RETRY_ATTEMPTS_AUTO_DEFAULT MARVIN_RETRY_ATTEMPTS_AUTO(3)
+/* "Attempts per section": "None", "Auto, up to 3", "Auto, up to 5", then 1 to 5. marvin_retry_attempts_value() is what goes into
+ * retry_attempts (and the settings), marvin_retry_attempts_item() the item of such a value (the default's if there is none,
+ * so 0 for a setting that is missing gives the default). */
+MARVIN_API int marvin_retry_attempts_count(void);
+MARVIN_API const char *marvin_retry_attempts_label(int item);
+MARVIN_API int marvin_retry_attempts_value(int item);
+MARVIN_API int marvin_retry_attempts_item(int value);
+
+/* The retry settings' ranges and defaults, for the GUIs' settings dialog: which is 0 attempts (a number of them),
  * 1 window seconds (up to 3600, of which at most 600 in memory), 2 preroll seconds, 8 the
  * seconds around the start / end of a recording and scene changes whose damage is ignored
  * (0 = off). */

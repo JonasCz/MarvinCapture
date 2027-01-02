@@ -5,7 +5,7 @@
 
     <!-- "DV error repair" / "HDV error repair", the Flyout of its gear: the mode, what it does, and the settings
          that belong to it. Modes, speeds, texts, ranges and what is allowed come from the core. Locked while
-         capturing. The items of the two drop-downs are filled in the code-behind. -->
+         capturing. The items of the drop-downs are filled in the code-behind. -->
     <StackPanel Spacing="8" Width="320">
         <ComboBox x:Name="ModeBox" Header="{x:Bind Kind.RepairModeHeader}" HorizontalAlignment="Stretch"
                   SelectedIndex="{x:Bind Kind.RepairModeIndex, Mode=TwoWay}"
@@ -20,13 +20,11 @@
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
         <StackPanel Spacing="8" Visibility="{x:Bind Kind.RepairRetries, Mode=OneWay}">
-            <NumberBox Header="Attempts per section"
-                       Minimum="{x:Bind Options.AttemptsMin}" Maximum="{x:Bind Options.AttemptsMax}"
-                       SmallChange="1" SpinButtonPlacementMode="Compact"
-                       Value="{x:Bind Options.Attempts, Mode=TwoWay}"
-                       IsEnabled="{x:Bind Options.IsEditable, Mode=OneWay}"
-                       AutomationProperties.HelpText="{x:Bind Options.AttemptsHelp}"
-                       ToolTipService.ToolTip="{x:Bind Options.AttemptsHelp}" />
+            <ComboBox x:Name="AttemptsBox" Header="Attempts per section" HorizontalAlignment="Stretch"
+                      SelectedIndex="{x:Bind Options.AttemptsIndex, Mode=TwoWay}"
+                      IsEnabled="{x:Bind Options.IsEditable, Mode=OneWay}"
+                      AutomationProperties.HelpText="{x:Bind Options.AttemptsHelp}"
+                      ToolTipService.ToolTip="{x:Bind Options.AttemptsHelp}" />
             <NumberBox Header="Ignore errors at start/end/scene changes (sec)"
                        Minimum="{x:Bind Options.IgnoreMin}" Maximum="{x:Bind Options.IgnoreMax}"
                        SmallChange="1" LargeChange="10" SpinButtonPlacementMode="Compact"

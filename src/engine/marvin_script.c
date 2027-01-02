@@ -384,8 +384,9 @@ const char *marvin_script_help_text(void)
         "  --keep-raw               keep the raw .dv/.ts next to a rewrapped file\n"
         "\n"
         "DV / HDV: retrying sections with errors (before the first action; every capture):\n"
-        "  --retry                  retry sections with errors with 2 re-reads of each at most (the GUIs' default); see --retry-attempts. Off unless given.\n"
-        "  --retry-attempts N       retry sections with errors, N re-reads of each at most (1 to 10; 0 = off, the default). When the camera reads errors (dirt, a dropout), the capture winds back, reads the section again and keeps the best of every read (DV block by block, HDV GOP by GOP), so the file gets the cleanest copy the tape gives; a section with errors left gets all N. Bad spots close together are re-read in one go. Needs a camera that takes deck commands (start the tape with --play as usual); not with --capture -. Like the other --retry settings, it comes before the first action and applies to every capture.\n"
+        "  --retry                  the same as --retry-attempts auto (the GUIs' default). Off unless given.\n"
+        "  --retry-attempts auto|auto:N|N\n"
+        "                           retry sections with errors, N re-reads of each at most (1 to 10; 0 = off, the default). auto:N (2 to 10; auto = auto:3): another re-read only if the last one mended something. When the camera reads errors (dirt, a dropout), the capture winds back, reads the section again and keeps the best of every read (DV block by block, HDV GOP by GOP), so the file gets the cleanest copy the tape gives; with a plain N, a section with errors left gets all N. Bad spots close together are re-read in one go. Needs a camera that takes deck commands (start the tape with --play as usual); not with --capture -. Like the other --retry settings, it comes before the first action and applies to every capture.\n"
         "  --retry-window S         the longest stretch of tape held for one retry, 10 to 3600 seconds (at most 600 with --retry-store ram), or 0 (default): automatic, up to 20 minutes; a value that is set is used as it is (--retry-mode whole is not limited by it)\n"
         "  --retry-preroll S        how far before a section with errors the deck starts playing again, 1 to 30 seconds, or 0 (default): learned, just enough for how precisely the deck lands (twice the scatter of its landings plus a second to settle; 3 s for reverse search and 6 s for rewind until measured)\n"
         "  --retry-ignore S         do not re-read errors within S seconds of the start or end of a recording or a scene change, 0 to 600 (default 5; 0 = off): partial frames are normal there, and a deck needs a moment to lock on after PLAY (--retry-ignore-start: the old name)\n"
@@ -901,9 +902,17 @@ marvin_status_t marvin_script_parse_args(int argc, const char *const *argv, marv
                                                                       : MARVIN_RETRY_PREROLL_MAX;
             int32_t v;
             /* attempts: 0 = off; window and preroll: 0 = automatic */
+            if (which == 0 && (ieq(val, "auto") || !strncmp(val, "auto:", 5))) {
+                v = 3;
+                if (val[4] && (!parse_int(val + 5, &v) || v < 2 || v > hi))
+                    FAIL("%s: expected auto:N with N from 2 to %d, got \"%s\"", name, hi, val);
+                p.retry = 1;
+                p.retry_attempts = MARVIN_RETRY_ATTEMPTS_AUTO((int)v);
+                continue;
+            }
             if (!parse_int(val, &v) || ((v < lo || v > hi) && v != 0))
                 FAIL("%s: expected %sa whole number from %d to %d, got \"%s\"", name,
-                     which ? "0 (automatic) or " : "0 (off) or ", lo, hi, val);
+                     which ? "0 (automatic) or " : "auto, auto:N, 0 (off) or ", lo, hi, val);
             if (which == 0) {
                 p.retry_attempts = (int)v;
                 p.retry = v > 0;

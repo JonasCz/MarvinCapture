@@ -370,6 +370,12 @@ static void make_ts(uint8_t *ts, int packets, uint32_t seed, int cc)
         p[3] = (uint8_t)(0x10 | ((i + cc) & 15));
         for (int j = 4; j < 188; j++)
             p[j] = (uint8_t)rnd();
+        if (!i) {       /* the picture's PES begins */
+            p[1] |= 0x40;
+            p[4] = p[5] = 0;
+            p[6] = 1;
+            p[7] = 0xe0;
+        }
     }
     g_seed = keep;
 }
@@ -386,6 +392,12 @@ static void test_prints_hdv(void)
     b[20 * 188 + 1] = 0x1f;
     marvin_print_hdv(b, sizeof(b), &pb);
     CHECK(pa.n == 2 && marvin_print_match(&pa, &pb) == 1.0, "other continuity counters and null packets: equal");
+    b[20 * 188 + 1] = 0x08;                 /* sound, the clock, a table: other ones on every read */
+    b[20 * 188 + 2] = 0x14;
+    marvin_print_hdv(b, sizeof(b), &pb);
+    CHECK(marvin_print_match(&pa, &pb) == 1.0, "a packet that is not video: equal");
+    marvin_print_hdv(b + 188, sizeof(b) - 188, &pb);
+    CHECK(pb.n == 0, "no start of a picture: no fingerprint");
     b[100] ^= 1;
     marvin_print_hdv(b, sizeof(b), &pb);
     CHECK(marvin_print_match(&pa, &pb) == 0.0, "one byte differs");

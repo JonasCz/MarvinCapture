@@ -985,7 +985,7 @@ static void opts_full_defaults(marvin_capture_opts_t *o)
     o->format_hdv = MARVIN_FMT_HDV_TS;
     o->aspect = MARVIN_ASPECT_AUTO;
     o->retry = 0;
-    o->retry_attempts = MARVIN_RETRY_ATTEMPTS_DEFAULT;
+    o->retry_attempts = MARVIN_RETRY_ATTEMPTS_AUTO_DEFAULT;
     o->retry_window_s = MARVIN_RETRY_WINDOW_DEFAULT;
     o->retry_trigger = MARVIN_RETRY_ON_ANY_DAMAGE;
     o->retry_preroll_s = MARVIN_RETRY_PREROLL_DEFAULT;
@@ -1054,8 +1054,12 @@ int marvin_capture_opts_normalize(marvin_capture_opts_t *o)
         return 0;
     marvin_capture_opts_t before = *o;
     o->retry = o->retry ? 1 : 0;
-    o->retry_attempts = clamp_or_default(o->retry_attempts, 1, MARVIN_RETRY_ATTEMPTS_MAX,
-                                         MARVIN_RETRY_ATTEMPTS_DEFAULT);
+    if (o->retry_attempts == MARVIN_RETRY_ATTEMPTS_NONE)
+        o->retry = 0;
+    else if (o->retry_attempts < MARVIN_RETRY_ATTEMPTS_AUTO(2) ||
+             o->retry_attempts > MARVIN_RETRY_ATTEMPTS_AUTO(MARVIN_RETRY_ATTEMPTS_MAX))
+        o->retry_attempts = clamp_or_default(o->retry_attempts, 1, MARVIN_RETRY_ATTEMPTS_MAX,
+                                             MARVIN_RETRY_ATTEMPTS_AUTO_DEFAULT);
     /* 0: automatic */
     if (o->retry_window_s != 0)
         o->retry_window_s = clamp_or_default(o->retry_window_s, MARVIN_RETRY_WINDOW_MIN,
@@ -1081,6 +1085,48 @@ int marvin_capture_opts_normalize(marvin_capture_opts_t *o)
     o->pcm_audio = o->pcm_audio < 0 ? -1 : o->pcm_audio ? 1 : 0;
     o->timecode_track = o->timecode_track ? 1 : 0;
     return memcmp(&before, o, sizeof(*o)) != 0;
+}
+
+static const struct {
+    const char *label;
+    int value;
+} RETRY_ATTEMPTS[] = {
+    { "None", MARVIN_RETRY_ATTEMPTS_NONE },
+    { "Auto, up to 3", MARVIN_RETRY_ATTEMPTS_AUTO(3) },
+    { "Auto, up to 5", MARVIN_RETRY_ATTEMPTS_AUTO(5) },
+    { "1", 1 }, { "2", 2 }, { "3", 3 }, { "4", 4 }, { "5", 5 },
+};
+
+int marvin_retry_attempts_count(void)
+{
+    return (int)(sizeof(RETRY_ATTEMPTS) / sizeof(RETRY_ATTEMPTS[0]));
+}
+
+int marvin_retry_attempts_item(int value)
+{
+    int def = 0;
+    for (int i = 0; i < marvin_retry_attempts_count(); i++) {
+        if (RETRY_ATTEMPTS[i].value == value)
+            return i;
+        if (RETRY_ATTEMPTS[i].value == MARVIN_RETRY_ATTEMPTS_AUTO_DEFAULT)
+            def = i;
+    }
+    return def;
+}
+
+static int retry_attempts_ok(int item)
+{
+    return item >= 0 && item < marvin_retry_attempts_count() ? item : marvin_retry_attempts_item(0);
+}
+
+const char *marvin_retry_attempts_label(int item)
+{
+    return RETRY_ATTEMPTS[retry_attempts_ok(item)].label;
+}
+
+int marvin_retry_attempts_value(int item)
+{
+    return RETRY_ATTEMPTS[retry_attempts_ok(item)].value;
 }
 
 void marvin_retry_setting_range(int which, int *min, int *max, int *def)
@@ -1259,8 +1305,9 @@ const char *marvin_retry_setting_help(int which)
     switch (which) {
     case 0:
         return "How often a section with errors is read again at most. A section that comes out clean "
-               "takes no more; one with errors left gets every attempt (dirt on the heads can take "
-               "a few passes to come off).";
+               "takes no more. Auto: reads it again only as long as the last attempt mended something. "
+               "A number: a section with errors left gets every attempt (dirt on the heads can take "
+               "a few passes to come off). None: errors stay as read.";
     case 1:
         return "The longest stretch of tape held for one retry (0 = automatic: up to 20 minutes, "
                "in a temporary file next to the output; DV and HDV need about 3.6 MB per second). A "

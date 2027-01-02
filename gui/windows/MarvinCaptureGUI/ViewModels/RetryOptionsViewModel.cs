@@ -9,24 +9,29 @@ namespace PinnacleCapture.ViewModels;
 /// re-read. Everything else (how far to wind, how, the preroll, where held tape is kept, what damage
 /// counts) is automatic in the core; the CLI can still set it. Ranges, defaults and help texts come
 /// from the core (marvin_retry_setting_range / _help); stored per device by MainViewModel
-/// (gui.retry_attempts_dv, gui.retry_ignore_dv, the same with _hdv).
+/// (gui.retry_tries_dv, gui.retry_ignore_dv, the same with _hdv).
 /// </summary>
 public sealed partial class RetryOptionsViewModel : ObservableObject
 {
     public RetryOptionsViewModel()
     {
-        (AttemptsMin, AttemptsMax, _) = Native.RetrySettingRange(Native.RetrySetting.Attempts);
         (IgnoreMin, IgnoreMax, _) = Native.RetrySettingRange(Native.RetrySetting.IgnoreStartSeconds);
-        _attempts = Native.RetrySettingRange(Native.RetrySetting.Attempts).Default;
+        _attemptsIndex = Native.RetryAttemptsItem(0);
         _ignoreStartSeconds = Native.RetrySettingRange(Native.RetrySetting.IgnoreStartSeconds).Default;
     }
 
-    public int AttemptsMin { get; }
-    public int AttemptsMax { get; }
     public int IgnoreMin { get; }
     public int IgnoreMax { get; }
 
-    [ObservableProperty] private double _attempts;
+    /// <summary>The item of the "Attempts per section" drop-down (marvin_retry_attempts_label()).</summary>
+    [ObservableProperty] private int _attemptsIndex;
+    /// <summary>Its value: what is stored and goes into the capture options.</summary>
+    public int Attempts
+    {
+        get => Native.RetryAttemptsValue(AttemptsIndex);
+        set => AttemptsIndex = Native.RetryAttemptsItem(value);
+    }
+
     /// <summary>Damage in the first this many seconds of a capture is not re-read (0 = off).</summary>
     [ObservableProperty] private double _ignoreStartSeconds;
 
@@ -41,7 +46,7 @@ public sealed partial class RetryOptionsViewModel : ObservableObject
     /// <summary>Into the capture options (the core clamps what is out of range; 0 = automatic).</summary>
     public void ApplyTo(ref MarvinCaptureOpts o)
     {
-        o.RetryAttempts = Whole(Attempts, 0);
+        o.RetryAttempts = Attempts;
         o.RetryIgnoreS = Whole(IgnoreStartSeconds, 0);
         o.RetryWindowS = 0;
         o.RetryPrerollS = 0;
