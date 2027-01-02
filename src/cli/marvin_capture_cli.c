@@ -434,9 +434,12 @@ static int print_device_table(FILE *f, const char *want)
     }
     int shown = n > 16 ? 16 : n;
     if (want && *want) {
+        int connected = n;
         n = shown = marvin_device_filter(devs, shown, want);
         if (n == 0) {
-            fprintf(f, "No device %s found.\n", want);
+            char why[MARVIN_TEXT_MAX];
+            marvin_device_no_match_text(want, connected, why, sizeof(why));
+            fprintf(f, "No device %s found: %s.\n", want, why);
             return 1;
         }
     }

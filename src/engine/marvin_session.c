@@ -780,15 +780,16 @@ static int resolve_serial(const char *want, char *out, size_t out_size)
                             "for %.1f s, so its serial could not be read\n", want, busy_ids, elapsed);
                 return -2;
             }
-            /* the labels too: with none, this process may be reading another settings file than
-             * the app (another user, or a packaged Windows app's own copy of AppData) */
+            /* the labels too: with none, this process may be reading another settings file than the app
+             * (another user, or a packaged Windows app's own copy of AppData): name the file really opened */
             int labels = 0;
-            char label[256], path[MARVIN_PATH_MAX] = "";
+            char label[256], path[MARVIN_PATH_MAX] = "", opened[MARVIN_PATH_MAX] = "";
             for (int i = 0; i < nseen; i++)
                 labels += marvin_devsel_label(seen[i].serial, seen[i].id, label, sizeof(label));
             marvin_settings_default_path(path, sizeof(path));
+            marvin_settings_opened_path(path, opened, sizeof(opened));
             marvin_logf(MARVIN_LOG_DEBUG, "marvin_open: no unit has serial or label %s (%d of %d units have a "
-                        "label in %s)\n", want, labels, nseen, path);
+                        "label in %s)\n", want, labels, nseen, opened);
             return -1;
         }
         sleep_ms(MARVIN_DEVWAIT_STEP_MS);

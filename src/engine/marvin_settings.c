@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #ifdef _WIN32
 #include <io.h>
@@ -782,6 +783,57 @@ int marvin_settings_file_path(const char *name, char *out, size_t out_size)
     path[strlen(path) - strlen("settings.ini")] = 0;
     int n = snprintf(out, out_size, "%s%s", path, name);
     return (n < 0 || (size_t)n >= out_size) ? -1 : 0;
+}
+
+int marvin_settings_opened_path(const char *path, char *out, size_t out_size)
+{
+    int n = snprintf(out, out_size, "%s", path);
+#ifdef _WIN32
+    wchar_t *w = marvin_fs_wpath(path), fin[2048];
+    HANDLE h = w ? CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                               OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;
+    free(w);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD len = GetFinalPathNameByHandleW(h, fin, sizeof(fin) / sizeof(fin[0]), FILE_NAME_NORMALIZED);
+        CloseHandle(h);
+        char real[4096];
+        if (len > 0 && len < sizeof(fin) / sizeof(fin[0]) &&
+            WideCharToMultiByte(CP_UTF8, 0, fin, -1, real, sizeof(real), NULL, NULL) > 0) {
+            if (strncmp(real, "\\\\?\\UNC\\", 8) == 0)
+                n = snprintf(out, out_size, "\\\\%s", real + 8);
+            else
+                n = snprintf(out, out_size, "%s", strncmp(real, "\\\\?\\", 4) == 0 ? real + 4 : real);
+        }
+    }
+#endif
+    return (n < 0 || (size_t)n >= out_size) ? -1 : 0;
+}
+
+/* The package name in "...\AppData\Local\Packages\<name>\LocalCache\...", its length in *len; NULL if p is no such path. */
+static const char *package_in_path(const char *p, size_t *len)
+{
+    static const char dir[] = "\\AppData\\Local\\Packages\\", cache[] = "\\LocalCache\\";
+    for (; *p; p++) {
+        if (strncasecmp(p, dir, sizeof(dir) - 1) != 0)
+            continue;
+        const char *name = p + sizeof(dir) - 1;
+        *len = strcspn(name, "\\");
+        if (*len && strncasecmp(name + *len, cache, sizeof(cache) - 1) == 0)
+            return name;
+    }
+    return NULL;
+}
+
+int marvin_settings_private_copy(const char *path, const char *opened, char *package, size_t cap)
+{
+    size_t len;
+    const char *name = package_in_path(opened, &len);
+    if (cap)
+        package[0] = 0;
+    if (!name || package_in_path(path, &(size_t){ 0 }))
+        return 0;
+    snprintf(package, cap, "%.*s", (int)len, name);
+    return 1;
 }
 
 int marvin_settings_loop_through(const marvin_settings_t *s)

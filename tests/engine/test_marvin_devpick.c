@@ -321,6 +321,11 @@ static void test_open_by_label(void)
 
     marvin_devsel_no_match_text("dsr-11", 5, t, sizeof(t));
     CHECK_STR(t, "no connected device has the serial or label \"dsr-11\" (5 connected)", "no such label");
+    marvin_devsel_no_match_text_for("SLV-E730", 5, "Claude_pzs8sxrjxfjjc", t, sizeof(t));
+    CHECK_STR(t, "no connected device has the serial or label \"SLV-E730\" (5 connected); started from the packaged app "
+              "Claude_pzs8sxrjxfjjc, this program sees that app's private copy of the settings", "private settings copy");
+    marvin_devsel_no_match_text_for("61702907", 5, "Claude_pzs8sxrjxfjjc", t, sizeof(t));
+    CHECK_STR(t, "no connected device has the serial \"61702907\" (5 connected)", "a serial needs no settings");
     marvin_devsel_no_match_text("61702907", 1, t, sizeof(t));
     CHECK_STR(t, "no connected device has the serial \"61702907\" (1 connected)", "no such serial");
     marvin_devsel_no_match_text("usb:9-9", 2, t, sizeof(t));

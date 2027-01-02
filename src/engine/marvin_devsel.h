@@ -136,8 +136,12 @@ int marvin_devsel_label_matches(const char *serial, const char *id, const char *
 int marvin_devsel_unit_matches(const char *serial, const char *id, const char *want);
 
 /* Why opening want found no unit while `connected` (> 0) others are attached, naming want:
- * "no connected device has the serial or label "x" (5 connected)". */
+ * "no connected device has the serial or label "x" (5 connected)". For a label it also says when the
+ * labels came from a packaged app's private copy of the settings (marvin_settings_private_copy()). */
 void marvin_devsel_no_match_text(const char *want, int connected, char *out, size_t cap);
+
+/* The same with that package's name given ("" or NULL: the settings are the user's own). */
+void marvin_devsel_no_match_text_for(const char *want, int connected, const char *package, char *out, size_t cap);
 
 /* -d ID for an output of kind: picks the unit among the n listed. want is NULL, "" or "first"
  * (the first free unit that can do the output), a listed id ("usb:2-1"), a label, or a serial of a listed

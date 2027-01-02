@@ -20,6 +20,10 @@ automated code tests (`ctest`, replay tests), which need no device; see the
 - **Replug rule:** if the device ends up needing a physical replug / power
   cycle, stop and ask the user. A wedged command channel usually recovers on the
   next full bring-up (bitstream reload); try one normal run first.
+- **Windows, in a Claude desktop app session: run the CLI from the PowerShell tool, not Git Bash.** Git Bash gets
+  the Claude app's private copy of `%APPDATA%\PinnacleOSS` (under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming`):
+  `-d "<label>"` does not find labels set in the app, and what a capture learns about a camera (`cameras.ini`)
+  never reaches it. PowerShell 7 sees the real files. A serial or USB id works from both.
 - Don't hardcode unit data (GUID etc.); other Marvin models are expected later.
 - Needs the WinUSB driver bound to the device (`docs/windows-driver.md`).
 - Bring-up takes ~5.5 s before data flows; a window shorter than that looks empty.

@@ -307,6 +307,12 @@ int marvin_device_filter(marvin_device_info_t *devs, int n, const char *device_i
     return marvin_devsel_filter(devs, n, device_id);
 }
 
+void marvin_device_no_match_text(const char *device_id, int connected, char *out, size_t cap)
+{
+    if (out && cap)
+        marvin_devsel_no_match_text(device_id ? device_id : "", connected, out, cap);
+}
+
 int marvin_perf_check(void) { return marvin_host_perf_check(); }
 const char *marvin_perf_text(int kind) { return marvin_host_perf_text(kind); }
 const char *marvin_perf_fix(int kind) { return marvin_host_perf_fix(kind); }

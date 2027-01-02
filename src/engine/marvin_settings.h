@@ -170,6 +170,15 @@ int marvin_settings_default_path(char *out, size_t out_size);
 /* The same for another file of that directory ("cameras.ini"). */
 int marvin_settings_file_path(const char *name, char *out, size_t out_size);
 
+/* The file that opening path really opens, for messages. Windows gives a program started from a
+ * packaged (MSIX) app that app's private copy of a file in AppData, under the same path; this is where
+ * that copy is. path itself when it cannot be opened, and on other systems. 0, or -1 if it does not fit. */
+int marvin_settings_opened_path(const char *path, char *out, size_t out_size);
+
+/* 1 if opened (marvin_settings_opened_path(path)) is a packaged app's private copy of path, with the
+ * package's name ("Claude_pzs8sxrjxfjjc") in package; else 0 and "". */
+int marvin_settings_private_copy(const char *path, const char *opened, char *package, size_t cap);
+
 /* Puts settings.ini straight into dir (created if missing) instead of the
  * platform directory above; NULL or "" goes back to that. For an app whose
  * process has no usable $HOME / $XDG_CONFIG_HOME (Android: the app's files

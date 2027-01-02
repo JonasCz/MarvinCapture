@@ -434,8 +434,23 @@ static void test_deluxe_i2c_khz(void)
     marvin_settings_free(&s);
 }
 
+/* a packaged Windows app's private copy of AppData, told by the path really opened */
+static void test_private_copy(void)
+{
+    const char *real = "C:\\Users\\J\\AppData\\Roaming\\PinnacleOSS\\settings.ini";
+    const char *copy = "C:\\Users\\J\\AppData\\Local\\Packages\\Claude_pzs8\\LocalCache\\Roaming\\PinnacleOSS\\settings.ini";
+    char p[64], out[1024];
+    CHECK(marvin_settings_private_copy(real, copy, p, sizeof(p)) == 1 && !strcmp(p, "Claude_pzs8"), "the private copy, with its package");
+    CHECK(marvin_settings_private_copy(real, real, p, sizeof(p)) == 0 && !p[0], "the user's own file");
+    CHECK(marvin_settings_private_copy(copy, copy, p, sizeof(p)) == 0, "asked for by its own path");
+    CHECK(marvin_settings_opened_path("no-such-dir/settings.ini", out, sizeof(out)) == 0 &&
+          !strcmp(out, "no-such-dir/settings.ini"), "missing file: the path itself");
+    CHECK(marvin_settings_opened_path("no-such-dir/settings.ini", out, 5) == -1, "too small");
+}
+
 int main(void)
 {
+    test_private_copy();
     test_deluxe_i2c_khz();
     test_device_key();
     test_missing_file_is_empty();

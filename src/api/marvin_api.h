@@ -202,6 +202,11 @@ MARVIN_API int marvin_device_table_text(const marvin_device_info_t *devs, int n,
  * sizeof(marvin_device_info_t). Returns how many are kept (0: no unit matches). */
 MARVIN_API int marvin_device_filter(marvin_device_info_t *devs, int n, const char *device_id);
 
+/* Why device_id names none of the `connected` (> 0) units, as marvin_open() words it: "no connected device has
+ * the serial or label "x" (5 connected)", and when the labels came from a packaged Windows app's private copy
+ * of the settings, that too. */
+MARVIN_API void marvin_device_no_match_text(const char *device_id, int connected, char *out, size_t cap);
+
 /* Performance recommendations about the computer itself (power saving that makes analog capture
  * lose frames), next to the per-device hub hint above. marvin_perf_check() returns a bitmask of the
  * MARVIN_PERF_* items that apply right now (0 = nothing to recommend); marvin_perf_text() is the

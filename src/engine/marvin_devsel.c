@@ -526,11 +526,23 @@ int marvin_devsel_unit_matches(const char *serial, const char *id, const char *w
     return marvin_devsel_label_matches(serial, id, want);
 }
 
+void marvin_devsel_no_match_text_for(const char *want, int connected, const char *package, char *out, size_t cap)
+{
+    int label = !marvin_devsel_is_explicit_id(want) && !marvin_devsel_looks_like_serial(want);
+    int n = snprintf(out, cap, "no connected device has the %s \"%.120s\" (%d connected)",
+                     label ? "serial or label" : marvin_devsel_is_explicit_id(want) ? "id" : "serial", want, connected);
+    if (label && package && package[0] && n > 0 && (size_t)n < cap)
+        snprintf(out + n, cap - (size_t)n, "; started from the packaged app %s, this program sees that app's "
+                 "private copy of the settings", package);
+}
+
 void marvin_devsel_no_match_text(const char *want, int connected, char *out, size_t cap)
 {
-    snprintf(out, cap, "no connected device has the %s \"%.120s\" (%d connected)",
-             marvin_devsel_is_explicit_id(want) ? "id" :
-             marvin_devsel_looks_like_serial(want) ? "serial" : "serial or label", want, connected);
+    char path[4096], opened[4096], package[128] = "";
+    if (marvin_settings_default_path(path, sizeof(path)) == 0 &&
+        marvin_settings_opened_path(path, opened, sizeof(opened)) == 0)
+        marvin_settings_private_copy(path, opened, package, sizeof(package));
+    marvin_devsel_no_match_text_for(want, connected, package, out, cap);
 }
 
 /* The entry want names: a serial, else a label; from entry `from` on. */
