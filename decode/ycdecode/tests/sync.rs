@@ -291,3 +291,39 @@ fn unserrated_vertical_sync_block_locks_in_place() {
         }
     }
 }
+
+/// A VCR's still picture (also recorded onto another tape, 2027-01-02: `slv-e730-paused`): every
+/// field has 314 lines, not 312 / 313. The counter takes the source's lengths, so the picture
+/// stands still, and the standard's again when the tape plays on. With the standard's broad
+/// pulses and with a VCR's sync block.
+#[test]
+fn still_picture_with_long_fields_stands_still() {
+    const STILL: usize = 40;
+    let clean = synth(STILL + 20);
+    let mut vcr = clean.clone();
+    vcr_vertical_sync(&mut vcr, STILL + 20, true);
+    let a = decode(&clean);
+    for src in [&clean, &vcr] {
+        let mut d = Vec::new();
+        for f in 0..STILL {
+            // two lines more at the end of the first field, one at the second's (copies of a
+            // picture line: clear of the vertical intervals)
+            let at = f * FRAME;
+            for (from, to, more) in [(0usize, 300usize, 2usize), (300, 615, 1), (615, 625, 0)] {
+                d.extend_from_slice(&src[at + from * N..at + to * N]);
+                for _ in 0..more {
+                    d.extend_from_slice(&src[at + (to - 1) * N..at + to * N]);
+                }
+            }
+        }
+        d.extend_from_slice(&src[STILL * FRAME..]);
+        let b = decode(&d);
+        let n = b.frames.len() as u64;
+        for i in (8..STILL as u64 - 1).chain(STILL as u64 + 8..n - 2) {
+            let fa = by_index(&a, i).expect("clean frame");
+            let fb = by_index(&b, i).unwrap_or_else(|| panic!("frame {i} missing"));
+            assert_eq!(fb.1 & FRAME_UNLOCKED, 0, "frame {i} unlocked");
+            assert_eq!(field_shift(&fa.2, &fb.2), [0, 0], "frame {i} moved");
+        }
+    }
+}

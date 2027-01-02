@@ -426,6 +426,13 @@ pub struct Decoder {
     vcand: Option<(usize, i64)>,
     /// Ones that said the same field is a line or two off: by how many lines, and how many in a row.
     vnear: (i64, u32),
+    /// Lines per field as the source has them (`learn_field_len`): the standard's, or what a VCR's
+    /// still picture has.
+    vlen: [i32; 2],
+    /// The last readable vertical sync's field and where its field starts (samples); the length it
+    /// gave each field last, and how many times in a row.
+    vlast: Option<(usize, f64)>,
+    vlen_seen: [(i32, u32); 2],
     /// The field before had a vertical sync that was taken.
     prev_vsync: bool,
     /// Lines the time says have passed and the count does not have (`follow_time`), and the lines
@@ -526,6 +533,7 @@ pub struct Decoder {
 impl Decoder {
     pub fn new(cfg: Config) -> Self {
         let g = geometry(cfg.standard);
+        let vlen = g.field_len;
         let mut pipe = Pipeline::new(cfg.threads, cfg.standard.is_525());
         let std = cfg.standard;
         let chunk = pipe.chunk();
@@ -597,6 +605,9 @@ impl Decoder {
             vtrust: false,
             vcand: None,
             vnear: (0, 0),
+            vlen,
+            vlast: None,
+            vlen_seen: [(0, 0); 2],
             prev_vsync: false,
             slip: 0.0,
             line_adj: 0,
@@ -1152,6 +1163,12 @@ impl Decoder {
         // came out wrong)
         let w = if self.hlock && self.miss_run == 0 {
             10.0
+        } else if self.miss_run >= 2 && (10..40).contains(&self.fline) {
+            // (after the vertical interval the grid can be half a line off: noise behind a VCR's
+            // sync block puts it on the half-line pulses that follow, and with 380 the hsyncs
+            // after them were out of reach until acquisition, 30 lines on: the top of the picture
+            // torn. The whole line is searched; `find_edge` jumps only to a whole hsync)
+            450.0
         } else if self.miss_run >= 2 {
             380.0
         } else {
@@ -1289,7 +1306,7 @@ impl Decoder {
         }
         let k = self.slip.round();
         let to = self.fline + k as i32;
-        if to < 0 || to >= self.g.field_len[self.field] {
+        if to < 0 || to >= self.vlen[self.field] {
             return; // (at a field's edge: a few lines on)
         }
         if self.vdebug {
@@ -1354,6 +1371,7 @@ impl Decoder {
                 // only while acquiring; locked, the field coasts)
                 let got = match self.vsync_pulses(at) {
                     Some((f, line0)) => {
+                        self.learn_field_len(f, line0);
                         // the line (by count: the time base can jump between) starting nearest it
                         let (mut best, mut bd) = (None, f64::MAX);
                         for &(n, c) in self.line_starts.iter() {
@@ -1374,11 +1392,12 @@ impl Decoder {
                 }
             }
         }
-        // vertical: the field counter coasts at 312 / 313 lines, the parity alternating; broad
+        // vertical: the field counter coasts at 312 / 313 lines (or the source's own field lengths,
+        // `learn_field_len`), the parity alternating; broad
         // pulses (low over a half line but its last 4.7 us, the serration) confirm or move it
         self.fline += 1;
         self.fld_lines += 1;
-        if self.fline >= self.g.field_len[self.field] {
+        if self.fline >= self.vlen[self.field] {
             self.vmiss += 1;
             if self.vmiss > 2 {
                 self.vlock = false;
@@ -1433,7 +1452,7 @@ impl Decoder {
             let r = 2 * row as usize + self.field;
             self.rows_new[r / 64] |= 1 << (r % 64);
         }
-        let has_burst = self.fline >= 7 && self.fline <= self.g.field_len[self.field] - 2;
+        let has_burst = self.fline >= 7 && self.fline <= self.vlen[self.field] - 2;
         if active || has_burst {
             self.decode_line(
                 cur,
@@ -1596,21 +1615,45 @@ impl Decoder {
                 // it; where the SAA7113 puts it too. The field from the pulses after it; without
                 // them from where on its line the block starts, as the broad pulses would: that
                 // tape's starts a third of a line in, the other field's half a line later)
-                let h = if k > last && k + 1 < n && kind(pulses[k + 1].1) == 1 {
+                // (an hsync after it counts with another a line on: noise after the block has pulses
+                // of any width. Without an hsync on either side, while acquiring:
+                // the line grid's)
+                let hsync_after = k > last
+                    && k + 1 < n
+                    && kind(pulses[k + 1].1) == 1
+                    && pulses[k + 2..n]
+                        .iter()
+                        .any(|q| kind(q.1) == 1 && ((q.0 - pulses[k + 1].0) as f64 - p).abs() < 20.0);
+                let h = if hsync_after {
                     pulses[k + 1].0 as f64
-                } else {
-                    let hb = (0..i0).rev().find(|&j| kind(pulses[j].1) == 1)?;
+                } else if let Some(hb) = (0..i0).rev().find(|&j| kind(pulses[j].1) == 1) {
                     pulses[hb].0 as f64
+                } else if self.vtrust {
+                    // (the grid may have coasted here: the field coasts instead)
+                    return None;
+                } else {
+                    self.line_starts
+                        .iter()
+                        .filter(|l| l.0 != 0 && l.1 < b0)
+                        .map(|l| l.1)
+                        .max_by(f64::total_cmp)?
                 };
-                let line0 = h + ((b0 - h) / p).floor() * p;
+                // (a block that starts with its line is a few samples early or late)
+                let line0 = h + ((b0 - h) / p + 0.06).floor() * p;
+                let mid = b0 - line0 >= half;
+                let mid = self.g.broad_mid.iter().position(|&m| m == mid)?;
+                // (a still picture's block is put in by the VCR, and what follows it is noise and
+                // the tape's own vertical interval, which can read as either field: where the
+                // three do not agree, the majority, else the field that is due)
                 let field = match (pre, post) {
                     (Some(x), Some(y)) if x == y => x,
-                    (Some(x), None) | (None, Some(x)) => x,
-                    (None, None) => {
-                        let mid = b0 - line0 >= half;
-                        self.g.broad_mid.iter().position(|&m| m == mid)?
+                    (Some(_), Some(_)) => mid,
+                    (Some(x), None) | (None, Some(x)) if x == mid || !self.vtrust => x,
+                    (Some(_), None) | (None, Some(_)) => {
+                        // (this is some lines after the block)
+                        self.field ^ usize::from(self.fline > self.vlen[self.field] / 2)
                     }
-                    _ => return None,
+                    (None, None) => mid,
                 };
                 return Some((field, line0));
             }
@@ -1656,6 +1699,9 @@ impl Decoder {
         if !synced {
             // sync lost over a field: the field timing must be found again
             self.vtrust = false;
+            self.vlen = self.g.field_len;
+            self.vlast = None;
+            self.vlen_seen = [(0, 0); 2];
         }
         let unlocked = !synced || !self.vtrust;
         if unlocked {
@@ -1716,6 +1762,9 @@ impl Decoder {
             eprintln!("{:11.6} s colour system {:?} -> {:?}", self.cur / 13.5e6, self.std, std);
         }
         self.g = geometry(std);
+        self.vlen = self.g.field_len;
+        self.vlast = None;
+        self.vlen_seen = [(0, 0); 2];
         self.std = std;
         self.h_epoch += 1;
         self.f = self.g.fsc;
@@ -1798,6 +1847,35 @@ impl Decoder {
         }
     }
 
+    /// The source's own field lengths. A VCR's still picture (also one recorded onto another tape)
+    /// does not have 312 / 313 lines a field: the tape stands, so the heads read the track at
+    /// another speed (measured: 314 and 314, field after field). Counted at the standard's the
+    /// picture slides by the difference every field until a sync is believed, and jumps back. So
+    /// where the syncs give both fields the same lengths several times in a row, the counter takes
+    /// those, and the same way the standard's again. Measured in time, not in counted lines: noise
+    /// around the vertical sync makes the line flywheel count one too many or too few.
+    fn learn_field_len(&mut self, field: usize, start: f64) {
+        const SAME: u32 = 3;
+        const MAX_OFF: i32 = 8;
+        if let Some((f, s)) = self.vlast {
+            let len = ((start - s) / self.g.line).round() as i32;
+            if f ^ 1 == field && (len - self.g.field_len[f]).abs() <= MAX_OFF {
+                let (seen, n) = self.vlen_seen[f];
+                self.vlen_seen[f] = (len, if seen == len { n + 1 } else { 1 });
+            } else {
+                self.vlen_seen = [(0, 0); 2];
+            }
+        }
+        self.vlast = Some((field, start));
+        let [a, b] = self.vlen_seen;
+        if a.1 >= SAME && b.1 >= SAME && self.vlen != [a.0, b.0] {
+            self.vlen = [a.0, b.0];
+            if self.vdebug {
+                eprintln!("{:11.6} s field lengths {:?}", self.cur / 13.5e6, self.vlen);
+            }
+        }
+    }
+
     /// A vertical sync: the broad pulses say this line is `fline` of field `field`.
     ///
     /// A flywheel, as for the lines: the field counter keeps 312 / 313 lines with the parity
@@ -1841,7 +1919,10 @@ impl Decoder {
             off.abs() <= 2 && (self.vnear.1 >= 3 || !self.vtrust)
         };
         let confirmed = match self.vcand {
-            Some((f, s)) => f ^ 1 == field && (start - (s + self.g.field_len[f] as i64)).abs() <= 1,
+            Some((f, s)) => {
+                let agrees = |len: i32| (start - (s + len as i64)).abs() <= 1;
+                f ^ 1 == field && (agrees(self.vlen[f]) || agrees(self.g.field_len[f]))
+            }
             None => false,
         };
         // (while acquiring only with the lines locked: snow is full of broad-pulse look-alikes)

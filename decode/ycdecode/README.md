@@ -16,6 +16,10 @@ What it does (src/decoder.rs has the details):
   fields coast at 312 / 313 lines and frames keep coming, each once, with the pair position it
   starts at. Repeats fill gaps of whole frames; a part of a frame (under half) is dropped. The audio's
   clock is derived from the same LLC; the capture engine fits it to the frame starts.
+  A VCR's still picture (also one recorded onto another tape) has other field lengths (measured: 314 and
+  314 lines): counted at 312 / 313 the picture slid by the difference and jumped back. Where the vertical
+  syncs give both fields the same lengths three times in a row, measured in time, the counter takes them
+  (`learn_field_len`), and the standard's again the same way. Test capture: `decode/captures/slv-e730-paused`.
 - **PAL S-Video chroma.** Demodulated in raw sample time, not in the TBC'd grid: a VCR's colour
   carrier is crystal-stable and the line-locked clock follows the tape only slowly, so the burst is
   steady there, while in the grid every line's timing error (0.1 sample = 12 degrees) becomes hue
