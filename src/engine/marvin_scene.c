@@ -67,6 +67,8 @@ static void state_from_record(marvin_scene_state_t *s, const marvin_scene_record
         s->tc_drop_frame = r->tc_drop_frame;
         s->tc_source = r->tc_source;
         s->tc_index = r->frame_index;
+        s->tc_ts_valid = r->ts_valid;
+        s->tc_ts = r->ts;
     }
     if (r->date_valid) {
         s->date_valid = 1;
@@ -104,6 +106,8 @@ static void state_advance(marvin_scene_state_t *state, const marvin_scene_record
         state->tc_drop_frame = r->tc_drop_frame;
         state->tc_source = r->tc_source;
         state->tc_index = r->frame_index;
+        state->tc_ts_valid = r->ts_valid;
+        state->tc_ts = r->ts;
     }
     /* date and time only as a pair: a time without its date (a frame just after midnight that
      * lost its date pack) would pair the new time with the old day */
@@ -198,7 +202,7 @@ static cont_t classify(const marvin_scene_state_t *base, const marvin_scene_reco
         return CONT_BREAK;
 
     cont_t tc_result = CONT_NEUTRAL;
-    double tc_ahead = 0;        /* s the timecode went on, 0 unknown */
+    int in_step = 0;            /* timecode and camera clock went on by the same time since the last timecode */
     if (base->tc_valid && r->tc_valid && base->tc_source == r->tc_source) {
         int nominal_fps = (int)(cfg->fps + 0.5);
         marvin_scene_state_t rs;
@@ -215,10 +219,13 @@ static cont_t classify(const marvin_scene_state_t *base, const marvin_scene_reco
         long since = r->frame_index - base->tc_index - 1;
         if (since > 0)
             jump_frames += since;
-        if (cfg->fps > 0)
-            tc_ahead = delta / cfg->fps;
+        /* as far on as the camera's clock, though more than the pictures fed: a dropout lost the others */
+        in_step = base->tc_ts_valid && r->ts_valid && cfg->fps > 0 && delta > 0 &&
+                  fabs(marvin_scene_ts_seconds(base->tc_ts, r->ts) - delta / cfg->fps) <= SAME_STEP_S;
         if (delta < 0)
             tc_result = CONT_BREAK;
+        else if (in_step)
+            tc_result = CONT_YES;
         else if (delta > jump_frames)
             tc_result = CONT_BREAK;
         else
@@ -247,12 +254,8 @@ static cont_t classify(const marvin_scene_state_t *base, const marvin_scene_reco
      * the timecode (a dropout that lost pictures moves both on by them, the pictures counted do not) */
     cont_t ts_result = CONT_NEUTRAL;
     if (base->ts_valid && r->ts_valid && cfg->fps > 0) {
-        const double step = marvin_scene_ts_seconds(base->ts, r->ts);
-        double ahead = step - (r->frame_index - base->ts_index) / cfg->fps;
-        /* both went on by the same time, more than the pictures fed: a dropout lost the others */
-        if (step > 0 && tc_ahead > 0 && base->tc_index == base->ts_index && fabs(step - tc_ahead) <= SAME_STEP_S)
-            tc_result = ts_result = CONT_YES;
-        else if (fabs(ahead) > cfg->tc_jump_seconds)
+        const double ahead = marvin_scene_ts_seconds(base->ts, r->ts) - (r->frame_index - base->ts_index) / cfg->fps;
+        if (!in_step && fabs(ahead) > cfg->tc_jump_seconds)
             ts_result = CONT_BREAK;
         else
             ts_result = CONT_YES;

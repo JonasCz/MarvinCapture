@@ -502,21 +502,30 @@ static int feed_gop_ntsc(marvin_scene_detector_t *d, long *idx, long n, int got,
 
 /* Five GOPs up to the one at frame n, apart frames to the next good one with got pictures between, then five more.
  * s0: the recording time at n, in s with its fraction; jump: s it jumps over the damage; undated: so many GOPs before
- * the damage without a date. */
-static int dropout_ntsc(long n, int apart, int got, double s0, int jump, int undated, int *at_gop)
+ * the damage without a date; cut: a GOP came so many frames after n of which only the start arrived, so its clock but not its AUX-V
+ * pack (0: none). */
+static int dropout_ntsc(long n, int apart, int got, double s0, int jump, int undated, int cut, int *at_gop)
 {
     marvin_scene_config_t cfg;
     marvin_scene_config_hdv(&cfg, 30000.0 / 1001.0);
     marvin_scene_detector_t d;
     marvin_scene_init(&d, &cfg);
-    long idx = 0, cut = -1;
+    long idx = 0, at = -1;
     int hit = 0;
     for (int g = -4; g <= 0; g++)
-        hit |= feed_gop_ntsc(&d, &idx, n + g * 15, g ? 15 : got, (int)(s0 + g * 15 * 1.001 / 30), g <= -undated, &cut);
+        hit |= feed_gop_ntsc(&d, &idx, n + g * 15, g ? 15 : got, (int)(s0 + g * 15 * 1.001 / 30), g <= -undated, &at);
+    if (cut) {
+        marvin_scene_record_t r;
+        memset(&r, 0, sizeof(r));
+        r.frame_index = idx++;
+        r.ts_valid = 1;
+        r.ts = 1432431 + (n + cut - 465) * 3003;
+        hit |= marvin_scene_feed(&d, &r, &at);
+    }
     const long after = idx;
     for (int g = 0; g < 5; g++)
-        hit |= feed_gop_ntsc(&d, &idx, n + apart + g * 15, 15, (int)(s0 + jump + (apart + g * 15) * 1.001 / 30), 1, &cut);
-    *at_gop = hit && cut == after;
+        hit |= feed_gop_ntsc(&d, &idx, n + apart + g * 15, 15, (int)(s0 + jump + (apart + g * 15) * 1.001 / 30), 1, &at);
+    *at_gop = hit && at == after;
     return hit;
 }
 
@@ -525,13 +534,15 @@ static int dropout_ntsc(long n, int apart, int got, double s0, int jump, int und
 static void test_hdv_dropout_lost_pictures(void)
 {
     int at;
-    CHECK(!dropout_ntsc(465, 45, 25, 5 * 60 + 32.7, 0, 0, &at), "dropout at 0:13: 20 of 45 pictures lost, no cut");
-    CHECK(!dropout_ntsc(15090, 45, 20, 13 * 60 + 40.7, 0, 0, &at), "dropout at 8:20: 25 of 45 pictures lost, no cut");
-    CHECK(!dropout_ntsc(15090, 60, 23, 13 * 60 + 40.7, 0, 0, &at), "37 pictures lost, more than 1 s: no cut");
-    CHECK(!dropout_ntsc(15090, 300, 15, 13 * 60 + 40.7, 0, 0, &at), "9.5 s lost: no cut");
-    CHECK(!dropout_ntsc(15090, 45, 20, 13 * 60 + 40.7, 0, 2, &at), "the last GOPs before it without a date: no cut");
-    CHECK(dropout_ntsc(15090, 45, 20, 13 * 60 + 40.7, 5, 0, &at) && at, "a new recording after it: the recording time jumps");
-    CHECK(dropout_ntsc(15090, 60, 23, 13 * 60 + 40.7, 217, 2, &at) && at, "... and without a date just before it");
+    CHECK(!dropout_ntsc(465, 45, 25, 5 * 60 + 32.7, 0, 0, 0, &at), "dropout at 0:13: 20 of 45 pictures lost, no cut");
+    CHECK(!dropout_ntsc(15090, 45, 20, 13 * 60 + 40.7, 0, 0, 0, &at), "dropout at 8:20: 25 of 45 pictures lost, no cut");
+    CHECK(!dropout_ntsc(15090, 60, 23, 13 * 60 + 40.7, 0, 0, 0, &at), "37 pictures lost, more than 1 s: no cut");
+    CHECK(!dropout_ntsc(15090, 300, 15, 13 * 60 + 40.7, 0, 0, 0, &at), "9.5 s lost: no cut");
+    CHECK(!dropout_ntsc(15090, 45, 20, 13 * 60 + 40.7, 0, 2, 0, &at), "the last GOPs before it without a date: no cut");
+    CHECK(!dropout_ntsc(15090, 45, 7, 13 * 60 + 40.7, 0, 0, 30, &at), "dropout at 8:20, read again: a GOP cut off in it, no cut");
+    CHECK(dropout_ntsc(15090, 45, 7, 13 * 60 + 40.7, 217, 0, 30, &at) && at, "... and a new recording after it");
+    CHECK(dropout_ntsc(15090, 45, 20, 13 * 60 + 40.7, 5, 0, 0, &at) && at, "a new recording after it: the recording time jumps");
+    CHECK(dropout_ntsc(15090, 60, 23, 13 * 60 + 40.7, 217, 2, 0, &at) && at, "... and without a date just before it");
 }
 
 int main(void)

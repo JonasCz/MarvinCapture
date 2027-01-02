@@ -564,6 +564,13 @@ void rt_count_mended(marvin_retry_t *r, slot_t *s)
     r->mended_now++;
 }
 
+/* The GOP n, read again for slot i, has only its own pictures: with the beginning of the next GOP lost, that one's are in it too. */
+static int ends_before_next(const marvin_retry_t *r, int i, const slot_t *n)
+{
+    const slot_t *next = i + 1 < r->n ? r->s[i + 1] : NULL;
+    return next && next->key_valid && n->key_valid && rt_key_seconds(r, next->key, n->key) > n->dur - 0.5 / r->fps;
+}
+
 /* Merges a re-read slot (n = the re-read DV frame / HDV GOP, owned by the caller) into slot i. */
 static void merge(marvin_retry_t *r, int i, slot_t *n)
 {
@@ -578,8 +585,14 @@ static void merge(marvin_retry_t *r, int i, slot_t *n)
     const int muted = mutes_count(r) && !n->late && n->sound_ms + 10 < s->sound_ms && n->silent_ms > s->silent_ms + 10;
     if (r->hdv) {
         int before = rt_slot_bad(r, s);
+        /* By the good pictures in it: the most of them. The GOP stays whole, its pictures are not put together from several reads: a camera
+         * that cannot read on sends nothing more until a GOP begins (HDR-HC1E, HV30), so the longer of two reads has all that the
+         * shorter one has. */
+        const int more = n->pics - n->damaged > s->pics - s->damaged && ends_before_next(r, i, n);
         if (n->hole && !s->hole)
             better = 0;         /* pictures are missing in it */
+        else if (more)
+            better = 1;
         else if (s->hole && !n->hole && n->damaged <= s->damaged)
             better = 1;
         else if (n->damaged < s->damaged || (n->damaged == s->damaged && n->pics > s->pics && !n->hole))

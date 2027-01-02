@@ -2004,6 +2004,20 @@ static void test_hdv_lost_gop(void)
     tape_free(t);
 }
 
+/* The first read stops three pictures into a GOP, without a picture that is damaged; the next ones have all of it but for damage at its end. */
+static void test_hdv_longer_gop(void)
+{
+    tape_t *t = tape_new(1200, 1);
+    for (int k = 603; k < 612; k++) t->lost1[k] = 1;
+    for (int k = 609; k < 612; k++) t->perm[k] = 1;
+    marvin_retry_cfg_t c; cfg_def(&c);
+    marvin_retry_stats_t st;
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "hdv longer gop") == 3, "HDV: of two damaged reads of a GOP the one with more good pictures");
+    CHECK(g_out.cc_breaks == 0, "HDV longer GOP: continuity counters re-phased");
+    tape_free(t);
+}
+
 /* A deck that sends search pictures while it winds back an HDV tape, their DTS running on from the last picture played as if
  * the tape went on (Sony HDR-HC1E, 2026-12-28: they were taken for the tape after the section, went into the file, every
  * landing looked too late, and after that nothing was let go any more until the capture ended). */
@@ -2510,6 +2524,7 @@ static const struct { void (*fn)(void); double cost; } TESTS[] = {
     { test_hdv_permanent, 0.2 },
     { test_rew_refused, 0.2 },
     { test_hdv_lost_gop, 0.2 },
+    { test_hdv_longer_gop, 0.2 },
     { test_hdv_trick_play, 0.2 },
     { test_hdv_misread_gop, 0.2 },
     { test_hdv_late_search_pictures, 0.5 },
@@ -2580,6 +2595,7 @@ int main(int argc, char **argv)
         test_hdv();
         test_hdv_permanent();
         test_hdv_lost_gop();
+        test_hdv_longer_gop();
         test_hdv_trick_play();
         printf("%d failure(s)\n", g_failures);
         return g_failures != 0;
@@ -2663,6 +2679,7 @@ int main(int argc, char **argv)
     test_hdv_permanent();
     test_rew_refused();
     test_hdv_lost_gop();
+    test_hdv_longer_gop();
     test_hdv_trick_play();
     test_hdv_misread_gop();
     test_hdv_late_search_pictures();

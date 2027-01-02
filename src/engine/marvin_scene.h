@@ -113,6 +113,8 @@ typedef struct {
     int tc_drop_frame;
     int tc_source;
     long tc_index; /* frame_index of the record the timecode came from */
+    int tc_ts_valid;
+    int64_t tc_ts; /* that record's camera clock (ts below can be of a newer one without a timecode) */
     int date_valid;
     int date_day, date_month, date_year;
     int time_valid;

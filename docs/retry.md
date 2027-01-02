@@ -103,7 +103,8 @@ The measurements behind the deck model are in [reference/retry-deck-model.md](re
    after the previous one, or the slot its distance from the last keyed one says; a key between two
    held slots is a frame or GOP the first read lost in transit, and is put in. DV is merged block by
    block (`dv_error_block_map()`: the better grade wins), an HDV GOP is replaced whole when the
-   re-read has fewer damaged pictures (or as many, and more of them). HDV continuity counters are
+   re-read has more good pictures (or fewer damaged ones). It is never put together from several reads: a camera that cannot read
+   on sends nothing more until a GOP begins (HDR-HC1E, HV30), so the longer of two reads has all that the shorter one has. HDV continuity counters are
    re-phased where reads join (`marvin_retry_cc_fix_t`), so the raw `.m2t` and the MOV / MKV repair
    (`sink_hdvmux.c`) see one continuous stream; the PAT / PMT at the start of a file follow the
    file's own order (`hdv_psi_out`).

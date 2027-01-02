@@ -162,9 +162,9 @@ What two cameras send over FireWire (Sony HDR-HC1E with 1080i60, Canon HV30 with
 
 | Mode asked for (AV/C PLAY) | HDR-HC1E | HV30 |
 |---|---|---|
-| slow forward, all speeds tried | nothing after the first 13 pictures | normal play |
+| slow forward (2 or 3 speeds tried) | nothing after the first 13 pictures | normal play |
 | fast forward 1 (both), 3 (HC1E) | normal play | normal play |
-| fast forward 6, fastest, both ways | search pictures, about 8x | search pictures, about 10x |
+| fast forward 6, fastest, both ways | search pictures, about 8x | search pictures, about 8x |
 | reverse x1, slow reverse 1 | search pictures, each about 13 times | search pictures, each about 12 times |
 | FF, REW (WIND) | nothing | nothing |
 
