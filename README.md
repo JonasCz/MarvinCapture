@@ -31,12 +31,14 @@ Modern, native GUIs for Windows, Mac & Android, plus a flexible command-line app
 * DV capture, (dv/avi/mov, lossless and non-lossless options)
 * HDV capture, including devices which Pinnacle didn't market as supporting it (ts/m2t/mov/mkv, lossless and non-lossless options)
 * Scene-splitting by timecode
-* Retry of bad sections: damaged stretches of tape are wound back, read again and merged on the fly
+* Retry of bad sections: damaged stretches of tape are wound back, read again and merged on the fly.
+* Retry of bad sections with slow play: many decks recover more from poorly readable tapes (e.g. long play or misaligned ones), when using slow playback.
 * Deck control, FF, REW, Play, Pause
 * Automatic capture, rewind tape, start playback and capture until  recording end, or time limit
 
 **Analog**:
 * Composite / S-video capture, to uncompressed AVI or FFV1 + FLAC in MKV. YUY2 video (4:2:2, 8-bit) and 48 kHz stereo PCM, 16-bit.
+* Choice of video decoder: "hardware" gives the same performance as the stock driver, using the SAA7113H for video processing, "Software" instead takes raw ADC samples from it, and renders the video from it in software, providing features like seeing the full VBI, and timebase correction.
 * Auto-stop (timeout) on no input signal signal.
 * Auto-stop after a time limit.
 
@@ -48,9 +50,9 @@ I use it for DV capture on Windows on a daily basis, so that part is well tested
 |---|---|---|---|---|
 | <a href="docs/images/500-usb.jpg"><img src="docs/images/500-usb.jpg" width="80" alt="500-USB"></a> | `0213` | Marvin-Lite | **500-USB** | supported, tested, DV/HDV/analog in |
 | <a href="docs/images/510-usb.jpg"><img src="docs/images/510-usb.jpg" width="80" alt="510-USB"></a> | `0223` | Marvin-510 | **510-USB** | supported, tested, DV/HDV/analog in |
-| <a href="docs/images/700-usb.jpg"><img src="docs/images/700-usb.jpg" width="80" alt="700-USB"></a> | `0212` | Marvin-CR | **700-USB** | supported, tested, DV/HDV/analog in |
-| <a href="docs/images/710-usb.jpg"><img src="docs/images/710-usb.jpg" width="80" alt="MovieBox Plus 710-USB"></a> | `0224` | Marvin-710 | **710-USB** | untested, but probably works, DV/HDV/analog in |
-| <a href="docs/images/moviebox-deluxe.jpg"><img src="docs/images/moviebox-deluxe.jpg" width="80" alt="MovieBox Deluxe"></a> | `0206` | Marvin-classic | **MovieBox Deluxe** | supported, tested, DV/analog in, HDV untested. Note a 3.3v power brick is required, not USB powered. |
+| <a href="docs/images/700-usb.jpg"><img src="docs/images/700-usb.jpg" width="80" alt="700-USB"></a> | `0212` | Marvin-CR | **700-USB** | supported, tested, DV/HDV/analog in+out |
+| <a href="docs/images/710-usb.jpg"><img src="docs/images/710-usb.jpg" width="80" alt="MovieBox Plus 710-USB"></a> | `0224` | Marvin-710 | **710-USB** | untested, but probably works, DV/HDV/analog in+out |
+| <a href="docs/images/moviebox-deluxe.jpg"><img src="docs/images/moviebox-deluxe.jpg" width="80" alt="MovieBox Deluxe"></a> | `0206` | Marvin-classic | **MovieBox Deluxe** | supported, tested, DV/HDV/analog in+out. Note a 3.3v power brick is required, not USB powered. Not recommended, less reliable, it has less onboard buffer RAM than the others. |
 
 These boxes were variously sold as Pinnacle Studio MovieBox USB, Pinnacle Studio MovieBox HD, Pinnacle Studio MovieBox Ultimate, Pinnacle Studio MovieBox Plus, and possibly others, with variations in which combinations of hardware and software were included.
 
@@ -73,7 +75,7 @@ All take the same FPGA image, uploaded on start. MarvinCapture uses its own FPGA
 
 Internal Board/PCB photos: [docs/images/internal-board-pcb-photos](docs/images/internal-board-pcb-photos).
 
-More details in [docs/reference/hardware.md](docs/reference/hardware.md). (of interesting note: the device implements a standard OHCI-1394 host controller on an FPGA, it can likely work with any Firewire-100 device and likely isn't limited to DV, although this project focuses on DV video)
+More details in [docs/reference/hardware.md](docs/reference/hardware.md). (of interesting note: the device implements a standard OHCI-1394 host controller on an FPGA, it can likely work with any Firewire device needing up to 20MB/s bandwidth, and likely isn't limited to DV and could do things such as audio interfaces too, although this project focuses on DV video)
 
 ## Installation & Usage
 
@@ -185,11 +187,16 @@ The thread priority limits for the `audio` group (see above) are also in the .de
 
 * Recommended to set power plan to "performance". The GUI will warn you if this is not set.
 
-### Background
+### General reliability and testing
 
 In my experience with writing and using this, this is already far more reliable, bug-free, and pleasant to use than all existing pure-firewire based DV capture solutions. No more random deck not detected and reboot required to get it back...
 
-This has also been **extensively tested for correctness**, here meaning not losing data.
+<details>
+<summary>
+This has also been **extensively tested for correctness**, here meaning not losing data. 
+(expand to see details...)
+</summary>
+
 
 This is done with a Test-DVD containing QR codes, one per frame, encoding the frame number, and [Linear Timecode](https://en.wikipedia.org/wiki/Linear_timecode), also encoding the frame number, each frame looks like this:
 
@@ -200,7 +207,9 @@ We can play this DVD in a DVD player, with the output connected to the capture d
 This capture device is, in my testing so far, the only USB device and software that fully passes this test. (The pinnacle devices lock the sample clock to the incoming video clock, and do not drop or duplicate frames to resample the framerate). 
 
 (Note that this test DVD generation, and testing tool is not part of this repo).
+</details>
 
+<br>
 Note that the usual recommendation regarding USB devices still applies: avoid connecting it on a hub where it shares bandwidth with other devices (the UI and CLI will warn if it detects a hub). Although this is much less of an issue with DV than with analog, since the bitrate of DV is 25Mbps, which has plenty of margin with USB2's 480Mbps.
 
 This readme, interface design, testing, and verification are all made by a human. However, reverse engineering of the manufacturer's driver, and this code, was made possible with extensive use of LLMs.
@@ -214,56 +223,7 @@ Pull requests are welcome, notes:
 
 ## Build
 
-```powershell
-scripts\build.ps1
-```
-
-builds everything (needs MSYS2 UCRT64 and the .NET 10 SDK; see
-[docs/building.md](docs/building.md)) into `build\windows-x86_64\dist`:
-
-```
-build\windows-x86_64\dist\MarvinCaptureGUI.exe        the GUI
-build\windows-x86_64\dist\MarvinCaptureCLI.exe        the command-line program
-build\windows-x86_64\dist\marvin-core.dll             the core library
-build\windows-x86_64\dist\firmware\                   our FPGA images
-```
-
-On macOS, `bash scripts/build.sh` builds everything (needs the Xcode Command
-Line Tools and Homebrew's cmake, ninja, nasm, libusb and pkgconf; no Xcode) into
-`build/macos-arm64/dist`:
-
-```
-build/macos-arm64/dist/MarvinCapture.app              the GUI (core, libusb and firmware inside)
-build/macos-arm64/dist/MarvinCaptureCLI               the command-line program
-build/macos-arm64/dist/libmarvin-core.dylib           the core library
-build/macos-arm64/dist/firmware/                      our FPGA images
-```
-
-On Linux, `bash scripts/build.sh` builds the core and `MarvinCaptureCLI` into
-`build/linux-x86_64/dist` (there is no Linux GUI yet).
-
-The Android app (`gui/android`) is cross-built on Linux or macOS with
-`scripts/build-android.sh` (needs the Android NDK and SDK and a JDK 17; see
-[docs/building.md](docs/building.md#android)) into
-`build/android/MarvinCapture-<version>-android.apk`.
-
-On Windows the device needs the WinUSB driver: the setup installs it, or see
-[docs/windows-driver.md](docs/windows-driver.md). Then either run
-`MarvinCaptureGUI.exe`, or from `build\windows-x86_64\dist`:
-
-```powershell
-.\MarvinCaptureCLI.exe                                   # help and the device list
-.\MarvinCaptureCLI.exe --rew --wait --play --capture out.dv --wait --rew --wait
-.\MarvinCaptureCLI.exe -i composite --capture out.avi --wait wallclock=00:01:00   # analog, 60 s
-```
-
-The installers are built with `scripts/package-macos.sh` (.pkg), `scripts\package-windows.ps1`
-(NSIS setup with the libwdi driver installer) and `scripts/package-linux.sh` (.deb, on
-Linux) or `scripts/package-linux-docker.sh` (the .deb in an Ubuntu 22.04 container, from
-any host with Docker), into `build/<os>-<arch>/installer`; see
-[docs/building.md](docs/building.md#installers). The GitHub Actions workflow builds all of
-them (Windows, macOS and Linux, x86_64 and arm64) and the Android APK on demand and can
-publish a release; see [docs/ci.md](docs/ci.md).
+See [docs/building.md](docs/building.md).
 
 ## Software architecture
 
@@ -315,4 +275,4 @@ project's own and under the same licence. The images are built with Quartus; the
 ships (listed in `scripts/app-images.sh`) are in git and go into `firmware/` next to the core
 library. No Pinnacle bitstream or firmware is included or used.
 
-The vendor driver binaries and installer are **not** included.
+The vendor driver binaries and installer are not included, and not needed.
