@@ -286,7 +286,7 @@ enum Marvin {
     static func deckStateText(_ d: marvin_deck_state_t, camera: String) -> String {
         format { marvin_format_deck_state(d, camera, $0, $1) }
     }
-    /// "Deck: Playing", or "Deck: Playing — waiting for the deck to respond" while a command is pending.
+    /// "Deck: Playing", or "Deck: Playing\nWaiting for the deck to respond" while a command is pending.
     static func deckTip(_ d: marvin_deck_state_t, busy: Bool) -> String {
         format { marvin_format_deck_tip(d, busy ? 1 : 0, $0, $1) }
     }

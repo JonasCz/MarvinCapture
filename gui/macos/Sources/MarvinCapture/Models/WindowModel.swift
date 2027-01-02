@@ -598,7 +598,7 @@ final class WindowModel {
     /// Recording date and time from the tape (DV / HDV), "" when there is none.
     private(set) var recDateText = ""
     private(set) var deckStateText = "Deck: —"
-    /// Tooltip / accessibility label of the deck status, from the core ("Deck: Playing — waiting for the deck to respond" while busy).
+    /// Tooltip / accessibility label of the deck status, from the core ("Deck: Playing\nWaiting for the deck to respond" while busy).
     private(set) var deckTip = "Deck: —"
     private(set) var signalLocked = false
     private(set) var signalLockText = "No signal"

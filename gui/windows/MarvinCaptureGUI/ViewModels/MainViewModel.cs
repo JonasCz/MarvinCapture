@@ -684,7 +684,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Recording date and time from the tape (DV / HDV), "" when there is none.</summary>
     [ObservableProperty] private string _recDateText = "";
     [ObservableProperty] private string _deckStateText = "Deck: —";
-    /// <summary>Tooltip / automation name of the deck status, from the core ("Deck: Playing — waiting for the deck to respond" while busy).</summary>
+    /// <summary>Tooltip / automation name of the deck status, from the core ("Deck: Playing\nWaiting for the deck to respond" while busy).</summary>
     [ObservableProperty] private string _deckTip = "Deck: —";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(PlayAndCaptureEnabled), nameof(ManualCaptureTip))]

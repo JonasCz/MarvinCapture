@@ -975,6 +975,10 @@ static void test_plain_texts(void)
 static void test_deck_name(void)
 {
     char ds[128];
+    marvin_format_deck_tip(MARVIN_DECK_STOPPED, 0, ds, sizeof(ds));
+    CHECK(!strcmp(ds, "Deck: Stopped\n "), "deck tip: an empty second line");
+    marvin_format_deck_tip(MARVIN_DECK_STOPPED, 1, ds, sizeof(ds));
+    CHECK(!strcmp(ds, "Deck: Stopped\nWaiting for the deck to respond"), "deck tip while busy");
     marvin_format_deck_state(MARVIN_DECK_STOPPED, "Sony DCR-TRV900", ds, sizeof(ds));
     CHECK_STR(ds, "Sony DCR-TRV900 \xe2\x80\x94 Stopped", "camera + state");
     marvin_format_deck_state(MARVIN_DECK_UNKNOWN, "Sony DCR-TRV900", ds, sizeof(ds));

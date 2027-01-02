@@ -885,7 +885,7 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial void marvin_format_deck_tip(MarvinDeckState s, int busy, byte* out_, nuint cap);
 
-    /// <summary>"Deck: Playing", or "Deck: Playing — waiting for the deck to respond" while a command is pending.</summary>
+    /// <summary>"Deck: Playing", or "Deck: Playing\nWaiting for the deck to respond" while a command is pending.</summary>
     public static string FormatDeckTip(MarvinDeckState s, bool busy)
     {
         const int cap = 96;

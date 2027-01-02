@@ -1684,7 +1684,7 @@ void marvin_format_deck_tip(marvin_deck_state_t s, int busy, char *out, size_t c
 {
     if (!out || cap == 0)
         return;
-    snprintf(out, cap, busy ? "Deck: %s " EM_DASH " waiting for the deck to respond" : "Deck: %s",
+    snprintf(out, cap, busy ? "Deck: %s\nWaiting for the deck to respond" : "Deck: %s\n ",
              marvin_deck_state_name(s));
 }
 

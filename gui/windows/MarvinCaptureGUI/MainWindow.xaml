@@ -758,7 +758,8 @@
                     <StackPanel Style="{StaticResource StatusItemStyle}" Background="Transparent" Tapped="StatusDeck_Tapped">
                         <ToolTipService.ToolTip>
                             <ToolTip>
-                                <TextBlock Text="{x:Bind VM.DeckTip, Mode=OneWay}" TextWrapping="Wrap" />
+                                <!-- MinWidth: the "Waiting for the deck to respond" line does not widen it -->
+                                <TextBlock Text="{x:Bind VM.DeckTip, Mode=OneWay}" TextWrapping="Wrap" MinWidth="184" />
                             </ToolTip>
                         </ToolTipService.ToolTip>
                         <!-- tape (cassette) icon drawn as a path, like SF Symbols "recordingtape";

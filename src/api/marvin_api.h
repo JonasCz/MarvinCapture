@@ -2345,9 +2345,9 @@ MARVIN_API const char *marvin_deck_state_name(marvin_deck_state_t s);
  * 128 bytes are enough. */
 MARVIN_API void marvin_format_deck_state(marvin_deck_state_t s, const char *camera_name, char *out, size_t cap);
 
-/* Tooltip of the deck status: "Deck: Playing", or while the deck has a command pending
- * (busy != 0; status snapshot deck_busy) "Deck: Playing — waiting for the deck to respond"
- * (em dash). 80 bytes are enough. */
+/* Tooltip of the deck status, always two lines: "Deck: Playing\n ", or while the deck has a command pending
+ * (busy != 0; status snapshot deck_busy) "Deck: Playing\nWaiting for the deck to respond".
+ * 80 bytes are enough. */
 MARVIN_API void marvin_format_deck_tip(marvin_deck_state_t s, int busy, char *out, size_t cap);
 /* What follows it in the tooltip, on lines of its own: "Deck performance parameters for error retry:", the status snapshot's
  * deck_learned and, when a click may reset them (marvin_reset_deck_learned(); the return value is 1 then), "Click to reset".
