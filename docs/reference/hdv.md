@@ -115,8 +115,14 @@ stream's frame rate.
 The camera's clock is a break too: the DTS of the video PES that opens each GOP
 (`hdv_error.c`, `marvin_scene.c`) must be where the pictures fed since put it, within 1 s
 either way, with the same three-GOP debounce. That catches a camera that paused and
-resumed with the timecode running on. A dropout that lost pictures moves the clock and
-the pictures on together, so it is no break; the 33-bit wrap is no break either.
+resumed with the timecode running on. A dropout that lost pictures moves the clock on but not the count of the
+pictures; the timecode goes on by the same time then (within 0.2 s), and that is no break, however long the
+dropout. The 33-bit wrap is no break either.
+
+The recording time must have gone on by as much as the camera's clock since the GOP the last recording time came from, within
+1 s; only without a clock is it the count of the pictures. The recording time has whole seconds only, which alone can make up
+almost 1 s: counted in pictures, the 20 and 25 lost in two dropouts of a Sony HDR-HC1E tape (2012, captured 2027-01-02) made it
+1.2 and 1.3 s, and each dropout started a new file.
 
 MOV and MKV always split (`marvin_format_info_t.scene_split_forced`; the GUIs show the
 option checked and disabled, `marvin_format_scene_split_help()` says why): their timing is

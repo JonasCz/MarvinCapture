@@ -478,8 +478,65 @@ static void test_hdv_auxv(void)
     CHECK(hit && cut == at, "auxv: a rec start alone (recorded on within a second)");
 }
 
+/* One GOP (15 pictures at 29.97, got of them arrived) whose timecode is frame n (30 to the second, non-drop) and
+ * whose recording time is sec s after 11:00. The clock of this tape (3235) is 1432431 at frame 465. */
+static int feed_gop_ntsc(marvin_scene_detector_t *d, long *idx, long n, int got, int s, int date, long *cut)
+{
+    int hit = 0;
+    for (int k = 0; k < got; k++) {
+        marvin_scene_record_t r;
+        memset(&r, 0, sizeof(r));
+        r.frame_index = (*idx)++;
+        if (!k) {
+            r = mk_tc(r.frame_index, 0, (int)(n / 1800), (int)(n / 30 % 60), (int)(n % 30), 0);
+            r.tc_source = 1;
+            if (date)
+                add_date(&r, 22, 5, 2012, 11, s / 60, s % 60);
+            r.ts_valid = 1;
+            r.ts = 1432431 + (n - 465) * 3003;
+        }
+        hit |= marvin_scene_feed(d, &r, cut);
+    }
+    return hit;
+}
+
+/* Five GOPs up to the one at frame n, apart frames to the next good one with got pictures between, then five more.
+ * s0: the recording time at n, in s with its fraction; jump: s it jumps over the damage; undated: so many GOPs before
+ * the damage without a date. */
+static int dropout_ntsc(long n, int apart, int got, double s0, int jump, int undated, int *at_gop)
+{
+    marvin_scene_config_t cfg;
+    marvin_scene_config_hdv(&cfg, 30000.0 / 1001.0);
+    marvin_scene_detector_t d;
+    marvin_scene_init(&d, &cfg);
+    long idx = 0, cut = -1;
+    int hit = 0;
+    for (int g = -4; g <= 0; g++)
+        hit |= feed_gop_ntsc(&d, &idx, n + g * 15, g ? 15 : got, (int)(s0 + g * 15 * 1.001 / 30), g <= -undated, &cut);
+    const long after = idx;
+    for (int g = 0; g < 5; g++)
+        hit |= feed_gop_ntsc(&d, &idx, n + apart + g * 15, 15, (int)(s0 + jump + (apart + g * 15) * 1.001 / 30), 1, &cut);
+    *at_gop = hit && cut == after;
+    return hit;
+}
+
+/* Pictures lost in a dropout (tape 3235, 2012-05-22, at 0:13 and 8:20): timecode, clock and recording time run on over them,
+ * no new recording. The recording time has whole seconds only: counted in pictures it was 1.2 and 1.3 s ahead. */
+static void test_hdv_dropout_lost_pictures(void)
+{
+    int at;
+    CHECK(!dropout_ntsc(465, 45, 25, 5 * 60 + 32.7, 0, 0, &at), "dropout at 0:13: 20 of 45 pictures lost, no cut");
+    CHECK(!dropout_ntsc(15090, 45, 20, 13 * 60 + 40.7, 0, 0, &at), "dropout at 8:20: 25 of 45 pictures lost, no cut");
+    CHECK(!dropout_ntsc(15090, 60, 23, 13 * 60 + 40.7, 0, 0, &at), "37 pictures lost, more than 1 s: no cut");
+    CHECK(!dropout_ntsc(15090, 300, 15, 13 * 60 + 40.7, 0, 0, &at), "9.5 s lost: no cut");
+    CHECK(!dropout_ntsc(15090, 45, 20, 13 * 60 + 40.7, 0, 2, &at), "the last GOPs before it without a date: no cut");
+    CHECK(dropout_ntsc(15090, 45, 20, 13 * 60 + 40.7, 5, 0, &at) && at, "a new recording after it: the recording time jumps");
+    CHECK(dropout_ntsc(15090, 60, 23, 13 * 60 + 40.7, 217, 2, &at) && at, "... and without a date just before it");
+}
+
 int main(void)
 {
+    test_hdv_dropout_lost_pictures();
     test_hdv_auxv();
     test_single_bad_frame_absorbed();
     test_tc_backward_confirms();

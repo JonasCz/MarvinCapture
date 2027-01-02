@@ -82,7 +82,8 @@ typedef struct {
     /* HDV: the camera clock (the video PES's DTS, 90 kHz, 33 bits, it wraps) of the picture.
      * Like the timecode, only on the picture that opens a GOP. A jump of it (more than
      * tc_jump_seconds ahead of where the pictures fed since put it, or back) is a break of its
-     * own: another recording even where the timecode runs on. */
+     * own: another recording even where the timecode runs on. When clock and timecode went on by
+     * the same time, a dropout lost the pictures between: no break. */
     int ts_valid;
     int64_t ts;
 } marvin_scene_record_t;
@@ -117,6 +118,8 @@ typedef struct {
     int time_valid;
     int time_hour, time_minute, time_second;
     long date_index; /* frame_index of the record the date and time came from */
+    int date_ts_valid;
+    int64_t date_ts; /* that record's camera clock (ts below can be of a newer one without a date) */
     int ts_valid;
     int64_t ts;
     long ts_index; /* frame_index of the record the clock came from */

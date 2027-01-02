@@ -81,6 +81,8 @@ static void state_from_record(marvin_scene_state_t *s, const marvin_scene_record
         s->time_second = r->time_second;
     }
     s->date_index = r->frame_index;
+    s->date_ts_valid = r->ts_valid;
+    s->date_ts = r->ts;
     if (r->ts_valid) {
         s->ts_valid = 1;
         s->ts = r->ts;
@@ -115,6 +117,8 @@ static void state_advance(marvin_scene_state_t *state, const marvin_scene_record
         state->time_minute = r->time_minute;
         state->time_second = r->time_second;
         state->date_index = r->frame_index;
+        state->date_ts_valid = r->ts_valid;
+        state->date_ts = r->ts;
     }
     if (r->ts_valid) {
         state->ts_valid = 1;
@@ -172,6 +176,18 @@ static double datetime_seconds(const marvin_scene_state_t *s)
     return seconds;
 }
 
+/* Seconds from one camera clock to another, signed, across the 33-bit wrap. */
+static double ts_seconds(int64_t from, int64_t to)
+{
+    int64_t d = (to - from) & ((1LL << 33) - 1);
+    if (d >= (1LL << 32))
+        d -= 1LL << 33;
+    return d / 90000.0;
+}
+
+/* Timecode and camera clock went on by the same time: closer than this (s). */
+#define SAME_STEP_S 0.2
+
 typedef enum { CONT_NEUTRAL, CONT_YES, CONT_BREAK } cont_t;
 
 /* rec_start_breaks = 0 when r is compared with the run a REC START flag already opened: a
@@ -183,6 +199,7 @@ static cont_t classify(const marvin_scene_state_t *base, const marvin_scene_reco
         return CONT_BREAK;
 
     cont_t tc_result = CONT_NEUTRAL;
+    double tc_ahead = 0;        /* s the timecode went on, 0 unknown */
     if (base->tc_valid && r->tc_valid && base->tc_source == r->tc_source) {
         int nominal_fps = (int)(cfg->fps + 0.5);
         marvin_scene_state_t rs;
@@ -199,6 +216,8 @@ static cont_t classify(const marvin_scene_state_t *base, const marvin_scene_reco
         long since = r->frame_index - base->tc_index - 1;
         if (since > 0)
             jump_frames += since;
+        if (cfg->fps > 0)
+            tc_ahead = delta / cfg->fps;
         if (delta < 0)
             tc_result = CONT_BREAK;
         else if (delta > jump_frames)
@@ -211,10 +230,13 @@ static cont_t classify(const marvin_scene_state_t *base, const marvin_scene_reco
     if (base->date_valid && base->time_valid && r->date_valid && r->time_valid) {
         marvin_scene_state_t rs;
         state_from_record(&rs, r);
-        /* against the time the frames fed since the base's date took: a stretch of frames
-         * without a usable date pack moves the clock on by them */
+        /* against the time since the base's date: by the camera clock where both have it (pictures a dropout
+         * lost are not counted, and with the whole seconds of the recording time they add up to a false break),
+         * else the time the frames fed since took: a stretch without a usable date pack moves it on by them */
         double gap = datetime_seconds(&rs) - datetime_seconds(base);
-        if (cfg->fps > 0 && r->frame_index > base->date_index)
+        if (base->date_ts_valid && r->ts_valid)
+            gap -= ts_seconds(base->date_ts, r->ts);
+        else if (cfg->fps > 0 && r->frame_index > base->date_index)
             gap -= (r->frame_index - base->date_index) / cfg->fps;
         if (fabs(gap) > cfg->date_gap_seconds)
             date_result = CONT_BREAK;
@@ -222,15 +244,16 @@ static cont_t classify(const marvin_scene_state_t *base, const marvin_scene_reco
             date_result = CONT_YES;
     }
 
-    /* the camera clock: where the pictures fed since put it, within tc_jump_seconds either way
-     * (a dropout that lost pictures moves the clock on by them, the pictures counted do not) */
+    /* the camera clock: where the pictures fed since put it, within tc_jump_seconds either way, or as far on as
+     * the timecode (a dropout that lost pictures moves both on by them, the pictures counted do not) */
     cont_t ts_result = CONT_NEUTRAL;
     if (base->ts_valid && r->ts_valid && cfg->fps > 0) {
-        int64_t d = (r->ts - base->ts) & ((1LL << 33) - 1);
-        if (d >= (1LL << 32))
-            d -= 1LL << 33;                 /* signed, across the 33-bit wrap */
-        double ahead = d / 90000.0 - (r->frame_index - base->ts_index) / cfg->fps;
-        if (fabs(ahead) > cfg->tc_jump_seconds)
+        const double step = ts_seconds(base->ts, r->ts);
+        double ahead = step - (r->frame_index - base->ts_index) / cfg->fps;
+        /* both went on by the same time, more than the pictures fed: a dropout lost the others */
+        if (step > 0 && tc_ahead > 0 && base->tc_index == base->ts_index && fabs(step - tc_ahead) <= SAME_STEP_S)
+            tc_result = ts_result = CONT_YES;
+        else if (fabs(ahead) > cfg->tc_jump_seconds)
             ts_result = CONT_BREAK;
         else
             ts_result = CONT_YES;
